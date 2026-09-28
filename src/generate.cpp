@@ -317,8 +317,16 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // And update any reference dimensions with their new values
     for(auto &con : SK.constraint) {
         Constraint *c = &con;
+        // A dimension whose joint angle has been deleted keeps the value that
+        // it had, and doesn't follow whatever might reuse the handle.
+        if(c->jointLeader.v != 0 && !SK.constraint.FindByIdNoOops(c->jointLeader)) {
+            c->jointLeader = {};
+        }
         if(c->reference) {
             c->ModifyToSatisfy();
+        } else if(c->JointLeader()) {
+            // And any that follow a joint angle, with the value they follow.
+            c->valA = c->FollowedValue();
         }
     }
 

@@ -21,6 +21,11 @@ Constraints:
   between two lines in a workplane, positive counter-clockwise about the
   workplane normal, of any number of turns, for modelling rotating joints.
   Older versions open these as plain angles, with the same geometry.
+* Dimensions can follow a joint angle: select the joint angle, then other
+  dimensions or line segments, and use Length / Arc Ratio (Z) to keep them
+  in proportion to it, like gears or a rack and pinion, or for other joint
+  angles Length / Arc Difference (J) to keep them at a fixed offset. This
+  holds through any number of turns, and for a reference joint angle too.
 * The dimensions of the active group are listed on the home screen, where
   they can be edited, made reference or driving, and deleted.
 

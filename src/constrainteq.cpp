@@ -242,11 +242,59 @@ bool ConstraintBase::IsJointAngle() const {
 // it, after the solve, counting turns from the value it had.
 bool ConstraintBase::JointAngleHasParam() const {
     if(!IsJointAngle()) return false;
-    if(reference) return false;
     if(Group *g = SK.group.FindByIdNoOops(group)) {
         if(g->allDimsReference) return false;
     }
+    // A reference one that others follow is solved for too, since they need
+    // its angle in the solve.
+    if(reference) return IsJointLeader();
     return true;
+}
+
+// The joint angle as the solver last found it, or else as its value.
+double ConstraintBase::JointAngleValue() const {
+    if(JointAngleHasParam() && valP.v != 0) {
+        if(Param *p = SK.param.FindByIdNoOops(valP)) return p->val;
+    }
+    return valA;
+}
+
+bool ConstraintBase::IsJointLeader() const {
+    if(!IsJointAngle()) return false;
+    for(const ConstraintBase &c : SK.constraint) {
+        if(c.jointLeader == h && !c.reference) return true;
+    }
+    return false;
+}
+
+// The joint angle that this dimension follows, if any.
+ConstraintBase *ConstraintBase::JointLeader() const {
+    if(jointLeader.v == 0 || reference) return NULL;
+    ConstraintBase *leader = SK.constraint.FindByIdNoOops(jointLeader);
+    if(!leader || !leader->IsJointAngle()) return NULL;
+    return leader;
+}
+
+// Whether it follows at a fixed offset from its leader, as made by the length
+// difference command, rather than in proportion, by the length ratio command.
+bool ConstraintBase::FollowsByOffset() const {
+    return EXACT(jointRatio == 1.0) && IsJointAngle();
+}
+
+double ConstraintBase::FollowedValue() const {
+    ConstraintBase *leader = JointLeader();
+    if(!leader) return valA;
+    return jointRatio * leader->JointAngleValue() + jointOffset;
+}
+
+// The value that the dimension holds its measurement to: its own value, or the
+// one that it follows from a joint angle.
+Expr *ConstraintBase::ValueExpr() const {
+    ConstraintBase *leader = JointLeader();
+    if(!leader) return Expr::From(valA);
+    Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
+                                               : Expr::From(leader->valA);
+    return theta->Times(Expr::From(jointRatio))->Plus(Expr::From(jointOffset));
 }
 
 // The equation that makes a joint angle's parameter, theta, the angle phi from
@@ -381,7 +429,7 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                                        bool forReference) const {
     if(reference && !forReference) return;
 
-    Expr *exA = Expr::From(valA);
+    Expr *exA = ValueExpr();
     switch(type) {
         case Type::PT_PT_DISTANCE:
             AddEq(l, Distance(workplane, ptA, ptB)->Minus(exA), 0);

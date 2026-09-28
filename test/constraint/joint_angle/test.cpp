@@ -277,3 +277,221 @@ TEST_CASE(render) {
 
     CHECK_RENDER("render.png");
 }
+
+// Select the constraints, in order, then the entities, and run the command.
+static void RunCommandOn(std::vector<hConstraint> constraints, std::vector<hEntity> entities,
+                         Command cmd) {
+    StubUndoMenus();
+    SS.GW.ClearSelection();
+    for(hConstraint hc : constraints) SS.GW.MakeSelected(hc);
+    for(hEntity he : entities) SS.GW.MakeSelected(he);
+    Constraint::MenuConstrain(cmd);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+static Joint MakeJointAngle(double degrees, Vector base) {
+    Joint j = MakeJoint(degrees, false, false, base);
+    RunCommand(j.angle, Command::JOINT_ANGLE);
+    return j;
+}
+
+// Joint angles in proportion, like gears: this must hold for any ratio, and
+// through any number of turns, which is only possible because the leading
+// angle is continuous. With a ratio of a half, the leader at 390 degrees looks
+// just like it does at 30, but the follower must be at 195, not at 15.
+TEST_CASE(follow_by_ratio) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(15, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    CHECK_TRUE(AngleOf(b)->jointLeader == a.angle);
+    CHECK_EQ_EPS(AngleOf(b)->jointRatio, 0.5);
+    CHECK_TRUE(Solved());
+
+    for(double degrees : { 90.0, 390.0, 750.0, -300.0 }) {
+        SetValue(a, degrees);
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(AngleOf(b)->valA, degrees / 2);
+        CHECK_TRUE(SameDirection(GeometryAngle(b), degrees / 2));
+    }
+}
+
+// Joint angles at a fixed offset from each other.
+TEST_CASE(follow_by_offset) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(50, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::DIFFERENCE);
+    CHECK_EQ_EPS(AngleOf(b)->jointOffset, 20);
+
+    SetValue(a, 400);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, 420);
+    CHECK_TRUE(SameDirection(GeometryAngle(b), 420));
+}
+
+// A reference joint angle can lead, turned by dragging its link.
+TEST_CASE(reference_leader) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    RunCommand(a.angle, Command::REFERENCE);
+    CHECK_TRUE(AngleOf(a)->reference);
+    // Fix the bases and the lengths of the links, as for a robot, so that
+    // only the tips can move, and only round their joints.
+    for(hEntity he : { a.base, a.joint, b.base, b.joint }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, he,
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    for(const Joint *j : { &a, &b }) {
+        Constraint c = {};
+        c.group = SS.GW.activeGroup;
+        c.workplane = SS.GW.ActiveWorkplane();
+        c.type = Constraint::Type::PT_PT_DISTANCE;
+        c.ptA = j->joint;
+        c.ptB = j->tip;
+        c.valA = 10;
+        Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved());
+
+    // Dragged as by the mouse, which marks the point as being dragged.
+    SS.GW.pending.point = a.tip;
+    for(int step = 1; step <= 14; step++) {
+        double degrees = 30 + 30*step, rad = degrees*PI/180;
+        SK.GetEntity(a.tip)->PointForceTo(
+            PointAt(a.joint).Plus(Vector::From(10*cos(rad), 10*sin(rad), 0)));
+        SS.MarkGroupDirty(AngleOf(a)->group);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_TRUE(Solved());
+    }
+    SS.GW.pending.point = {};
+    // The leader has counted its turns, as the geometry has them, and the
+    // follower follows at exactly twice its angle. A dragged point is only
+    // expensive to move, not fixed, so it lags a little behind where it was
+    // put when that makes other links move, as it does here.
+    CHECK_TRUE(SameDirection(GeometryAngle(a), AngleOf(a)->valA));
+    CHECK_TRUE(fabs(AngleOf(a)->valA - 450) < 5);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 2 * AngleOf(a)->valA);
+    CHECK_TRUE(SameDirection(GeometryAngle(b), AngleOf(b)->valA));
+}
+
+// A length in proportion to a joint angle, like a rack and pinion: selecting
+// a line segment dimensions its length, and makes that follow.
+TEST_CASE(follow_by_length) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(hr.entity(1))->PointForceTo(Vector::From(0, -10, 0));
+    SK.GetEntity(hr.entity(2))->PointForceTo(Vector::From(12, -10, 0));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    RunCommandOn({ a.angle }, { hr.entity(0) }, Command::RATIO);
+    hConstraint hl = {};
+    for(Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::PT_PT_DISTANCE) hl = c.h;
+    }
+    CHECK_TRUE(hl.v != 0);
+    CHECK_TRUE(SK.GetConstraint(hl)->jointLeader == a.angle);
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->jointRatio, 12.0 / 30);
+
+    SetValue(a, 75);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(PointAt(hr.entity(1)).Minus(PointAt(hr.entity(2))).Magnitude(), 30);
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->valA, 30);
+}
+
+// Editing a follower edits how it follows: its ratio, or its offset.
+TEST_CASE(edit_follower) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(40, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(80, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    CHECK_EQ_STR(AngleOf(b)->EditValueString(), "2");
+
+    SetValue(b, 3);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->jointRatio, 3);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 120);
+    CHECK_EQ_EPS(GeometryAngle(b), 120);
+}
+
+// Saved and loaded; and a version without joint angles keeps the follower at
+// the value it had, with the same geometry.
+TEST_CASE(follower_save_and_older_versions) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    SetValue(a, 100);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 200);
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "follower.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_TRUE(AngleOf(b)->jointLeader == a.angle);
+    CHECK_EQ_EPS(AngleOf(b)->jointRatio, 2);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(b), 200 - 360);
+
+    std::string data, old;
+    CHECK_TRUE(ReadFile(path, &data));
+    size_t start = 0;
+    while(start < data.size()) {
+        size_t end = data.find('\n', start);
+        if(end == std::string::npos) end = data.size() - 1;
+        std::string line = data.substr(start, end + 1 - start);
+        if(line.compare(0, strlen("Constraint.joint"), "Constraint.joint") != 0) old += line;
+        start = end + 1;
+    }
+    CHECK_TRUE(WriteFile(path, old));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_TRUE(AngleOf(b)->jointLeader.v == 0);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(b), 200 - 360);
+}
+
+// A follower whose leader is deleted keeps its value.
+TEST_CASE(follower_of_deleted_leader) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    SetValue(a, 100);
+
+    SK.constraint.RemoveById(a.angle);
+    SS.MarkGroupDirty(AngleOf(b)->group);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(AngleOf(b)->jointLeader.v == 0);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 200);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(b), 200 - 360);
+}
+
+// What can't be coupled isn't.
+TEST_CASE(follow_errors) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    Joint p = MakeJoint(45, false, false, Vector::From(5, 10, 0));
+
+    // A plain angle can't lead.
+    RunCommandOn({ p.angle, b.angle }, {}, Command::RATIO);
+    CHECK_TRUE(AngleOf(b)->jointLeader.v == 0);
+    // Joint angles can't follow each other round in a circle.
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    RunCommandOn({ b.angle, a.angle }, {}, Command::RATIO);
+    CHECK_TRUE(AngleOf(a)->jointLeader.v == 0);
+    // Nor can a plain angle follow at an offset.
+    RunCommandOn({ a.angle, p.angle }, {}, Command::DIFFERENCE);
+    CHECK_TRUE(AngleOf(p)->jointLeader.v == 0);
+    // Nor can anything follow a joint at zero by a ratio.
+    SetValue(a, 0);
+    RunCommandOn({ a.angle, p.angle }, {}, Command::RATIO);
+    CHECK_TRUE(AngleOf(p)->jointLeader.v == 0);
+}

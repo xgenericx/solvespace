@@ -255,6 +255,107 @@ bool Constraint::ConstrainCurveCurveTangent(Constraint *c, Entity *eA, Entity *e
     return true;
 }
 
+//-----------------------------------------------------------------------------
+// With a joint angle selected first, make the other selected dimensions follow
+// it: by the ratio of their values to its angle for the length ratio command,
+// or, for other joint angles, by the difference for the length difference
+// command. Each keeps the value it has, so nothing moves. A selected line
+// segment follows it by its length, dimensioned if it isn't already.
+//-----------------------------------------------------------------------------
+static void CoupleToJointAngle(bool byOffset) {
+    auto const &gs = SS.GW.gs;
+    Constraint *leader = SK.GetConstraint(gs.constraint[0]);
+    if(!leader->IsJointAngle()) {
+        Error(_("To make dimensions follow a joint angle, select the joint "
+                "angle first, then the dimensions, or line segments, that "
+                "follow it."));
+        return;
+    }
+    if(gs.constraints + gs.lineSegments < 2 || gs.n != gs.lineSegments) {
+        Error(_("Select a joint angle first, then one or more dimensions, or "
+                "line segments, to follow it."));
+        return;
+    }
+    double theta = leader->JointAngleValue();
+    if(!byOffset && fabs(theta) < 1e-6) {
+        Error(_("A dimension can't be kept in proportion to a joint angle of "
+                "zero. Turn the joint first, or use Length / Arc Difference "
+                "to keep it at a fixed offset instead."));
+        return;
+    }
+
+    // The dimensions to couple: those selected, and those of the lines.
+    std::vector<hConstraint> followers;
+    for(size_t i = 1; i < gs.constraint.size(); i++) {
+        Constraint *c = SK.GetConstraint(gs.constraint[i]);
+        if(!c->HasLabel() || c->type == Constraint::Type::COMMENT) {
+            Error(_("Only a dimension can follow a joint angle."));
+            return;
+        }
+        if(byOffset && !c->IsJointAngle()) {
+            Error(_("Only a joint angle can follow another at a fixed offset; "
+                    "use Length / Arc Ratio for other dimensions."));
+            return;
+        }
+        // Don't let joint angles follow each other round in a circle.
+        for(ConstraintBase *up = leader; up; up = up->JointLeader()) {
+            if(up->h == c->h) {
+                Error(_("A joint angle can't follow a dimension that follows it."));
+                return;
+            }
+        }
+        followers.push_back(c->h);
+    }
+    if(byOffset && gs.lineSegments > 0) {
+        Error(_("Only a joint angle can follow another at a fixed offset; "
+                "use Length / Arc Ratio for line segments."));
+        return;
+    }
+
+    SS.UndoRemember();
+    for(hEntity he : gs.entity) {
+        Entity *line = SK.GetEntity(he);
+        hConstraint length = {};
+        for(Constraint &c : SK.constraint) {
+            if(c.type == Constraint::Type::PT_PT_DISTANCE && c.group == SS.GW.activeGroup &&
+               ((c.ptA == line->point[0] && c.ptB == line->point[1]) ||
+                (c.ptA == line->point[1] && c.ptB == line->point[0]))) {
+                length = c.h;
+                break;
+            }
+        }
+        if(length.v == 0) {
+            Constraint c = {};
+            c.group = SS.GW.activeGroup;
+            c.workplane = SS.GW.ActiveWorkplane();
+            c.type = Constraint::Type::PT_PT_DISTANCE;
+            c.ptA = line->point[0];
+            c.ptB = line->point[1];
+            c.ModifyToSatisfy();
+            length = Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+        }
+        followers.push_back(length);
+    }
+
+    // Adding the lengths may have moved the constraints in memory.
+    leader = SK.GetConstraint(gs.constraint[0]);
+    for(hConstraint hc : followers) {
+        Constraint *c = SK.GetConstraint(hc);
+        c->reference = false;
+        c->jointLeader = leader->h;
+        if(byOffset) {
+            c->jointRatio = 1;
+            c->jointOffset = c->JointAngleValue() - theta;
+        } else {
+            c->jointRatio = c->valA / theta;
+            c->jointOffset = 0;
+        }
+    }
+    SS.MarkGroupDirty(leader->group);
+    SK.GetGroup(leader->group)->dofCheckOk = false;
+    SS.GW.ClearSelection();
+}
+
 void Constraint::MenuConstrain(Command id) {
     std::vector<Constraint> newcons;
 
@@ -461,6 +562,10 @@ void Constraint::MenuConstrain(Command id) {
             break;
 
         case Command::RATIO: {
+            if(gs.constraints > 0) {
+                CoupleToJointAngle(/*byOffset=*/false);
+                return;
+            }
             if(gs.lineSegments + gs.arcs < 2 || gs.lineSegments + gs.arcs != gs.n) {
                 Error(_("Bad selection for length ratio constraint. This "
                         "constraint can apply to:\n\n"
@@ -520,6 +625,10 @@ void Constraint::MenuConstrain(Command id) {
         }
 
         case Command::DIFFERENCE:
+            if(gs.constraints > 0) {
+                CoupleToJointAngle(/*byOffset=*/true);
+                return;
+            }
             if(gs.lineSegments == 2 && gs.n == 2) {
                 c.type = Type::LENGTH_DIFFERENCE;
                 c.entityA = gs.entity[0];

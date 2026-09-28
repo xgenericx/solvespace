@@ -728,6 +728,14 @@ public:
     // angles still solves the same sketch as the plain angle between the same
     // two vectors.
     int         jointAngle;
+    // A dimension can follow a joint angle, jointLeader: its value is then
+    // jointRatio times the leader's angle, in degrees, plus jointOffset, in the
+    // dimension's own units, in place of valA, which is kept up to date with
+    // it. A version without joint angles skips these, and keeps the dimension
+    // at the value it had.
+    hConstraint jointLeader;
+    double      jointRatio;
+    double      jointOffset;
 
     bool Equals(const ConstraintBase &c) const {
         return type == c.type && group == c.group && workplane == c.workplane &&
@@ -735,7 +743,9 @@ public:
             entityA == c.entityA && entityB == c.entityB &&
             entityC == c.entityC && entityD == c.entityD &&
             other == c.other && other2 == c.other2 && reference == c.reference &&
-            comment == c.comment && jointAngle == c.jointAngle;
+            comment == c.comment && jointAngle == c.jointAngle &&
+            jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
+            jointOffset == c.jointOffset;
     }
 
     bool HasLabel() const;
@@ -751,6 +761,12 @@ public:
     void OrientForJointAngle();
     bool IsJointAngle() const;
     bool JointAngleHasParam() const;
+    double JointAngleValue() const;
+    bool IsJointLeader() const;
+    ConstraintBase *JointLeader() const;
+    bool FollowsByOffset() const;
+    double FollowedValue() const;
+    Expr *ValueExpr() const;
     void GenerateJointAngleEquation(IdList<Equation,hEquation> *l) const;
     void AddEq(IdList<Equation,hEquation> *l, Expr *expr, int index) const;
     void AddEq(IdList<Equation,hEquation> *l, const ExprVector &v, int baseIndex = 0) const;
@@ -780,6 +796,7 @@ public:
     hStyle GetStyle() const;
     bool HasLabel() const;
     std::string Label() const;
+    bool ValueIsDistance() const;
     std::string EditValueString() const;
     void SetValueFromExpr(Expr *e);
     void ApplyEditedValue(Expr *e);

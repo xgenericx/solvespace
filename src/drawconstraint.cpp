@@ -31,6 +31,15 @@ std::string Constraint::Label() const {
     if(reference) {
         result += " REF";
     }
+    // And what it follows, if it follows a joint angle.
+    if(ConstraintBase *leader = JointLeader()) {
+        if(FollowsByOffset()) {
+            result += ssprintf(" =c%03x%s%s°", leader->h.v, jointOffset < 0 ? "-" : "+",
+                               SS.DegreeToString(fabs(jointOffset)).c_str());
+        } else {
+            result += ssprintf(" =%s*c%03x", EditValueString().c_str(), leader->h.v);
+        }
+    }
     return result;
 }
 

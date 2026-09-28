@@ -1369,7 +1369,29 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
     }
 }
 
+// Whether the value is a distance, so in the units that the user has chosen.
+bool Constraint::ValueIsDistance() const {
+    switch(type) {
+        case Type::ANGLE:
+        case Type::LENGTH_RATIO:
+        case Type::ARC_ARC_LEN_RATIO:
+        case Type::ARC_LINE_LEN_RATIO:
+            return false;
+        default:
+            return true;
+    }
+}
+
 std::string Constraint::EditValueString() const {
+    // A dimension that follows a joint angle has no value of its own to edit;
+    // what's edited is how it follows it: its offset in degrees, or its ratio,
+    // for a distance per degree.
+    if(JointLeader()) {
+        if(FollowsByOffset()) return SS.DegreeToString(jointOffset);
+        double ratio = ValueIsDistance() ? jointRatio / SS.MmPerUnit() : jointRatio;
+        return ssprintf("%.6g", ratio);
+    }
+
     // A joint angle is signed; everything else is edited as a magnitude.
     double value = jointAngle ? valA : fabs(valA);
 
@@ -1398,6 +1420,15 @@ std::string Constraint::EditValueString() const {
 }
 
 void Constraint::SetValueFromExpr(Expr *e) {
+    if(JointLeader()) {
+        if(FollowsByOffset()) {
+            jointOffset = e->Eval();
+        } else {
+            jointRatio = ValueIsDistance() ? SS.ExprToMm(e) : e->Eval();
+        }
+        return;
+    }
+
     switch(type) {
         case Type::PROJ_PT_DISTANCE:
         case Type::PT_LINE_DISTANCE:
@@ -1454,22 +1485,31 @@ void Constraint::SetValueFromExpr(Expr *e) {
 // path. That also never asks the solver to start from the opposite of where it
 // must end, from where it could turn either way.
 void Constraint::ApplyEditedValue(Expr *e) {
-    double before = valA;
+    bool isJoint = (type == Type::ANGLE && jointAngle != 0);
+    // What the joint angle is now, and the fields that decide it.
+    double from = FollowedValue();
+    double valA0 = valA, ratio0 = jointRatio, offset0 = jointOffset;
     SetValueFromExpr(e);
-    if(!(type == Type::ANGLE && jointAngle != 0)) {
+    if(!isJoint) {
         SS.MarkGroupDirty(group);
         return;
     }
+    double to = FollowedValue();
+    double valA1 = valA, ratio1 = jointRatio, offset1 = jointOffset;
 
+    // Everything that decides the angle is changed together, in proportion,
+    // whether it's the value itself or how it follows another joint.
     const double MAX_STEP = 30;
     hConstraint hc = h;
     hGroup hg = group;
-    double after = valA;
-    int steps = max(1, (int)ceil(fabs(after - before) / MAX_STEP));
+    int steps = max(1, (int)ceil(fabs(to - from) / MAX_STEP));
     for(int i = 1; i <= steps; i++) {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
         if(!c) return;
-        c->valA = (i == steps) ? after : before + (after - before) * i / steps;
+        double t = (double)i / steps;
+        c->valA        = (i == steps) ? valA1   : valA0   + (valA1   - valA0)   * t;
+        c->jointRatio  = (i == steps) ? ratio1  : ratio0  + (ratio1  - ratio0)  * t;
+        c->jointOffset = (i == steps) ? offset1 : offset0 + (offset1 - offset0) * t;
         SS.MarkGroupDirty(hg);
         SS.GenerateAll();
     }
