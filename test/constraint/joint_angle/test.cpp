@@ -183,25 +183,22 @@ TEST_CASE(reference_counts_turns) {
     CHECK_EQ_EPS(AngleOf(j)->valA, 60 - 360);
 }
 
-// U measures a joint angle the other way round, as for a plain angle: from
-// the first line itself rather than straight on from it, turning the other
-// way, so that it reads 180 minus what it did, 135 for 45, with nothing moved.
+// U steps through the ways of measuring a joint angle that leave the sketch
+// where it is: first 180 minus it, the obtuse angle for the acute one, then
+// that negated, then the acute one negated, and back.
 TEST_CASE(other_way_round) {
     CHECK_LOAD("workplane.slvs");
-    Joint j = MakeJoint(45, false, false);
+    Joint j = MakeJoint(36.14, false, false);
     RunCommand(j.angle, Command::JOINT_ANGLE);
-    CHECK_EQ_EPS(AngleOf(j)->valA, 45);
+    CHECK_EQ_EPS(AngleOf(j)->valA, 36.14);
 
-    RunCommand(j.angle, Command::OTHER_ANGLE);
-    CHECK_EQ_EPS(AngleOf(j)->valA, 135);
-    CHECK_TRUE(AngleOf(j)->jointAngle == -1);
-    CHECK_TRUE(Solved());
-    CHECK_EQ_EPS(GeometryAngle(j), 45);
-
-    RunCommand(j.angle, Command::OTHER_ANGLE);
-    CHECK_EQ_EPS(AngleOf(j)->valA, 45);
+    for(double reading : { 143.86, -143.86, -36.14, 36.14 }) {
+        RunCommand(j.angle, Command::OTHER_ANGLE);
+        CHECK_EQ_EPS(AngleOf(j)->valA, reading);
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(GeometryAngle(j), 36.14);
+    }
     CHECK_TRUE(AngleOf(j)->jointAngle == 1);
-    CHECK_EQ_EPS(GeometryAngle(j), 45);
 
     // Turns are kept: 420 is 180 - 420 = -240 the other way round.
     SetValue(j, 420);
@@ -665,6 +662,21 @@ TEST_CASE(other_way_round_coupled) {
     SetValue(a, 130);
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(GeometryAngle(b), 100);
+
+    // And the steps that just negate, for the leader and the follower.
+    RunCommand(a.angle, Command::OTHER_ANGLE);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(a)->valA, -130);
+    CHECK_EQ_EPS(GeometryAngle(a), 50);
+    CHECK_EQ_EPS(GeometryAngle(b), 100);
+    RunCommand(b.angle, Command::OTHER_ANGLE);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, -80);
+    CHECK_EQ_EPS(GeometryAngle(b), 100);
+    SetValue(a, -120);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(a), 60);
+    CHECK_EQ_EPS(GeometryAngle(b), 120);
 }
 
 // What can't be coupled isn't.

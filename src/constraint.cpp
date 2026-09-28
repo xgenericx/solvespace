@@ -931,27 +931,37 @@ void Constraint::MenuConstrain(Command id) {
             if(gs.constraints == 1 && gs.n == 0) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);
                 if(c->type == Type::ANGLE && c->jointAngle != 0) {
-                    // Measure it the other way round, as for a plain angle:
-                    // from the first line itself rather than straight on
-                    // from it, and turning the other way, so that the value
-                    // becomes 180 minus what it was, 45 for 135. That leaves
-                    // the geometry where it is, and still counts turns.
+                    // Step through the four ways of measuring it that leave
+                    // the sketch where it is: from straight on past the first
+                    // line or from back along it, and either way round. With
+                    // the axis as it started, measure it from the other line
+                    // and the other way round, which makes it 180 minus what
+                    // it was, the obtuse angle for the acute one; else just
+                    // reverse the axis, which negates it. So 36 goes to 144,
+                    // -144, -36, and back to 36. Each keeps counting turns;
+                    // measuring it from a turn round would change that, which
+                    // those following it would feel, so that isn't one.
+                    bool supplement = (c->jointAngle > 0);
+                    // Measuring from the other line changes it by half a
+                    // turn, towards zero, so as not to count one more turn.
+                    double half = (c->valA >= 0) ? 180 : -180;
+                    auto remeasure = [&](double v) { return supplement ? half - v : -v; };
                     SS.UndoRemember();
-                    c->other = !c->other;
+                    if(supplement) c->other = !c->other;
                     c->jointAngle = -c->jointAngle;
-                    c->valA = 180 - c->valA;
-                    if(Param *p = SK.param.FindByIdNoOops(c->valP)) p->val = 180 - p->val;
+                    c->valA = remeasure(c->valA);
+                    if(Param *p = SK.param.FindByIdNoOops(c->valP)) p->val = remeasure(p->val);
                     // And nothing coupled to it moves either. If it follows a
-                    // joint angle by k*theta + c, it now follows it by
-                    // 180 - (k*theta + c); and those that follow it by
-                    // k*theta + c follow it by k*(180 - theta') + c.
+                    // joint angle by k*theta + c, it now follows it by that
+                    // remeasured; and those that follow it by k*theta + c
+                    // follow it by k*theta' + c, with theta' remeasured.
                     if(c->jointLeader.v != 0) {
                         c->jointRatio  = -c->jointRatio;
-                        c->jointOffset = 180 - c->jointOffset;
+                        c->jointOffset = remeasure(c->jointOffset);
                     }
                     for(Constraint &f : SK.constraint) {
                         if(f.jointLeader != c->h) continue;
-                        f.jointOffset += 180 * f.jointRatio;
+                        if(supplement) f.jointOffset += half * f.jointRatio;
                         f.jointRatio = -f.jointRatio;
                     }
                     SS.MarkGroupDirty(c->group);
