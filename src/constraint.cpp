@@ -458,40 +458,64 @@ void Constraint::MenuConstrain(Command id) {
             }
             break;
 
-        case Command::RATIO:
-            if(gs.lineSegments == 2 && gs.n == 2) {
-                c.type = Type::LENGTH_RATIO;
-                c.entityA = gs.entity[0];
-                c.entityB = gs.entity[1];
-            }
-            else if(gs.arcs == 2 && gs.n == 2) {
-                c.type = Type::ARC_ARC_LEN_RATIO;
-                c.entityA = gs.entity[0];
-                c.entityB = gs.entity[1];
-            }
-            else if(gs.lineSegments == 1 && gs.arcs == 1 && gs.n == 2) {
-                c.type = Type::ARC_LINE_LEN_RATIO;
-                if(SK.GetEntity(gs.entity[0])->type == Entity::Type::ARC_OF_CIRCLE) {
-                    c.entityA = gs.entity[1];
-                    c.entityB = gs.entity[0];
-                } else {
-                    c.entityA = gs.entity[0];
-                    c.entityB = gs.entity[1];
-                }
-            } else {
+        case Command::RATIO: {
+            if(gs.lineSegments + gs.arcs < 2 || gs.lineSegments + gs.arcs != gs.n) {
                 Error(_("Bad selection for length ratio constraint. This "
                         "constraint can apply to:\n\n"
-                        "    * two line segments\n"
-                        "    * two arcs\n"
-                        "    * one arc and one line segment\n"));
+                        "    * two or more line segments\n"
+                        "    * two or more arcs\n"
+                        "    * any mix of two or more arcs and line segments\n"));
                 return;
             }
 
-            c.valA = 0;
-            c.ModifyToSatisfy();
-            AddConstraint(&c);
-            newcons.push_back(c);
+            // Lock the ratio of every selected element to a single reference
+            // element. ARC_LINE_LEN_RATIO is arc length / line length, so if
+            // any arc is selected use the first one as the reference; then
+            // every ratio reads as reference / other.
+            hEntity ref = gs.entity[0];
+            for(hEntity he : gs.entity) {
+                if(SK.GetEntity(he)->type == Entity::Type::ARC_OF_CIRCLE) {
+                    ref = he;
+                    break;
+                }
+            }
+            Entity *eRef = SK.GetEntity(ref);
+            bool refIsArc = (eRef->type == Entity::Type::ARC_OF_CIRCLE);
+
+            SS.UndoRemember();
+            for(hEntity he : gs.entity) {
+                if(he == ref) continue;
+                Entity *e = SK.GetEntity(he);
+                bool isArc = (e->type == Entity::Type::ARC_OF_CIRCLE);
+                c.disp.offset = Vector::From(0, 0, 0);
+                if(!refIsArc) {
+                    c.type = Type::LENGTH_RATIO;
+                    c.entityA = ref;
+                    c.entityB = he;
+                } else if(!isArc) {
+                    c.type = Type::ARC_LINE_LEN_RATIO;
+                    c.entityA = he;
+                    c.entityB = ref;
+                } else {
+                    c.type = Type::ARC_ARC_LEN_RATIO;
+                    c.entityA = ref;
+                    c.entityB = he;
+                    // The label is drawn at the center of the reference arc,
+                    // so with several of them they would all pile up there.
+                    // Start each one at the center of its own arc instead.
+                    if(gs.n > 2) {
+                        c.disp.offset = SK.GetEntity(e->point[0])->PointGetNum().Minus(
+                                        SK.GetEntity(eRef->point[0])->PointGetNum());
+                    }
+                }
+
+                c.valA = 0;
+                c.ModifyToSatisfy();
+                AddConstraint(&c, /*rememberForUndo=*/false);
+                newcons.push_back(c);
+            }
             break;
+        }
 
         case Command::DIFFERENCE:
             if(gs.lineSegments == 2 && gs.n == 2) {
@@ -981,7 +1005,10 @@ void Constraint::MenuConstrain(Command id) {
 
         if((id == Command::DISTANCE_DIA || id == Command::ANGLE ||
             id == Command::RATIO || id == Command::DIFFERENCE) &&
-                SS.immediatelyEditDimension) {
+                SS.immediatelyEditDimension &&
+                // Only one dimension can be edited at a time, so don't open
+                // an edit box when several ratios were created at once.
+                !(id == Command::RATIO && newcons.size() > 1)) {
             SS.GW.EditConstraint(nc.h);
         }
     }

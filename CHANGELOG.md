@@ -14,6 +14,10 @@ Thanks to Claude Fable 5
 Solver:
 * Improved ability to solve constraints with large dimensions/values.
 
+Constraints:
+* Length / Arc Ratio (Z) accepts any number of line segments and arcs,
+  locking the ratio of each one to a single reference element.
+
 Misc:
 * Initialize the color picker to the current color instead of black.
 * Fix some file dialog issues.
