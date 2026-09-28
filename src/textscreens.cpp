@@ -205,6 +205,11 @@ void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
     // would show the degrees of freedom and values from before the change.
     SS.GenerateAll();
 }
+void TextWindow::ScreenToggleFollowing(int link, uint32_t v) {
+    Constraint::ToggleFollowing(hConstraint{ v });
+    // Solve now, since the screen is redrawn as soon as this returns.
+    SS.GenerateAll();
+}
 void TextWindow::ScreenDeleteConstraint(int link, uint32_t v) {
     hConstraint hc = { v };
     if(!SK.constraint.FindByIdNoOops(hc)) return;
@@ -252,11 +257,18 @@ void TextWindow::ShowActiveGroupDimensions() {
                     checkPad = PadToColumns(check, REF_COLS).substr(strlen(check));
 
         std::string desc = c.DescriptionString();
+        // For one that follows a joint angle, a link that stops or starts it.
+        std::string follows;
+        if(c.jointLeader.v != 0) {
+            follows = c.jointPaused ? ssprintf("  paused, c%03x", c.jointLeader.v)
+                                    : ssprintf("  follows c%03x", c.jointLeader.v);
+        }
         Printf(false, "%Bp   "
                       "%Fp%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
-                      "%Fl%Ll%D%f%h%s%E",
+                      "%Fl%Ll%D%f%h%s%E"
+                      "%Fp%Ll%D%f%h%s%E",
                (a & 1) ? 'd' : 'a',
                // The value; a driving one can be edited, a reference one is
                // only measured, so clicking it just selects the constraint.
@@ -280,7 +292,13 @@ void TextWindow::ShowActiveGroupDimensions() {
                c.h.v,
                (&TextWindow::ScreenSelectConstraint),
                (&TextWindow::ScreenHoverConstraint),
-               desc.c_str());
+               desc.c_str(),
+               // Stop or start it following its joint angle.
+               c.jointPaused ? 'g' : 'l',
+               c.h.v,
+               (&TextWindow::ScreenToggleFollowing),
+               (&TextWindow::ScreenHoverConstraint),
+               follows.c_str());
         a++;
     }
     if(a == 0) Printf(false, "%Ba   (none)");

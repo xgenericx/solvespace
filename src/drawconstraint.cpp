@@ -40,6 +40,8 @@ std::string Constraint::Label() const {
         } else {
             result += ssprintf(" =%s*c%03x", EditValueString().c_str(), leader->h.v);
         }
+    } else if(jointLeader.v != 0 && jointPaused) {
+        result += ssprintf(" (paused, c%03x)", jointLeader.v);
     }
     return result;
 }

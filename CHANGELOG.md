@@ -30,6 +30,8 @@ Constraints:
   along a rail, a locked construction line, so it can pass back through
   zero; and a follower by a ratio can be given its value at zero, as
   "ratio, value".
+  A follower can be paused and resumed (select it alone and use Z or J, or
+  from the list of dimensions), without anything moving.
 * The dimensions of the active group are listed on the home screen, where
   they can be edited, made reference or driving, and deleted.
 

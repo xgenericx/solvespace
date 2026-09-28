@@ -190,6 +190,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.jointLeader.v", 'x',    &(SS.sv.c.jointLeader.v)      },
     { 'c',  "Constraint.jointRatio",    'f',    &(SS.sv.c.jointRatio)         },
     { 'c',  "Constraint.jointOffset",   'f',    &(SS.sv.c.jointOffset)        },
+    { 'c',  "Constraint.jointPaused",   'd',    &(SS.sv.c.jointPaused)        },
     { 'c',  "Constraint.comment",       'S',    &(SS.sv.c.comment)            },
     { 'c',  "Constraint.disp.offset.x", 'f',    &(SS.sv.c.disp.offset.x)      },
     { 'c',  "Constraint.disp.offset.y", 'f',    &(SS.sv.c.disp.offset.y)      },

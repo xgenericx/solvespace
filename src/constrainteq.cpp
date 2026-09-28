@@ -262,14 +262,14 @@ double ConstraintBase::JointAngleValue() const {
 bool ConstraintBase::IsJointLeader() const {
     if(!IsJointAngle()) return false;
     for(const ConstraintBase &c : SK.constraint) {
-        if(c.jointLeader == h && !c.reference) return true;
+        if(c.jointLeader == h && !c.reference && !c.jointPaused) return true;
     }
     return false;
 }
 
 // The joint angle that this dimension follows, if any.
 ConstraintBase *ConstraintBase::JointLeader() const {
-    if(jointLeader.v == 0 || reference) return NULL;
+    if(jointLeader.v == 0 || reference || jointPaused) return NULL;
     ConstraintBase *leader = SK.constraint.FindByIdNoOops(jointLeader);
     if(!leader || !leader->IsJointAngle()) return NULL;
     return leader;

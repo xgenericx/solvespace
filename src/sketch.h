@@ -736,6 +736,8 @@ public:
     hConstraint jointLeader;
     double      jointRatio;
     double      jointOffset;
+    // Nonzero if it has stopped following for now, and holds its own value.
+    int         jointPaused;
 
     bool Equals(const ConstraintBase &c) const {
         return type == c.type && group == c.group && workplane == c.workplane &&
@@ -745,7 +747,7 @@ public:
             other == c.other && other2 == c.other2 && reference == c.reference &&
             comment == c.comment && jointAngle == c.jointAngle &&
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
-            jointOffset == c.jointOffset;
+            jointOffset == c.jointOffset && jointPaused == c.jointPaused;
     }
 
     bool HasLabel() const;
@@ -842,6 +844,7 @@ public:
 
     static hConstraint AddConstraint(Constraint *c, bool rememberForUndo = true);
     static void MenuConstrain(Command id);
+    static void ToggleFollowing(hConstraint hc);
     static void DeleteAllConstraintsFor(Constraint::Type type, hEntity entityA, hEntity ptA);
 
     static hConstraint ConstrainCoincident(hEntity ptA, hEntity ptB);

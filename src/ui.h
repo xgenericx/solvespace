@@ -510,6 +510,7 @@ public:
     static void ScreenEditConstraintValue(int link, uint32_t v);
     static void ScreenToggleConstraintReference(int link, uint32_t v);
     static void ScreenDeleteConstraint(int link, uint32_t v);
+    static void ScreenToggleFollowing(int link, uint32_t v);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);

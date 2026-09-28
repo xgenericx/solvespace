@@ -375,6 +375,35 @@ static void CoupleToJointAngle(bool byOffset) {
     SS.GW.ClearSelection();
 }
 
+//-----------------------------------------------------------------------------
+// Stop a dimension following its joint angle for now, holding the value it has;
+// or start it following again. Either way nothing moves: it follows again at the
+// same ratio, but from where both are now, as for gears taken out of mesh,
+// turned, and put back.
+//-----------------------------------------------------------------------------
+void Constraint::ToggleFollowing(hConstraint hc) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->jointLeader.v == 0) return;
+
+    if(!c->jointPaused) {
+        SS.UndoRemember();
+        c->jointPaused = 1;
+    } else {
+        Constraint *leader = SK.constraint.FindByIdNoOops(c->jointLeader);
+        if(!leader || !leader->IsJointAngle()) {
+            Error(_("The joint angle that this dimension followed no longer "
+                    "exists."));
+            return;
+        }
+        SS.UndoRemember();
+        c->jointPaused = 0;
+        c->reference = false;
+        c->jointOffset = c->valA - c->jointRatio * leader->JointAngleValue();
+    }
+    SS.MarkGroupDirty(c->group);
+    SK.GetGroup(c->group)->dofCheckOk = false;
+}
+
 void Constraint::MenuConstrain(Command id) {
     std::vector<Constraint> newcons;
 
@@ -581,6 +610,13 @@ void Constraint::MenuConstrain(Command id) {
             break;
 
         case Command::RATIO: {
+            // Just a dimension that follows a joint angle: stop or start it.
+            if(gs.constraints == 1 && gs.n == 0 &&
+               SK.GetConstraint(gs.constraint[0])->jointLeader.v != 0) {
+                ToggleFollowing(gs.constraint[0]);
+                SS.GW.ClearSelection();
+                return;
+            }
             if(gs.constraints > 0) {
                 CoupleToJointAngle(/*byOffset=*/false);
                 return;
@@ -644,6 +680,12 @@ void Constraint::MenuConstrain(Command id) {
         }
 
         case Command::DIFFERENCE:
+            if(gs.constraints == 1 && gs.n == 0 &&
+               SK.GetConstraint(gs.constraint[0])->jointLeader.v != 0) {
+                ToggleFollowing(gs.constraint[0]);
+                SS.GW.ClearSelection();
+                return;
+            }
             if(gs.constraints > 0) {
                 CoupleToJointAngle(/*byOffset=*/true);
                 return;
@@ -889,12 +931,29 @@ void Constraint::MenuConstrain(Command id) {
             if(gs.constraints == 1 && gs.n == 0) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);
                 if(c->type == Type::ANGLE && c->jointAngle != 0) {
-                    // A joint angle already covers every angle, so there is
-                    // no other one; instead reverse its axis, which leaves
-                    // the geometry where it is but negates the value.
+                    // Measure it the other way round, as for a plain angle:
+                    // from the first line itself rather than straight on
+                    // from it, and turning the other way, so that the value
+                    // becomes 180 minus what it was, 45 for 135. That leaves
+                    // the geometry where it is, and still counts turns.
                     SS.UndoRemember();
+                    c->other = !c->other;
                     c->jointAngle = -c->jointAngle;
-                    c->valA = -c->valA;
+                    c->valA = 180 - c->valA;
+                    if(Param *p = SK.param.FindByIdNoOops(c->valP)) p->val = 180 - p->val;
+                    // And nothing coupled to it moves either. If it follows a
+                    // joint angle by k*theta + c, it now follows it by
+                    // 180 - (k*theta + c); and those that follow it by
+                    // k*theta + c follow it by k*(180 - theta') + c.
+                    if(c->jointLeader.v != 0) {
+                        c->jointRatio  = -c->jointRatio;
+                        c->jointOffset = 180 - c->jointOffset;
+                    }
+                    for(Constraint &f : SK.constraint) {
+                        if(f.jointLeader != c->h) continue;
+                        f.jointOffset += 180 * f.jointRatio;
+                        f.jointRatio = -f.jointRatio;
+                    }
                     SS.MarkGroupDirty(c->group);
                     break;
                 }

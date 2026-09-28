@@ -183,24 +183,37 @@ TEST_CASE(reference_counts_turns) {
     CHECK_EQ_EPS(AngleOf(j)->valA, 60 - 360);
 }
 
-// For a joint angle there is no other supplementary angle; instead U reverses
-// its axis, which leaves the sketch where it is but negates the value.
-TEST_CASE(reverse_axis) {
+// U measures a joint angle the other way round, as for a plain angle: from
+// the first line itself rather than straight on from it, turning the other
+// way, so that it reads 180 minus what it did, 135 for 45, with nothing moved.
+TEST_CASE(other_way_round) {
     CHECK_LOAD("workplane.slvs");
-    Joint j = MakeJoint(60, false, false);
+    Joint j = MakeJoint(45, false, false);
     RunCommand(j.angle, Command::JOINT_ANGLE);
-    SetValue(j, 420);
+    CHECK_EQ_EPS(AngleOf(j)->valA, 45);
 
     RunCommand(j.angle, Command::OTHER_ANGLE);
+    CHECK_EQ_EPS(AngleOf(j)->valA, 135);
     CHECK_TRUE(AngleOf(j)->jointAngle == -1);
-    CHECK_EQ_EPS(AngleOf(j)->valA, -420);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(j), 45);
+
+    RunCommand(j.angle, Command::OTHER_ANGLE);
+    CHECK_EQ_EPS(AngleOf(j)->valA, 45);
+    CHECK_TRUE(AngleOf(j)->jointAngle == 1);
+    CHECK_EQ_EPS(GeometryAngle(j), 45);
+
+    // Turns are kept: 420 is 180 - 420 = -240 the other way round.
+    SetValue(j, 420);
+    RunCommand(j.angle, Command::OTHER_ANGLE);
+    CHECK_EQ_EPS(AngleOf(j)->valA, -240);
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(GeometryAngle(j), 60);
 
-    // And the reversed axis is used when driving it.
+    // And it's driven the other way round too.
     SetValue(j, -90);
     CHECK_TRUE(Solved());
-    CHECK_EQ_EPS(GeometryAngle(j), 90);
+    CHECK_TRUE(SameDirection(GeometryAngle(j), 180 - -90));
 }
 
 // A joint angle can only be measured about a workplane normal.
@@ -562,6 +575,96 @@ TEST_CASE(follower_of_deleted_leader) {
     CHECK_EQ_EPS(AngleOf(b)->valA, 200);
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(GeometryAngle(b), 200 - 360);
+}
+
+// A follower can stop following for now, holding its value, and start again
+// at the same ratio from where both are then, so that nothing jumps.
+TEST_CASE(pause_and_resume_following) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+
+    // Z with only the follower selected stops it.
+    RunCommandOn({ b.angle }, {}, Command::RATIO);
+    CHECK_TRUE(AngleOf(b)->jointPaused != 0);
+    CHECK_TRUE(AngleOf(b)->Label().find("paused") != std::string::npos);
+    SetValue(a, 100);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, 60);
+    CHECK_EQ_EPS(GeometryAngle(b), 60);
+    // Meanwhile it's an ordinary joint angle, and its own value can be set.
+    SetValue(b, 70);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(b), 70);
+
+    // And again starts it, from where it is.
+    RunCommandOn({ b.angle }, {}, Command::RATIO);
+    CHECK_TRUE(AngleOf(b)->jointPaused == 0);
+    CHECK_EQ_EPS(AngleOf(b)->jointRatio, 2);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(b), 70);
+    SetValue(a, 110);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, 70 + 2*10);
+    CHECK_EQ_EPS(GeometryAngle(b), 90);
+
+    // The same from the list of dimensions.
+    TextWindow::ScreenToggleFollowing(0, b.angle.v);
+    CHECK_TRUE(AngleOf(b)->jointPaused != 0);
+}
+
+// Paused is saved; and a file with nothing paused doesn't mention it.
+TEST_CASE(paused_saved) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "paused.slvs", "out");
+    std::string data;
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(ReadFile(path, &data));
+    CHECK_TRUE(data.find("jointPaused") == std::string::npos);
+
+    RunCommandOn({ b.angle }, {}, Command::RATIO);
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_TRUE(AngleOf(b)->jointPaused != 0);
+    CHECK_TRUE(AngleOf(b)->jointLeader == a.angle);
+}
+
+// Measuring a coupled joint angle the other way round moves nothing: not the
+// leader, nor what follows it, nor, when it's a follower, the follower; and
+// they stay coupled just as they were.
+TEST_CASE(other_way_round_coupled) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(60, Vector::From(-25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+
+    RunCommand(a.angle, Command::OTHER_ANGLE);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(a)->valA, 150);
+    CHECK_EQ_EPS(GeometryAngle(a), 30);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 60);
+    CHECK_EQ_EPS(GeometryAngle(b), 60);
+    // Still twice the leader, as it was: the leader at 140 the other way
+    // round is at 40 as it was measured before.
+    SetValue(a, 140);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(a), 40);
+    CHECK_EQ_EPS(GeometryAngle(b), 80);
+
+    RunCommand(b.angle, Command::OTHER_ANGLE);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, 100);
+    CHECK_EQ_EPS(GeometryAngle(b), 80);
+    SetValue(a, 130);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(GeometryAngle(b), 100);
 }
 
 // What can't be coupled isn't.
