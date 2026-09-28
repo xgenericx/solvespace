@@ -794,6 +794,7 @@ public:
                        Vector offset, Vector *ref, bool trim, Vector explodeOffset);
     void DoArrow(Canvas *canvas, Canvas::hStroke hcs,
                  Vector p, Vector dir, Vector n, double width, double angle, double da);
+    void DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref);
     void DoLineWithArrows(Canvas *canvas, Canvas::hStroke hcs,
                           Vector ref, Vector a, Vector b, bool onlyOneExt);
     int  DoLineTrimmedAgainstBox(Canvas *canvas, Canvas::hStroke hcs,

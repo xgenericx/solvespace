@@ -203,6 +203,148 @@ void Constraint::DoArrow(Canvas *canvas, Canvas::hStroke hcs,
 }
 
 //-----------------------------------------------------------------------------
+// Draw a joint angle so that its sign can be read off the sketch: a dashed line
+// straight on from the first line past the joint, where it is zero; from there
+// an arc round to the second line in the direction of the value, with an arrow
+// at its end, and one more loop of a spiral for each whole turn; and at the
+// joint, the direction of its axis, which positive angles turn counter-
+// clockwise about: a dot if the axis points out of the screen, a cross if in.
+//-----------------------------------------------------------------------------
+void Constraint::DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref) {
+    const Camera &camera = canvas->GetCamera();
+    double pixels = 1.0 / camera.scale;
+    Vector gr = camera.projRight.WithMagnitude(1),
+           gu = camera.projUp.WithMagnitude(1);
+
+    Entity *ea = SK.GetEntity(entityA), *eb = SK.GetEntity(entityB);
+    Vector explode = ea->ExplodeOffset();
+    Vector a0 = ea->VectorGetStartPoint().ProjectInto(workplane).Plus(explode),
+           b0 = eb->VectorGetStartPoint().ProjectInto(workplane).Plus(explode);
+    Vector da = ea->VectorGetNum().ProjectVectorInto(workplane),
+           db = eb->VectorGetNum().ProjectVectorInto(workplane);
+    if(other) da = da.ScaledBy(-1);
+    Vector axis = SK.GetEntity(workplane)->Normal()->NormalN().ScaledBy(jointAngle);
+
+    // The joint: where the lines meet, which for two lines straight on from
+    // each other has to be the end point that they share.
+    Vector joint;
+    bool found = false;
+    if(ea->type == Entity::Type::LINE_SEGMENT && eb->type == Entity::Type::LINE_SEGMENT) {
+        for(int i = 0; i < 2 && !found; i++) {
+            for(int j = 0; j < 2 && !found; j++) {
+                Vector pa = SK.GetEntity(ea->point[i])->PointGetNum();
+                if(pa.Equals(SK.GetEntity(eb->point[j])->PointGetNum())) {
+                    joint = pa.ProjectInto(workplane).Plus(explode);
+                    found = true;
+                }
+            }
+        }
+    }
+    if(!found) {
+        bool skew;
+        joint = Vector::AtIntersectionOfLines(a0, a0.Plus(da), b0, b0.Plus(db), &skew);
+        if(skew) joint = a0.Plus(b0).ScaledBy(0.5);
+    }
+
+    // The equation only fixes the two vectors up to reversing both, so draw
+    // from whichever pair makes the second one point along its line away
+    // from the joint.
+    Vector bp0, bp1;
+    if(eb->type == Entity::Type::LINE_SEGMENT) {
+        bp0 = SK.GetEntity(eb->point[0])->PointGetNum().ProjectInto(workplane).Plus(explode);
+        bp1 = SK.GetEntity(eb->point[1])->PointGetNum().ProjectInto(workplane).Plus(explode);
+        Vector mid = bp0.Plus(bp1).ScaledBy(0.5);
+        if(db.Dot(mid.Minus(joint)) < 0) {
+            da = da.ScaledBy(-1);
+            db = db.ScaledBy(-1);
+        }
+    }
+    Vector u = da.WithMagnitude(1), v = axis.Cross(u).WithMagnitude(1);
+    double measured = atan2(v.Dot(db), u.Dot(db));
+
+    // The value decides how far round the spiral goes; if the sketch has
+    // solved, it ends on the second line.
+    double sweep = valA * PI / 180;
+    const double MAX_TURNS = 8;
+    if(fabs(sweep) > 2*PI*MAX_TURNS) sweep = copysign(2*PI*MAX_TURNS, sweep) + remainder(sweep, 2*PI);
+
+    double th = Style::TextHeight(GetStyle()) / camera.scale;
+    double swidth  = VectorFont::Builtin()->GetWidth(th, Label()) + 8*pixels,
+           sheight = VectorFont::Builtin()->GetCapHeight(th) + 6*pixels;
+    double textR = sqrt(swidth*swidth + sheight*sheight) / 2;
+
+    // The label is where it was dragged to, or at first, halfway round.
+    Vector rm = disp.offset.Minus(axis.ScaledBy(axis.Dot(disp.offset)));
+    if(rm.Magnitude() < LENGTH_EPS) {
+        double half = (fabs(measured) > 1e-6 ? measured : 0.5) / 2;
+        rm = u.ScaledBy(cos(half)).Plus(v.ScaledBy(sin(half))).ScaledBy(30*pixels + textR);
+    }
+    double r = max(rm.Magnitude(), 15*pixels);
+    *ref = joint.Plus(rm);
+
+    const double gap = 4*pixels;
+    auto spiral = [&](double theta) {
+        double radius = r + gap * fabs(theta) / (2*PI);
+        return joint.Plus(u.ScaledBy(radius*cos(theta))).Plus(v.ScaledBy(radius*sin(theta)));
+    };
+
+    // Zero: straight on from the first line.
+    DoStippledLine(canvas, hcs, joint, joint.Plus(u.ScaledBy(r + gap*fabs(sweep)/(2*PI) + 8*pixels)));
+
+    int n = max(2, (int)ceil(fabs(sweep) / (PI/30)));
+    Vector prev = spiral(0);
+    for(int i = 1; i <= n; i++) {
+        Vector p = spiral(sweep * i / n);
+        DoLineTrimmedAgainstBox(canvas, hcs, *ref, prev, p, /*extend=*/false,
+                                gr, gu, swidth, sheight + 2*pixels);
+        prev = p;
+    }
+    Vector end = prev;
+    // Reach the second line, if it's shorter than the arc's radius.
+    if(eb->type == Entity::Type::LINE_SEGMENT) {
+        DoLineExtend(canvas, hcs, bp0, bp1, end, 5*pixels);
+    }
+
+    double arrowW = 13*pixels, arrowA = 18*PI/180;
+    double arcLength = fabs(sweep) * r;
+    if(arcLength > 2.5*arrowW) {
+        // The arrow points along the arc, in the direction that it turns.
+        Vector tangent = u.ScaledBy(-sin(sweep)).Plus(v.ScaledBy(cos(sweep)));
+        if(sweep < 0) tangent = tangent.ScaledBy(-1);
+        DoArrow(canvas, hcs, end, tangent.ScaledBy(-1), axis, arrowW, arrowA,
+                copysign(arrowW / (2*r), sweep));
+    }
+
+    // The axis, as seen from the camera.
+    double markR = 7*pixels;
+    Vector toViewer = camera.projRight.Cross(camera.projUp);
+    prev = joint.Plus(u.ScaledBy(markR));
+    for(int i = 1; i <= 16; i++) {
+        double theta = 2*PI * i / 16;
+        Vector p = joint.Plus(u.ScaledBy(markR*cos(theta))).Plus(v.ScaledBy(markR*sin(theta)));
+        DoLine(canvas, hcs, prev, p);
+        prev = p;
+    }
+    if(axis.Dot(toViewer) > 0) {
+        // A small filled dot, drawn as a few concentric rings.
+        for(double dotR : { 1.0, 2.0, 3.0 }) {
+            prev = joint.Plus(u.ScaledBy(dotR*pixels));
+            for(int i = 1; i <= 8; i++) {
+                double theta = 2*PI * i / 8;
+                Vector p = joint.Plus(u.ScaledBy(dotR*pixels*cos(theta)))
+                                .Plus(v.ScaledBy(dotR*pixels*sin(theta)));
+                DoLine(canvas, hcs, prev, p);
+                prev = p;
+            }
+        }
+    } else {
+        Vector d1 = u.Plus(v).WithMagnitude(markR), d2 = u.Minus(v).WithMagnitude(markR);
+        DoLine(canvas, hcs, joint.Minus(d1), joint.Plus(d1));
+        DoLine(canvas, hcs, joint.Minus(d2), joint.Plus(d2));
+    }
+}
+
+//-----------------------------------------------------------------------------
 // Draw a line with arrows on both ends, and possibly a gap in the middle for
 // the dimension. We will use these for most length dimensions. The length
 // being dimensioned is from A to B; but those points get extended perpendicular
@@ -866,6 +1008,14 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
         }
 
         case Type::ANGLE: {
+            if(jointAngle != 0 && workplane != Entity::FREE_IN_3D) {
+                Vector ref;
+                DoJointAngle(canvas, hcs, &ref);
+                DoLabel(canvas, hcs, ref, labelPos, gr, gu);
+                if(refs) refs->push_back(ref);
+                return;
+            }
+
             Entity *a = SK.GetEntity(entityA);
             Entity *b = SK.GetEntity(entityB);
 

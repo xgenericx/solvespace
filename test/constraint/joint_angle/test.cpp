@@ -29,8 +29,9 @@ struct Joint {
     hConstraint angle;
 };
 
-static Joint MakeJoint(double degrees, bool reverseA, bool reverseB) {
-    Vector base = Vector::From(0, 0, 0), joint = Vector::From(10, 0, 0);
+static Joint MakeJoint(double degrees, bool reverseA, bool reverseB,
+                       Vector base = Vector::From(0, 0, 0)) {
+    Vector joint = base.Plus(Vector::From(10, 0, 0));
     double rad = degrees*PI/180;
     Vector tip = joint.Plus(Vector::From(10*cos(rad), 10*sin(rad), 0));
 
@@ -258,4 +259,21 @@ TEST_CASE(plain_angle_file_unchanged) {
     CHECK_TRUE(ReadFile(path, &data));
     RemoveFile(path);
     CHECK_TRUE(data.find("jointAngle") == std::string::npos);
+}
+
+// The sign, the turns and the axis can all be read off the drawing.
+TEST_CASE(render) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJoint(60, false, false, Vector::From(-25, 10, 0));
+    RunCommand(a.angle, Command::JOINT_ANGLE);
+
+    Joint b = MakeJoint(-135, true, false, Vector::From(-25, -10, 0));
+    RunCommand(b.angle, Command::JOINT_ANGLE);
+
+    Joint c = MakeJoint(90, false, true, Vector::From(5, -5, 0));
+    RunCommand(c.angle, Command::JOINT_ANGLE);
+    SetValue(c, 450);
+    RunCommand(c.angle, Command::OTHER_ANGLE);
+
+    CHECK_RENDER("render.png");
 }
