@@ -233,12 +233,65 @@ void ConstraintBase::OrientForJointAngle() {
     }
 }
 
+bool ConstraintBase::IsJointAngle() const {
+    return type == Type::ANGLE && jointAngle != 0 && workplane != EntityBase::FREE_IN_3D;
+}
+
+// Whether the joint angle is solved for, as a parameter. A reference joint
+// angle isn't, so that it can't disturb the geometry at all; it just measures
+// it, after the solve, counting turns from the value it had.
+bool ConstraintBase::JointAngleHasParam() const {
+    if(!IsJointAngle()) return false;
+    if(reference) return false;
+    if(Group *g = SK.group.FindByIdNoOops(group)) {
+        if(g->allDimsReference) return false;
+    }
+    return true;
+}
+
+// The equation that makes a joint angle's parameter, theta, the angle phi from
+// the vector of entityA to that of entityB about the joint axis. It doesn't
+// constrain the geometry, only theta, so it is written for any joint angle,
+// reference or not. a x b = |a||b| sin phi and a . b = |a||b| cos phi give
+// |a||b| sin(phi - theta) and |a||b| cos(phi - theta), and we solve for
+// tan((phi - theta)/2) = 0: unlike sin(phi - theta) = 0 it has only the one
+// root, not the flipped phi = theta + 180 too, and it is well conditioned
+// everywhere, including through 0 and 180.
+void ConstraintBase::GenerateJointAngleEquation(IdList<Equation,hEquation> *l) const {
+    if(!JointAngleHasParam()) return;
+
+    ExprVector ae = SK.GetEntity(entityA)->VectorGetExprs(),
+               be = SK.GetEntity(entityB)->VectorGetExprs();
+    if(other) ae = ae.ScaledBy(Expr::From(-1));
+
+    EntityBase *w = SK.GetEntity(workplane);
+    ExprVector u = w->Normal()->NormalExprsU();
+    ExprVector v = w->Normal()->NormalExprsV();
+    Expr *ua = u.Dot(ae), *va = v.Dot(ae),
+         *ub = u.Dot(be), *vb = v.Dot(be);
+    Expr *cross = (ua->Times(vb))->Minus(va->Times(ub)),
+         *dot   = (ua->Times(ub))->Plus(va->Times(vb));
+    if(jointAngle < 0) cross = cross->Negate();
+    Expr *mags = (ua->Square()->Plus(va->Square()))->Sqrt()->Times(
+                 (ub->Square()->Plus(vb->Square()))->Sqrt());
+    Expr *theta = Expr::From(valP)->Times(Expr::From(PI/180));
+    Expr *ct = theta->Cos(), *st = theta->Sin();
+    Expr *sinDiff = (cross->Times(ct))->Minus(dot->Times(st)),
+         *cosDiff = (dot->Times(ct))->Plus(cross->Times(st));
+    AddEq(l, sinDiff->Div(mags->Plus(cosDiff)), 1);
+}
+
 void ConstraintBase::ModifyToSatisfy() {
     if(type == Type::ANGLE && jointAngle != 0) {
         // Keep counting turns, like an encoder: of all the values that give
-        // the measured angle, take the nearest to the one we had.
-        double delta = JointAngleMeasured() - valA;
-        valA += delta - 360*round(delta/360);
+        // the measured angle, take the nearest to the parameter, which the
+        // solver has already found that way, or failing that to the value.
+        double from = valA;
+        if(JointAngleHasParam()) {
+            if(Param *p = SK.param.FindByIdNoOops(valP)) from = p->val;
+        }
+        double delta = JointAngleMeasured() - from;
+        valA = from + delta - 360*round(delta/360);
     } else if(type == Type::ANGLE) {
         Vector a = SK.GetEntity(entityA)->VectorGetNum();
         Vector b = SK.GetEntity(entityB)->VectorGetNum();
@@ -307,6 +360,17 @@ void ConstraintBase::Generate(ParamList *l) {
             l->Add(&p);
             break;
         }
+
+        case Type::ANGLE:
+            if(JointAngleHasParam()) {
+                // Start from the value; after that, from the last solution.
+                Param p = {};
+                valP = h.param(0);
+                p.h = valP;
+                p.val = valA;
+                l->Add(&p);
+            }
+            break;
 
         default:
             break;
@@ -938,29 +1002,12 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             ExprVector be = b->VectorGetExprs();
             if(other) ae = ae.ScaledBy(Expr::From(-1));
 
-            if(type == Type::ANGLE && jointAngle != 0) {
-                // With phi the signed angle from a to b about the joint axis
-                // and theta the value, a x b = |a||b| sin phi and a . b =
-                // |a||b| cos phi give |a||b| sin(phi - theta) and
-                // |a||b| cos(phi - theta). Solve for tan((phi - theta)/2) = 0;
-                // unlike sin(phi - theta) = 0 that has only the one root, not
-                // the flipped phi = theta + 180 too, and it is well
-                // conditioned everywhere, including through 0 and 180.
-                EntityBase *w = SK.GetEntity(workplane);
-                ExprVector u = w->Normal()->NormalExprsU();
-                ExprVector v = w->Normal()->NormalExprsV();
-                Expr *ua = u.Dot(ae), *va = v.Dot(ae),
-                     *ub = u.Dot(be), *vb = v.Dot(be);
-                Expr *cross = (ua->Times(vb))->Minus(va->Times(ub)),
-                     *dot   = (ua->Times(ub))->Plus(va->Times(vb));
-                if(jointAngle < 0) cross = cross->Negate();
-                Expr *mags = (ua->Square()->Plus(va->Square()))->Sqrt()->Times(
-                             (ub->Square()->Plus(vb->Square()))->Sqrt());
-                double theta = valA*PI/180;
-                Expr *ct = Expr::From(cos(theta)), *st = Expr::From(sin(theta));
-                Expr *sinDiff = (cross->Times(ct))->Minus(dot->Times(st)),
-                     *cosDiff = (dot->Times(ct))->Plus(cross->Times(st));
-                AddEq(l, sinDiff->Div(mags->Plus(cosDiff)), 0);
+            if(IsJointAngle()) {
+                if(!JointAngleHasParam()) return;
+                // The parameter follows the geometry by the equation from
+                // GenerateJointAngleEquation(), which is written even for a
+                // reference dimension; a driving one also fixes the parameter.
+                AddEq(l, Expr::From(valP)->Minus(exA), 0);
                 return;
             }
 

@@ -804,7 +804,10 @@ void Constraint::MenuConstrain(Command id) {
                     } else {
                         c->OrientForJointAngle();
                         c->jointAngle = 1;
+                        // Within a turn of zero, not of whatever it was
+                        // the last time it was a joint angle.
                         c->valA = 0;
+                        c->valP = {};
                     }
                     c->ModifyToSatisfy();
                     SS.MarkGroupDirty(c->group);

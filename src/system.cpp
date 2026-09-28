@@ -282,6 +282,16 @@ bool System::SolveLeastSquares() {
             // that big to get a large effect.
             scale[c] = 1 / 20.0;
         }
+        // A joint angle's parameter only measures the geometry, unless
+        // something else fixes it, so strongly prefer changing it to moving
+        // the geometry to match it: dragging a link must turn the joint, not
+        // be resisted by it.
+        hParam hp = mat.param[c];
+        if((hp.v & 0xc0000000) == 0x40000000) {
+            hConstraint hc = { hp.v & 0x3fffffff };
+            ConstraintBase *cb = SK.constraint.FindByIdNoOops(hc);
+            if(cb && cb->JointAngleHasParam()) scale[c] = 1000.0;
+        }
     }
 
     const int size = mat.A.num.outerSize();
@@ -407,6 +417,10 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
         ConstraintBase *c = &con;
         if(c->group != g->h) continue;
         if(c->h == hc) continue;
+
+        // A joint angle's parameter always follows the geometry, whatever
+        // else is done with the constraint below.
+        c->GenerateJointAngleEquation(&eq);
 
         if(c->HasLabel() && c->type != Constraint::Type::COMMENT &&
                 g->allDimsReference)
