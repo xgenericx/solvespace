@@ -718,13 +718,21 @@ public:
     bool        reference;  // a ref dimension, that generates no eqs
     std::string comment;    // since comments are represented as constraints
 
+    // Nonzero if an ANGLE is a joint angle: a signed angle, from entityA to
+    // entityB, measured by the right-hand rule about the workplane normal
+    // times jointAngle (+1 or -1), with no limit on its range, so that a value
+    // of 450 is one turn and a further 90 degrees. The equation only depends on
+    // the angle modulo a turn, so a version without joint angles still solves
+    // the same geometry as the plain angle between the same two vectors.
+    int         jointAngle;
+
     bool Equals(const ConstraintBase &c) const {
         return type == c.type && group == c.group && workplane == c.workplane &&
             valA == c.valA && valP == c.valP && ptA == c.ptA && ptB == c.ptB &&
             entityA == c.entityA && entityB == c.entityB &&
             entityC == c.entityC && entityD == c.entityD &&
             other == c.other && other2 == c.other2 && reference == c.reference &&
-            comment == c.comment;
+            comment == c.comment && jointAngle == c.jointAngle;
     }
 
     bool HasLabel() const;
@@ -736,6 +744,8 @@ public:
                            bool forReference = false) const;
     // Some helpers when generating symbolic constraint equations
     void ModifyToSatisfy();
+    double JointAngleMeasured() const;
+    void OrientForJointAngle();
     void AddEq(IdList<Equation,hEquation> *l, Expr *expr, int index) const;
     void AddEq(IdList<Equation,hEquation> *l, const ExprVector &v, int baseIndex = 0) const;
     static Expr *DirectionCosine(hEntity wrkpl, ExprVector ae, ExprVector be);
@@ -766,6 +776,7 @@ public:
     std::string Label() const;
     std::string EditValueString() const;
     void SetValueFromExpr(Expr *e);
+    void ApplyEditedValue(Expr *e);
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };
     void Draw(DrawAs how, Canvas *canvas);

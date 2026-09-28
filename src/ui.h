@@ -164,6 +164,7 @@ enum class Command : uint32_t {
     ANGLE,
     REF_ANGLE,
     OTHER_ANGLE,
+    JOINT_ANGLE,
     REFERENCE,
     EQUAL,
     RATIO,

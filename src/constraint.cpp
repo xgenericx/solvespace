@@ -39,7 +39,9 @@ std::string Constraint::DescriptionString() const {
         case Type::DIAMETER:            s = C_("constr-name", "diameter"); break;
         case Type::PT_ON_CIRCLE:        s = C_("constr-name", "pt-on-circle"); break;
         case Type::SAME_ORIENTATION:    s = C_("constr-name", "same-orientation"); break;
-        case Type::ANGLE:               s = C_("constr-name", "angle"); break;
+        case Type::ANGLE:
+            s = jointAngle ? C_("constr-name", "joint-angle") : C_("constr-name", "angle");
+            break;
         case Type::PARALLEL:            s = C_("constr-name", "parallel"); break;
         case Type::ARC_LINE_TANGENT:    s = C_("constr-name", "arc-line-tangent"); break;
         case Type::CUBIC_LINE_TANGENT:  s = C_("constr-name", "cubic-line-tangent"); break;
@@ -758,6 +760,16 @@ void Constraint::MenuConstrain(Command id) {
         case Command::OTHER_ANGLE:
             if(gs.constraints == 1 && gs.n == 0) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);
+                if(c->type == Type::ANGLE && c->jointAngle != 0) {
+                    // A joint angle already covers every angle, so there is
+                    // no other one; instead reverse its axis, which leaves
+                    // the geometry where it is but negates the value.
+                    SS.UndoRemember();
+                    c->jointAngle = -c->jointAngle;
+                    c->valA = -c->valA;
+                    SS.MarkGroupDirty(c->group);
+                    break;
+                }
                 if(c->type == Type::ANGLE) {
                     SS.UndoRemember();
                     c->other = !(c->other);
@@ -767,6 +779,34 @@ void Constraint::MenuConstrain(Command id) {
                 if(c->type == Type::EQUAL_ANGLE) {
                     SS.UndoRemember();
                     c->other = !(c->other);
+                    SS.MarkGroupDirty(c->group);
+                    break;
+                }
+            }
+            Error(_("Must select an angle constraint."));
+            return;
+
+        case Command::JOINT_ANGLE:
+            if(gs.constraints == 1 && gs.n == 0) {
+                Constraint *c = SK.GetConstraint(gs.constraint[0]);
+                if(c->type == Type::ANGLE) {
+                    if(c->workplane == Entity::FREE_IN_3D) {
+                        Error(_("A joint angle is measured about the normal of "
+                                "its workplane, so it must be drawn in a "
+                                "workplane."));
+                        return;
+                    }
+                    // Either way, the value is chosen to match the sketch as
+                    // it is, so that nothing moves.
+                    SS.UndoRemember();
+                    if(c->jointAngle != 0) {
+                        c->jointAngle = 0;
+                    } else {
+                        c->OrientForJointAngle();
+                        c->jointAngle = 1;
+                        c->valA = 0;
+                    }
+                    c->ModifyToSatisfy();
                     SS.MarkGroupDirty(c->group);
                     break;
                 }

@@ -1370,7 +1370,8 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
 }
 
 std::string Constraint::EditValueString() const {
-    double value = fabs(valA);
+    // A joint angle is signed; everything else is edited as a magnitude.
+    double value = jointAngle ? valA : fabs(valA);
 
     // If displayed as radius, also edit as radius.
     if(type == Type::DIAMETER && other)
@@ -1417,6 +1418,11 @@ void Constraint::SetValueFromExpr(Expr *e) {
             break;
         }
         case Type::ANGLE:
+            // No units conversion; a joint angle is signed and can be any
+            // number of turns, but a plain angle is always positive.
+            valA = jointAngle ? e->Eval() : fabs(e->Eval());
+            break;
+
         case Type::LENGTH_RATIO:
         case Type::ARC_ARC_LEN_RATIO:
         case Type::ARC_LINE_LEN_RATIO:
@@ -1438,6 +1444,34 @@ void Constraint::SetValueFromExpr(Expr *e) {
             // These are always positive, and they get the units conversion.
             valA = fabs(SS.ExprToMm(e));
             break;
+    }
+}
+
+// Set the value that the user typed, and solve. A joint angle is turned to its
+// new value through the values in between, a step at a time, so that it turns
+// the way the value says and as many times: from 90 to -90 turns clockwise,
+// and from 0 to 720 turns twice, which matters when the result depends on the
+// path. That also never asks the solver to start from the opposite of where it
+// must end, from where it could turn either way.
+void Constraint::ApplyEditedValue(Expr *e) {
+    double before = valA;
+    SetValueFromExpr(e);
+    if(!(type == Type::ANGLE && jointAngle != 0)) {
+        SS.MarkGroupDirty(group);
+        return;
+    }
+
+    const double MAX_STEP = 30;
+    hConstraint hc = h;
+    hGroup hg = group;
+    double after = valA;
+    int steps = max(1, (int)ceil(fabs(after - before) / MAX_STEP));
+    for(int i = 1; i <= steps; i++) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        if(!c) return;
+        c->valA = (i == steps) ? after : before + (after - before) * i / steps;
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll();
     }
 }
 
@@ -1509,8 +1543,7 @@ void GraphicsWindow::EditControlDone(const std::string &s) {
     if(Expr *e = Expr::From(s, true)) {
         SS.UndoRemember();
 
-        c->SetValueFromExpr(e);
-        SS.MarkGroupDirty(c->group);
+        c->ApplyEditedValue(e);
     }
 }
 

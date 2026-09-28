@@ -17,6 +17,12 @@ Solver:
 Constraints:
 * Length / Arc Ratio (Z) accepts any number of line segments and arcs,
   locking the ratio of each one to a single reference element.
+* Joint angles (Constrain -> Toggle Joint Angle, Shift+U): a signed angle
+  between two lines in a workplane, positive counter-clockwise about the
+  workplane normal, of any number of turns, for modelling rotating joints.
+  Older versions open these as plain angles, with the same geometry.
+* The dimensions of the active group are listed on the home screen, where
+  they can be edited, made reference or driving, and deleted.
 
 Misc:
 * Initialize the color picker to the current color instead of black.

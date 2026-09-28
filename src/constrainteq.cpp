@@ -195,8 +195,51 @@ ExprVector ConstraintBase::PointInThreeSpace(hEntity workplane,
     return (ub.ScaledBy(u)).Plus(vb.ScaledBy(v)).Plus(ob);
 }
 
+// The signed angle, in degrees within (-180, 180], from the vector of entityA
+// (reversed if other) to the vector of entityB, about the joint axis.
+double ConstraintBase::JointAngleMeasured() const {
+    Vector a = SK.GetEntity(entityA)->VectorGetNum();
+    Vector b = SK.GetEntity(entityB)->VectorGetNum();
+    if(other) a = a.ScaledBy(-1);
+    EntityBase *w = SK.GetEntity(workplane)->Normal();
+    Vector u = w->NormalU(), v = w->NormalV();
+    double ua = u.Dot(a), va = v.Dot(a), ub = u.Dot(b), vb = v.Dot(b);
+    double phi = atan2(ua*vb - va*ub, ua*ub + va*vb)*180/PI;
+    return (jointAngle < 0) ? -phi : phi;
+}
+
+// A joint angle is zero when the second line continues straight on from the
+// first. When the two line segments share an end point, pick the direction of
+// the first so that this holds whichever way round either was drawn: the
+// equation uses the vector of each (the first reversed if other), so the first
+// must point into the joint exactly when the second points out of it.
+void ConstraintBase::OrientForJointAngle() {
+    EntityBase *ea = SK.GetEntity(entityA), *eb = SK.GetEntity(entityB);
+    if(ea->type != EntityBase::Type::LINE_SEGMENT ||
+       eb->type != EntityBase::Type::LINE_SEGMENT) return;
+
+    for(int i = 0; i < 2; i++) {
+        for(int j = 0; j < 2; j++) {
+            Vector joint = SK.GetEntity(ea->point[i])->PointGetNum();
+            if(!joint.Equals(SK.GetEntity(eb->point[j])->PointGetNum())) continue;
+
+            Vector intoJoint = joint.Minus(SK.GetEntity(ea->point[1-i])->PointGetNum()),
+                   outOfJoint = SK.GetEntity(eb->point[1-j])->PointGetNum().Minus(joint);
+            bool aIntoJoint = ea->VectorGetNum().Dot(intoJoint) > 0,
+                 bOutOfJoint = eb->VectorGetNum().Dot(outOfJoint) > 0;
+            other = (aIntoJoint != bOutOfJoint);
+            return;
+        }
+    }
+}
+
 void ConstraintBase::ModifyToSatisfy() {
-    if(type == Type::ANGLE) {
+    if(type == Type::ANGLE && jointAngle != 0) {
+        // Keep counting turns, like an encoder: of all the values that give
+        // the measured angle, take the nearest to the one we had.
+        double delta = JointAngleMeasured() - valA;
+        valA += delta - 360*round(delta/360);
+    } else if(type == Type::ANGLE) {
         Vector a = SK.GetEntity(entityA)->VectorGetNum();
         Vector b = SK.GetEntity(entityB)->VectorGetNum();
         if(other) a = a.ScaledBy(-1);
@@ -894,6 +937,33 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             ExprVector ae = a->VectorGetExprs();
             ExprVector be = b->VectorGetExprs();
             if(other) ae = ae.ScaledBy(Expr::From(-1));
+
+            if(type == Type::ANGLE && jointAngle != 0) {
+                // With phi the signed angle from a to b about the joint axis
+                // and theta the value, a x b = |a||b| sin phi and a . b =
+                // |a||b| cos phi give |a||b| sin(phi - theta) and
+                // |a||b| cos(phi - theta). Solve for tan((phi - theta)/2) = 0;
+                // unlike sin(phi - theta) = 0 that has only the one root, not
+                // the flipped phi = theta + 180 too, and it is well
+                // conditioned everywhere, including through 0 and 180.
+                EntityBase *w = SK.GetEntity(workplane);
+                ExprVector u = w->Normal()->NormalExprsU();
+                ExprVector v = w->Normal()->NormalExprsV();
+                Expr *ua = u.Dot(ae), *va = v.Dot(ae),
+                     *ub = u.Dot(be), *vb = v.Dot(be);
+                Expr *cross = (ua->Times(vb))->Minus(va->Times(ub)),
+                     *dot   = (ua->Times(ub))->Plus(va->Times(vb));
+                if(jointAngle < 0) cross = cross->Negate();
+                Expr *mags = (ua->Square()->Plus(va->Square()))->Sqrt()->Times(
+                             (ub->Square()->Plus(vb->Square()))->Sqrt());
+                double theta = valA*PI/180;
+                Expr *ct = Expr::From(cos(theta)), *st = Expr::From(sin(theta));
+                Expr *sinDiff = (cross->Times(ct))->Minus(dot->Times(st)),
+                     *cosDiff = (dot->Times(ct))->Plus(cross->Times(st));
+                AddEq(l, sinDiff->Div(mags->Plus(cosDiff)), 0);
+                return;
+            }
+
             Expr *c = DirectionCosine(workplane, ae, be);
 
             if(type == Type::ANGLE) {

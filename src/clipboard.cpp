@@ -244,6 +244,7 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         c.other = cc->other;
         c.other2 = cc->other2;
         c.reference = cc->reference;
+        c.jointAngle = cc->jointAngle;
         c.disp = cc->disp;
         c.comment = cc->comment;
         bool dontAddConstraint = false;
@@ -258,6 +259,11 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
             case Constraint::Type::PROJ_PT_DISTANCE:
             case Constraint::Type::DIAMETER:
                 c.valA *= fabs(scale);
+                break;
+            case Constraint::Type::ANGLE:
+                // Mirroring turns a counter-clockwise rotation into a
+                // clockwise one, so reverse the axis to keep the value.
+                if(scale < 0) c.jointAngle = -c.jointAngle;
                 break;
             case Constraint::Type::ARC_LINE_TANGENT: {
                 if(scale < 0) {
