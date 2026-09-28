@@ -173,6 +173,117 @@ void TextWindow::ShowListOfGroups() {
         &(TextWindow::ScreenShowListOfStyles),
         &(TextWindow::ScreenShowEditView),
         &(TextWindow::ScreenShowConfiguration));
+
+    ShowActiveGroupDimensions();
+}
+
+//-----------------------------------------------------------------------------
+// The dimensions of the active group, listed on the home screen, so that they
+// can be edited, made reference or driving, and deleted without having to find
+// them in the sketch. Only the active group's constraints are drawn, so these
+// are also the only ones that can be highlighted by hovering over them here.
+//-----------------------------------------------------------------------------
+void TextWindow::ScreenEditConstraintValue(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->reference) return;
+
+    // The value starts after the three columns of indentation.
+    SS.TW.ShowEditControl(3, c->EditValueString());
+    SS.TW.edit.meaning = Edit::CONSTRAINT_VALUE;
+    SS.TW.edit.constraint = hc;
+}
+void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+
+    SS.UndoRemember();
+    c->reference = !c->reference;
+    SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
+    // The screen is redrawn as soon as this returns, so solve now, or it
+    // would show the degrees of freedom and values from before the change.
+    SS.GenerateAll();
+}
+void TextWindow::ScreenDeleteConstraint(int link, uint32_t v) {
+    hConstraint hc = { v };
+    if(!SK.constraint.FindByIdNoOops(hc)) return;
+
+    // Delete it exactly as if it had been selected in the sketch, but don't
+    // leave the hover pointing at it.
+    SS.GW.hover.Clear();
+    ScreenSelectConstraint(link, v);
+    SS.UndoRemember();
+    SS.GW.DeleteSelection();
+}
+// Pad a string with spaces to the given number of columns of the text window,
+// in which some characters are drawn wider than others.
+std::string TextWindow::PadToColumns(const std::string &str, int cols) {
+    // Like Printf(), there is nothing to lay out without a canvas.
+    if(!canvas) return str;
+
+    int width = 0;
+    for(utf8_iterator it(str.c_str()); *it; ++it) {
+        width += (int)canvas->GetBitmapFont()->GetWidth(*it);
+    }
+    return str + std::string(max(0, cols - width), ' ');
+}
+void TextWindow::ShowActiveGroupDimensions() {
+    const int VALUE_COLS = 15, REF_COLS = 5, DEL_COLS = 5;
+
+    Printf(true, "%Ft dimensions in active group");
+    std::string header = "   " + PadToColumns("value", VALUE_COLS) +
+                         PadToColumns("ref", REF_COLS) +
+                         PadToColumns("del", DEL_COLS) + "constraint";
+    Printf(false, "%Ft%s", header.c_str());
+
+    int a = 0;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != SS.GW.activeGroup) continue;
+        if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
+
+        // Whether it is a reference is shown in its own column.
+        std::string value = c.Label();
+        if(c.reference) value = value.substr(0, value.size() - strlen(" REF"));
+
+        const char *check = c.reference ? CHECK_TRUE : CHECK_FALSE;
+        // Always leave at least one space after a value, however long.
+        std::string valuePad = PadToColumns(value + " ", VALUE_COLS).substr(value.size()),
+                    checkPad = PadToColumns(check, REF_COLS).substr(strlen(check));
+
+        std::string desc = c.DescriptionString();
+        Printf(false, "%Bp   "
+                      "%Fp%Ll%D%f%h%s%E%s"
+                      "%Fl%Ll%D%f%h%s%E%s"
+                      "%Fl%Ll%D%f%hdel%E%s"
+                      "%Fl%Ll%D%f%h%s%E",
+               (a & 1) ? 'd' : 'a',
+               // The value; a driving one can be edited, a reference one is
+               // only measured, so clicking it just selects the constraint.
+               c.reference ? 'g' : 'l',
+               c.h.v,
+               c.reference ? (&TextWindow::ScreenSelectConstraint)
+                           : (&TextWindow::ScreenEditConstraintValue),
+               (&TextWindow::ScreenHoverConstraint),
+               value.c_str(), valuePad.c_str(),
+               // Toggle between driving and reference.
+               c.h.v,
+               (&TextWindow::ScreenToggleConstraintReference),
+               (&TextWindow::ScreenHoverConstraint),
+               check, checkPad.c_str(),
+               // Delete it.
+               c.h.v,
+               (&TextWindow::ScreenDeleteConstraint),
+               (&TextWindow::ScreenHoverConstraint),
+               std::string(DEL_COLS - 3, ' ').c_str(),
+               // Select it in the sketch.
+               c.h.v,
+               (&TextWindow::ScreenSelectConstraint),
+               (&TextWindow::ScreenHoverConstraint),
+               desc.c_str());
+        a++;
+    }
+    if(a == 0) Printf(false, "%Ba   (none)");
 }
 
 
@@ -950,6 +1061,17 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::STEP_DIM_STEPS:
             stepDim.steps = min(300, max(1, atoi(s.c_str())));
+            break;
+
+        case Edit::CONSTRAINT_VALUE:
+            if(Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint)) {
+                if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                    SS.UndoRemember();
+                    c->SetValueFromExpr(e);
+                    SS.MarkGroupDirty(c->group);
+                    SS.GenerateAll();
+                }
+            }
             break;
 
         case Edit::TANGENT_ARC_RADIUS:

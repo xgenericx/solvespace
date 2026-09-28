@@ -169,3 +169,27 @@ TEST_CASE(many_arcs) {
     }
     CHECK_TRUE(count == 2);
 }
+
+// Toggling a dimension between driving and reference from the text window
+// must leave the group already solved, because the text window is redrawn
+// as soon as the link's handler returns.
+TEST_CASE(toggle_reference_from_text_window) {
+    CHECK_LOAD("normal.slvs");
+    StubUndoMenus();
+
+    hConstraint hc = {};
+    for(const Constraint &c : SK.constraint) {
+        if(IsRatio(c)) hc = c.h;
+    }
+    CHECK_TRUE(hc.v != 0);
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    int dof = g->solved.dof;
+
+    TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    CHECK_TRUE(SK.GetConstraint(hc)->reference);
+    CHECK_TRUE(g->solved.dof == dof + 1);
+
+    TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    CHECK_FALSE(SK.GetConstraint(hc)->reference);
+    CHECK_TRUE(g->solved.dof == dof);
+}

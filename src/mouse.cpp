@@ -1369,6 +1369,78 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
     }
 }
 
+std::string Constraint::EditValueString() const {
+    double value = fabs(valA);
+
+    // If displayed as radius, also edit as radius.
+    if(type == Type::DIAMETER && other)
+        value /= 2;
+
+    // Try showing value with default number of digits after decimal first.
+    std::string editValue;
+    if(type == Type::LENGTH_RATIO || type == Type::ARC_ARC_LEN_RATIO || type == Type::ARC_LINE_LEN_RATIO) {
+        editValue = ssprintf("%.3f", value);
+    } else if(type == Type::ANGLE) {
+        editValue = SS.DegreeToString(value);
+    } else {
+        editValue = SS.MmToString(value, true);
+        value /= SS.MmPerUnit();
+    }
+    // If that's not enough to represent it exactly, show the value with as many
+    // digits after decimal as required, up to 10.
+    int digits = 0;
+    while(fabs(std::stod(editValue) - value) > 1e-10) {
+        editValue = ssprintf("%.*f", digits, value);
+        digits++;
+    }
+    return editValue;
+}
+
+void Constraint::SetValueFromExpr(Expr *e) {
+    switch(type) {
+        case Type::PROJ_PT_DISTANCE:
+        case Type::PT_LINE_DISTANCE:
+        case Type::PT_FACE_DISTANCE:
+        case Type::PT_PLANE_DISTANCE:
+        case Type::LENGTH_DIFFERENCE:
+        case Type::ARC_ARC_DIFFERENCE:
+        case Type::ARC_LINE_DIFFERENCE: {
+            // The sign is not displayed to the user, but this is a signed
+            // distance internally. To flip the sign, the user enters a
+            // negative distance.
+            bool wasNeg = (valA < 0);
+            if(wasNeg) {
+                valA = -SS.ExprToMm(e);
+            } else {
+                valA = SS.ExprToMm(e);
+            }
+            break;
+        }
+        case Type::ANGLE:
+        case Type::LENGTH_RATIO:
+        case Type::ARC_ARC_LEN_RATIO:
+        case Type::ARC_LINE_LEN_RATIO:
+            // These don't get the units conversion for distance, and
+            // they're always positive
+            valA = fabs(e->Eval());
+            break;
+
+        case Type::DIAMETER:
+            valA = fabs(SS.ExprToMm(e));
+
+            // If displayed and edited as radius, convert back
+            // to diameter
+            if(other)
+                valA *= 2;
+            break;
+
+        default:
+            // These are always positive, and they get the units conversion.
+            valA = fabs(SS.ExprToMm(e));
+            break;
+    }
+}
+
 void GraphicsWindow::EditConstraint(hConstraint constraint) {
     constraintBeingEdited = constraint;
     ClearSuper();
@@ -1395,28 +1467,7 @@ void GraphicsWindow::EditConstraint(hConstraint constraint) {
             break;
 
         default: {
-            double value = fabs(c->valA);
-
-            // If displayed as radius, also edit as radius.
-            if(c->type == Constraint::Type::DIAMETER && c->other)
-                value /= 2;
-
-            // Try showing value with default number of digits after decimal first.
-            if(c->type == Constraint::Type::LENGTH_RATIO || c->type == Constraint::Type::ARC_ARC_LEN_RATIO || c->type == Constraint::Type::ARC_LINE_LEN_RATIO) {
-                editValue = ssprintf("%.3f", value);
-            } else if(c->type == Constraint::Type::ANGLE) {
-                editValue = SS.DegreeToString(value);
-            } else {
-                editValue = SS.MmToString(value, true);
-                value /= SS.MmPerUnit();
-            }
-            // If that's not enough to represent it exactly, show the value with as many
-            // digits after decimal as required, up to 10.
-            int digits = 0;
-            while(fabs(std::stod(editValue) - value) > 1e-10) {
-                editValue = ssprintf("%.*f", digits, value);
-                digits++;
-            }
+            editValue = c->EditValueString();
             editPlaceholder = "10.000000";
             break;
         }
@@ -1458,48 +1509,7 @@ void GraphicsWindow::EditControlDone(const std::string &s) {
     if(Expr *e = Expr::From(s, true)) {
         SS.UndoRemember();
 
-        switch(c->type) {
-            case Constraint::Type::PROJ_PT_DISTANCE:
-            case Constraint::Type::PT_LINE_DISTANCE:
-            case Constraint::Type::PT_FACE_DISTANCE:
-            case Constraint::Type::PT_PLANE_DISTANCE:
-            case Constraint::Type::LENGTH_DIFFERENCE:
-            case Constraint::Type::ARC_ARC_DIFFERENCE:
-            case Constraint::Type::ARC_LINE_DIFFERENCE: {
-                // The sign is not displayed to the user, but this is a signed
-                // distance internally. To flip the sign, the user enters a
-                // negative distance.
-                bool wasNeg = (c->valA < 0);
-                if(wasNeg) {
-                    c->valA = -SS.ExprToMm(e);
-                } else {
-                    c->valA = SS.ExprToMm(e);
-                }
-                break;
-            }
-            case Constraint::Type::ANGLE:
-            case Constraint::Type::LENGTH_RATIO:
-            case Constraint::Type::ARC_ARC_LEN_RATIO:
-            case Constraint::Type::ARC_LINE_LEN_RATIO:
-                // These don't get the units conversion for distance, and
-                // they're always positive
-                c->valA = fabs(e->Eval());
-                break;
-
-            case Constraint::Type::DIAMETER:
-                c->valA = fabs(SS.ExprToMm(e));
-
-                // If displayed and edited as radius, convert back
-                // to diameter
-                if(c->other)
-                    c->valA *= 2;
-                break;
-
-            default:
-                // These are always positive, and they get the units conversion.
-                c->valA = fabs(SS.ExprToMm(e));
-                break;
-        }
+        c->SetValueFromExpr(e);
         SS.MarkGroupDirty(c->group);
     }
 }

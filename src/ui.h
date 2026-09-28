@@ -371,7 +371,9 @@ public:
         // For tangent arc
         TANGENT_ARC_RADIUS    = 800,
         // For helix pitch
-        HELIX_PITCH           = 802
+        HELIX_PITCH           = 802,
+        // For the dimensions on the home screen
+        CONSTRAINT_VALUE      = 900
     };
     struct {
         bool        showAgain;
@@ -380,6 +382,7 @@ public:
         hGroup      group;
         hRequest    request;
         hStyle      style;
+        hConstraint constraint;
     } edit;
 
     static void ReportHowGroupSolved(hGroup hg);
@@ -407,6 +410,8 @@ public:
     // These are self-contained screens, that show some information about
     // the sketch.
     void ShowListOfGroups();
+    void ShowActiveGroupDimensions();
+    std::string PadToColumns(const std::string &str, int cols);
     void ShowGroupInfo();
     void ShowGroupSolveInfo();
     void ShowConfiguration();
@@ -501,6 +506,9 @@ public:
     static void ScreenPasteTransformed(int link, uint32_t v);
 
     static void ScreenHome(int link, uint32_t v);
+    static void ScreenEditConstraintValue(int link, uint32_t v);
+    static void ScreenToggleConstraintReference(int link, uint32_t v);
+    static void ScreenDeleteConstraint(int link, uint32_t v);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);

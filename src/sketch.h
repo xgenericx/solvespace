@@ -764,6 +764,8 @@ public:
     hStyle GetStyle() const;
     bool HasLabel() const;
     std::string Label() const;
+    std::string EditValueString() const;
+    void SetValueFromExpr(Expr *e);
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };
     void Draw(DrawAs how, Canvas *canvas);
