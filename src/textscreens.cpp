@@ -1065,11 +1065,7 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::CONSTRAINT_VALUE:
             if(Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint)) {
-                if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                    SS.UndoRemember();
-                    c->ApplyEditedValue(e);
-                    SS.GenerateAll();
-                }
+                if(c->ApplyEditedValue(s)) SS.GenerateAll();
             }
             break;
 

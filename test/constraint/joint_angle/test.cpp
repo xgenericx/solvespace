@@ -92,7 +92,7 @@ static void RunCommand(hConstraint hc, Command cmd) {
 
 // As if typed in, which is how a joint angle is turned there.
 static void SetValue(const Joint &j, double degrees) {
-    AngleOf(j)->ApplyEditedValue(Expr::From(degrees));
+    AngleOf(j)->ApplyEditedValue(ssprintf("%.17g", degrees));
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
 }
 
@@ -378,29 +378,120 @@ TEST_CASE(reference_leader) {
     CHECK_TRUE(SameDirection(GeometryAngle(b), AngleOf(b)->valA));
 }
 
-// A length in proportion to a joint angle, like a rack and pinion: selecting
-// a line segment dimensions its length, and makes that follow.
-TEST_CASE(follow_by_length) {
+static hRequest AddLine(Vector a, Vector b) {
+    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(hr.entity(1))->PointForceTo(a);
+    SK.GetEntity(hr.entity(2))->PointForceTo(b);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return hr;
+}
+
+// How far the end of a line is from its start, along the direction it had.
+static double SignedExtent(hRequest hr, Vector direction) {
+    return PointAt(hr.entity(2)).Minus(PointAt(hr.entity(1))).Dot(direction.WithMagnitude(1));
+}
+
+// A line in proportion to a joint angle, like a rack and pinion: selecting the
+// line segment makes it follow by how far its end is from its start, along a
+// rail, so the joint can turn back through zero and the end past the start.
+TEST_CASE(follow_by_line) {
     CHECK_LOAD("workplane.slvs");
     Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
-    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
-    SK.GetEntity(hr.entity(1))->PointForceTo(Vector::From(0, -10, 0));
-    SK.GetEntity(hr.entity(2))->PointForceTo(Vector::From(12, -10, 0));
-    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest hr = AddLine(Vector::From(0, -10, 0), Vector::From(12, -10, 0));
+    Vector along = Vector::From(1, 0, 0);
 
     RunCommandOn({ a.angle }, { hr.entity(0) }, Command::RATIO);
     hConstraint hl = {};
     for(Constraint &c : SK.constraint) {
-        if(c.type == Constraint::Type::PT_PT_DISTANCE) hl = c.h;
+        if(c.type == Constraint::Type::PROJ_PT_DISTANCE) hl = c.h;
     }
     CHECK_TRUE(hl.v != 0);
     CHECK_TRUE(SK.GetConstraint(hl)->jointLeader == a.angle);
     CHECK_EQ_EPS(SK.GetConstraint(hl)->jointRatio, 12.0 / 30);
-
-    SetValue(a, 75);
     CHECK_TRUE(Solved());
-    CHECK_EQ_EPS(PointAt(hr.entity(1)).Minus(PointAt(hr.entity(2))).Magnitude(), 30);
-    CHECK_EQ_EPS(SK.GetConstraint(hl)->valA, 30);
+    CHECK_EQ_EPS(SignedExtent(hr, along), 12);
+
+    for(double degrees : { 75.0, 0.0, -45.0, -300.0, 30.0 }) {
+        SetValue(a, degrees);
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(SignedExtent(hr, along), degrees * 12 / 30);
+        CHECK_EQ_EPS(SK.GetConstraint(hl)->valA, degrees * 12 / 30);
+    }
+
+    // And the sign is shown, since it changes.
+    SetValue(a, -45);
+    CHECK_TRUE(SK.GetConstraint(hl)->Label().find("-") == 0);
+}
+
+// A follower by a ratio can be given its value at zero too, as "ratio, value".
+TEST_CASE(edit_follower_ratio_and_offset) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    hRequest hr = AddLine(Vector::From(0, -10, 0), Vector::From(12, -10, 0));
+    RunCommandOn({ a.angle }, { hr.entity(0) }, Command::RATIO);
+    hConstraint hl = {};
+    for(Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::PROJ_PT_DISTANCE) hl = c.h;
+    }
+
+    CHECK_TRUE(SK.GetConstraint(hl)->ApplyEditedValue("0.5, 20"));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->jointRatio, 0.5);
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->jointOffset, 20);
+    CHECK_EQ_STR(SK.GetConstraint(hl)->EditValueString(), "0.5, 20");
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(SignedExtent(hr, Vector::From(1, 0, 0)), 0.5 * 30 + 20);
+}
+
+// A dimension that can't be negative, like a length that was selected to
+// follow, isn't asked to be: the edit is refused, and nothing changes.
+TEST_CASE(length_follower_refuses_negative) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    hRequest hr = AddLine(Vector::From(0, -10, 0), Vector::From(12, -10, 0));
+    Constraint c = {};
+    c.group = SS.GW.activeGroup;
+    c.workplane = SS.GW.ActiveWorkplane();
+    c.type = Constraint::Type::PT_PT_DISTANCE;
+    c.ptA = hr.entity(1);
+    c.ptB = hr.entity(2);
+    c.valA = 12;
+    hConstraint hl = Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    RunCommandOn({ a.angle, hl }, {}, Command::RATIO);
+    CHECK_TRUE(SK.GetConstraint(hl)->jointLeader == a.angle);
+    SetValue(a, 60);
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->valA, 24);
+
+    CHECK_FALSE(AngleOf(a)->ApplyEditedValue("-10"));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_EQ_EPS(AngleOf(a)->valA, 60);
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->valA, 24);
+    CHECK_TRUE(Solved());
+}
+
+// Coupling a line segment that already has a length makes that a reference,
+// so the two don't fight.
+TEST_CASE(follow_by_dimensioned_line) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    hRequest hr = AddLine(Vector::From(0, -10, 0), Vector::From(12, -10, 0));
+    Constraint c = {};
+    c.group = SS.GW.activeGroup;
+    c.workplane = SS.GW.ActiveWorkplane();
+    c.type = Constraint::Type::PT_PT_DISTANCE;
+    c.ptA = hr.entity(1);
+    c.ptB = hr.entity(2);
+    c.valA = 12;
+    hConstraint hl = Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    RunCommandOn({ a.angle }, { hr.entity(0) }, Command::RATIO);
+    CHECK_TRUE(SK.GetConstraint(hl)->reference);
+    SetValue(a, -15);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(SK.GetConstraint(hl)->valA, 6);
 }
 
 // Editing a follower edits how it follows: its ratio, or its offset.

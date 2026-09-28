@@ -1382,14 +1382,34 @@ bool Constraint::ValueIsDistance() const {
     }
 }
 
+// Whether what it measures can be negative: a length or a diameter can't, nor
+// can a ratio of lengths, nor the distance from a point to a line in 3d, which
+// is only signed in a workplane. A plain angle is solved by its cosine, so it
+// can be solved for with a negative value, just as for the positive one.
+bool Constraint::ValueCanBeNegative() const {
+    switch(type) {
+        case Type::PT_PT_DISTANCE:
+        case Type::DIAMETER:
+        case Type::LENGTH_RATIO:
+        case Type::ARC_ARC_LEN_RATIO:
+        case Type::ARC_LINE_LEN_RATIO:
+            return false;
+        case Type::PT_LINE_DISTANCE:
+            return workplane != Entity::FREE_IN_3D;
+        default:
+            return true;
+    }
+}
+
 std::string Constraint::EditValueString() const {
     // A dimension that follows a joint angle has no value of its own to edit;
     // what's edited is how it follows it: its offset in degrees, or its ratio,
-    // for a distance per degree.
+    // for a distance per degree, and its value when the joint is at zero.
     if(JointLeader()) {
         if(FollowsByOffset()) return SS.DegreeToString(jointOffset);
-        double ratio = ValueIsDistance() ? jointRatio / SS.MmPerUnit() : jointRatio;
-        return ssprintf("%.6g", ratio);
+        double scale = ValueIsDistance() ? SS.MmPerUnit() : 1;
+        if(EXACT(jointOffset == 0)) return ssprintf("%.6g", jointRatio / scale);
+        return ssprintf("%.6g, %.6g", jointRatio / scale, jointOffset / scale);
     }
 
     // A joint angle is signed; everything else is edited as a magnitude.
@@ -1484,15 +1504,61 @@ void Constraint::SetValueFromExpr(Expr *e) {
 // and from 0 to 720 turns twice, which matters when the result depends on the
 // path. That also never asks the solver to start from the opposite of where it
 // must end, from where it could turn either way.
-void Constraint::ApplyEditedValue(Expr *e) {
+//
+// For a dimension that follows a joint angle by a ratio, that can be typed as
+// "ratio" or "ratio, value at zero". Returns false, having changed nothing, if
+// it can't be parsed, or if it would ask a dimension that can't be negative,
+// like a length, to be.
+bool Constraint::ApplyEditedValue(const std::string &s) {
     bool isJoint = (type == Type::ANGLE && jointAngle != 0);
     // What the joint angle is now, and the fields that decide it.
     double from = FollowedValue();
     double valA0 = valA, ratio0 = jointRatio, offset0 = jointOffset;
-    SetValueFromExpr(e);
+
+    size_t comma = s.find(',');
+    if(JointLeader() && !FollowsByOffset() && comma != std::string::npos) {
+        Expr *ratio  = Expr::From(s.substr(0, comma), /*popUpError=*/true);
+        if(!ratio) return false;
+        Expr *offset = Expr::From(s.substr(comma + 1), /*popUpError=*/true);
+        if(!offset) return false;
+        jointRatio  = ValueIsDistance() ? SS.ExprToMm(ratio)  : ratio->Eval();
+        jointOffset = ValueIsDistance() ? SS.ExprToMm(offset) : offset->Eval();
+    } else {
+        Expr *e = Expr::From(s, /*popUpError=*/true);
+        if(!e) return false;
+        SetValueFromExpr(e);
+    }
+
+    // Nothing that can't be negative may be asked to be, whether it is this
+    // one or one that follows it.
+    auto refuse = [&](const Constraint *c, double value) {
+        if(c->ValueCanBeNegative() || value > LENGTH_EPS) return false;
+        std::string what = c->ValueIsDistance() ? SS.MmToString(value, true)
+                                                : ssprintf("%.6g", value);
+        Error(_("This would make %s %s, but what it measures can't be zero or "
+                "negative. For a line segment that must move back past where it "
+                "starts, make the line segment itself follow the joint angle: "
+                "select it, not its length, which then follows by a distance "
+                "along a rail, that can be negative."),
+              c->DescriptionString().c_str(), what.c_str());
+        valA = valA0;
+        jointRatio = ratio0;
+        jointOffset = offset0;
+        return true;
+    };
+    if(JointLeader() && refuse(this, FollowedValue())) return false;
+    if(isJoint) {
+        double theta = FollowedValue();
+        for(const Constraint &c : SK.constraint) {
+            if(c.JointLeader() == this &&
+               refuse(&c, c.jointRatio * theta + c.jointOffset)) return false;
+        }
+    }
+
+    SS.UndoRemember();
     if(!isJoint) {
         SS.MarkGroupDirty(group);
-        return;
+        return true;
     }
     double to = FollowedValue();
     double valA1 = valA, ratio1 = jointRatio, offset1 = jointOffset;
@@ -1505,7 +1571,7 @@ void Constraint::ApplyEditedValue(Expr *e) {
     int steps = max(1, (int)ceil(fabs(to - from) / MAX_STEP));
     for(int i = 1; i <= steps; i++) {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
-        if(!c) return;
+        if(!c) return true;
         double t = (double)i / steps;
         c->valA        = (i == steps) ? valA1   : valA0   + (valA1   - valA0)   * t;
         c->jointRatio  = (i == steps) ? ratio1  : ratio0  + (ratio1  - ratio0)  * t;
@@ -1513,6 +1579,7 @@ void Constraint::ApplyEditedValue(Expr *e) {
         SS.MarkGroupDirty(hg);
         SS.GenerateAll();
     }
+    return true;
 }
 
 void GraphicsWindow::EditConstraint(hConstraint constraint) {
@@ -1580,11 +1647,7 @@ void GraphicsWindow::EditControlDone(const std::string &s) {
         return;
     }
 
-    if(Expr *e = Expr::From(s, true)) {
-        SS.UndoRemember();
-
-        c->ApplyEditedValue(e);
-    }
+    c->ApplyEditedValue(s);
 }
 
 void GraphicsWindow::MouseScroll(double zoomMultiplyer) {

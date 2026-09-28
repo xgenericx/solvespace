@@ -25,8 +25,9 @@ std::string Constraint::Label() const {
             result = "R" + SS.MmToStringSI(valA / 2);
         }
     } else {
-        // valA has units of distance
-        result = SS.MmToStringSI(fabs(valA));
+        // valA has units of distance. A signed one that follows a joint angle
+        // is shown with its sign, since that changes as the joint turns.
+        result = SS.MmToStringSI((JointLeader() && ValueCanBeNegative()) ? valA : fabs(valA));
     }
     if(reference) {
         result += " REF";

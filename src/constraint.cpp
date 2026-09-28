@@ -259,8 +259,13 @@ bool Constraint::ConstrainCurveCurveTangent(Constraint *c, Entity *eA, Entity *e
 // With a joint angle selected first, make the other selected dimensions follow
 // it: by the ratio of their values to its angle for the length ratio command,
 // or, for other joint angles, by the difference for the length difference
-// command. Each keeps the value it has, so nothing moves. A selected line
-// segment follows it by its length, dimensioned if it isn't already.
+// command. Each keeps the value it has, so nothing moves.
+//
+// A selected line segment follows it by how far its end is from its start,
+// along the direction it has now: a signed distance, so that the end can move
+// back through the start and out the other side, which its length, never
+// negative and with no direction at zero, can't. That direction is kept by a
+// construction line, a rail, locked where the line segment is now.
 //-----------------------------------------------------------------------------
 static void CoupleToJointAngle(bool byOffset) {
     auto const &gs = SS.GW.gs;
@@ -313,28 +318,42 @@ static void CoupleToJointAngle(bool byOffset) {
     }
 
     SS.UndoRemember();
-    for(hEntity he : gs.entity) {
-        Entity *line = SK.GetEntity(he);
-        hConstraint length = {};
+    std::vector<hEntity> lines = gs.entity;
+    for(hEntity he : lines) {
+        hEntity start = SK.GetEntity(he)->point[0],
+                end   = SK.GetEntity(he)->point[1];
+        Vector ps = SK.GetEntity(start)->PointGetNum(),
+               pe = SK.GetEntity(end)->PointGetNum();
+
+        // A length dimension would now fight the distance; keep it, but only
+        // as a measurement.
         for(Constraint &c : SK.constraint) {
             if(c.type == Constraint::Type::PT_PT_DISTANCE && c.group == SS.GW.activeGroup &&
-               ((c.ptA == line->point[0] && c.ptB == line->point[1]) ||
-                (c.ptA == line->point[1] && c.ptB == line->point[0]))) {
-                length = c.h;
-                break;
+               ((c.ptA == start && c.ptB == end) || (c.ptA == end && c.ptB == start))) {
+                c.reference = true;
             }
         }
-        if(length.v == 0) {
-            Constraint c = {};
-            c.group = SS.GW.activeGroup;
-            c.workplane = SS.GW.ActiveWorkplane();
-            c.type = Constraint::Type::PT_PT_DISTANCE;
-            c.ptA = line->point[0];
-            c.ptB = line->point[1];
-            c.ModifyToSatisfy();
-            length = Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+
+        // The rail, pointing from start to end, so that the distance starts
+        // out positive.
+        hRequest rail = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+        SK.GetRequest(rail)->construction = true;
+        SK.GetEntity(rail.entity(1))->PointForceTo(pe);
+        SK.GetEntity(rail.entity(2))->PointForceTo(ps);
+        for(int i : { 1, 2 }) {
+            Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, rail.entity(i),
+                                  Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
         }
-        followers.push_back(length);
+
+        Constraint c = {};
+        c.group = SS.GW.activeGroup;
+        c.workplane = SS.GW.ActiveWorkplane();
+        c.type = Constraint::Type::PROJ_PT_DISTANCE;
+        c.ptA = start;
+        c.ptB = end;
+        c.entityA = rail.entity(0);
+        c.ModifyToSatisfy();
+        followers.push_back(Constraint::AddConstraint(&c, /*rememberForUndo=*/false));
     }
 
     // Adding the lengths may have moved the constraints in memory.

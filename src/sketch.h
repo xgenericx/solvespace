@@ -797,9 +797,10 @@ public:
     bool HasLabel() const;
     std::string Label() const;
     bool ValueIsDistance() const;
+    bool ValueCanBeNegative() const;
     std::string EditValueString() const;
     void SetValueFromExpr(Expr *e);
-    void ApplyEditedValue(Expr *e);
+    bool ApplyEditedValue(const std::string &s);
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };
     void Draw(DrawAs how, Canvas *canvas);

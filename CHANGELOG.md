@@ -26,6 +26,10 @@ Constraints:
   in proportion to it, like gears or a rack and pinion, or for other joint
   angles Length / Arc Difference (J) to keep them at a fixed offset. This
   holds through any number of turns, and for a reference joint angle too.
+  A line segment follows by the signed distance of its end from its start
+  along a rail, a locked construction line, so it can pass back through
+  zero; and a follower by a ratio can be given its value at zero, as
+  "ratio, value".
 * The dimensions of the active group are listed on the home screen, where
   they can be edited, made reference or driving, and deleted.
 
