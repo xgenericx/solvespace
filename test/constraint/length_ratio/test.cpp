@@ -170,6 +170,31 @@ TEST_CASE(many_arcs) {
     CHECK_TRUE(count == 2);
 }
 
+// A line can be dragged down to nearly nothing and out the other side, and
+// the other keeps to the ratio all the way. (Only a length of exactly zero,
+// which has no direction, can't be solved.)
+TEST_CASE(line_through_zero_length) {
+    CHECK_LOAD("normal.slvs");
+    hEntity lineA = hRequest{ 4 }.entity(0), lineB = hRequest{ 5 }.entity(0);
+    hEntity endB = hRequest{ 5 }.entity(2);
+    double ratio = 0;
+    for(const Constraint &c : SK.constraint) {
+        if(IsRatio(c)) ratio = c.valA;
+    }
+    CHECK_EQ_EPS(ratio, 0.5);
+
+    // Dragged as by the mouse, which marks the point as being dragged.
+    SS.GW.pending.point = endB;
+    for(double y : { 10.0, 6.0, 5.2, 5.02, 4.98, 4.8, 3.0, 0.0 }) {
+        SK.GetEntity(endB)->PointForceTo(Vector::From(5, y, 0));
+        SS.MarkGroupDirty(SS.GW.activeGroup);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+        CHECK_EQ_EPS(LineLength(lineA), ratio * LineLength(lineB));
+    }
+    SS.GW.pending.point = {};
+}
+
 // Toggling a dimension between driving and reference from the text window
 // must leave the group already solved, because the text window is redrawn
 // as soon as the link's handler returns.
