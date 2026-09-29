@@ -68,9 +68,10 @@ Poses:
   reference or driving, as out of pose mode, and whatever is done is
   recorded in the pose, until done, or S is moved. A drag then turns the
   joints, and whatever else changes between the poses, while the structure
-  holds, instead of moving along the moves. In pose mode, a new pose is
-  edited as soon as it's taught, starting where the group is, and typing a
-  dimension's value at a pose edits that pose. Pose mode can be turned on
+  holds, instead of moving along the moves. Which dimensions drive the move
+  to the pose being edited can be chosen then too. In pose mode, a new pose
+  is edited as soon as it's taught, starting where the group is, and typing
+  a dimension's value at a pose edits that pose. Pose mode can be turned on
   with fewer than two poses, which the poses then say; until there are two,
   drags turn the joints, to shape each pose before it's taught.
 

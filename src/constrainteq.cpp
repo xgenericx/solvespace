@@ -346,6 +346,28 @@ bool ConstraintBase::IsPoseDriver() const {
     return IsPosed() && DrivesAtPose(PoseSValue());
 }
 
+// The pose that the move goes to whose drivers can be chosen now: the move
+// that S is in; or, while a pose is being edited, the move to it, since each
+// pose has the drivers of the move to it, or for the first, the move from it.
+int ConstraintBase::PoseDriversTo() const {
+    Group *g = SK.GetGroup(group);
+    int editing = g->PoseEditing();
+    if(editing >= 0) return max(1, editing);
+    return g->PoseSegment(PoseSValue()) + 1;
+}
+
+// Whether it can be chosen to drive that move or only measure during it: it
+// takes part in the moves, and isn't the structure, which drives them all.
+bool ConstraintBase::CanChoosePoseDriver() const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    return g && g->PoseModeActive() && HasAllPoses() && !IsPoseStructure();
+}
+
+// Whether it's chosen to drive that move.
+bool ConstraintBase::DrivesChosenMove() const {
+    return CanChoosePoseDriver() && !(poseFree & (1 << PoseDriversTo()));
+}
+
 // Whether it's what a pose is shaped by: a joint angle, or any dimension that
 // changes between the poses; not the structure, which holds the group
 // together in every pose.

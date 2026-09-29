@@ -388,8 +388,10 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
            hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE);
     if(editing >= 0) {
-        Printf(false, "   %Fg(done, or moving S, stops editing; the dimensions then move%E");
-        Printf(false, "   %Fg with S again)%E");
+        int to = max(1, editing);
+        Printf(false, "   %Fg(ticked below drive the move from %c to %c; done, or moving%E",
+               Group::PoseName(to - 1), Group::PoseName(to));
+        Printf(false, "   %Fg S, stops editing, and the dimensions move with S again)%E");
     } else {
         Printf(false, "   %Fg(to choose which dimensions drive a move, move S into it, and%E");
         Printf(false, "   %Fg tick them below; to change a pose, edit it)%E");
@@ -457,7 +459,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
 
     // In pose mode, with a choice to show only what drives the move.
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(g && g->PosesMove()) {
+    if(g && g->PoseModeActive()) {
         Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E hide non-driving",
                (hg == SS.GW.activeGroup) ? "active" : "this",
                hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE);
@@ -494,10 +496,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                                     : ssprintf("  follows c%03x", c.jointLeader.v);
         }
         // For one taking part in its group's moves between poses: whether it
-        // drives the move that the group is in, which can be changed, and
-        // from what to what; or that it's the same in every pose.
+        // drives the move that the group is in, or while a pose is edited,
+        // the move to it, which can be changed, and from what to what; or
+        // that it's the same in every pose.
         std::string drives, posed;
-        if(c.IsPosed()) {
+        if(g && g->PoseModeActive() && c.HasAllPoses()) {
             auto show = [&](double v) {
                 if(c.type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
                 if(c.ValueIsDistance()) return SS.MmToString(v, true);
@@ -506,9 +509,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             if(c.IsPoseStructure()) {
                 posed = "  structure";
             } else {
-                Group *g = SK.GetGroup(c.group);
-                int k = g->PoseSegment(c.PoseSValue());
-                drives = ssprintf("  %s drives", c.IsPoseDriver() ? CHECK_TRUE : CHECK_FALSE);
+                int k = c.PoseDriversTo() - 1;
+                drives = ssprintf("  %s drives", c.DrivesChosenMove() ? CHECK_TRUE : CHECK_FALSE);
                 posed = ssprintf(" %c ", Group::PoseName(k)) + show(c.poseValue[k]) +
                         ssprintf(" to %c ", Group::PoseName(k + 1)) + show(c.poseValue[k + 1]);
             }

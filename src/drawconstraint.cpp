@@ -607,10 +607,11 @@ void Constraint::DoArcForAngle(Canvas *canvas, Canvas::hStroke hcs,
 bool Constraint::IsVisible() const {
     if(SS.GW.showConstraints == GraphicsWindow::ShowConstraintMode::SCM_NOSHOW)
         return false;
-    // In pose mode, everything but what drives the move that the group is in
-    // can be hidden, to see what moves it.
+    // In pose mode, everything but what drives the move that the group is in,
+    // or the move to the pose being edited, can be hidden, to see what moves
+    // it.
     if(Group *g = SK.group.FindByIdNoOops(group)) {
-        if(g->PosesMove() && g->poseHideOthers && !(IsPoseDriver() && !IsPoseStructure())) {
+        if(g->PoseModeActive() && g->poseHideOthers && !DrivesChosenMove()) {
             return false;
         }
     }
@@ -697,10 +698,11 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
         case DrawAs::SELECTED: color = Style::Color(Style::SELECTED);   break;
     }
     Canvas::Stroke stroke = Style::Stroke(GetStyle());
-    // In pose mode, the dimensions driving the move that the group is in are
-    // drawn in the colour of the paths that points take on it, and bolder;
-    // not those that are the same in every pose, which don't move anything.
-    if(how == DrawAs::DEFAULT && IsPoseDriver() && !IsPoseStructure()) {
+    // In pose mode, the dimensions driving the move that the group is in, or
+    // the move to the pose being edited, are drawn in the colour of the paths
+    // that points take on it, and bolder; not those that are the same in
+    // every pose, which don't move anything.
+    if(how == DrawAs::DEFAULT && DrivesChosenMove()) {
         color = Style::Color(Style::ANALYZE);
         stroke.width += 1;
     }

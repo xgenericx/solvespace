@@ -1163,3 +1163,54 @@ TEST_CASE(pose_mode_on_beyond_the_poses) {
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 2);
 }
+
+// While a pose is edited, which dimensions drive the move to it can be chosen,
+// as with S in that move; for the first pose, the move from it. That changes
+// the moves, but not the pose.
+TEST_CASE(choose_drivers_while_editing) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.TeachPose(hg, 0);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 2);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    CHECK_TRUE(G()->PoseEditing() == 2);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 2);
+    CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.upperLength)->CanChoosePoseDriver());
+
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenPoseToggleDriver(0, hc.v);
+    }
+    CHECK_TRUE(G()->PoseEditing() == 2);
+    CHECK_FALSE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.tipX)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+    CHECK_TRUE(Solved());
+    Vector tipB = Reach(60, 60, 10, 8), tipC = Reach(100, 40, 10, 8);
+    CHECK_TRUE(Near(PointAt(arm.tip), tipC));
+    // And the walk finds the move to C as it now is.
+    CHECK_TRUE(SS.poseWalk.group == hg);
+    CHECK_TRUE(SS.poseWalk.segmentSolved[1] && SS.poseWalk.segmentDof[1] == 0);
+
+    // The first pose chooses for the move from it.
+    SS.EditPose(hg, 0);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 1);
+    CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
+
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.5));
+    CHECK_TRUE(Near(PointAt(arm.tip), tipB.Plus(tipC.Minus(tipB).ScaledBy(0.5))));
+    CHECK_TRUE(Get(arm.tipX)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.tipX)->IsPoseDriver());
+}

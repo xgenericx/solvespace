@@ -408,13 +408,13 @@ void SolveSpaceUI::StopPosePlay() {
     ScheduleShowTW();
 }
 
-// Make a dimension drive the move that its group is in, or only measure
-// during it.
+// Make a dimension drive the move that its group is in, or the move to the
+// pose being edited, or only measure during it.
 void SolveSpaceUI::TogglePoseDriver(hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || !c->IsPosed() || c->IsPoseStructure()) return;
+    if(!c || !c->CanChoosePoseDriver()) return;
     Group *g = SK.GetGroup(c->group);
-    int to = g->PoseSegment(c->PoseSValue()) + 1;
+    int to = c->PoseDriversTo();
     UndoRemember();
     c->poseFree ^= (1 << to);
     c->poseFree |= 1;

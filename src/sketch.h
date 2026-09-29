@@ -841,6 +841,9 @@ public:
     bool DrivesAtPose(double s) const;
     bool IsPoseDriver() const;
     bool HasAllPoses() const;
+    int PoseDriversTo() const;
+    bool CanChoosePoseDriver() const;
+    bool DrivesChosenMove() const;
     bool IsPoseEditable() const;
     bool FreeWhileShaping() const;
     bool ActsAsReference() const;
