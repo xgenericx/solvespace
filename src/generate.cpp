@@ -587,20 +587,63 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
 }
 
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
-    WriteEqSystemForGroup(hg);
-    Group *g = SK.GetGroup(hg);
-    g->solved.remove.Clear();
-    g->solved.findToFixTimeout = SS.timeoutRedundantConstr;
-    SolveResult how = sys.Solve(g, &(g->solved.dof),
-                                   &(g->solved.remove),
-                                   /*andFindBad=*/!g->allowRedundant,
-                                   /*andFindFree=*/andFindFree,
-                                   /*forceDofCheck=*/!g->dofCheckOk);
-    if(how == SolveResult::OKAY) {
-        g->dofCheckOk = true;
+    for(int pass = 0; pass < 2; pass++) {
+        WriteEqSystemForGroup(hg);
+
+        // The joint angles that only measure, with nothing holding them to a
+        // value, and where each was.
+        struct Measured {
+            hConstraint h;
+            double      was;
+        };
+        std::vector<Measured> measured;
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg || !c.JointAngleHasParam()) continue;
+            if(sys.eq.FindByIdNoOops(c.h.equation(0))) continue;
+            if(Param *p = SK.param.FindByIdNoOops(c.valP)) measured.push_back({ c.h, p->val });
+        }
+
+        Group *g = SK.GetGroup(hg);
+        g->solved.remove.Clear();
+        g->solved.findToFixTimeout = SS.timeoutRedundantConstr;
+        SolveResult how = sys.Solve(g, &(g->solved.dof),
+                                       &(g->solved.remove),
+                                       /*andFindBad=*/!g->allowRedundant,
+                                       /*andFindFree=*/andFindFree,
+                                       /*forceDofCheck=*/!g->dofCheckOk);
+        if(how == SolveResult::OKAY) {
+            g->dofCheckOk = true;
+        }
+        g->solved.how = how;
+        Platform::FreeAllTemporary();
+        if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) return;
+
+        // Such a joint angle is solved for as any of the angles that are the
+        // same but for whole turns, which the geometry can't tell apart; and
+        // where the geometry is nearly singular, the solver can take it many
+        // turns away in one solve, though the geometry turns little. So count
+        // its turns again, like an encoder, from where it was, or at a pose,
+        // from where it was taught; it can't have turned half way round in
+        // one solve. That moves nothing, unless others follow it, when solve
+        // again, for them.
+        bool again = false;
+        for(const Measured &m : measured) {
+            Constraint *c = SK.constraint.FindByIdNoOops(m.h);
+            Param *p = c ? SK.param.FindByIdNoOops(c->valP) : NULL;
+            if(!p) continue;
+            double from = m.was;
+            if(c->IsPosed()) {
+                double s = c->PoseSValue();
+                int k = (int)floor(s + 0.5);
+                if(fabs(s - k) < 1e-9 && k >= 0 && k < g->PoseCount()) from = c->poseValue[k];
+            }
+            double turns = round((p->val - from) / 360);
+            if(turns == 0) continue;
+            p->val -= 360 * turns;
+            if(c->IsJointLeader()) again = true;
+        }
+        if(!again) return;
     }
-    g->solved.how = how;
-    Platform::FreeAllTemporary();
 }
 
 void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {

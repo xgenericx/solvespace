@@ -51,7 +51,9 @@ Poses:
   or with S in the move, leaving the other moves as they were. Dimensions
   with the same value in every pose hold the group together through every
   move, and their checkboxes are their own. A drag from a pose goes on into
-  whichever move it's dragged along.
+  whichever move it's dragged along. The list says whether the move is fully
+  driven, or how many degrees of freedom are left in it, with which the rest
+  of the group doesn't keep to the poses.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping
@@ -64,8 +66,11 @@ Poses:
   shows, faintly, the lines and curves that move at each step, and the
   paths of the selected points, if any, a tick at each step, red where the
   sketch can't be solved or would jump. Joint angles keep counting turns
-  through the moves. Plain angles don't move, and dimensions that follow a
-  joint angle follow it. Older versions open the sketch as it was saved.
+  through the moves, and one that only measures keeps its count, one solve
+  to the next, even where the geometry is nearly singular, and at a pose is
+  counted from where it was taught. Plain angles don't move, and dimensions
+  that follow a joint angle follow it. Older versions open the sketch as it
+  was saved.
 * Poses can be taught and changed by dragging. Edit beside a pose goes to
   it and holds the group there, its dimensions its own, to type or make
   reference or driving, as out of pose mode, and whatever is done is

@@ -474,6 +474,22 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE);
         Printf(false, "   %Fgref: only measures in the move%E %Fi%c to %c%E%Fg; the others drive it%E",
                Group::PoseName(to - 1), Group::PoseName(to));
+        // And whether they're enough to make it, from what walking it found:
+        // with degrees of freedom left, the rest of the group goes wherever,
+        // and doesn't keep to the poses.
+        const auto &walk = SS.poseWalk;
+        if(walk.group == hg && (int)walk.segmentDof.size() == g->PoseCount() - 1) {
+            int dof = walk.segmentDof[to - 1];
+            if(!walk.segmentSolved[to - 1]) {
+                Printf(false, "   %Fxthe move can't be solved with these driving%E");
+            } else if(dof > 0) {
+                Printf(false, "   %Fx%d degree%s of freedom left in it: drive %s more, or it%E",
+                       dof, dof == 1 ? "" : "s", dof == 1 ? "one" : "that many");
+                Printf(false, "   %Fx won't keep to its poses%E");
+            } else {
+                Printf(false, "   %Fsthe move is fully driven%E");
+            }
+        }
     } else {
         Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
     }

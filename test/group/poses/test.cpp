@@ -1303,3 +1303,56 @@ TEST_CASE(drag_from_a_pose) {
     CHECK_TRUE(G()->poseS < 0.75);
     CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 60 * G()->poseS);
 }
+
+// A joint angle that only measures is solved for as any of the angles that
+// differ by whole turns, and where the geometry is nearly singular the solver
+// can take it many turns away in one solve; its turns are counted again after
+// every solve, from where it was, or at a pose, from where it was taught.
+TEST_CASE(measured_joint_keeps_its_turns) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    // The move to B by the tip's position, the joints measuring.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+    CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
+    auto param = [&](hConstraint hc) { return SK.GetParam(Get(hc)->valP); };
+
+    // As if a solve had taken it ten turns away: at a pose, back to where it
+    // was taught, without the geometry moving.
+    Vector tip = PointAt(arm.tip);
+    param(arm.shoulderAngle)->val += 3600;
+    param(arm.elbowAngle)->val -= 720;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 60);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 60);
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
+
+    // Between poses, from where it was, however it got there.
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    param(arm.shoulderAngle)->val += 720;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    double at = Get(arm.shoulderAngle)->valA;
+    CHECK_TRUE(at > 30 + 720 && at < 60 + 720);
+    // And on through the moves, counting from there, and at the poses from
+    // where they were taught.
+    for(double s : { 0.0, 0.5, 1.0 }) {
+        CHECK_TRUE(SS.MovePoseTo(hg, s));
+        CHECK_TRUE(Solved());
+        double shoulder = Get(arm.shoulderAngle)->valA;
+        if(s == 0.0) CHECK_EQ_EPS(shoulder, 30);
+        if(s == 1.0) CHECK_EQ_EPS(shoulder, 60);
+        if(s == 0.5) CHECK_TRUE(shoulder > 30 && shoulder < 60);
+    }
+}
