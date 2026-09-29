@@ -950,6 +950,9 @@ void Constraint::MenuConstrain(Command id) {
                     if(supplement) c->other = !c->other;
                     c->jointAngle = -c->jointAngle;
                     c->valA = remeasure(c->valA);
+                    // Its poses are measured the same way as its value.
+                    if(c->poseTaught & Group::POSE_A) c->poseA = remeasure(c->poseA);
+                    if(c->poseTaught & Group::POSE_B) c->poseB = remeasure(c->poseB);
                     if(Param *p = SK.param.FindByIdNoOops(c->valP)) p->val = remeasure(p->val);
                     // And nothing coupled to it moves either. If it follows a
                     // joint angle by k*theta + c, it now follows it by that

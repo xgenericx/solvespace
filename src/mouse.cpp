@@ -1349,6 +1349,11 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
             hoverWasSelectedOnMousedown = false;
             SS.extraLine.draw = false;
             ClearPending();
+            // In pose mode, S was free while dragging, but now is fixed again
+            // where the drag left it; solve for that, and for the paths.
+            if(SK.GetGroup(activeGroup)->PoseModeActive()) {
+                SS.MarkGroupDirty(activeGroup);
+            }
             Invalidate();
             break;
 
@@ -1510,6 +1515,16 @@ void Constraint::SetValueFromExpr(Expr *e) {
 // it can't be parsed, or if it would ask a dimension that can't be negative,
 // like a length, to be.
 bool Constraint::ApplyEditedValue(const std::string &s) {
+    // A dimension moving between its group's poses holds the value at S; to
+    // give it another, pose mode goes off, with every dimension where it is,
+    // and the new pose can then be taught.
+    if(IsPosed()) {
+        SK.GetGroup(group)->poseMode = 0;
+        SS.StopPosePlay();
+        Message(_("Pose mode is now off, so that this dimension can be changed. "
+                  "Teach the pose A or B to record the new values."));
+    }
+
     bool isJoint = (type == Type::ANGLE && jointAngle != 0);
     // What the joint angle is now, and the fields that decide it.
     double from = FollowedValue();

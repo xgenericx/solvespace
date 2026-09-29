@@ -528,6 +528,9 @@ void SolveSpaceUI::AfterNewFile() {
     // Clear out the traced point, which is no longer valid
     traced.point = Entity::NO_ENTITY;
     traced.path.l.Clear();
+    // and any pose being played, or path previewed
+    StopPosePlay();
+    ClearPosePreview();
     // and the naked edges
     nakedEdges.Clear();
 
@@ -861,6 +864,16 @@ void SolveSpaceUI::MenuAnalyze(Command id) {
     auto const &gs = SS.GW.gs;
 
     switch(id) {
+        case Command::POSE_MODE: {
+            Group *g = SK.GetGroup(SS.GW.activeGroup);
+            SS.SetPoseMode(g->h, !g->poseMode);
+            break;
+        }
+
+        case Command::POSE_PATH_PREVIEW:
+            SS.TogglePosePreview(SS.GW.activeGroup);
+            break;
+
         case Command::STEP_DIM:
             if(gs.constraints == 1 && gs.n == 0) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);

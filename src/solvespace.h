@@ -633,6 +633,36 @@ public:
         SContour    path;
         hEntity     point;
     } traced;
+
+    // Taught poses, and moving between them; see pose.cpp.
+    void TeachPose(hGroup hg, int which);
+    void SetPoseMode(hGroup hg, bool on);
+    bool MovePoseTo(hGroup hg, double s);
+    void StepPose(hGroup hg, int direction);
+    void TogglePosePlay(hGroup hg);
+    void StopPosePlay();
+    void TogglePosePreview(hGroup hg);
+    void UpdatePosePreview();
+    void ClearPosePreview();
+    int PoseDimensionsThatDiffer(hGroup hg);
+    struct {
+        bool                playing;
+        hGroup              group;
+        int                 direction;
+        bool                loop;
+        Platform::TimerRef  timer;
+    } posePlay;
+    // The paths of some points as their group goes between its poses, a
+    // sample at each step, each one OK, EXTRAPOLATED, or FAILED to solve.
+    enum { POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2 };
+    struct {
+        hGroup                              group;
+        std::vector<hEntity>                points;
+        std::vector<std::vector<Vector>>    paths;
+        std::vector<int>                    flags;
+        bool                                dirty;
+        bool                                hold;
+    } posePreview;
     SEdgeList nakedEdges;
     struct {
         bool        draw;

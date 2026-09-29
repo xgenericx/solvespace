@@ -190,6 +190,8 @@ enum class Command : uint32_t {
     TRACE_PT,
     STOP_TRACING,
     STEP_DIM,
+    POSE_MODE,
+    POSE_PATH_PREVIEW,
     // Help
     LOCALE,
     WEBSITE,
@@ -374,7 +376,10 @@ public:
         // For helix pitch
         HELIX_PITCH           = 802,
         // For the dimensions on the home screen
-        CONSTRAINT_VALUE      = 900
+        CONSTRAINT_VALUE      = 900,
+        // For poses
+        POSE_S                = 901,
+        POSE_STEPS            = 902
     };
     struct {
         bool        showAgain;
@@ -412,6 +417,7 @@ public:
     // the sketch.
     void ShowListOfGroups();
     void ShowActiveGroupDimensions();
+    void ShowPoses(hGroup hg, bool compact);
     std::string PadToColumns(const std::string &str, int cols);
     void ShowGroupInfo();
     void ShowGroupSolveInfo();
@@ -511,6 +517,16 @@ public:
     static void ScreenToggleConstraintReference(int link, uint32_t v);
     static void ScreenDeleteConstraint(int link, uint32_t v);
     static void ScreenToggleFollowing(int link, uint32_t v);
+    static void ScreenPoseMode(int link, uint32_t v);
+    static void ScreenPoseTeach(int link, uint32_t v);
+    static void ScreenPoseGo(int link, uint32_t v);
+    static void ScreenPoseStep(int link, uint32_t v);
+    static void ScreenPosePlay(int link, uint32_t v);
+    static void ScreenPoseLoop(int link, uint32_t v);
+    static void ScreenPoseChangeS(int link, uint32_t v);
+    static void ScreenPoseChangeSteps(int link, uint32_t v);
+    static void ScreenPosePreview(int link, uint32_t v);
+    static void ScreenPoseSelectMoving(int link, uint32_t v);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);

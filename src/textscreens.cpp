@@ -174,7 +174,119 @@ void TextWindow::ShowListOfGroups() {
         &(TextWindow::ScreenShowEditView),
         &(TextWindow::ScreenShowConfiguration));
 
+    ShowPoses(SS.GW.activeGroup, /*compact=*/true);
     ShowActiveGroupDimensions();
+}
+
+//-----------------------------------------------------------------------------
+// A group's poses: teaching them, pose mode, and moving between them. In full
+// on the group's own screen, and in one line on the home screen for the
+// active group, once it has a pose, so that playing a move is always to hand.
+//-----------------------------------------------------------------------------
+void TextWindow::ScreenPoseMode(int link, uint32_t v) {
+    Group *g = SK.GetGroup(hGroup{ v });
+    SS.SetPoseMode(g->h, !g->poseMode);
+}
+void TextWindow::ScreenPoseTeach(int link, uint32_t v) {
+    SS.TeachPose(hGroup{ v }, (link == 'a') ? Group::POSE_A : Group::POSE_B);
+}
+void TextWindow::ScreenPoseGo(int link, uint32_t v) {
+    SS.UndoRemember();
+    SS.MovePoseTo(hGroup{ v }, (link == 'a') ? 0 : 1);
+}
+void TextWindow::ScreenPoseStep(int link, uint32_t v) {
+    SS.StepPose(hGroup{ v }, (link == '>') ? 1 : -1);
+}
+void TextWindow::ScreenPosePlay(int link, uint32_t v) {
+    SS.TogglePosePlay(hGroup{ v });
+}
+void TextWindow::ScreenPoseLoop(int link, uint32_t v) {
+    SS.posePlay.loop = !SS.posePlay.loop;
+}
+void TextWindow::ScreenPoseChangeS(int link, uint32_t v) {
+    Group *g = SK.GetGroup(hGroup{ v });
+    // Where the value is, on the home screen or the group's.
+    SS.TW.ShowEditControl((link == 'h') ? 8 : 6, ssprintf("%.6g", g->poseS));
+    SS.TW.edit.meaning = Edit::POSE_S;
+    SS.TW.edit.group = g->h;
+}
+void TextWindow::ScreenPoseChangeSteps(int link, uint32_t v) {
+    Group *g = SK.GetGroup(hGroup{ v });
+    SS.TW.ShowEditControl(9, ssprintf("%d", g->PoseSteps()));
+    SS.TW.edit.meaning = Edit::POSE_STEPS;
+    SS.TW.edit.group = g->h;
+}
+void TextWindow::ScreenPosePreview(int link, uint32_t v) {
+    SS.TogglePosePreview(hGroup{ v });
+}
+void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
+    hGroup hg = { v };
+    const int both = Group::POSE_A | Group::POSE_B;
+    SS.GW.ClearSelection();
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.CanBePosed() || (c.poseTaught & both) != both) continue;
+        if(fabs(c.poseB - c.poseA) > 1e-9) SS.GW.MakeSelected(c.h);
+    }
+}
+void TextWindow::ShowPoses(hGroup hg, bool compact) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || hg == Group::HGROUP_REFERENCES) return;
+    const int both = Group::POSE_A | Group::POSE_B;
+    bool taught = (g->posesTaught & both) == both,
+         on     = g->PoseModeActive(),
+         playing = SS.posePlay.playing && SS.posePlay.group == hg,
+         preview = SS.posePreview.group == hg;
+    std::string s = ssprintf("%.3f", g->poseS);
+    const char *mode = g->poseMode ? CHECK_TRUE : CHECK_FALSE;
+
+    if(compact) {
+        if(!g->posesTaught) return;
+        Printf(true, "%Ft pose%E  %Fl%Lm%D%f%s%E pose mode", hg.v, &ScreenPoseMode, mode);
+        if(on) {
+            Printf(false, "%Ba      S %s %Fl%Lh%D%f[change]%E   "
+                          "%Fl%La%D%f[A]%E %Fl%L<%D%f[<]%E %Fl%Ly%D%f[%s]%E "
+                          "%Fl%L>%D%f[>]%E %Fl%Lb%D%f[B]%E",
+                   s.c_str(), hg.v, &ScreenPoseChangeS,
+                   hg.v, &ScreenPoseGo, hg.v, &ScreenPoseStep,
+                   hg.v, &ScreenPosePlay, playing ? "stop" : "play",
+                   hg.v, &ScreenPoseStep, hg.v, &ScreenPoseGo);
+        }
+        return;
+    }
+
+    Printf(false, "");
+    Printf(false, "%Ft poses%E  %Fl%Lm%D%f%s%E  pose mode (the dimensions move with S)",
+           hg.v, &ScreenPoseMode, mode);
+    int moving = SS.PoseDimensionsThatDiffer(hg);
+    Printf(false, "%Ba   teach %Fl%La%D%f[A]%E %Fl%Lb%D%f[B]%E   taught %s A %s B   "
+                  "%Fl%Ll%D%f%d moving%E",
+           hg.v, &ScreenPoseTeach, hg.v, &ScreenPoseTeach,
+           (g->posesTaught & Group::POSE_A) ? CHECK_TRUE : CHECK_FALSE,
+           (g->posesTaught & Group::POSE_B) ? CHECK_TRUE : CHECK_FALSE,
+           hg.v, &ScreenPoseSelectMoving, moving);
+    if(!taught) {
+        Printf(false, "%Bd   %Fg(teach both poses, then turn on pose mode)%E");
+        return;
+    }
+    if(!on) {
+        Printf(false, "%Bd   %Fg(turn on pose mode to move between the poses)%E");
+        return;
+    }
+    Printf(false, "%Bd   S  %s %Fl%Ls%D%f[change]%E   go to %Fl%La%D%f[A]%E %Fl%Lb%D%f[B]%E",
+           s.c_str(), hg.v, &ScreenPoseChangeS, hg.v, &ScreenPoseGo, hg.v, &ScreenPoseGo);
+    Printf(false, "%Ba   %Fl%L<%D%f[< step]%E  %Fl%Ly%D%f[%s]%E  %Fl%L>%D%f[step >]%E   "
+                  "%Fl%Ll%D%f%s%E loop",
+           hg.v, &ScreenPoseStep, hg.v, &ScreenPosePlay, playing ? "stop" : "play",
+           hg.v, &ScreenPoseStep,
+           hg.v, &ScreenPoseLoop, SS.posePlay.loop ? CHECK_TRUE : CHECK_FALSE);
+    Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E   %Fl%Ll%D%f%s%E path preview "
+                  "(of the selected points)",
+           g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
+           hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE);
+    if(g->solved.dof > 0) {
+        Printf(false, "%Ba   %Fm%d degrees of freedom besides S: the path depends on how "
+                      "it's dragged%E", g->solved.dof);
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -263,12 +375,23 @@ void TextWindow::ShowActiveGroupDimensions() {
             follows = c.jointPaused ? ssprintf("  paused, c%03x", c.jointLeader.v)
                                     : ssprintf("  follows c%03x", c.jointLeader.v);
         }
+        // For one moving between its group's poses, from what to what.
+        std::string posed;
+        if(c.IsPosed()) {
+            auto show = [&](double v) {
+                if(c.type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
+                if(c.ValueIsDistance()) return SS.MmToString(v, true);
+                return ssprintf("%.3f", v);
+            };
+            posed = "  pose " + show(c.poseA) + " to " + show(c.poseB);
+        }
         Printf(false, "%Bp   "
                       "%Fp%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
                       "%Fl%Ll%D%f%h%s%E"
-                      "%Fp%Ll%D%f%h%s%E",
+                      "%Fp%Ll%D%f%h%s%E"
+                      "%Fg%s%E",
                (a & 1) ? 'd' : 'a',
                // The value; a driving one can be edited, a reference one is
                // only measured, so clicking it just selects the constraint.
@@ -298,7 +421,8 @@ void TextWindow::ShowActiveGroupDimensions() {
                c.h.v,
                (&TextWindow::ScreenToggleFollowing),
                (&TextWindow::ScreenHoverConstraint),
-               follows.c_str());
+               follows.c_str(),
+               posed.c_str());
         a++;
     }
     if(a == 0) Printf(false, "%Ba   (none)");
@@ -708,6 +832,8 @@ void TextWindow::ShowGroupInfo() {
         Printf(false, "'force NURBS surfaces to triangle mesh'.");
     }
 
+    ShowPoses(g->h, /*compact=*/false);
+
 list_items:
     Printf(false, "");
     Printf(false, "%Ft requests in group");
@@ -1079,6 +1205,31 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::STEP_DIM_STEPS:
             stepDim.steps = min(300, max(1, atoi(s.c_str())));
+            break;
+
+        case Edit::POSE_S:
+            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                Group *g = SK.GetGroup(edit.group);
+                SS.UndoRemember();
+                if(g->PoseModeActive()) {
+                    SS.MovePoseTo(g->h, e->Eval());
+                } else {
+                    g->poseS = e->Eval();
+                }
+            }
+            break;
+
+        case Edit::POSE_STEPS:
+            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                int n = (int)(e->Eval() + 0.5);
+                if(n < 1 || n > 1000) {
+                    Error(_("The number of steps between the poses must be from 1 to 1000."));
+                } else {
+                    SS.UndoRemember();
+                    SK.GetGroup(edit.group)->poseSteps = n;
+                    SS.MarkGroupDirty(edit.group);
+                }
+            }
             break;
 
         case Edit::CONSTRAINT_VALUE:

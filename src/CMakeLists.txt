@@ -144,6 +144,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         mouse.cpp
         polyline.cpp
         polygon.cpp
+        pose.cpp
         resource.cpp
         request.cpp
         style.cpp

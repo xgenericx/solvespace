@@ -445,6 +445,10 @@ void Group::Generate(EntityList *entity, ParamList *param)
     Vector gc = (SS.GW.offset).ScaledBy(-1);
     gn = gn.WithMagnitude(200/SS.GW.scale);
     gp = gp.WithMagnitude(200/SS.GW.scale);
+
+    // In pose mode, how far the group is from its pose A to its pose B.
+    if(PoseModeActive()) AddParam(param, PoseSParam(), poseS);
+
     int a, i;
     switch(type) {
         case Type::DRAWING_3D:

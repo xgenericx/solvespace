@@ -785,6 +785,41 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     canvas->DrawEdges(tracedEdges, hcsAnalyze);
     tracedEdges.Clear();
 
+    // And the paths previewed between the poses of a group: through each step,
+    // with a tick at each, so that how fast a point moves along its path shows;
+    // dashed beyond the poses, and in red where the sketch can't be solved.
+    if(!SS.posePreview.paths.empty()) {
+        Canvas::Stroke strokeBeyond = strokeAnalyze;
+        strokeBeyond.stipplePattern = StipplePattern::DASH;
+        strokeBeyond.stippleScale = 4.0;
+        Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
+        Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
+        strokeFailed.layer = Canvas::Layer::FRONT;
+        Canvas::hStroke hcsFailed = canvas->GetStroke(strokeFailed);
+
+        const std::vector<int> &flags = SS.posePreview.flags;
+        Vector tu = camera.projRight.WithMagnitude(3 / camera.scale),
+               tv = camera.projUp.WithMagnitude(3 / camera.scale);
+        for(const std::vector<Vector> &path : SS.posePreview.paths) {
+            for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
+                if(flags[j] != SolveSpaceUI::POSE_SAMPLE_FAILED) {
+                    canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcsAnalyze);
+                    canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcsAnalyze);
+                }
+                if(j == 0) continue;
+                int a = flags[j - 1], b = flags[j];
+                Canvas::hStroke hcs = hcsAnalyze;
+                if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED) {
+                    hcs = hcsFailed;
+                } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
+                          b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
+                    hcs = hcsBeyond;
+                }
+                canvas->DrawLine(path[j - 1], path[j], hcs);
+            }
+        }
+    }
+
     Canvas::Stroke strokeError = Style::Stroke(Style::DRAW_ERROR);
     strokeError.layer = Canvas::Layer::FRONT;
     strokeError.width = 12;
@@ -813,6 +848,20 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // plane of the monitor.
     if(SS.extraLine.draw) {
         canvas->DrawLine(SS.extraLine.ptA, SS.extraLine.ptB, hcsDatum);
+    }
+
+    // In pose mode, say so, and where between the poses the group is, in the
+    // top right corner: its dimensions aren't then theirs to change.
+    Group *active = SK.group.FindByIdNoOops(activeGroup);
+    if(active && active->PoseModeActive()) {
+        std::string text = ssprintf("POSE  S = %.3f", active->poseS);
+        double h = Style::DefaultTextHeight() / camera.scale;
+        double w = VectorFont::Builtin()->GetWidth(h, text);
+        Vector u = camera.projRight, v = camera.projUp;
+        Vector corner = camera.offset.ScaledBy(-1)
+            .Plus(u.ScaledBy(camera.width / 2 / camera.scale - w - 15 / camera.scale))
+            .Plus(v.ScaledBy(camera.height / 2 / camera.scale - h - 15 / camera.scale));
+        canvas->DrawVectorText(text, h, corner, u, v, hcsDatum);
     }
 
     if(SS.centerOfMass.draw && !SS.centerOfMass.dirty) {

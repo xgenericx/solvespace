@@ -292,6 +292,10 @@ bool System::SolveLeastSquares() {
             ConstraintBase *cb = SK.constraint.FindByIdNoOops(hc);
             if(cb && cb->JointAngleHasParam()) scale[c] = 1000.0;
         }
+        // Likewise a group's S, left free when it's dragged in pose mode.
+        if((hp.v & 0x80000000) && (hp.v & 0xffff) == (uint32_t)Group::POSE_S_PARAM) {
+            scale[c] = 1000.0;
+        }
     }
 
     const int size = mat.A.num.outerSize();
@@ -448,6 +452,21 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     }
     // And from the groups themselves
     g->GenerateEquations(&eq);
+
+    // In pose mode, S is fixed where it was put, unless the group is being
+    // dragged, when it is left free, so that the drag moves along the move.
+    if(g->PoseModeActive() && param.FindByIdNoOops(g->PoseSParam())) {
+        bool dragging = false;
+        for(hParam hp : dragged) {
+            if(param.FindByIdNoOops(hp)) dragging = true;
+        }
+        if(!dragging) {
+            Equation e = {};
+            e.e = Expr::From(g->PoseSParam())->Minus(Expr::From(g->poseS));
+            e.h = g->h.equation(Group::POSE_S_EQUATION);
+            eq.Add(&e);
+        }
+    }
 }
 
 void System::FindWhichToRemoveToFixJacobian(Group *g, List<hConstraint> *bad, bool forceDofCheck) {

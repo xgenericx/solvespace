@@ -262,14 +262,62 @@ double ConstraintBase::FollowedValue() const {
     return jointRatio * leader->JointAngleValue() + jointOffset;
 }
 
-// The value that the dimension holds its measurement to: its own value, or the
-// one that it follows from a joint angle.
+// The value that the dimension holds its measurement to: its own value, the
+// one that it follows from a joint angle, or the one it has at the group's S
+// between its taught poses.
 Expr *ConstraintBase::ValueExpr() const {
-    ConstraintBase *leader = JointLeader();
-    if(!leader) return Expr::From(valA);
-    Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
-                                               : Expr::From(leader->valA);
-    return theta->Times(Expr::From(jointRatio))->Plus(Expr::From(jointOffset));
+    if(ConstraintBase *leader = JointLeader()) {
+        Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
+                                                   : Expr::From(leader->valA);
+        return theta->Times(Expr::From(jointRatio))->Plus(Expr::From(jointOffset));
+    }
+    if(IsPosed()) {
+        Expr *s = Expr::From(SK.GetGroup(group)->PoseSParam());
+        return Expr::From(poseA)->Plus(s->Times(Expr::From(poseB - poseA)));
+    }
+    return Expr::From(valA);
+}
+
+// Whether it can move between poses: a driving dimension that doesn't follow
+// a joint angle. Not a plain angle, which is solved by its cosine, and so could
+// turn to its mirror image on the way; nor a reference dimension, which only
+// measures, nor one in a group where all of them are.
+bool ConstraintBase::CanBePosed() const {
+    if(!HasLabel() || type == Type::COMMENT || reference) return false;
+    if(type == Type::ANGLE && jointAngle == 0) return false;
+    if(JointLeader()) return false;
+    if(Group *g = SK.group.FindByIdNoOops(group)) {
+        if(g->allDimsReference) return false;
+    }
+    return true;
+}
+
+// Whether it is moving between poses now: its group is in pose mode, and it
+// has a value for both.
+bool ConstraintBase::IsPosed() const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || !g->PoseModeActive()) return false;
+    if((poseTaught & (Group::POSE_A | Group::POSE_B)) != (Group::POSE_A | Group::POSE_B)) {
+        return false;
+    }
+    return CanBePosed();
+}
+
+// Its group's S, as last solved for.
+double ConstraintBase::PoseSValue() const {
+    Group *g = SK.GetGroup(group);
+    if(Param *p = SK.param.FindByIdNoOops(g->PoseSParam())) return p->val;
+    return g->poseS;
+}
+
+// The value it would hold with its group at S = s: between its poses, or
+// following a joint angle that is.
+double ConstraintBase::ValueAtPose(double s) const {
+    if(ConstraintBase *leader = JointLeader()) {
+        return jointRatio * leader->ValueAtPose(s) + jointOffset;
+    }
+    if(IsPosed()) return poseA + s * (poseB - poseA);
+    return IsJointAngle() ? JointAngleValue() : valA;
 }
 
 // The equation that makes a joint angle's parameter, theta, the angle phi from

@@ -28,6 +28,8 @@ void SolveSpaceUI::MarkGroupDirty(hGroup hg, bool onlyThis) {
         }
     }
     unsaved = true;
+    // Anything but moving between the poses may change the paths previewed.
+    if(!posePreview.hold) posePreview.dirty = true;
     ScheduleGenerateAll();
 }
 
@@ -327,7 +329,15 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         } else if(c->JointLeader()) {
             // And any that follow a joint angle, with the value they follow.
             c->valA = c->FollowedValue();
+        } else if(c->IsPosed()) {
+            // And any between poses, with their value at S.
+            c->valA = c->ValueAtPose(c->PoseSValue());
         }
+    }
+    // And the S of each group in pose mode, which a drag may have moved.
+    for(Group &g : SK.group) {
+        if(!g.PoseModeActive()) continue;
+        if(Param *p = SK.param.FindByIdNoOops(g.PoseSParam())) g.poseS = p->val;
     }
 
     // Make sure the point that we're tracing exists.
@@ -384,6 +394,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
                        undo.cnt > 0 ? "\n\nChoose Edit -> Undo to undelete all elements." : "");
         }
     }
+
+    // With everything solved, the paths that previewed points take between
+    // their group's poses, if they may have changed.
+    UpdatePosePreview();
 
     Platform::FreeAllTemporary();
     allConsistent = true;

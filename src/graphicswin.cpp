@@ -182,6 +182,8 @@ const MenuEntry Menu[] = {
 { 1, N_("&Trace Point"),                Command::TRACE_PT,         C|S|'t', KN, mAna   },
 { 1, N_("&Stop Tracing..."),            Command::STOP_TRACING,     C|S|'s', KN, mAna   },
 { 1, N_("Step &Dimension..."),          Command::STEP_DIM,         C|S|'d', KN, mAna   },
+{ 1, N_("Toggle P&ose Mode"),           Command::POSE_MODE,        C|S|'m', KN, mAna   },
+{ 1, N_("Preview Pose Pat&hs"),         Command::POSE_PATH_PREVIEW, C|S|'r', KN, mAna  },
 
 { 0, N_("&Help"),                       Command::NONE,             0,       KN, mHelp  },
 { 1, N_("&Language"),                   Command::LOCALE,           0,       KN, mHelp  },

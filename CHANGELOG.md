@@ -35,6 +35,18 @@ Constraints:
 * The dimensions of the active group are listed on the home screen, where
   they can be edited, made reference or driving, and deleted.
 
+Poses:
+* A group can be taught two poses, A and B, each the values of all of its
+  dimensions. In pose mode (Analyze -> Toggle Pose Mode, Ctrl+Shift+M) they
+  all move in proportion as S goes from 0 at A to 1 at B, and beyond: for
+  joint angles, a move in joint space. S can be set, stepped and played from
+  the group's screen, or from the home screen; dragging the sketch moves
+  along the move. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows the
+  paths of the selected points, a tick at each step, red where the sketch
+  can't be solved. Joint angles keep counting turns through a move. Plain
+  angles and reference dimensions don't move, and dimensions that follow a
+  joint angle follow it. Older versions open the sketch as it was saved.
+
 Misc:
 * Initialize the color picker to the current color instead of black.
 * Fix some file dialog issues.

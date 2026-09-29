@@ -202,6 +202,19 @@ public:
     bool        allDimsReference;
     double      scale;
 
+    // Two poses can be taught to a group, each the values of its dimensions,
+    // and in pose mode its dimensions go from one to the other, all in
+    // proportion, as poseS goes from 0 at pose A to 1 at pose B; beyond them
+    // too. S is a parameter: fixed at poseS, except while the group is being
+    // dragged, when it is solved for, so that dragging moves along the move.
+    // These are ints, not bools, so that they aren't saved unless they're set.
+    int         poseMode;
+    double      poseS;
+    int         poseSteps;      // for playing and previewing; 0 for the default
+    int         posesTaught;    // POSE_A | POSE_B
+    enum { POSE_A = 1, POSE_B = 2, DEFAULT_POSE_STEPS = 20 };
+    static const int POSE_S_PARAM = 64, POSE_S_EQUATION = 64;
+
     bool        clean;
     bool        dofCheckOk;
     hEntity     activeWorkplane;
@@ -294,6 +307,11 @@ public:
     static void AddParam(ParamList *param, hParam hp, double v);
     void Generate(EntityList *entity, ParamList *param);
     bool IsSolvedOkay();
+    bool PoseModeActive() const {
+        return poseMode && (posesTaught & (POSE_A | POSE_B)) == (POSE_A | POSE_B);
+    }
+    int PoseSteps() const { return poseSteps > 0 ? poseSteps : DEFAULT_POSE_STEPS; }
+    hParam PoseSParam() const { return h.param(POSE_S_PARAM); }
     void TransformImportedBy(Vector t, Quaternion q);
     bool IsTriangleMeshAssembly() const;
     bool IsForcedToMeshBySource() const;
@@ -738,6 +756,11 @@ public:
     double      jointOffset;
     // Nonzero if it has stopped following for now, and holds its own value.
     int         jointPaused;
+    // Its values in its group's taught poses A and B, which it has if bits
+    // Group::POSE_A and POSE_B of poseTaught are set.
+    double      poseA;
+    double      poseB;
+    int         poseTaught;
 
     bool Equals(const ConstraintBase &c) const {
         return type == c.type && group == c.group && workplane == c.workplane &&
@@ -747,7 +770,8 @@ public:
             other == c.other && other2 == c.other2 && reference == c.reference &&
             comment == c.comment && jointAngle == c.jointAngle &&
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
-            jointOffset == c.jointOffset && jointPaused == c.jointPaused;
+            jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
+            poseA == c.poseA && poseB == c.poseB && poseTaught == c.poseTaught;
     }
 
     bool HasLabel() const;
@@ -768,6 +792,10 @@ public:
     bool FollowsByOffset() const;
     double FollowedValue() const;
     Expr *ValueExpr() const;
+    bool CanBePosed() const;
+    bool IsPosed() const;
+    double PoseSValue() const;
+    double ValueAtPose(double s) const;
     void GenerateJointAngleEquation(IdList<Equation,hEquation> *l) const;
     void AddEq(IdList<Equation,hEquation> *l, Expr *expr, int index) const;
     void AddEq(IdList<Equation,hEquation> *l, const ExprVector &v, int baseIndex = 0) const;
