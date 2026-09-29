@@ -787,9 +787,12 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     // The group previewed as it moves between its poses: faintly, the lines
     // and curves that move, at each step, and fainter still beyond the poses.
+    // In front of everything, as the paths below are, so that no image or
+    // surface hides them; but behind the dimensions.
     if(!SS.posePreview.frames.empty()) {
         Canvas::Stroke strokeFrame = Style::Stroke(Style::ANALYZE);
-        strokeFrame.layer = Canvas::Layer::NORMAL;
+        strokeFrame.layer = Canvas::Layer::FRONT;
+        strokeFrame.zIndex = 1;
         strokeFrame.width = 1;
         strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(70);
         Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
@@ -810,12 +813,16 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // with a tick at each, so that how fast a point moves along its path shows;
     // dashed beyond the poses, and in red where the sketch can't be solved.
     if(!SS.posePreview.paths.empty()) {
-        Canvas::Stroke strokeBeyond = strokeAnalyze;
+        Canvas::Stroke strokePath = strokeAnalyze;
+        strokePath.zIndex = 2;
+        Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
+        Canvas::Stroke strokeBeyond = strokePath;
         strokeBeyond.stipplePattern = StipplePattern::DASH;
         strokeBeyond.stippleScale = 4.0;
         Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
         Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
         strokeFailed.layer = Canvas::Layer::FRONT;
+        strokeFailed.zIndex = 2;
         Canvas::hStroke hcsFailed = canvas->GetStroke(strokeFailed);
 
         const std::vector<int> &flags = SS.posePreview.flags;
@@ -824,12 +831,12 @@ void GraphicsWindow::Draw(Canvas *canvas) {
         for(const std::vector<Vector> &path : SS.posePreview.paths) {
             for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
                 if(flags[j] != SolveSpaceUI::POSE_SAMPLE_FAILED) {
-                    canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcsAnalyze);
-                    canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcsAnalyze);
+                    canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcsPath);
+                    canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcsPath);
                 }
                 if(j == 0) continue;
                 int a = flags[j - 1], b = flags[j];
-                Canvas::hStroke hcs = hcsAnalyze;
+                Canvas::hStroke hcs = hcsPath;
                 if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
                    a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH) {
                     hcs = hcsFailed;
