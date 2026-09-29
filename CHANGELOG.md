@@ -53,8 +53,9 @@ Poses:
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping
   at the first and last pose. The dimensions driving the move that the group
-  is in are highlighted in the sketch. The group's page shows
-  for each move how many dimensions drive it, and warns of any degrees of
+  is in are highlighted in the sketch, and everything else can be hidden.
+  The group's page shows for each move how many dimensions drive it, and
+  warns of any degrees of
   freedom left, of moves that can't be solved, and of poses that a move
   arrives at differently from how the next one leaves, as with an elbow
   that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows, faintly,

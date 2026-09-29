@@ -122,6 +122,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.poseS",              'f',    &(SS.sv.g.poseS)              },
     { 'g',  "Group.poseSteps",          'd',    &(SS.sv.g.poseSteps)          },
     { 'g',  "Group.posesTaught",        'd',    &(SS.sv.g.posesTaught)        },
+    { 'g',  "Group.poseHideOthers",     'd',    &(SS.sv.g.poseHideOthers)     },
     { 'g',  "Group.remap",              'M',    &(SS.sv.g.remap)              },
     { 'g',  "Group.impFile",            'i',    NULL                          },
     { 'g',  "Group.impFileRel",         'P',    &(SS.sv.g.linkFile)           },

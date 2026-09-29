@@ -532,6 +532,7 @@ public:
     static void ScreenPoseInsert(int link, uint32_t v);
     static void ScreenPoseDelete(int link, uint32_t v);
     static void ScreenPoseToggleDriver(int link, uint32_t v);
+    static void ScreenPoseHideOthers(int link, uint32_t v);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);

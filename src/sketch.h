@@ -215,6 +215,7 @@ public:
     double      poseS;
     int         poseSteps;      // steps in each move, to play and preview it; 0 for the default
     int         posesTaught;    // a bit for each pose taught, from bit 0 for A
+    int         poseHideOthers; // in pose mode, hide all but what drives the move
     // Not saved: which move to solve for, plus one, if not the one that S is
     // in; to look at both sides of a pose between two moves.
     int         poseSegmentOverride;

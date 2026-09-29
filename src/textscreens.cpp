@@ -233,6 +233,14 @@ void TextWindow::ScreenPosePreview(int link, uint32_t v) {
 void TextWindow::ScreenPoseToggleDriver(int link, uint32_t v) {
     SS.TogglePoseDriver(hConstraint{ v });
 }
+void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
+    Group *g = SK.GetGroup(hGroup{ v });
+    g->poseHideOthers = !g->poseHideOthers;
+    SS.unsaved = true;
+    SS.GW.hover.Clear();
+    SS.GW.ClearSelection();
+    SS.GW.Invalidate();
+}
 void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
     hGroup hg = { v };
     Group *g = SK.GetGroup(hg);
@@ -411,7 +419,15 @@ std::string TextWindow::PadToColumns(const std::string &str, int cols) {
 void TextWindow::ShowGroupDimensions(hGroup hg) {
     const int VALUE_COLS = 15, REF_COLS = 5, DEL_COLS = 5;
 
-    Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
+    // In pose mode, with a choice to show only what drives the move.
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(g && g->PoseModeActive()) {
+        Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E hide non-driving",
+               (hg == SS.GW.activeGroup) ? "active" : "this",
+               hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE);
+    } else {
+        Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
+    }
     std::string header = "   " + PadToColumns("value", VALUE_COLS) +
                          PadToColumns("ref", REF_COLS) +
                          PadToColumns("del", DEL_COLS) + "constraint";

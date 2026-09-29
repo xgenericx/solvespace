@@ -605,8 +605,15 @@ void Constraint::DoArcForAngle(Canvas *canvas, Canvas::hStroke hcs,
 }
 
 bool Constraint::IsVisible() const {
-    if(SS.GW.showConstraints == GraphicsWindow::ShowConstraintMode::SCM_NOSHOW) 
+    if(SS.GW.showConstraints == GraphicsWindow::ShowConstraintMode::SCM_NOSHOW)
         return false;
+    // In pose mode, everything but what drives the move that the group is in
+    // can be hidden, to see what moves it.
+    if(Group *g = SK.group.FindByIdNoOops(group)) {
+        if(g->PoseModeActive() && g->poseHideOthers && !(IsPoseDriver() && !IsPoseStructure())) {
+            return false;
+        }
+    }
     bool isDim = false;
 
     if(SS.GW.showConstraints == GraphicsWindow::ShowConstraintMode::SCM_SHOW_DIM)

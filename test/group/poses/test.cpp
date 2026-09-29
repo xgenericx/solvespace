@@ -758,6 +758,45 @@ TEST_CASE(render_moves) {
     CHECK_RENDER("render_moves.png");
 }
 
+// In pose mode, everything but the dimensions driving the move can be hidden.
+TEST_CASE(hide_non_driving) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SetValue(arm.lowerLength, 12);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+
+    std::vector<hConstraint> shown;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.IsVisible()) shown.push_back(c.h);
+    }
+    CHECK_TRUE(shown.size() > 6);
+
+    TextWindow::ScreenPoseHideOthers(0, hg.v);
+    CHECK_TRUE(G()->poseHideOthers);
+    std::vector<hConstraint> drivers = { arm.shoulderAngle, arm.elbowAngle, arm.lowerLength };
+    for(hConstraint hc : shown) {
+        bool driver = std::find(drivers.begin(), drivers.end(), hc) != drivers.end();
+        CHECK_TRUE(Get(hc)->IsVisible() == driver);
+    }
+    CHECK_FALSE(Get(arm.upperLength)->IsVisible());
+    CHECK_FALSE(Get(arm.tipX)->IsVisible());
+
+    // Only in pose mode.
+    SS.SetPoseMode(hg, false);
+    for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible());
+    SS.SetPoseMode(hg, true);
+    TextWindow::ScreenPoseHideOthers(0, hg.v);
+    for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible());
+}
+
 // Poses can be inserted and deleted, the others keeping their values and
 // what drives the moves to them.
 TEST_CASE(insert_and_delete) {
