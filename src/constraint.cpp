@@ -994,12 +994,13 @@ void Constraint::MenuConstrain(Command id) {
                         return;
                     }
                     // Either way, the value is chosen to match the sketch as
-                    // it is, so that nothing moves.
+                    // it is, so that nothing moves; and it is measured
+                    // between the same two directions as it was, so that it
+                    // reads the same, just signed: an acute angle stays acute.
                     SS.UndoRemember();
                     if(c->jointAngle != 0) {
                         c->jointAngle = 0;
                     } else {
-                        c->OrientForJointAngle();
                         c->jointAngle = 1;
                         // Within a turn of zero, not of whatever it was
                         // the last time it was a joint angle.

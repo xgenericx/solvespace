@@ -208,31 +208,6 @@ double ConstraintBase::JointAngleMeasured() const {
     return (jointAngle < 0) ? -phi : phi;
 }
 
-// A joint angle is zero when the second line continues straight on from the
-// first. When the two line segments share an end point, pick the direction of
-// the first so that this holds whichever way round either was drawn: the
-// equation uses the vector of each (the first reversed if other), so the first
-// must point into the joint exactly when the second points out of it.
-void ConstraintBase::OrientForJointAngle() {
-    EntityBase *ea = SK.GetEntity(entityA), *eb = SK.GetEntity(entityB);
-    if(ea->type != EntityBase::Type::LINE_SEGMENT ||
-       eb->type != EntityBase::Type::LINE_SEGMENT) return;
-
-    for(int i = 0; i < 2; i++) {
-        for(int j = 0; j < 2; j++) {
-            Vector joint = SK.GetEntity(ea->point[i])->PointGetNum();
-            if(!joint.Equals(SK.GetEntity(eb->point[j])->PointGetNum())) continue;
-
-            Vector intoJoint = joint.Minus(SK.GetEntity(ea->point[1-i])->PointGetNum()),
-                   outOfJoint = SK.GetEntity(eb->point[1-j])->PointGetNum().Minus(joint);
-            bool aIntoJoint = ea->VectorGetNum().Dot(intoJoint) > 0,
-                 bOutOfJoint = eb->VectorGetNum().Dot(outOfJoint) > 0;
-            other = (aIntoJoint != bOutOfJoint);
-            return;
-        }
-    }
-}
-
 bool ConstraintBase::IsJointAngle() const {
     return type == Type::ANGLE && jointAngle != 0 && workplane != EntityBase::FREE_IN_3D;
 }

@@ -101,33 +101,46 @@ static bool Solved() {
 }
 
 // Converting an angle to a joint angle leaves the sketch where it is, and
-// gives it the signed angle by the right-hand rule: positive when link B turns
-// counter-clockwise from straight on. That must not depend on which way round
-// either line was drawn.
-TEST_CASE(convert_signed) {
+// keeps the reading it had, now signed by the right-hand rule: an interior
+// acute angle stays acute. However either line was drawn, and whichever way
+// the plain angle read, the reading straight on from the first line is then
+// one of the four that U steps through.
+TEST_CASE(convert_keeps_reading) {
     for(double degrees : { 60.0, -60.0, 135.0, -135.0 }) {
-        for(int k = 0; k < 4; k++) {
+        for(int k = 0; k < 8; k++) {
             CHECK_LOAD("workplane.slvs");
             Joint j = MakeJoint(degrees, (k & 1) != 0, (k & 2) != 0);
-            RunCommand(j.angle, Command::JOINT_ANGLE);
+            if(k & 4) RunCommand(j.angle, Command::OTHER_ANGLE);
+            double plain = AngleOf(j)->valA;
 
+            RunCommand(j.angle, Command::JOINT_ANGLE);
             CHECK_TRUE(AngleOf(j)->jointAngle == 1);
-            CHECK_EQ_EPS(AngleOf(j)->valA, degrees);
+            CHECK_EQ_EPS(fabs(AngleOf(j)->valA), plain);
             CHECK_TRUE(Solved());
             CHECK_EQ_EPS(GeometryAngle(j), degrees);
+
+            bool straightOn = false;
+            for(int i = 0; i < 4; i++) {
+                if(fabs(AngleOf(j)->valA - degrees) < 1e-6) straightOn = true;
+                RunCommand(j.angle, Command::OTHER_ANGLE);
+                CHECK_EQ_EPS(GeometryAngle(j), degrees);
+            }
+            CHECK_TRUE(straightOn);
         }
     }
 }
 
-// Toggling back gives a plain angle, again without moving anything.
+// Toggling back gives a plain angle that reads as it did, again without moving
+// anything.
 TEST_CASE(convert_back) {
     CHECK_LOAD("workplane.slvs");
     Joint j = MakeJoint(-60, /*reverseA=*/true, /*reverseB=*/false);
+    double plain = AngleOf(j)->valA;
     RunCommand(j.angle, Command::JOINT_ANGLE);
     RunCommand(j.angle, Command::JOINT_ANGLE);
 
     CHECK_TRUE(AngleOf(j)->jointAngle == 0);
-    CHECK_EQ_EPS(AngleOf(j)->valA, 60);
+    CHECK_EQ_EPS(AngleOf(j)->valA, plain);
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(GeometryAngle(j), -60);
 }
@@ -176,11 +189,12 @@ TEST_CASE(reference_counts_turns) {
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     };
 
+    double start = AngleOf(j)->valA;
     for(int step = 1; step <= 24; step++) turnTo(60 + 30*step);
-    CHECK_EQ_EPS(AngleOf(j)->valA, 60 + 720);
+    CHECK_EQ_EPS(AngleOf(j)->valA, start + 720);
 
     for(int step = 1; step <= 36; step++) turnTo(60 + 720 - 30*step);
-    CHECK_EQ_EPS(AngleOf(j)->valA, 60 - 360);
+    CHECK_EQ_EPS(AngleOf(j)->valA, start - 360);
 }
 
 // U steps through the ways of measuring a joint angle that leave the sketch
@@ -677,6 +691,31 @@ TEST_CASE(other_way_round_coupled) {
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(GeometryAngle(a), 60);
     CHECK_EQ_EPS(GeometryAngle(b), 120);
+}
+
+// Joint angles measured as interior angles, coupled by a ratio, go to zero
+// together: turning the leader closed folds the follower closed too.
+TEST_CASE(interior_angles_close_together) {
+    CHECK_LOAD("workplane.slvs");
+    // Links drawn so that the plain angle is the interior one between them.
+    Joint a = MakeJoint(150, true, false, Vector::From(-25, 10, 0));
+    Joint b = MakeJoint(120, true, false, Vector::From(-25, -10, 0));
+    CHECK_EQ_EPS(AngleOf(a)->valA, 30);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 60);
+    RunCommand(a.angle, Command::JOINT_ANGLE);
+    RunCommand(b.angle, Command::JOINT_ANGLE);
+    CHECK_EQ_EPS(fabs(AngleOf(a)->valA), 30);
+    CHECK_EQ_EPS(fabs(AngleOf(b)->valA), 60);
+
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    CHECK_EQ_EPS(AngleOf(b)->jointRatio, 2);
+    for(double degrees : { 20.0, 10.0, 0.0 }) {
+        SetValue(a, copysign(degrees, AngleOf(a)->valA));
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(fabs(AngleOf(b)->valA), 2 * degrees);
+        // The interior angle between the links is what they read.
+        CHECK_EQ_EPS(180 - fabs(GeometryAngle(b)), 2 * degrees);
+    }
 }
 
 // What can't be coupled isn't.

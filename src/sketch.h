@@ -760,7 +760,6 @@ public:
     // Some helpers when generating symbolic constraint equations
     void ModifyToSatisfy();
     double JointAngleMeasured() const;
-    void OrientForJointAngle();
     bool IsJointAngle() const;
     bool JointAngleHasParam() const;
     double JointAngleValue() const;
