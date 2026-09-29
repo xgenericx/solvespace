@@ -65,7 +65,10 @@ void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
 
     const int both = Group::POSE_A | Group::POSE_B;
     if((g->posesTaught & both) != both) {
-        Error(_("Teach the group both of its poses, A and B, first."));
+        Error(_("Teach the group both of its poses first: set its dimensions for "
+                "the first pose and choose Analyze -> Teach Pose A (Ctrl+Shift+J), "
+                "then for the second and choose Teach Pose B (Ctrl+Shift+K). "
+                "They're also on the group's page in the Property Browser."));
         return;
     }
     struct Move {

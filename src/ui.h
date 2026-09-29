@@ -191,6 +191,8 @@ enum class Command : uint32_t {
     STOP_TRACING,
     STEP_DIM,
     POSE_MODE,
+    POSE_TEACH_A,
+    POSE_TEACH_B,
     POSE_PATH_PREVIEW,
     // Help
     LOCALE,

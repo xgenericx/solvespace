@@ -870,6 +870,14 @@ void SolveSpaceUI::MenuAnalyze(Command id) {
             break;
         }
 
+        case Command::POSE_TEACH_A:
+            SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+            break;
+
+        case Command::POSE_TEACH_B:
+            SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+            break;
+
         case Command::POSE_PATH_PREVIEW:
             SS.TogglePosePreview(SS.GW.activeGroup);
             break;

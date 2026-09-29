@@ -37,7 +37,8 @@ Constraints:
 
 Poses:
 * A group can be taught two poses, A and B, each the values of all of its
-  dimensions. In pose mode (Analyze -> Toggle Pose Mode, Ctrl+Shift+M) they
+  dimensions (Analyze -> Teach Pose A, Ctrl+Shift+J, and B, Ctrl+Shift+K).
+  In pose mode (Analyze -> Toggle Pose Mode, Ctrl+Shift+M) they
   all move in proportion as S goes from 0 at A to 1 at B, and beyond: for
   joint angles, a move in joint space. S can be set, stepped and played from
   the group's screen, or from the home screen; dragging the sketch moves
