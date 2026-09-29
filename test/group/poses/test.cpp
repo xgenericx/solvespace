@@ -329,6 +329,52 @@ TEST_CASE(drag_moves_along) {
     CHECK_TRUE(G()->solved.dof == dofBefore);
 }
 
+// A drag goes on from one move to the next, but stops at the first and last
+// pose, however much further the point is dragged.
+TEST_CASE(drag_across_moves_to_the_ends) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(0, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 120);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+
+    // The tip goes round the shoulder as the shoulder turns.
+    double r = Reach(0, 45, 10, 8).Magnitude(),
+           offset = atan2(Reach(0, 45, 10, 8).y, Reach(0, 45, 10, 8).x) * 180 / PI;
+    auto dragTo = [&](double shoulderDegrees) {
+        double a = (shoulderDegrees + offset) * PI / 180;
+        SK.GetEntity(arm.tip)->PointForceTo(Vector::From(r * cos(a), r * sin(a), 0));
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    };
+    SS.GW.pending.point = arm.tip;
+    bool crossed = false;
+    for(double d = 5; d <= 160; d += 5) {
+        dragTo(d);
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(G()->poseS >= 0 && G()->poseS <= 2);
+        if(G()->poseS > 1.05) crossed = true;
+    }
+    CHECK_TRUE(crossed);
+    CHECK_EQ_EPS(G()->poseS, 2);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(120, 45, 10, 8)));
+
+    for(double d = 115; d >= -40; d -= 5) {
+        dragTo(d);
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(G()->poseS >= 0 && G()->poseS <= 2);
+    }
+    CHECK_EQ_EPS(G()->poseS, 0);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(0, 45, 10, 8)));
+    SS.GW.pending.point = {};
+}
+
 // Editing a dimension that is moving between the poses turns pose mode off,
 // leaving the others where they are, so that the new pose can be taught.
 TEST_CASE(edit_turns_pose_mode_off) {
@@ -432,6 +478,24 @@ TEST_CASE(path_preview) {
     // And it's off again.
     SS.TogglePosePreview(SS.GW.activeGroup);
     CHECK_TRUE(SS.posePreview.group.v == 0);
+}
+
+// With nothing selected, the preview is of the whole group as it moves: the
+// lines that move, at each step, but not those that don't.
+TEST_CASE(path_preview_of_everything) {
+    CHECK_LOAD("workplane.slvs");
+    TaughtArm();
+    SS.SetPoseMode(SS.GW.activeGroup, true);
+    SS.GW.ClearSelection();
+    SS.TogglePosePreview(SS.GW.activeGroup);
+    CHECK_TRUE(SS.posePreview.group == SS.GW.activeGroup);
+    CHECK_TRUE(SS.posePreview.paths.empty());
+    int steps = G()->PoseSteps();
+    CHECK_TRUE((int)SS.posePreview.frames.size() == steps + 1);
+    // The two links move, each a single line; the base line doesn't.
+    for(const auto &frame : SS.posePreview.frames) CHECK_TRUE(frame.size() == 2);
+    SS.TogglePosePreview(SS.GW.activeGroup);
+    CHECK_TRUE(SS.posePreview.frames.empty());
 }
 
 // The previewed path, ticked at each step, and in pose mode a note of S.

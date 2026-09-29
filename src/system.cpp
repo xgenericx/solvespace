@@ -454,13 +454,16 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     g->GenerateEquations(&eq);
 
     // In pose mode, S is fixed where it was put, unless the group is being
-    // dragged, when it is left free, so that the drag moves along the move.
+    // dragged, when it is left free, so that the drag moves along the moves;
+    // except where the drag has reached the first or last pose.
+    g->poseSFree = false;
     if(g->PoseModeActive() && param.FindByIdNoOops(g->PoseSParam())) {
         bool dragging = false;
         for(hParam hp : dragged) {
             if(param.FindByIdNoOops(hp)) dragging = true;
         }
-        if(!dragging) {
+        g->poseSFree = dragging && !g->poseHoldS;
+        if(!g->poseSFree) {
             Equation e = {};
             e.e = Expr::From(g->PoseSParam())->Minus(Expr::From(g->poseS));
             e.h = g->h.equation(Group::POSE_S_EQUATION);

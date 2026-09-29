@@ -676,11 +676,14 @@ public:
         POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2,
         POSE_SAMPLE_MISMATCH = 3
     };
+    // And at each sample, the lines and curves of the group that move, as
+    // pairs of the ends of short lines, to show the whole sketch as it goes.
     struct {
-        hGroup                              group;
-        std::vector<hEntity>                points;
-        std::vector<std::vector<Vector>>    paths;
-        std::vector<int>                    flags;
+        hGroup                                              group;
+        std::vector<hEntity>                                points;
+        std::vector<std::vector<Vector>>                    paths;
+        std::vector<int>                                    flags;
+        std::vector<std::vector<std::pair<Vector, Vector>>> frames;
     } posePreview;
     SEdgeList nakedEdges;
     struct {

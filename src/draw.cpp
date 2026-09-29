@@ -785,6 +785,27 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     canvas->DrawEdges(tracedEdges, hcsAnalyze);
     tracedEdges.Clear();
 
+    // The group previewed as it moves between its poses: faintly, the lines
+    // and curves that move, at each step, and fainter still beyond the poses.
+    if(!SS.posePreview.frames.empty()) {
+        Canvas::Stroke strokeFrame = Style::Stroke(Style::ANALYZE);
+        strokeFrame.layer = Canvas::Layer::NORMAL;
+        strokeFrame.width = 1;
+        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(70);
+        Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
+        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(30);
+        Canvas::hStroke hcsFrameBeyond = canvas->GetStroke(strokeFrame);
+        const std::vector<int> &flags = SS.posePreview.flags;
+        for(size_t j = 0; j < SS.posePreview.frames.size() && j < flags.size(); j++) {
+            if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
+            Canvas::hStroke hcs = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED)
+                                  ? hcsFrameBeyond : hcsFrame;
+            for(const std::pair<Vector, Vector> &piece : SS.posePreview.frames[j]) {
+                canvas->DrawLine(piece.first, piece.second, hcs);
+            }
+        }
+    }
+
     // And the paths previewed between the poses of a group: through each step,
     // with a tick at each, so that how fast a point moves along its path shows;
     // dashed beyond the poses, and in red where the sketch can't be solved.

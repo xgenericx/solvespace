@@ -50,13 +50,17 @@ Poses:
   changed from the list of dimensions, with S in the move. Dimensions with
   the same value in every pose hold the group together through every move.
 * S can be set, stepped and played from the group's page, or from the home
-  screen; dragging the sketch moves along the moves. The group's page shows
+  screen, which shows the poses above the dimensions they're taught from;
+  dragging the sketch moves along the moves, from one to the next, stopping
+  at the first and last pose. The dimensions driving the move that the group
+  is in are highlighted in the sketch. The group's page shows
   for each move how many dimensions drive it, and warns of any degrees of
   freedom left, of moves that can't be solved, and of poses that a move
   arrives at differently from how the next one leaves, as with an elbow
-  that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows the paths of
-  the selected points, a tick at each step, red where the sketch can't be
-  solved or would jump. Joint angles keep counting turns through the moves.
+  that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows, faintly,
+  the lines and curves that move at each step, and the paths of the selected
+  points, if any, a tick at each step, red where the sketch can't be solved
+  or would jump. Joint angles keep counting turns through the moves.
   Plain angles don't move, and dimensions that follow a joint angle follow
   it. Older versions open the sketch as it was saved.
 

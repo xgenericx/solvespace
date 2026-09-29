@@ -379,11 +379,13 @@ void SolveSpaceUI::ClearPosePreview() {
     posePreview.points.clear();
     posePreview.paths.clear();
     posePreview.flags.clear();
+    posePreview.frames.clear();
     poseWalk.dirty = true;
 }
 
-// Preview the paths of the selected points, and of the ends of the selected
-// lines and arcs, as the group moves between its poses; or stop.
+// Preview the group as it moves between its poses: faintly, the lines and
+// curves that move, at each step; and the paths of the selected points, and
+// of the ends of the selected lines and arcs, if any. Or stop.
 void SolveSpaceUI::TogglePosePreview(hGroup hg) {
     if(posePreview.group == hg) {
         ClearPosePreview();
@@ -410,12 +412,6 @@ void SolveSpaceUI::TogglePosePreview(hGroup hg) {
             default: break;
         }
     }
-    if(points.empty()) {
-        Error(_("Select the points, or the lines or arcs whose ends are the points, "
-                "to preview the paths of."));
-        return;
-    }
-
     ClearPosePreview();
     posePreview.group = hg;
     posePreview.points = points;
@@ -446,6 +442,7 @@ void SolveSpaceUI::UpdatePoseWalk() {
     poseWalk.mismatch.clear();
     posePreview.paths.clear();
     posePreview.flags.clear();
+    posePreview.frames.clear();
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     if(!g || !g->PoseModeActive()) return;
 
@@ -467,6 +464,31 @@ void SolveSpaceUI::UpdatePoseWalk() {
         for(hEntity he : groupPoints) at.push_back(SK.GetEntity(he)->PointGetNum());
         return at;
     };
+    // For the preview, the group's lines and curves, each as short lines.
+    typedef std::vector<std::pair<Vector, Vector>> Pieces;
+    bool previewing = (posePreview.group == hg);
+    std::vector<hEntity> curves;
+    if(previewing) {
+        for(const Entity &e : SK.entity) {
+            if(e.group != hg || e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) {
+                continue;
+            }
+            curves.push_back(e.h);
+        }
+    }
+    auto piecesOf = [&](hEntity he) {
+        Pieces pieces;
+        SBezierList sbl = {};
+        SK.GetEntity(he)->GenerateBezierCurves(&sbl);
+        for(int i = 0; i < sbl.l.n; i++) {
+            List<Vector> lv = {};
+            sbl.l[i].MakePwlInto(&lv);
+            for(int k = 1; k < lv.n; k++) pieces.push_back({ lv[k - 1], lv[k] });
+            lv.Clear();
+        }
+        sbl.Clear();
+        return pieces;
+    };
 
     const int n = g->PoseCount(), steps = g->PoseSteps(), lastK = (n - 1) * steps;
     const double s0 = g->poseS;
@@ -477,6 +499,7 @@ void SolveSpaceUI::UpdatePoseWalk() {
     int count = kmax - kmin + 1;
     posePreview.paths.assign(points.size(), std::vector<Vector>(count));
     posePreview.flags.assign(count, POSE_SAMPLE_OK);
+    std::vector<std::vector<Pieces>> curveAt(curves.size(), std::vector<Pieces>(count));
     poseWalk.group = hg;
     poseWalk.segmentDof.assign(n - 1, -1);
     poseWalk.segmentSolved.assign(n - 1, 1);
@@ -535,6 +558,7 @@ void SolveSpaceUI::UpdatePoseWalk() {
         for(size_t i = 0; i < points.size(); i++) {
             posePreview.paths[i][j] = SK.GetEntity(points[i])->PointGetNum();
         }
+        for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = piecesOf(curves[i]);
     };
 
     int kstart = max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
@@ -547,9 +571,37 @@ void SolveSpaceUI::UpdatePoseWalk() {
     SK.GetGroup(hg)->poseS = s0;
     SolveGroup(hg, /*andFindFree=*/false);
     restore();
-    if(points.empty()) {
+    if(!previewing) {
         posePreview.paths.clear();
         posePreview.flags.clear();
+        return;
+    }
+
+    // Of the lines and curves, just those that move; the others would only
+    // be drawn over themselves at every step.
+    posePreview.frames.assign(count, Pieces());
+    for(size_t i = 0; i < curves.size(); i++) {
+        const Pieces &first = curveAt[i][0];
+        bool moves = false;
+        for(int j = 1; j < count && !moves; j++) {
+            const Pieces &at = curveAt[i][j];
+            if(at.size() != first.size()) {
+                moves = true;
+                break;
+            }
+            for(size_t k = 0; k < at.size(); k++) {
+                if(at[k].first.Minus(first[k].first).Magnitude() > 1e3 * LENGTH_EPS ||
+                   at[k].second.Minus(first[k].second).Magnitude() > 1e3 * LENGTH_EPS) {
+                    moves = true;
+                    break;
+                }
+            }
+        }
+        if(!moves) continue;
+        for(int j = 0; j < count; j++) {
+            Pieces &frame = posePreview.frames[j];
+            frame.insert(frame.end(), curveAt[i][j].begin(), curveAt[i][j].end());
+        }
     }
 }
 

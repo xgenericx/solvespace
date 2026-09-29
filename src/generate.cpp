@@ -595,6 +595,23 @@ void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {
     }
     g->solved.how = how;
     Platform::FreeAllTemporary();
+
+    // A drag can move from one move between poses to the next, but not
+    // beyond the first or last pose: if it went there, solve again with S
+    // held at that pose.
+    g = SK.GetGroup(hg);
+    if(g->poseSFree && !g->poseHoldS) {
+        double last = g->PoseCount() - 1;
+        Param *p = SK.param.FindByIdNoOops(g->PoseSParam());
+        if(p && (p->val < 0 || p->val > last)) {
+            g->poseS = (p->val < 0) ? 0 : last;
+            // Exactly there, from where the solver starts.
+            p->val = g->poseS;
+            g->poseHoldS = true;
+            SolveGroup(hg, andFindFree);
+            SK.GetGroup(hg)->poseHoldS = false;
+        }
+    }
 }
 
 SolveResult SolveSpaceUI::TestRankForGroup(hGroup hg, int *rank) {

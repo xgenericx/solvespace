@@ -218,6 +218,11 @@ public:
     // Not saved: which move to solve for, plus one, if not the one that S is
     // in; to look at both sides of a pose between two moves.
     int         poseSegmentOverride;
+    // Not saved: whether S was left free in the last solve, for a drag; and
+    // whether to hold it fixed anyway, where a drag has reached the first or
+    // last pose, which it can't go beyond.
+    bool        poseSFree;
+    bool        poseHoldS;
     enum { MAX_POSES = 20, DEFAULT_POSE_STEPS = 20 };
     static const int POSE_S_PARAM = 64, POSE_S_EQUATION = 64;
 
