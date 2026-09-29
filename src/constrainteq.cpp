@@ -220,6 +220,10 @@ bool ConstraintBase::JointAngleHasParam() const {
     if(Group *g = SK.group.FindByIdNoOops(group)) {
         if(g->allDimsReference) return false;
     }
+    // One taking part in moves between poses is, whether it drives the move
+    // that its group is in or only measures during it, so that its parameter
+    // is there whichever move is solved for.
+    if(IsPosed()) return true;
     // A reference one that others follow is solved for too, since they need
     // its angle in the solve.
     if(reference) return IsJointLeader();
@@ -263,27 +267,31 @@ double ConstraintBase::FollowedValue() const {
 }
 
 // The value that the dimension holds its measurement to: its own value, the
-// one that it follows from a joint angle, or the one it has at the group's S
-// between its taught poses.
+// one that it follows from a joint angle, or, driving a move between its
+// group's poses, the one it has at the group's S, going in proportion from
+// its value in the pose that the move is from to that in the one it goes to.
 Expr *ConstraintBase::ValueExpr() const {
     if(ConstraintBase *leader = JointLeader()) {
         Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
                                                    : Expr::From(leader->valA);
         return theta->Times(Expr::From(jointRatio))->Plus(Expr::From(jointOffset));
     }
-    if(IsPosed()) {
-        Expr *s = Expr::From(SK.GetGroup(group)->PoseSParam());
-        return Expr::From(poseA)->Plus(s->Times(Expr::From(poseB - poseA)));
+    if(IsPoseDriver()) {
+        Group *g = SK.GetGroup(group);
+        int k = g->PoseSegment(PoseSValue());
+        Expr *t = Expr::From(g->PoseSParam())->Minus(Expr::From((double)k));
+        return Expr::From(poseValue[k])->Plus(
+               t->Times(Expr::From(poseValue[k + 1] - poseValue[k])));
     }
     return Expr::From(valA);
 }
 
-// Whether it can move between poses: a driving dimension that doesn't follow
-// a joint angle. Not a plain angle, which is solved by its cosine, and so could
-// turn to its mirror image on the way; nor a reference dimension, which only
-// measures, nor one in a group where all of them are.
+// Whether it can move between poses: a dimension that doesn't follow a joint
+// angle. Not a plain angle, which is solved by its cosine, and so could turn
+// to its mirror image on the way; nor one in a group where all of them are
+// only measurements.
 bool ConstraintBase::CanBePosed() const {
-    if(!HasLabel() || type == Type::COMMENT || reference) return false;
+    if(!HasLabel() || type == Type::COMMENT) return false;
     if(type == Type::ANGLE && jointAngle == 0) return false;
     if(JointLeader()) return false;
     if(Group *g = SK.group.FindByIdNoOops(group)) {
@@ -292,15 +300,47 @@ bool ConstraintBase::CanBePosed() const {
     return true;
 }
 
-// Whether it is moving between poses now: its group is in pose mode, and it
-// has a value for both.
+// Whether it is taking part in its group's moves between poses now: the group
+// is in pose mode, and it has a value in every pose.
 bool ConstraintBase::IsPosed() const {
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || !g->PoseModeActive()) return false;
-    if((poseTaught & (Group::POSE_A | Group::POSE_B)) != (Group::POSE_A | Group::POSE_B)) {
-        return false;
-    }
+    int all = (1 << g->PoseCount()) - 1;
+    if((poseTaught & all) != all) return false;
     return CanBePosed();
+}
+
+// Whether it has the same value in every pose, like the length of a link; so
+// it isn't moved, but holds the group together through every move.
+bool ConstraintBase::IsPoseStructure() const {
+    int n = SK.GetGroup(group)->PoseCount();
+    for(int i = 1; i < n; i++) {
+        if(fabs(poseValue[i] - poseValue[0]) > 1e-9 * max(1.0, fabs(poseValue[0]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Whether, taking part in the moves, it drives the one that S = s is in, or
+// only measures during it. A part of the structure drives them all, unless it
+// is itself only a measurement.
+bool ConstraintBase::DrivesAtPose(double s) const {
+    if(IsPoseStructure()) return !reference;
+    int to = SK.GetGroup(group)->PoseSegment(s) + 1;
+    return !(poseFree & (1 << to));
+}
+
+bool ConstraintBase::IsPoseDriver() const {
+    return IsPosed() && DrivesAtPose(PoseSValue());
+}
+
+// Whether it only measures, generating no equations: if it's a reference
+// dimension, or, taking part in the moves between poses, if it doesn't drive
+// the one that its group is in.
+bool ConstraintBase::ActsAsReference() const {
+    if(IsPosed()) return !DrivesAtPose(PoseSValue());
+    return reference;
 }
 
 // Its group's S, as last solved for.
@@ -310,13 +350,16 @@ double ConstraintBase::PoseSValue() const {
     return g->poseS;
 }
 
-// The value it would hold with its group at S = s: between its poses, or
-// following a joint angle that is.
+// The value it would hold with its group at S = s, on the way from the pose
+// before to the pose after; or following a joint angle that is.
 double ConstraintBase::ValueAtPose(double s) const {
     if(ConstraintBase *leader = JointLeader()) {
         return jointRatio * leader->ValueAtPose(s) + jointOffset;
     }
-    if(IsPosed()) return poseA + s * (poseB - poseA);
+    if(IsPosed()) {
+        int k = SK.GetGroup(group)->PoseSegment(s);
+        return poseValue[k] + (s - k) * (poseValue[k + 1] - poseValue[k]);
+    }
     return IsJointAngle() ? JointAngleValue() : valA;
 }
 
@@ -450,7 +493,7 @@ void ConstraintBase::Generate(ParamList *l) {
 
 void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                                        bool forReference) const {
-    if(reference && !forReference) return;
+    if(ActsAsReference() && !forReference) return;
 
     Expr *exA = ValueExpr();
     switch(type) {

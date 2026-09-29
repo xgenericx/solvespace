@@ -191,8 +191,8 @@ enum class Command : uint32_t {
     STOP_TRACING,
     STEP_DIM,
     POSE_MODE,
-    POSE_TEACH_A,
-    POSE_TEACH_B,
+    POSE_TEACH_NEW,
+    POSE_RETEACH,
     POSE_PATH_PREVIEW,
     // Help
     LOCALE,
@@ -529,6 +529,9 @@ public:
     static void ScreenPoseChangeSteps(int link, uint32_t v);
     static void ScreenPosePreview(int link, uint32_t v);
     static void ScreenPoseSelectMoving(int link, uint32_t v);
+    static void ScreenPoseInsert(int link, uint32_t v);
+    static void ScreenPoseDelete(int link, uint32_t v);
+    static void ScreenPoseToggleDriver(int link, uint32_t v);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);

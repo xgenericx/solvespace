@@ -809,7 +809,8 @@ void GraphicsWindow::Draw(Canvas *canvas) {
                 if(j == 0) continue;
                 int a = flags[j - 1], b = flags[j];
                 Canvas::hStroke hcs = hcsAnalyze;
-                if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED) {
+                if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
+                   a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH) {
                     hcs = hcsFailed;
                 } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
                           b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
@@ -854,7 +855,9 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // top right corner: its dimensions aren't then theirs to change.
     Group *active = SK.group.FindByIdNoOops(activeGroup);
     if(active && active->PoseModeActive()) {
-        std::string text = ssprintf("POSE  S = %.3f", active->poseS);
+        int k = active->PoseSegment(active->poseS);
+        std::string text = ssprintf("POSE  S = %.3f  %c to %c", active->poseS,
+                                    Group::PoseName(k), Group::PoseName(k + 1));
         double h = Style::DefaultTextHeight() / camera.scale;
         double w = VectorFont::Builtin()->GetWidth(h, text);
         Vector u = camera.projRight, v = camera.projUp;

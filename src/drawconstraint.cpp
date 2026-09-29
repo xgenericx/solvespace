@@ -29,7 +29,7 @@ std::string Constraint::Label() const {
         // is shown with its sign, since that changes as the joint turns.
         result = SS.MmToStringSI((JointLeader() && ValueCanBeNegative()) ? valA : fabs(valA));
     }
-    if(reference) {
+    if(ActsAsReference()) {
         result += " REF";
     }
     // And what it follows, if it follows a joint angle.

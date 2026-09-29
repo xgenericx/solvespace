@@ -71,11 +71,18 @@ static bool Solved() {
 // at the origin, then two links, each with a length, and at each joint a
 // joint angle, measured from straight on.
 struct Arm {
-    hEntity shoulder, elbow, tip;
+    hEntity shoulder, elbow, tip, baseLine;
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
+    hConstraint tipX, tipY;
 };
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
+    // Without the fixture's two lines, which are free, so that the arm is
+    // all there is and has no degrees of freedom.
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
     Arm arm = {};
     hRequest base  = AddLine(Vector::From(-10, 0, 0), Vector::From(0, 0, 0));
     double a1 = shoulderDegrees * PI / 180, a2 = (shoulderDegrees + elbowDegrees) * PI / 180;
@@ -86,6 +93,7 @@ static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, do
     arm.shoulder = link1.entity(1);
     arm.elbow = link1.entity(2);
     arm.tip = link2.entity(2);
+    arm.baseLine = base.entity(0);
 
     for(int i : { 1, 2 }) {
         Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, base.entity(i),
@@ -110,6 +118,26 @@ static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, do
     return arm;
 }
 
+// Where the tip of the arm is, in x and y, as the signed distances from it to
+// the base line and to a fixed line through the shoulder across it. These are
+// reference dimensions, which only measure, until chosen to drive a move.
+static void AddTipCoordinates(Arm *arm) {
+    hRequest across = AddLine(Vector::From(0, -5, 0), Vector::From(0, 5, 0));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, across.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    arm->tipY = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, arm->tip, {},
+                              arm->baseLine, {}, 0);
+    arm->tipX = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, arm->tip, {},
+                              across.entity(0), {}, 0);
+    for(hConstraint hc : { arm->tipX, arm->tipY }) {
+        Get(hc)->reference = true;
+        Get(hc)->ModifyToSatisfy();
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
 // Where the tip of the arm is for these joint angles and lengths.
 static Vector Reach(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     double a1 = shoulderDegrees * PI / 180, a2 = (shoulderDegrees + elbowDegrees) * PI / 180;
@@ -124,11 +152,11 @@ static bool Near(Vector a, Vector b) {
 static Arm TaughtArm() {
     StubUndoMenus();
     Arm arm = MakeArm(30, 45, 10, 8);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     SetValue(arm.shoulderAngle, 100);
     SetValue(arm.elbowAngle, -60);
     SetValue(arm.lowerLength, 12);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+    SS.TeachPose(SS.GW.activeGroup, 1);
     return arm;
 }
 
@@ -176,9 +204,9 @@ TEST_CASE(joint_turns_through_move) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
     Arm arm = MakeArm(0, 20, 10, 8);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     SetValue(arm.shoulderAngle, 720);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+    SS.TeachPose(SS.GW.activeGroup, 1);
     SS.SetPoseMode(SS.GW.activeGroup, true);
 
     for(double s : { 0.5, 0.25, 0.0, 0.625 }) {
@@ -195,9 +223,9 @@ TEST_CASE(pose_mode_on_from_elsewhere) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
     Arm arm = MakeArm(0, 20, 10, 8);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     SetValue(arm.shoulderAngle, 720);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+    SS.TeachPose(SS.GW.activeGroup, 1);
     SetValue(arm.shoulderAngle, 90);
     CHECK_TRUE(G()->poseS == 1);
 
@@ -233,15 +261,16 @@ TEST_CASE(what_moves) {
     Get(measured)->reference = true;
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
 
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     SetValue(arm.shoulderAngle, 60);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+    SS.TeachPose(SS.GW.activeGroup, 1);
     SS.SetPoseMode(SS.GW.activeGroup, true);
     CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0.5));
     CHECK_TRUE(Solved());
 
     CHECK_FALSE(Get(plain)->IsPosed());
-    CHECK_FALSE(Get(measured)->IsPosed());
+    CHECK_TRUE(Get(measured)->ActsAsReference());
+    CHECK_FALSE(Get(measured)->IsPoseDriver());
     CHECK_FALSE(Get(follower)->IsPosed());
     CHECK_TRUE(Get(arm.shoulderAngle)->IsPosed());
     CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 45);
@@ -255,9 +284,9 @@ TEST_CASE(refuses_negative_length) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
     Arm arm = MakeArm(30, 45, 10, 8);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     SetValue(arm.lowerLength, 2);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+    SS.TeachPose(SS.GW.activeGroup, 1);
     SS.SetPoseMode(SS.GW.activeGroup, true);
 
     CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 1.2));
@@ -325,11 +354,11 @@ TEST_CASE(teach_in_pose_mode) {
     CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0.5));
     Vector tip = PointAt(arm.tip);
 
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     CHECK_TRUE(G()->poseS == 0);
     CHECK_TRUE(Solved());
     CHECK_TRUE(Near(PointAt(arm.tip), tip));
-    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseA, 65);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 65);
     CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 1));
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(100, -60, 10, 12)));
 }
@@ -394,8 +423,8 @@ TEST_CASE(path_preview) {
 
     // Beyond the poses, the path goes on to S, and those steps are marked.
     CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 1.25));
-    SS.posePreview.dirty = true;
-    SS.UpdatePosePreview();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
     CHECK_TRUE((int)SS.posePreview.paths[0].size() == steps + 1 + steps / 4);
     CHECK_TRUE(SS.posePreview.flags.back() == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED);
     CHECK_TRUE(SS.posePreview.flags[steps] == SolveSpaceUI::POSE_SAMPLE_OK);
@@ -429,11 +458,11 @@ TEST_CASE(save_and_older_versions) {
     CHECK_TRUE(ReadFile(path, &data));
     CHECK_TRUE(data.find("pose") == std::string::npos);
 
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+    SS.TeachPose(SS.GW.activeGroup, 0);
     SetValue(arm.shoulderAngle, 100);
     SetValue(arm.elbowAngle, -60);
     SetValue(arm.lowerLength, 12);
-    SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+    SS.TeachPose(SS.GW.activeGroup, 1);
     SS.SetPoseMode(SS.GW.activeGroup, true);
     CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0.5));
     Vector tip = PointAt(arm.tip);
@@ -467,4 +496,266 @@ TEST_CASE(save_and_older_versions) {
     CHECK_FALSE(G()->PoseModeActive());
     CHECK_TRUE(Solved());
     CHECK_TRUE(Near(PointAt(arm.tip), tip));
+}
+
+// A list of poses: S goes from 0 at A to 1 at B and 2 at C, each move in
+// proportion from one pose to the next, and beyond the last.
+TEST_CASE(three_poses) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    SS.TeachPose(SS.GW.activeGroup, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SetValue(arm.lowerLength, 12);
+    SS.TeachPose(SS.GW.activeGroup, 1);
+    SetValue(arm.shoulderAngle, 0);
+    SetValue(arm.elbowAngle, 90);
+    SetValue(arm.lowerLength, 10);
+    SS.TeachPose(SS.GW.activeGroup, 2);
+    CHECK_TRUE(G()->PoseCount() == 3);
+    CHECK_EQ_EPS(G()->poseS, 2);
+    SS.SetPoseMode(SS.GW.activeGroup, true);
+    CHECK_TRUE(G()->solved.dof == 0);
+
+    for(double s : { 0.5, 1.5, 2.0, 1.0, 0.0, 2.5, 0.25 }) {
+        CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, s));
+        CHECK_TRUE(Solved());
+        double shoulder, elbow, lower;
+        if(s <= 1) {
+            shoulder = 30 + s * 70;
+            elbow = 45 - s * 105;
+            lower = 8 + s * 4;
+        } else {
+            shoulder = 100 - (s - 1) * 100;
+            elbow = -60 + (s - 1) * 150;
+            lower = 12 - (s - 1) * 2;
+        }
+        CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, shoulder);
+        CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, elbow);
+        CHECK_EQ_EPS(Get(arm.lowerLength)->valA, lower);
+        CHECK_TRUE(Near(PointAt(arm.tip), Reach(shoulder, elbow, 10, lower)));
+    }
+}
+
+// A joint angle keeps counting turns through a list of moves, out and back.
+TEST_CASE(turns_through_several_moves) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(0, 20, 10, 8);
+    SS.TeachPose(SS.GW.activeGroup, 0);
+    SetValue(arm.shoulderAngle, 720);
+    SS.TeachPose(SS.GW.activeGroup, 1);
+    SetValue(arm.shoulderAngle, 0);
+    SS.TeachPose(SS.GW.activeGroup, 2);
+    SS.SetPoseMode(SS.GW.activeGroup, true);
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0));
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 1));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 720);
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0));
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 2));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 0);
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 1.25));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 540);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(540, 20, 10, 8)));
+}
+
+// Each move can be made by different dimensions. The move to B is by the
+// joints, the default, and the tip curves; the move to C is by the tip's
+// position, and the tip goes in a straight line while the joints measure.
+TEST_CASE(move_by_tool_position) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    // A new pose is moved to by what drives, not by what only measures.
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
+    CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 2));
+    CHECK_TRUE(SS.PoseDimensionsThatDiffer(hg) == 4);
+    CHECK_TRUE(SS.PoseDrivers(hg, 1) == 2);
+
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.05));
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        SS.TogglePoseDriver(hc);
+    }
+    CHECK_FALSE(Get(arm.shoulderAngle)->IsPoseDriver());
+    CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
+    CHECK_TRUE(Get(arm.tipX)->IsPoseDriver());
+    CHECK_TRUE(Get(arm.upperLength)->IsPoseStructure());
+    CHECK_TRUE(Get(arm.upperLength)->IsPoseDriver());
+    CHECK_TRUE(SS.PoseDrivers(hg, 2) == 2);
+
+    Vector tipB = Reach(60, 60, 10, 8), tipC = Reach(100, 40, 10, 8);
+    for(double s : { 1.25, 1.5, 1.75, 2.0, 1.0, 1.6 }) {
+        CHECK_TRUE(SS.MovePoseTo(hg, s));
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(G()->solved.dof == 0);
+        CHECK_TRUE(Near(PointAt(arm.tip), tipB.Plus(tipC.Minus(tipB).ScaledBy(s - 1))));
+    }
+    // The move to B is still by the joints.
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Get(arm.shoulderAngle)->IsPoseDriver());
+    CHECK_FALSE(Get(arm.tipX)->IsPoseDriver());
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(45, 52.5, 10, 8)));
+
+    // Walking along the moves: each is fully determined, and the arm leaves
+    // B just as it arrives there.
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.group == hg);
+    CHECK_TRUE(SS.poseWalk.segmentDof.size() == 2);
+    CHECK_TRUE(SS.poseWalk.segmentDof[0] == 0);
+    CHECK_TRUE(SS.poseWalk.segmentDof[1] == 0);
+    CHECK_TRUE(SS.poseWalk.segmentSolved[0] && SS.poseWalk.segmentSolved[1]);
+    CHECK_FALSE(SS.poseWalk.mismatch[1]);
+    CHECK_EQ_EPS(G()->poseS, 0.5);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(45, 52.5, 10, 8)));
+}
+
+// Moved to C by the tip's position, the arm arrives there with its elbow the
+// other way from how C was taught, which is how the move from C starts: at C
+// it would jump from one to the other, which the walk finds.
+TEST_CASE(arrives_differently) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 90);
+    SetValue(arm.elbowAngle, -60);
+    SS.TeachPose(hg, 2);
+    SetValue(arm.elbowAngle, -30);
+    SS.TeachPose(hg, 3);
+
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.05));
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        SS.TogglePoseDriver(hc);
+    }
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.mismatch.size() == 4);
+    CHECK_FALSE(SS.poseWalk.mismatch[1]);
+    CHECK_TRUE(SS.poseWalk.mismatch[2]);
+    CHECK_FALSE(SS.poseWalk.mismatch[3]);
+}
+
+// The path of the tip: a curve to B, moved by the joints, then a straight line
+// to C, moved by the tip's position.
+TEST_CASE(render_moves) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.05));
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        SS.TogglePoseDriver(hc);
+    }
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.5));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    CHECK_TRUE((int)SS.posePreview.paths[0].size() == 2 * G()->PoseSteps() + 1);
+    CHECK_RENDER("render_moves.png");
+}
+
+// Poses can be inserted and deleted, the others keeping their values and
+// what drives the moves to them.
+TEST_CASE(insert_and_delete) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 0);
+    SS.TeachPose(hg, 2);
+
+    SS.DeletePose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 30);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 0);
+    CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 1));
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+
+    SetValue(arm.shoulderAngle, 50);
+    SS.InsertPose(hg, 0);
+    CHECK_TRUE(G()->PoseCount() == 3);
+    CHECK_EQ_EPS(G()->poseS, 1);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 30);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 50);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[2], 0);
+    CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 1));
+    CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 2));
+
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.5));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 25);
+    SS.DeletePose(hg, 0);
+    SS.DeletePose(hg, 0);
+    CHECK_TRUE(G()->PoseCount() == 1);
+    CHECK_FALSE(G()->PoseModeActive());
+}
+
+// Files with just two poses, from before a move could be made by some
+// dimensions and not others, had them made by every driving dimension.
+TEST_CASE(two_pose_files) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "twopose.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    std::string data, old;
+    CHECK_TRUE(ReadFile(path, &data));
+    size_t start = 0;
+    while(start < data.size()) {
+        size_t end = data.find('\n', start);
+        if(end == std::string::npos) end = data.size() - 1;
+        std::string line = data.substr(start, end + 1 - start);
+        if(line.find("poseFree") == std::string::npos) old += line;
+        start = end + 1;
+    }
+    CHECK_TRUE(WriteFile(path, old));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+
+    CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 1));
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & 1);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 45);
 }

@@ -36,17 +36,29 @@ Constraints:
   they can be edited, made reference or driving, and deleted.
 
 Poses:
-* A group can be taught two poses, A and B, each the values of all of its
-  dimensions (Analyze -> Teach Pose A, Ctrl+Shift+J, and B, Ctrl+Shift+K).
-  In pose mode (Analyze -> Toggle Pose Mode, Ctrl+Shift+M) they
-  all move in proportion as S goes from 0 at A to 1 at B, and beyond: for
-  joint angles, a move in joint space. S can be set, stepped and played from
-  the group's screen, or from the home screen; dragging the sketch moves
-  along the move. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows the
-  paths of the selected points, a tick at each step, red where the sketch
-  can't be solved. Joint angles keep counting turns through a move. Plain
-  angles and reference dimensions don't move, and dimensions that follow a
-  joint angle follow it. Older versions open the sketch as it was saved.
+* A group can be taught a list of up to 20 poses, A, B, C and so on, each
+  the values of all of its dimensions (Analyze -> Teach New Pose,
+  Ctrl+Shift+J; Re-teach This Pose, Ctrl+Shift+K; or on the group's page,
+  where poses can also be inserted and deleted). In pose mode (Analyze ->
+  Toggle Pose Mode, Ctrl+Shift+M) the group moves from each pose to the next
+  as S goes from 0 at A to 1 at B, 2 at C, and beyond the first and last.
+* Each move is made by the dimensions chosen to drive the move to its pose,
+  each going in proportion from its value in the pose before to that in the
+  pose after, while the others only measure: by joint angles, a move in
+  joint space; by the position of a tool, a straight line. A new pose is
+  moved to by the dimensions that drive when it's taught; which drive can be
+  changed from the list of dimensions, with S in the move. Dimensions with
+  the same value in every pose hold the group together through every move.
+* S can be set, stepped and played from the group's page, or from the home
+  screen; dragging the sketch moves along the moves. The group's page shows
+  for each move how many dimensions drive it, and warns of any degrees of
+  freedom left, of moves that can't be solved, and of poses that a move
+  arrives at differently from how the next one leaves, as with an elbow
+  that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows the paths of
+  the selected points, a tick at each step, red where the sketch can't be
+  solved or would jump. Joint angles keep counting turns through the moves.
+  Plain angles don't move, and dimensions that follow a joint angle follow
+  it. Older versions open the sketch as it was saved.
 
 Misc:
 * Initialize the color picker to the current color instead of black.

@@ -195,9 +195,29 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.jointRatio",    'f',    &(SS.sv.c.jointRatio)         },
     { 'c',  "Constraint.jointOffset",   'f',    &(SS.sv.c.jointOffset)        },
     { 'c',  "Constraint.jointPaused",   'd',    &(SS.sv.c.jointPaused)        },
-    { 'c',  "Constraint.poseA",         'f',    &(SS.sv.c.poseA)              },
-    { 'c',  "Constraint.poseB",         'f',    &(SS.sv.c.poseB)              },
+    // A dimension's values in its group's poses, A to T.
+    { 'c',  "Constraint.poseA",         'f',    &(SS.sv.c.poseValue[0])       },
+    { 'c',  "Constraint.poseB",         'f',    &(SS.sv.c.poseValue[1])       },
+    { 'c',  "Constraint.poseC",         'f',    &(SS.sv.c.poseValue[2])       },
+    { 'c',  "Constraint.poseD",         'f',    &(SS.sv.c.poseValue[3])       },
+    { 'c',  "Constraint.poseE",         'f',    &(SS.sv.c.poseValue[4])       },
+    { 'c',  "Constraint.poseF",         'f',    &(SS.sv.c.poseValue[5])       },
+    { 'c',  "Constraint.poseG",         'f',    &(SS.sv.c.poseValue[6])       },
+    { 'c',  "Constraint.poseH",         'f',    &(SS.sv.c.poseValue[7])       },
+    { 'c',  "Constraint.poseI",         'f',    &(SS.sv.c.poseValue[8])       },
+    { 'c',  "Constraint.poseJ",         'f',    &(SS.sv.c.poseValue[9])       },
+    { 'c',  "Constraint.poseK",         'f',    &(SS.sv.c.poseValue[10])      },
+    { 'c',  "Constraint.poseL",         'f',    &(SS.sv.c.poseValue[11])      },
+    { 'c',  "Constraint.poseM",         'f',    &(SS.sv.c.poseValue[12])      },
+    { 'c',  "Constraint.poseN",         'f',    &(SS.sv.c.poseValue[13])      },
+    { 'c',  "Constraint.poseO",         'f',    &(SS.sv.c.poseValue[14])      },
+    { 'c',  "Constraint.poseP",         'f',    &(SS.sv.c.poseValue[15])      },
+    { 'c',  "Constraint.poseQ",         'f',    &(SS.sv.c.poseValue[16])      },
+    { 'c',  "Constraint.poseR",         'f',    &(SS.sv.c.poseValue[17])      },
+    { 'c',  "Constraint.poseS",         'f',    &(SS.sv.c.poseValue[18])      },
+    { 'c',  "Constraint.poseT",         'f',    &(SS.sv.c.poseValue[19])      },
     { 'c',  "Constraint.poseTaught",    'd',    &(SS.sv.c.poseTaught)         },
+    { 'c',  "Constraint.poseFree",      'd',    &(SS.sv.c.poseFree)           },
     { 'c',  "Constraint.comment",       'S',    &(SS.sv.c.comment)            },
     { 'c',  "Constraint.disp.offset.x", 'f',    &(SS.sv.c.disp.offset.x)      },
     { 'c',  "Constraint.disp.offset.y", 'f',    &(SS.sv.c.disp.offset.y)      },
@@ -539,6 +559,11 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
             SK.request.Add(&(sv.r));
             sv.r = {};
         } else if(strcmp(line, "AddConstraint")==0) {
+            // Poses from before a move could be driven by some dimensions and
+            // not others were driven by all but the reference dimensions.
+            if(sv.c.poseTaught != 0 && !(sv.c.poseFree & 1)) {
+                sv.c.poseFree = (sv.c.reference ? 0x7fffffff : 0) | 1;
+            }
             SK.constraint.Add(&(sv.c));
             sv.c = {};
         } else if(strcmp(line, "AddStyle")==0) {

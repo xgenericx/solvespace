@@ -29,7 +29,7 @@ void SolveSpaceUI::MarkGroupDirty(hGroup hg, bool onlyThis) {
     }
     unsaved = true;
     // Anything but moving between the poses may change the paths previewed.
-    if(!posePreview.hold) posePreview.dirty = true;
+    if(!poseWalk.hold) poseWalk.dirty = true;
     ScheduleGenerateAll();
 }
 
@@ -324,13 +324,15 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         if(c->jointLeader.v != 0 && !SK.constraint.FindByIdNoOops(c->jointLeader)) {
             c->jointLeader = {};
         }
-        if(c->reference) {
+        if(c->ActsAsReference()) {
+            // Including those that only measure during the move between poses
+            // that their group is in.
             c->ModifyToSatisfy();
         } else if(c->JointLeader()) {
             // And any that follow a joint angle, with the value they follow.
             c->valA = c->FollowedValue();
-        } else if(c->IsPosed()) {
-            // And any between poses, with their value at S.
+        } else if(c->IsPoseDriver()) {
+            // And any driving a move between poses, with their value at S.
             c->valA = c->ValueAtPose(c->PoseSValue());
         }
     }
@@ -395,9 +397,9 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         }
     }
 
-    // With everything solved, the paths that previewed points take between
-    // their group's poses, if they may have changed.
-    UpdatePosePreview();
+    // With everything solved, walk the active group along the moves between
+    // its poses, if they may have changed.
+    if(!genForBBox) UpdatePoseWalk();
 
     Platform::FreeAllTemporary();
     allConsistent = true;

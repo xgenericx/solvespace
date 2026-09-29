@@ -870,13 +870,23 @@ void SolveSpaceUI::MenuAnalyze(Command id) {
             break;
         }
 
-        case Command::POSE_TEACH_A:
-            SS.TeachPose(SS.GW.activeGroup, Group::POSE_A);
+        case Command::POSE_TEACH_NEW: {
+            Group *g = SK.GetGroup(SS.GW.activeGroup);
+            SS.TeachPose(g->h, g->PoseCount());
             break;
+        }
 
-        case Command::POSE_TEACH_B:
-            SS.TeachPose(SS.GW.activeGroup, Group::POSE_B);
+        case Command::POSE_RETEACH: {
+            // The pose that S is nearest.
+            Group *g = SK.GetGroup(SS.GW.activeGroup);
+            int n = g->PoseCount();
+            if(n == 0) {
+                SS.TeachPose(g->h, 0);
+            } else {
+                SS.TeachPose(g->h, max(0, min(n - 1, (int)floor(g->poseS + 0.5))));
+            }
             break;
+        }
 
         case Command::POSE_PATH_PREVIEW:
             SS.TogglePosePreview(SS.GW.activeGroup);

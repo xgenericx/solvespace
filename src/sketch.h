@@ -202,17 +202,23 @@ public:
     bool        allDimsReference;
     double      scale;
 
-    // Two poses can be taught to a group, each the values of its dimensions,
-    // and in pose mode its dimensions go from one to the other, all in
-    // proportion, as poseS goes from 0 at pose A to 1 at pose B; beyond them
-    // too. S is a parameter: fixed at poseS, except while the group is being
-    // dragged, when it is solved for, so that dragging moves along the move.
+    // A list of poses can be taught to a group, A, B, C and so on, each the
+    // values of its dimensions. In pose mode, the group moves from each pose
+    // to the next as poseS goes from 0 at A to 1 at B, 2 at C, and on, and
+    // beyond the first and last too. Each move is made by the dimensions that
+    // were chosen to drive the move to its pose, going in proportion from
+    // their values in one pose to those in the next, while the others only
+    // measure. S is a parameter: fixed at poseS, except while the group is
+    // dragged, when it is solved for, so that dragging moves along the moves.
     // These are ints, not bools, so that they aren't saved unless they're set.
     int         poseMode;
     double      poseS;
-    int         poseSteps;      // for playing and previewing; 0 for the default
-    int         posesTaught;    // POSE_A | POSE_B
-    enum { POSE_A = 1, POSE_B = 2, DEFAULT_POSE_STEPS = 20 };
+    int         poseSteps;      // steps in each move, to play and preview it; 0 for the default
+    int         posesTaught;    // a bit for each pose taught, from bit 0 for A
+    // Not saved: which move to solve for, plus one, if not the one that S is
+    // in; to look at both sides of a pose between two moves.
+    int         poseSegmentOverride;
+    enum { MAX_POSES = 20, DEFAULT_POSE_STEPS = 20 };
     static const int POSE_S_PARAM = 64, POSE_S_EQUATION = 64;
 
     bool        clean;
@@ -307,11 +313,22 @@ public:
     static void AddParam(ParamList *param, hParam hp, double v);
     void Generate(EntityList *entity, ParamList *param);
     bool IsSolvedOkay();
-    bool PoseModeActive() const {
-        return poseMode && (posesTaught & (POSE_A | POSE_B)) == (POSE_A | POSE_B);
+    int PoseCount() const {
+        int n = 0;
+        while(n < MAX_POSES && (posesTaught & (1 << n))) n++;
+        return n;
     }
+    bool PoseModeActive() const { return poseMode && PoseCount() >= 2; }
     int PoseSteps() const { return poseSteps > 0 ? poseSteps : DEFAULT_POSE_STEPS; }
     hParam PoseSParam() const { return h.param(POSE_S_PARAM); }
+    // The move that S is in, from pose k to pose k + 1; the first or last
+    // beyond the poses.
+    int PoseSegment(double s) const {
+        if(poseSegmentOverride > 0) return poseSegmentOverride - 1;
+        int k = (int)floor(s + 1e-9), last = PoseCount() - 2;
+        return (k < 0) ? 0 : (k > last ? last : k);
+    }
+    static char PoseName(int i) { return (char)('A' + i); }
     void TransformImportedBy(Vector t, Quaternion q);
     bool IsTriangleMeshAssembly() const;
     bool IsForcedToMeshBySource() const;
@@ -756,13 +773,20 @@ public:
     double      jointOffset;
     // Nonzero if it has stopped following for now, and holds its own value.
     int         jointPaused;
-    // Its values in its group's taught poses A and B, which it has if bits
-    // Group::POSE_A and POSE_B of poseTaught are set.
-    double      poseA;
-    double      poseB;
+    // Its values in its group's taught poses, with a bit in poseTaught for
+    // each one that it has a value in; and a bit in poseFree for each pose
+    // that it doesn't drive the move to, but only measures during. Bit 0 of
+    // poseFree, for pose A, which no move goes to, is always set, to tell
+    // these from files from before a move could be made by some dimensions
+    // and not others.
+    double      poseValue[Group::MAX_POSES];
     int         poseTaught;
+    int         poseFree;
 
     bool Equals(const ConstraintBase &c) const {
+        for(int i = 0; i < Group::MAX_POSES; i++) {
+            if(poseValue[i] != c.poseValue[i]) return false;
+        }
         return type == c.type && group == c.group && workplane == c.workplane &&
             valA == c.valA && valP == c.valP && ptA == c.ptA && ptB == c.ptB &&
             entityA == c.entityA && entityB == c.entityB &&
@@ -771,7 +795,7 @@ public:
             comment == c.comment && jointAngle == c.jointAngle &&
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
-            poseA == c.poseA && poseB == c.poseB && poseTaught == c.poseTaught;
+            poseTaught == c.poseTaught && poseFree == c.poseFree;
     }
 
     bool HasLabel() const;
@@ -794,6 +818,10 @@ public:
     Expr *ValueExpr() const;
     bool CanBePosed() const;
     bool IsPosed() const;
+    bool IsPoseStructure() const;
+    bool DrivesAtPose(double s) const;
+    bool IsPoseDriver() const;
+    bool ActsAsReference() const;
     double PoseSValue() const;
     double ValueAtPose(double s) const;
     void GenerateJointAngleEquation(IdList<Equation,hEquation> *l) const;

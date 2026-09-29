@@ -635,16 +635,20 @@ public:
     } traced;
 
     // Taught poses, and moving between them; see pose.cpp.
-    void TeachPose(hGroup hg, int which);
+    void TeachPose(hGroup hg, int index);
+    void InsertPose(hGroup hg, int after);
+    void DeletePose(hGroup hg, int index);
     void SetPoseMode(hGroup hg, bool on);
     bool MovePoseTo(hGroup hg, double s);
     void StepPose(hGroup hg, int direction);
     void TogglePosePlay(hGroup hg);
     void StopPosePlay();
+    void TogglePoseDriver(hConstraint hc);
     void TogglePosePreview(hGroup hg);
-    void UpdatePosePreview();
+    void UpdatePoseWalk();
     void ClearPosePreview();
     int PoseDimensionsThatDiffer(hGroup hg);
+    int PoseDrivers(hGroup hg, int to);
     struct {
         bool                playing;
         hGroup              group;
@@ -652,16 +656,31 @@ public:
         bool                loop;
         Platform::TimerRef  timer;
     } posePlay;
-    // The paths of some points as their group goes between its poses, a
-    // sample at each step, each one OK, EXTRAPOLATED, or FAILED to solve.
-    enum { POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2 };
+    // What walking the active group along its moves found: for each move,
+    // its degrees of freedom, and whether it could be solved all the way; and
+    // for each pose, whether the group arrives there differently from how it
+    // leaves. Walked again when anything but S has changed, unless held.
+    struct {
+        hGroup              group;
+        std::vector<int>    segmentDof;
+        std::vector<int>    segmentSolved;
+        std::vector<int>    mismatch;
+        bool                dirty;
+        bool                hold;
+    } poseWalk;
+    // The paths of some points as their group goes along its moves, a sample
+    // at each step, each one OK, EXTRAPOLATED beyond the poses, FAILED to
+    // solve, or at a pose where the group arrives differently from how it
+    // leaves.
+    enum {
+        POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2,
+        POSE_SAMPLE_MISMATCH = 3
+    };
     struct {
         hGroup                              group;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    paths;
         std::vector<int>                    flags;
-        bool                                dirty;
-        bool                                hold;
     } posePreview;
     SEdgeList nakedEdges;
     struct {
