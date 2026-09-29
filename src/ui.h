@@ -418,8 +418,8 @@ public:
     // These are self-contained screens, that show some information about
     // the sketch.
     void ShowListOfGroups();
-    void ShowActiveGroupDimensions();
-    void ShowPoses(hGroup hg, bool compact);
+    void ShowGroupDimensions(hGroup hg);
+    void ShowPoses(hGroup hg, bool onHome);
     std::string PadToColumns(const std::string &str, int cols);
     void ShowGroupInfo();
     void ShowGroupSolveInfo();

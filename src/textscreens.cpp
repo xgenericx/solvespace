@@ -174,8 +174,9 @@ void TextWindow::ShowListOfGroups() {
         &(TextWindow::ScreenShowEditView),
         &(TextWindow::ScreenShowConfiguration));
 
-    ShowPoses(SS.GW.activeGroup, /*compact=*/true);
-    ShowActiveGroupDimensions();
+    // The active group's poses, and its dimensions, from which they're taught.
+    ShowPoses(SS.GW.activeGroup, /*onHome=*/true);
+    ShowGroupDimensions(SS.GW.activeGroup);
 }
 
 //-----------------------------------------------------------------------------
@@ -216,8 +217,7 @@ void TextWindow::ScreenPoseLoop(int link, uint32_t v) {
 }
 void TextWindow::ScreenPoseChangeS(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
-    // Where the value is, on the home screen or the group's.
-    SS.TW.ShowEditControl((link == 'h') ? 8 : 6, ssprintf("%.6g", g->poseS));
+    SS.TW.ShowEditControl(6, ssprintf("%.6g", g->poseS));
     SS.TW.edit.meaning = Edit::POSE_S;
     SS.TW.edit.group = g->h;
 }
@@ -263,7 +263,7 @@ static std::string PosePlace(Group *g) {
     return ssprintf("%c to %c", Group::PoseName(k), Group::PoseName(k + 1));
 }
 
-void TextWindow::ShowPoses(hGroup hg, bool compact) {
+void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg == Group::HGROUP_REFERENCES) return;
     int n = g->PoseCount();
@@ -273,22 +273,11 @@ void TextWindow::ShowPoses(hGroup hg, bool compact) {
     std::string s = ssprintf("%.3f", g->poseS), place = PosePlace(g);
     const char *mode = g->poseMode ? CHECK_TRUE : CHECK_FALSE;
 
-    if(compact) {
-        if(n == 0) return;
-        Printf(true, "%Ft pose%E  %Fl%Lm%D%f%s%E pose mode   %Fg%d pose%s%E",
-               hg.v, &ScreenPoseMode, mode, n, (n == 1) ? "" : "s");
-        if(on) {
-            Printf(false, "%Ba      S %s %Fl%Lh%D%f[change]%E   "
-                          "%Fl%Lg%D%f[%c]%E %Fl%L<%D%f[<]%E %Fl%Ly%D%f[%s]%E "
-                          "%Fl%L>%D%f[>]%E %Fl%Lg%D%f[%c]%E   %Fg%s%E",
-                   s.c_str(), hg.v, &ScreenPoseChangeS,
-                   PoseLink(hg, 0), &ScreenPoseGo, Group::PoseName(0),
-                   hg.v, &ScreenPoseStep,
-                   hg.v, &ScreenPosePlay, playing ? "stop" : "play",
-                   hg.v, &ScreenPoseStep,
-                   PoseLink(hg, n - 1), &ScreenPoseGo, Group::PoseName(n - 1),
-                   place.c_str());
-        }
+    // On the home screen, for a group without poses, just how to begin.
+    if(onHome && n == 0) {
+        Printf(true, "%Ft poses%E  %Fl%Ln%D%f[teach first pose]%E  "
+                     "%Fg(set the dimensions below for it first)%E",
+               PoseLink(hg, 0), &ScreenPoseTeach);
         return;
     }
 
@@ -359,8 +348,8 @@ void TextWindow::ShowPoses(hGroup hg, bool compact) {
                   "path preview",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
            hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE);
-    Printf(false, "   %Fg(which dimensions drive each move: move S into it, and tick them%E");
-    Printf(false, "   %Fg in the list of dimensions on the home screen)%E");
+    Printf(false, "   %Fg(to choose which dimensions drive a move, move S into it, and%E");
+    Printf(false, "   %Fg tick them below)%E");
 }
 
 //-----------------------------------------------------------------------------
@@ -419,10 +408,10 @@ std::string TextWindow::PadToColumns(const std::string &str, int cols) {
     }
     return str + std::string(max(0, cols - width), ' ');
 }
-void TextWindow::ShowActiveGroupDimensions() {
+void TextWindow::ShowGroupDimensions(hGroup hg) {
     const int VALUE_COLS = 15, REF_COLS = 5, DEL_COLS = 5;
 
-    Printf(true, "%Ft dimensions in active group");
+    Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
     std::string header = "   " + PadToColumns("value", VALUE_COLS) +
                          PadToColumns("ref", REF_COLS) +
                          PadToColumns("del", DEL_COLS) + "constraint";
@@ -430,7 +419,7 @@ void TextWindow::ShowActiveGroupDimensions() {
 
     int a = 0;
     for(const Constraint &c : SK.constraint) {
-        if(c.group != SS.GW.activeGroup) continue;
+        if(c.group != hg) continue;
         if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
 
         // Whether it is a reference is shown in its own column; whether it
@@ -925,7 +914,9 @@ void TextWindow::ShowGroupInfo() {
         Printf(false, "'force NURBS surfaces to triangle mesh'.");
     }
 
-    ShowPoses(g->h, /*compact=*/false);
+    // Its poses, and its dimensions, from which they're taught.
+    ShowPoses(g->h, /*onHome=*/false);
+    ShowGroupDimensions(g->h);
 
 list_items:
     Printf(false, "");
