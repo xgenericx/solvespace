@@ -287,6 +287,97 @@ void SolveSpaceUI::StopPoseEdit(hGroup hg) {
     GenerateAll();
 }
 
+// A dimension added to the active group after its poses were taught has no
+// value in them, so it would hold its own through every move, and could
+// neither be chosen to drive one, nor be moved by one. So it's measured in
+// each pose, with the group moved there as it is, and taught those values:
+// if they're all the same, like the length of a new link, it's a part of the
+// structure, driving or not as it was added; if not, like the position of a
+// tool, it measures in every move, as it did in all of them, and can then be
+// chosen to drive any. Returns whether there were any.
+bool SolveSpaceUI::LearnNewPoseDimensions() {
+    if(poseWalk.hold || GW.pending.operation != GraphicsWindow::Pending::NONE) return false;
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    if(!g || !g->PoseModeActive() || !g->IsSolvedOkay()) return false;
+    hGroup hg = g->h;
+    const int n = g->PoseCount(), all = (1 << n) - 1;
+
+    struct Fresh {
+        hConstraint h;
+        bool        reference;
+        double      valA;
+        std::vector<double> at;
+    };
+    std::vector<Fresh> fresh;
+    for(Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
+        if(!c.CanBePosed() || (c.poseTaught & all) == all) continue;
+        fresh.push_back({ c.h, c.reference != 0, c.valA, std::vector<double>(n, CurrentValue(c)) });
+        // Measuring, while it's measured.
+        c.reference = true;
+    }
+    if(fresh.empty()) return false;
+
+    std::vector<double> saved;
+    for(const Param &p : SK.param) saved.push_back(p.val);
+    auto restore = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = saved[i++];
+    };
+    const double s0 = g->poseS;
+    const int editing = g->poseEditing;
+    g->poseEditing = 0;
+    // From the pose nearest to where the group is, outward, each from the last,
+    // so that joint angles keep count of their turns.
+    auto measureAt = [&](int k) {
+        SK.GetGroup(hg)->poseS = k;
+        SolveGroup(hg, /*andFindFree=*/false);
+        if(!SK.GetGroup(hg)->IsSolvedOkay()) return;
+        for(Fresh &f : fresh) {
+            Constraint *c = SK.constraint.FindByIdNoOops(f.h);
+            if(!c) continue;
+            c->ModifyToSatisfy();
+            f.at[k] = CurrentValue(*c);
+        }
+    };
+    int nearest = max(0, min(n - 1, (int)floor(s0 + 0.5)));
+    for(int k = nearest; k >= 0; k--) measureAt(k);
+    restore();
+    for(Fresh &f : fresh) SK.constraint.FindById(f.h)->valA = f.valA;
+    for(int k = nearest + 1; k < n; k++) measureAt(k);
+    restore();
+    g = SK.GetGroup(hg);
+    g->poseS = s0;
+    g->poseEditing = editing;
+
+    for(Fresh &f : fresh) {
+        Constraint *c = SK.constraint.FindById(f.h);
+        c->reference = f.reference;
+        c->valA = f.valA;
+        // What it was taught while a pose was edited, it keeps.
+        for(int k = 0; k < n; k++) {
+            if(!(c->poseTaught & (1 << k))) c->poseValue[k] = f.at[k];
+        }
+        c->poseTaught |= all;
+        bool same = true;
+        for(int k = 1; k < n; k++) {
+            if(fabs(c->poseValue[k] - c->poseValue[0]) > 1e-9 * max(1.0, fabs(c->poseValue[0]))) {
+                same = false;
+            }
+        }
+        if(same) {
+            // A joint angle is chosen move by move even so.
+            c->poseFree = (f.reference ? all : 0) | 1 |
+                          (c->IsJointAngle() ? Constraint::POSE_CHOSEN : 0);
+        } else {
+            c->poseFree = all | 1 | Constraint::POSE_CHOSEN;
+            c->reference = true;
+        }
+    }
+    MarkGroupDirty(hg);
+    return true;
+}
+
 // Move the group to S = s, in steps small enough that no joint angle turns
 // too far in one, and not so far as to ask a dimension that can't be negative
 // to be. Returns false if it refused to, or failed to solve on the way.

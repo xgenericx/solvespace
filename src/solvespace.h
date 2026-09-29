@@ -642,6 +642,7 @@ public:
     void EditPose(hGroup hg, int index);
     void StopPoseEdit(hGroup hg);
     bool RecordPose(hGroup hg, int index, int driversOf = 0);
+    bool LearnNewPoseDimensions();
     bool MovePoseTo(hGroup hg, double s);
     void StepPose(hGroup hg, int direction);
     void TogglePosePlay(hGroup hg);

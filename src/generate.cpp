@@ -403,6 +403,12 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         }
     }
 
+    // Any dimension added to the active group since its poses were taught is
+    // measured in each of them, and then it's all solved again, with it.
+    if(!genForBBox && LearnNewPoseDimensions()) {
+        GenerateAll(type, andFindFree, genForBBox);
+        return;
+    }
     // With everything solved, walk the active group along the moves between
     // its poses, if they may have changed.
     if(!genForBBox) UpdatePoseWalk();

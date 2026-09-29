@@ -1501,3 +1501,56 @@ TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
     CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
     CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 1));
 }
+
+// A dimension added after the poses were taught is measured in each of them:
+// the tip's position, which changes, then measures in every move, and can be
+// chosen to drive one; the length of a new link, which doesn't, is a part of
+// the structure, and drives as it was added.
+TEST_CASE(dimension_added_after_teaching) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+
+    AddTipCoordinates(&arm);
+    hRequest link = AddLine(Vector::From(-20, -20, 0), Vector::From(-15, -20, 0));
+    Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, link.entity(1),
+                          Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    Constraint::Constrain(Constraint::Type::HORIZONTAL, Entity::NO_ENTITY, Entity::NO_ENTITY,
+                          link.entity(0), Entity::NO_ENTITY);
+    hConstraint length = AddConstraint(Constraint::Type::PT_PT_DISTANCE,
+                                       link.entity(1), link.entity(2), {}, {}, 5);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+
+    Vector tipA = Reach(30, 45, 10, 8), tipB = Reach(60, 60, 10, 8);
+    for(hConstraint hc : { arm.tipX, arm.tipY, length }) {
+        CHECK_TRUE(Get(hc)->HasAllPoses());
+    }
+    CHECK_TRUE(Close(fabs(Get(arm.tipX)->poseValue[0]), fabs(tipA.x)));
+    CHECK_TRUE(Close(fabs(Get(arm.tipX)->poseValue[1]), fabs(tipB.x)));
+    CHECK_TRUE(Close(fabs(Get(arm.tipY)->poseValue[0]), fabs(tipA.y)));
+    CHECK_TRUE(Get(arm.tipX)->CanChoosePoseDriver());
+    CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
+    CHECK_TRUE(Get(length)->IsPoseStructure());
+    CHECK_FALSE(Get(length)->ActsAsReference());
+    CHECK_EQ_EPS(G()->poseS, 1);
+    CHECK_TRUE(Near(PointAt(arm.tip), tipB));
+
+    // Chosen to drive the move to B instead of the joints.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), tipA.Plus(tipB.Minus(tipA).ScaledBy(0.5))));
+    CHECK_EQ_EPS(Get(length)->valA, 5);
+}
