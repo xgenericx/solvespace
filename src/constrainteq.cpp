@@ -343,10 +343,13 @@ bool ConstraintBase::ActsAsReference() const {
     return reference;
 }
 
-// Its group's S, as last solved for.
+// Its group's S: where it was put, or while it's dragged, where the solver
+// has it; which decides which move between poses the group is in.
 double ConstraintBase::PoseSValue() const {
     Group *g = SK.GetGroup(group);
-    if(Param *p = SK.param.FindByIdNoOops(g->PoseSParam())) return p->val;
+    if(g->poseSFree) {
+        if(Param *p = SK.param.FindByIdNoOops(g->PoseSParam())) return p->val;
+    }
     return g->poseS;
 }
 

@@ -600,6 +600,18 @@ TEST_CASE(three_poses) {
         CHECK_EQ_EPS(Get(arm.lowerLength)->valA, lower);
         CHECK_TRUE(Near(PointAt(arm.tip), Reach(shoulder, elbow, 10, lower)));
     }
+
+    // In a single step, across a pose from one move into the next: solved
+    // for the move that S goes to, not the one it came from.
+    G()->poseSteps = 1;
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0.95));
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 1.05));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 100 - 0.05 * 100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, -60 + 0.05 * 150);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(95, -52.5, 10, 11.9)));
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0.95));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 30 + 0.95 * 70);
 }
 
 // A joint angle keeps counting turns through a list of moves, out and back.

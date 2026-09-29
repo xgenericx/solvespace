@@ -416,6 +416,20 @@ bool System::NewtonSolve() {
 }
 
 void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
+    // In pose mode, S is fixed where it was put, unless the group is being
+    // dragged, when it is left free, so that the drag moves along the moves;
+    // except where the drag has reached the first or last pose. Which it is
+    // decides which move the dimensions' equations are for, so first.
+    g->poseSFree = false;
+    bool poseS = g->PoseModeActive() && param.FindByIdNoOops(g->PoseSParam());
+    if(poseS) {
+        bool dragging = false;
+        for(hParam hp : dragged) {
+            if(param.FindByIdNoOops(hp)) dragging = true;
+        }
+        g->poseSFree = dragging && !g->poseHoldS;
+    }
+
     // Generate all the equations from constraints in this group
     for(auto &con : SK.constraint) {
         ConstraintBase *c = &con;
@@ -453,16 +467,8 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     // And from the groups themselves
     g->GenerateEquations(&eq);
 
-    // In pose mode, S is fixed where it was put, unless the group is being
-    // dragged, when it is left free, so that the drag moves along the moves;
-    // except where the drag has reached the first or last pose.
-    g->poseSFree = false;
-    if(g->PoseModeActive() && param.FindByIdNoOops(g->PoseSParam())) {
-        bool dragging = false;
-        for(hParam hp : dragged) {
-            if(param.FindByIdNoOops(hp)) dragging = true;
-        }
-        g->poseSFree = dragging && !g->poseHoldS;
+    // And S fixed, unless it's free.
+    if(poseS) {
         if(!g->poseSFree) {
             Equation e = {};
             e.e = Expr::From(g->PoseSParam())->Minus(Expr::From(g->poseS));
