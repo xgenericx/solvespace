@@ -322,9 +322,15 @@ bool ConstraintBase::IsPosed() const {
 }
 
 // Whether it has the same value in every pose, like the length of a link; so
-// it isn't moved, but holds the group together through every move.
+// it isn't moved, but holds the group together through every move. Not a
+// joint angle, which is what moves, even while a new pose is still the same
+// as the one it was taught from; nor one that only measures in some move,
+// which is chosen move by move too.
 bool ConstraintBase::IsPoseStructure() const {
+    if(IsJointAngle() || (poseFree & POSE_CHOSEN)) return false;
     int n = SK.GetGroup(group)->PoseCount();
+    int moves = ((1 << n) - 1) & ~1;
+    if(poseFree & moves) return false;
     for(int i = 1; i < n; i++) {
         if(fabs(poseValue[i] - poseValue[0]) > 1e-9 * max(1.0, fabs(poseValue[0]))) {
             return false;
@@ -359,6 +365,13 @@ int ConstraintBase::PoseDriversTo() const {
 bool ConstraintBase::CanChoosePoseDriver() const {
     Group *g = SK.group.FindByIdNoOops(group);
     return g && g->PoseModeActive() && HasAllPoses() && !IsPoseStructure();
+}
+
+// A part of the structure made a reference measures in every move, and then
+// what it does can be chosen move by move, like any other.
+void ConstraintBase::MeasureInEveryMoveIfReference() {
+    if(!reference || !HasAllPoses()) return;
+    poseFree |= ((1 << SK.GetGroup(group)->PoseCount()) - 1) | POSE_CHOSEN;
 }
 
 // Whether it's chosen to drive that move.

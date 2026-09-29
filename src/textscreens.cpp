@@ -428,6 +428,7 @@ void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
 
     SS.UndoRemember();
     c->reference = !c->reference;
+    c->MeasureInEveryMoveIfReference();
     SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
     // The screen is redrawn as soon as this returns, so solve now, or it
     // would show the degrees of freedom and values from before the change.

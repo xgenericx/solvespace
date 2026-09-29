@@ -563,7 +563,7 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
             // Poses from before a move could be driven by some dimensions and
             // not others were driven by all but the reference dimensions.
             if(sv.c.poseTaught != 0 && !(sv.c.poseFree & 1)) {
-                sv.c.poseFree = (sv.c.reference ? 0x7fffffff : 0) | 1;
+                sv.c.poseFree = (sv.c.reference ? (1 << Group::MAX_POSES) - 1 : 0) | 1;
             }
             SK.constraint.Add(&(sv.c));
             sv.c = {};

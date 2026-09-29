@@ -804,10 +804,13 @@ public:
     // that it doesn't drive the move to, but only measures during. Bit 0 of
     // poseFree, for pose A, which no move goes to, is always set, to tell
     // these from files from before a move could be made by some dimensions
-    // and not others.
+    // and not others. And POSE_CHOSEN in it once what it does has been chosen
+    // move by move, so that it moves, and isn't taken for the structure for
+    // having the same value in every pose, as in one newly taught.
     double      poseValue[Group::MAX_POSES];
     int         poseTaught;
     int         poseFree;
+    static const int POSE_CHOSEN = 1 << 30;
 
     bool Equals(const ConstraintBase &c) const {
         for(int i = 0; i < Group::MAX_POSES; i++) {
@@ -850,6 +853,7 @@ public:
     bool HasAllPoses() const;
     int PoseDriversTo() const;
     bool CanChoosePoseDriver() const;
+    void MeasureInEveryMoveIfReference();
     bool DrivesChosenMove() const;
     bool IsPoseEditable() const;
     bool FreeWhileShaping() const;

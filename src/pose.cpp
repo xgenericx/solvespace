@@ -112,7 +112,8 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         if(c.group != hg) continue;
         for(int i = n - 1; i >= at; i--) c.poseValue[i + 1] = c.poseValue[i];
         c.poseTaught = InsertPoseBit(c.poseTaught, at);
-        c.poseFree   = InsertPoseBit(c.poseFree, at) | 1;
+        int chosen = c.poseFree & Constraint::POSE_CHOSEN;
+        c.poseFree   = InsertPoseBit(c.poseFree & ~chosen, at) | 1 | chosen;
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
     TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0);
@@ -129,7 +130,8 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         for(int i = index; i < Group::MAX_POSES - 1; i++) c.poseValue[i] = c.poseValue[i + 1];
         c.poseValue[Group::MAX_POSES - 1] = 0;
         c.poseTaught = RemovePoseBit(c.poseTaught, index);
-        c.poseFree   = RemovePoseBit(c.poseFree, index) | 1;
+        int chosen = c.poseFree & Constraint::POSE_CHOSEN;
+        c.poseFree   = RemovePoseBit(c.poseFree & ~chosen, index) | 1 | chosen;
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
     int editing = g->poseEditing - 1;
@@ -151,13 +153,7 @@ static bool WillDriveAt(const Constraint &c, const Group *g, double s, double *v
     if(n < 2 || !c.CanBePosed() || (c.poseTaught & all) != all) return false;
     int k = g->PoseSegment(s);
     *value = c.poseValue[k] + (s - k) * (c.poseValue[k + 1] - c.poseValue[k]);
-    bool structure = true;
-    for(int i = 1; i < n; i++) {
-        if(fabs(c.poseValue[i] - c.poseValue[0]) > 1e-9 * max(1.0, fabs(c.poseValue[0]))) {
-            structure = false;
-        }
-    }
-    if(structure) return !c.reference;
+    if(c.IsPoseStructure()) return !c.reference;
     return !(c.poseFree & (1 << (k + 1)));
 }
 
@@ -417,7 +413,7 @@ void SolveSpaceUI::TogglePoseDriver(hConstraint hc) {
     int to = c->PoseDriversTo();
     UndoRemember();
     c->poseFree ^= (1 << to);
-    c->poseFree |= 1;
+    c->poseFree |= 1 | Constraint::POSE_CHOSEN;
     // And the same out of pose mode, and for the move to a pose taught next.
     c->reference = (c->poseFree & (1 << to)) != 0;
     g->dofCheckOk = false;
@@ -449,13 +445,7 @@ int SolveSpaceUI::PoseDrivers(hGroup hg, int to) {
     if(n < 2) return 0;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.CanBePosed() || (c.poseTaught & all) != all) continue;
-        bool structure = true;
-        for(int i = 1; i < n; i++) {
-            if(fabs(c.poseValue[i] - c.poseValue[0]) > 1e-9 * max(1.0, fabs(c.poseValue[0]))) {
-                structure = false;
-            }
-        }
-        if(!structure && !(c.poseFree & (1 << to))) count++;
+        if(!c.IsPoseStructure() && !(c.poseFree & (1 << to))) count++;
     }
     return count;
 }

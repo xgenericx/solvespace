@@ -1401,3 +1401,58 @@ TEST_CASE(joint_turns_typed_at_once) {
         CHECK_TRUE(Near(PointAt(crank.entity(2)), crankAt));
     }
 }
+
+// A pose just taught is the same as the one it was taught from, but what
+// drives the move to it can still be chosen, before it's dragged into shape:
+// the joint angles, and what only measures in the move, which once chosen to
+// drive it are highlighted, and aren't taken for the structure. The lengths
+// of the links are.
+TEST_CASE(choose_drivers_of_a_new_pose) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.TeachPose(hg, 0);
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_TRUE(Get(arm.shoulderAngle)->CanChoosePoseDriver());
+    CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.tipX)->CanChoosePoseDriver());
+    CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.upperLength)->IsPoseStructure());
+
+    // The move to B by the tip's position instead.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    for(hConstraint hc : { arm.tipX, arm.tipY }) {
+        CHECK_FALSE(Get(hc)->IsPoseStructure());
+        CHECK_TRUE(Get(hc)->DrivesChosenMove());
+    }
+    CHECK_FALSE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    TextWindow::ScreenPoseHideOthers(0, hg.v);
+    std::vector<hConstraint> shown;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.HasLabel() && c.IsVisible()) shown.push_back(c.h);
+    }
+    CHECK_TRUE(shown.size() == 2);
+
+    // Dragged into shape, B is reached along a straight line.
+    Vector tipA = PointAt(arm.tip), tipB = Reach(70, 20, 10, 8);
+    DragTipTo(arm, tipB);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), tipB));
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), tipA.Plus(tipB.Minus(tipA).ScaledBy(0.5))));
+
+    // A part of the structure made a reference measures in every move, and is
+    // then chosen move by move.
+    TextWindow::ScreenToggleConstraintReference(0, arm.lowerLength.v);
+    CHECK_TRUE(Get(arm.lowerLength)->reference);
+    CHECK_TRUE(Get(arm.lowerLength)->CanChoosePoseDriver());
+    CHECK_FALSE(Get(arm.lowerLength)->DrivesChosenMove());
+}

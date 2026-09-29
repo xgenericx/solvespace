@@ -1030,6 +1030,7 @@ void Constraint::MenuConstrain(Command id) {
                 if(c->HasLabel() && c->type != Type::COMMENT) {
                     SS.UndoRemember();
                     (c->reference) = !(c->reference);
+                    c->MeasureInEveryMoveIfReference();
                     SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
                     break;
                 }
