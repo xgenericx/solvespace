@@ -590,8 +590,7 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
     for(int pass = 0; pass < 2; pass++) {
         WriteEqSystemForGroup(hg);
 
-        // The joint angles that only measure, with nothing holding them to a
-        // value, and where each was.
+        // The joint angles, and where each was.
         struct Measured {
             hConstraint h;
             double      was;
@@ -599,7 +598,6 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         std::vector<Measured> measured;
         for(const Constraint &c : SK.constraint) {
             if(c.group != hg || !c.JointAngleHasParam()) continue;
-            if(sys.eq.FindByIdNoOops(c.h.equation(0))) continue;
             if(Param *p = SK.param.FindByIdNoOops(c.valP)) measured.push_back({ c.h, p->val });
         }
 
@@ -628,6 +626,11 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         // again, for them.
         bool again = false;
         for(const Measured &m : measured) {
+            // Only one that measured in this solve, with the equation that
+            // makes it the angle, which the solve wrote, but not the one that
+            // holds it to a value.
+            if(!sys.eq.FindByIdNoOops(m.h.equation(1)) ||
+                sys.eq.FindByIdNoOops(m.h.equation(0))) continue;
             Constraint *c = SK.constraint.FindByIdNoOops(m.h);
             Param *p = c ? SK.param.FindByIdNoOops(c->valP) : NULL;
             if(!p) continue;

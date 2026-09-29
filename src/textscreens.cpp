@@ -477,15 +477,27 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         // And whether they're enough to make it, from what walking it found:
         // with degrees of freedom left, the rest of the group goes wherever,
         // and doesn't keep to the poses.
+        // Too many driving, as from ticking one before unticking another:
+        // which of those driving could be unticked instead.
+        bool redundant = g->solved.how == SolveResult::REDUNDANT_OKAY ||
+                         g->solved.how == SolveResult::REDUNDANT_DIDNT_CONVERGE;
         const auto &walk = SS.poseWalk;
-        if(walk.group == hg && (int)walk.segmentDof.size() == g->PoseCount() - 1) {
+        if(redundant && !g->allowRedundant) {
+            std::string which;
+            for(hConstraint hc : g->solved.remove) {
+                Constraint *c = SK.constraint.FindByIdNoOops(hc);
+                if(c && c->DrivesChosenMove()) which += ssprintf(" c%03x", hc.v);
+            }
+            Printf(false, "   %Fxtoo many driving it, to agree: untick one of%s%E",
+                   which.empty() ? " those driving" : which.c_str());
+        } else if(walk.group == hg && (int)walk.segmentDof.size() == g->PoseCount() - 1) {
             int dof = walk.segmentDof[to - 1];
             if(!walk.segmentSolved[to - 1]) {
                 Printf(false, "   %Fxthe move can't be solved with these driving%E");
             } else if(dof > 0) {
-                Printf(false, "   %Fx%d degree%s of freedom left in it: drive %s more, or it%E",
-                       dof, dof == 1 ? "" : "s", dof == 1 ? "one" : "that many");
-                Printf(false, "   %Fx won't keep to its poses%E");
+                Printf(false, "   %Fm%d degree%s of freedom left in the group in it: what's%E",
+                       dof, dof == 1 ? "" : "s");
+                Printf(false, "   %Fm free goes where it will, and needn't keep to the poses%E");
             } else {
                 Printf(false, "   %Fsthe move is fully driven%E");
             }

@@ -1595,6 +1595,12 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
     hConstraint hc = h;
     hGroup hg = group;
     int steps = max(1, (int)ceil(fabs(to - from) / MAX_STEP));
+    // But just a count of turns, the same angle, moves nothing, unless others
+    // follow it; so it's changed at once, which a linkage that can't turn all
+    // the way round couldn't be stepped through.
+    if(!JointLeader() && !IsJointLeader() && fabs(remainder(to - from, 360.0)) < 1e-9) {
+        steps = 1;
+    }
     for(int i = 1; i <= steps; i++) {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
         if(!c) return true;

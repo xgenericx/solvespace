@@ -1356,3 +1356,48 @@ TEST_CASE(measured_joint_keeps_its_turns) {
         if(s == 0.5) CHECK_TRUE(shoulder > 30 && shoulder < 60);
     }
 }
+
+// Typing a joint angle that differs from what it is by whole turns only
+// changes its count of turns, which moves nothing; so it's done at once, and
+// a linkage that can't turn all the way round isn't turned through them. As
+// for a crank and rocker, by the angle of its rocker, which only rocks.
+TEST_CASE(joint_turns_typed_at_once) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Vector o = Vector::From(0, 0, 0), d = Vector::From(10, 0, 0),
+           a = Vector::From(0, 3, 0), b = Vector::From(7.599, 5.499, 0);
+    hRequest ground = AddLine(o, d), crank = AddLine(o, a),
+             coupler = AddLine(a, b), rocker = AddLine(d, b);
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, ground.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    Constraint::ConstrainCoincident(ground.entity(1), crank.entity(1));
+    Constraint::ConstrainCoincident(crank.entity(2), coupler.entity(1));
+    Constraint::ConstrainCoincident(coupler.entity(2), rocker.entity(2));
+    Constraint::ConstrainCoincident(ground.entity(2), rocker.entity(1));
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, crank.entity(1), crank.entity(2), {}, {}, 3);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, coupler.entity(1), coupler.entity(2),
+                  {}, {}, 8);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, rocker.entity(1), rocker.entity(2), {}, {}, 6);
+    hConstraint joint = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                      ground.entity(0), rocker.entity(0), 0);
+    Get(joint)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    RunCommand({ joint }, Command::JOINT_ANGLE);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+
+    double v = Get(joint)->valA;
+    Vector at = PointAt(rocker.entity(2)), crankAt = PointAt(crank.entity(2));
+    for(double turns : { 1.0, -2.0, 0.0 }) {
+        SetValue(joint, v + 360 * turns);
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(Get(joint)->valA, v + 360 * turns);
+        CHECK_TRUE(Near(PointAt(rocker.entity(2)), at));
+        CHECK_TRUE(Near(PointAt(crank.entity(2)), crankAt));
+    }
+}
