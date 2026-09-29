@@ -418,6 +418,8 @@ void SolveSpaceUI::TogglePoseDriver(hConstraint hc) {
     UndoRemember();
     c->poseFree ^= (1 << to);
     c->poseFree |= 1;
+    // And the same out of pose mode, and for the move to a pose taught next.
+    c->reference = (c->poseFree & (1 << to)) != 0;
     g->dofCheckOk = false;
     MarkGroupDirty(c->group);
     GenerateAll();

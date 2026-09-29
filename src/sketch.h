@@ -340,12 +340,19 @@ public:
     bool PoseShaping() const { return poseMode && !PosesMove(); }
     int PoseSteps() const { return poseSteps > 0 ? poseSteps : DEFAULT_POSE_STEPS; }
     hParam PoseSParam() const { return h.param(POSE_S_PARAM); }
-    // The move that S is in, from pose k to pose k + 1; the first or last
-    // beyond the poses.
+    // The move that S is in, from pose k to pose k + 1: at a pose, the one
+    // that arrives there, but at the first, the one that leaves it; and the
+    // first or last beyond the poses.
     int PoseSegment(double s) const {
         if(poseSegmentOverride > 0) return poseSegmentOverride - 1;
-        int k = (int)floor(s + 1e-9), last = PoseCount() - 2;
+        int k = (int)ceil(s - 1e-9) - 1, last = PoseCount() - 2;
         return (k < 0) ? 0 : (k > last ? last : k);
+    }
+    // The pose that the move goes to whose drivers can be chosen: the one that
+    // S is in, or the pose being edited is at, whose drivers then hold it.
+    int PoseDriversTo(double s) const {
+        int editing = PoseEditing();
+        return PoseSegment(editing >= 0 ? editing : s) + 1;
     }
     static char PoseName(int i) { return (char)('A' + i); }
     void TransformImportedBy(Vector t, Quaternion q);

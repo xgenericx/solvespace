@@ -1214,3 +1214,92 @@ TEST_CASE(choose_drivers_while_editing) {
     CHECK_TRUE(Get(arm.tipX)->DrivesChosenMove());
     CHECK_TRUE(Get(arm.tipX)->IsPoseDriver());
 }
+
+// At a pose, the reference checkboxes choose the drivers of the move to it,
+// forward from the pose before, and leave the move from it as it was; at the
+// first pose, of the move from it. Being edited or not, the same.
+TEST_CASE(drivers_of_the_move_to_a_pose) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 1);
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 2);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 1);
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 1);
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 1);
+
+    // At B, the move from A to B is made by the tip's position instead.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+    CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 1));
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
+    CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 2));
+    // Which is the same out of pose mode, and for a pose taught next.
+    CHECK_TRUE(Get(arm.shoulderAngle)->reference);
+    CHECK_FALSE(Get(arm.tipX)->reference);
+    CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(60, 60, 10, 8)));
+
+    Vector tipA = Reach(30, 45, 10, 8), tipB = Reach(60, 60, 10, 8);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Near(PointAt(arm.tip), tipA.Plus(tipB.Minus(tipA).ScaledBy(0.5))));
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.5));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 80);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(80, 50, 10, 8)));
+
+    // The structure's checkbox is its own, and drives or measures in every move.
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    TextWindow::ScreenToggleConstraintReference(0, arm.upperLength.v);
+    CHECK_TRUE(Get(arm.upperLength)->reference);
+    CHECK_TRUE(Get(arm.upperLength)->ActsAsReference());
+    TextWindow::ScreenToggleConstraintReference(0, arm.upperLength.v);
+    CHECK_FALSE(Get(arm.upperLength)->reference);
+    CHECK_TRUE(Solved());
+}
+
+// A drag from a pose between two moves goes on into whichever way it's
+// dragged: the move to the pose, or the move from it.
+TEST_CASE(drag_from_a_pose) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(0, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 120);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    DragTipTo(arm, Reach(90, 45, 10, 8));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->poseS > 1.25);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 60 * G()->poseS);
+
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    DragTipTo(arm, Reach(30, 45, 10, 8));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->poseS < 0.75);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 60 * G()->poseS);
+}

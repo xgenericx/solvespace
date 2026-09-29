@@ -1617,8 +1617,9 @@ void GraphicsWindow::EditConstraint(hConstraint constraint) {
         // Not meaningful to edit a constraint without a dimension
         return;
     }
-    if(c->reference) {
-        // Not meaningful to edit a reference dimension
+    if(c->ActsAsReference()) {
+        // Not meaningful to edit a reference dimension, or one that only
+        // measures during the move between poses that its group is in
         return;
     }
 

@@ -586,7 +586,7 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
     MarkDraggedParams();
 }
 
-void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {
+void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
     WriteEqSystemForGroup(hg);
     Group *g = SK.GetGroup(hg);
     g->solved.remove.Clear();
@@ -601,6 +601,58 @@ void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {
     }
     g->solved.how = how;
     Platform::FreeAllTemporary();
+}
+
+void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {
+    // Whether S starts at a pose between two moves, and if so, everything as
+    // it starts; for a drag from there, below.
+    Group *g = SK.GetGroup(hg);
+    int pose = -1;
+    std::vector<double> start;
+    if(g->PosesMove() && g->poseSegmentOverride == 0 && !g->poseHoldS) {
+        if(Param *p = SK.param.FindByIdNoOops(g->PoseSParam())) {
+            int k = (int)floor(p->val + 0.5);
+            if(k > 0 && k < g->PoseCount() - 1 && fabs(p->val - k) < 1e-9) pose = k;
+        }
+        if(pose >= 0) {
+            for(const Param &p : SK.param) start.push_back(p.val);
+        }
+    }
+    auto restart = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = start[i++];
+    };
+
+    SolveGroupOnce(hg, andFindFree);
+
+    // At a pose, S is in the move that arrives there; but a drag from there
+    // may be going on into the next, where going back along the one that
+    // arrived would take it the wrong way. So solve for the next one too, and
+    // keep whichever takes what's dragged nearer to where it's dragged.
+    g = SK.GetGroup(hg);
+    if(pose >= 0 && g->poseSFree) {
+        auto miss = [&]() {
+            double d = 0;
+            size_t i = 0;
+            for(const Param &p : SK.param) {
+                if(sys.dragged.count(p.h)) d += (p.val - start[i]) * (p.val - start[i]);
+                i++;
+            }
+            return d;
+        };
+        bool arrivingOk = g->IsSolvedOkay();
+        double arriving = miss();
+        restart();
+        g->poseSegmentOverride = pose + 1;
+        SolveGroupOnce(hg, andFindFree);
+        g = SK.GetGroup(hg);
+        g->poseSegmentOverride = 0;
+        bool leavingOk = g->IsSolvedOkay();
+        if(!leavingOk || (arrivingOk && miss() >= arriving)) {
+            restart();
+            SolveGroupOnce(hg, andFindFree);
+        }
+    }
 
     // A drag can move from one move between poses to the next, but not
     // beyond the first or last pose: if it went there, solve again with S

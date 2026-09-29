@@ -47,8 +47,11 @@ Poses:
   pose after, while the others only measure: by joint angles, a move in
   joint space; by the position of a tool, a straight line. A new pose is
   moved to by the dimensions that drive when it's taught; which drive can be
-  changed from the list of dimensions, with S in the move. Dimensions with
-  the same value in every pose hold the group together through every move.
+  changed by their reference checkboxes, at the pose that the move goes to,
+  or with S in the move, leaving the other moves as they were. Dimensions
+  with the same value in every pose hold the group together through every
+  move, and their checkboxes are their own. A drag from a pose goes on into
+  whichever move it's dragged along.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping

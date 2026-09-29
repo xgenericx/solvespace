@@ -347,17 +347,15 @@ bool ConstraintBase::IsPoseDriver() const {
 }
 
 // The pose that the move goes to whose drivers can be chosen now: the move
-// that S is in; or, while a pose is being edited, the move to it, since each
-// pose has the drivers of the move to it, or for the first, the move from it.
+// that S is in, which at a pose is the move there, which the pose has the
+// drivers of; and the same while the pose is being edited.
 int ConstraintBase::PoseDriversTo() const {
-    Group *g = SK.GetGroup(group);
-    int editing = g->PoseEditing();
-    if(editing >= 0) return max(1, editing);
-    return g->PoseSegment(PoseSValue()) + 1;
+    return SK.GetGroup(group)->PoseDriversTo(PoseSValue());
 }
 
 // Whether it can be chosen to drive that move or only measure during it: it
 // takes part in the moves, and isn't the structure, which drives them all.
+// In pose mode, that's what its reference checkbox chooses.
 bool ConstraintBase::CanChoosePoseDriver() const {
     Group *g = SK.group.FindByIdNoOops(group);
     return g && g->PoseModeActive() && HasAllPoses() && !IsPoseStructure();
@@ -387,10 +385,11 @@ bool ConstraintBase::FreeWhileShaping() const {
 // Whether it only measures, generating no equations: if it's a reference
 // dimension; or if a drag that shapes a pose leaves it free; or, taking part
 // in the moves between poses, if it doesn't drive the one that its group is
-// in.
+// in, or while a pose is edited, the one to that pose.
 bool ConstraintBase::ActsAsReference() const {
     if(FreeWhileShaping()) return true;
     if(IsPosed()) return !DrivesAtPose(PoseSValue());
+    if(CanChoosePoseDriver()) return !DrivesChosenMove();
     return reference;
 }
 

@@ -1022,6 +1022,11 @@ void Constraint::MenuConstrain(Command id) {
         case Command::REFERENCE:
             if(gs.constraints == 1 && gs.n == 0) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);
+                // In pose mode, what drives each move is chosen move by move.
+                if(c->CanChoosePoseDriver()) {
+                    SS.TogglePoseDriver(c->h);
+                    break;
+                }
                 if(c->HasLabel() && c->type != Type::COMMENT) {
                     SS.UndoRemember();
                     (c->reference) = !(c->reference);
