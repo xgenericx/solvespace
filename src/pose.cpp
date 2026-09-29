@@ -41,9 +41,11 @@ static int InsertPoseBit(int bits, int i) {
 
 // Record the values of all of the group's dimensions in the pose at index,
 // which may be one past the last, for a new pose. A new pose is moved to by
-// the dimensions that drive now, while those that only measure now measure on
-// the way. Returns whether that changed anything.
-bool SolveSpaceUI::RecordPose(hGroup hg, int index) {
+// the dimensions that drive the move to the pose driversOf, if any, since
+// they drive the group now, and so make a move that can be solved; or else
+// by those that drive now, not being references, while those that only
+// measure measure on the way. Returns whether that changed anything.
+bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     Group *g = SK.GetGroup(hg);
     int bit = 1 << index;
     bool changed = !(g->posesTaught & bit);
@@ -51,7 +53,12 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index) {
         if(c.group != hg || !c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
         double v = CurrentValue(c);
         if(!(c.poseTaught & bit)) {
-            if(c.reference) {
+            bool measures = c.reference;
+            if(driversOf > 0 && (c.poseTaught & (1 << driversOf)) && !c.IsPoseStructure()) {
+                measures = (c.poseFree & (1 << driversOf)) != 0;
+                c.reference = measures;
+            }
+            if(measures) {
                 c.poseFree |= bit;
             } else {
                 c.poseFree &= ~bit;
@@ -70,8 +77,8 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index) {
 
 // Teach the pose at index where the group is now, and edit it, if asked. The
 // group is then at that pose, so nothing moves.
-static void TeachPoseAt(hGroup hg, int index, bool edit) {
-    SS.RecordPose(hg, index);
+static void TeachPoseAt(hGroup hg, int index, bool edit, int driversOf) {
+    SS.RecordPose(hg, index, driversOf);
     Group *g = SK.GetGroup(hg);
     g->poseS = index;
     if(edit) g->poseEditing = index + 1;
@@ -94,7 +101,9 @@ void SolveSpaceUI::TeachPose(hGroup hg, int index) {
     StopPosePlay();
     UndoRemember();
     bool edit = g->poseMode && (index == n || g->PoseEditing() >= 0);
-    TeachPoseAt(hg, index, edit);
+    // A new pose is moved to as the group moves now, in pose mode.
+    int driversOf = g->PoseModeActive() ? g->PoseDriversTo(g->poseS) : 0;
+    TeachPoseAt(hg, index, edit, driversOf);
 }
 
 // A new pose after the one at index, taught where the group is now.
@@ -106,6 +115,10 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         return;
     }
     int at = max(0, min(n, after + 1));
+    // Moved to as the group moves now, in pose mode, from the move that goes
+    // to where that pose is after the gap is opened for the new one.
+    int driversOf = g->PoseModeActive() ? g->PoseDriversTo(g->poseS) : 0;
+    if(driversOf >= at) driversOf++;
     StopPosePlay();
     UndoRemember();
     for(Constraint &c : SK.constraint) {
@@ -116,7 +129,7 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseFree   = InsertPoseBit(c.poseFree & ~chosen, at) | 1 | chosen;
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
-    TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0);
+    TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
 }
 
 void SolveSpaceUI::DeletePose(hGroup hg, int index) {

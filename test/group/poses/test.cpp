@@ -1456,3 +1456,48 @@ TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_TRUE(Get(arm.lowerLength)->CanChoosePoseDriver());
     CHECK_FALSE(Get(arm.lowerLength)->DrivesChosenMove());
 }
+
+// In pose mode, a new pose is moved to by what drives the move that the group
+// is in when it's taught, which can be solved; not by what isn't a reference,
+// which may be too many, all driving at once. Inserted, the same.
+TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    // The move to B by the tip's position; then every dimension not a
+    // reference, which out of pose mode would be too many.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+    CHECK_TRUE(Solved());
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        Get(hc)->reference = false;
+    }
+
+    SS.TeachPose(hg, 2);
+    CHECK_TRUE(G()->PoseEditing() == 2);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_TRUE(Get(arm.tipX)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
+    CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 2));
+
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        Get(hc)->reference = false;
+    }
+    SS.InsertPose(hg, 0);
+    CHECK_TRUE(G()->PoseCount() == 4);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+    CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 1));
+}
