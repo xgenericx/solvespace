@@ -690,6 +690,13 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
         case DrawAs::SELECTED: color = Style::Color(Style::SELECTED);   break;
     }
     Canvas::Stroke stroke = Style::Stroke(GetStyle());
+    // In pose mode, the dimensions driving the move that the group is in are
+    // drawn in the colour of the paths that points take on it, and bolder;
+    // not those that are the same in every pose, which don't move anything.
+    if(how == DrawAs::DEFAULT && IsPoseDriver() && !IsPoseStructure()) {
+        color = Style::Color(Style::ANALYZE);
+        stroke.width += 1;
+    }
     stroke.layer    = Canvas::Layer::FRONT;
     stroke.color    = color;
     stroke.zIndex   = 4;
