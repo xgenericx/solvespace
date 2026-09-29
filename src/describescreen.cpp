@@ -579,6 +579,20 @@ void TextWindow::DescribeSelection() {
             &ScreenAssignSelectionToStyle);
     }
 
+    // In pose mode, the paths that the selected points take between the
+    // poses can be previewed, which is when they're selected.
+    Group *active = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(active && active->PoseModeActive()) {
+        bool anyPoints = gs.points > 0 || gs.lineSegments > 0 || gs.circlesOrArcs > 0;
+        if(SS.posePreview.group == active->h) {
+            Printf(true, "%Fl%D%f%Ll(stop previewing the paths between the poses)%E",
+                   active->h.v, &TextWindow::ScreenPosePreview);
+        } else if(anyPoints) {
+            Printf(true, "%Fl%D%f%Ll(preview their paths between the poses)%E",
+                   active->h.v, &TextWindow::ScreenPosePreview);
+        }
+    }
+
     Printf(true, "%Fl%f%Ll(unselect all)%E", &TextWindow::ScreenUnselectAll);
 }
 
