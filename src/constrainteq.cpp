@@ -222,8 +222,11 @@ bool ConstraintBase::JointAngleHasParam() const {
     }
     // One taking part in moves between poses is, whether it drives the move
     // that its group is in or only measures during it, so that its parameter
-    // is there whichever move is solved for.
-    if(IsPosed()) return true;
+    // is there whichever move is solved for; and while a pose is edited too,
+    // since the moves are still walked then, for the paths.
+    if(Group *g = SK.group.FindByIdNoOops(group)) {
+        if(g->PoseModeActive() && HasAllPoses()) return true;
+    }
     // A reference one that others follow is solved for too, since they need
     // its angle in the solve.
     if(reference) return IsJointLeader();
@@ -300,14 +303,22 @@ bool ConstraintBase::CanBePosed() const {
     return true;
 }
 
-// Whether it is taking part in its group's moves between poses now: the group
-// is in pose mode, and it has a value in every pose.
-bool ConstraintBase::IsPosed() const {
+// Whether it has been taught a value in every pose of its group, and can move
+// between them.
+bool ConstraintBase::HasAllPoses() const {
     Group *g = SK.group.FindByIdNoOops(group);
-    if(!g || !g->PoseModeActive()) return false;
+    if(!g || g->PoseCount() == 0) return false;
     int all = (1 << g->PoseCount()) - 1;
     if((poseTaught & all) != all) return false;
     return CanBePosed();
+}
+
+// Whether it is taking part in its group's moves between poses now: the group
+// is in pose mode, not being shaped into one, and it has a value in each.
+bool ConstraintBase::IsPosed() const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || !g->PosesMove()) return false;
+    return HasAllPoses();
 }
 
 // Whether it has the same value in every pose, like the length of a link; so
@@ -335,10 +346,28 @@ bool ConstraintBase::IsPoseDriver() const {
     return IsPosed() && DrivesAtPose(PoseSValue());
 }
 
+// Whether it's what a pose is shaped by: a joint angle, or any dimension that
+// changes between the poses; not the structure, which holds the group
+// together in every pose.
+bool ConstraintBase::IsPoseEditable() const {
+    if(!CanBePosed()) return false;
+    if(IsJointAngle()) return true;
+    return HasAllPoses() && !IsPoseStructure();
+}
+
+// Whether it's left free by a drag that shapes its group into a pose, so
+// that the drag can turn the joints that it would otherwise hold.
+bool ConstraintBase::FreeWhileShaping() const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    return g && g->poseEditDrag && IsPoseEditable();
+}
+
 // Whether it only measures, generating no equations: if it's a reference
-// dimension, or, taking part in the moves between poses, if it doesn't drive
-// the one that its group is in.
+// dimension; or if a drag that shapes a pose leaves it free; or, taking part
+// in the moves between poses, if it doesn't drive the one that its group is
+// in.
 bool ConstraintBase::ActsAsReference() const {
+    if(FreeWhileShaping()) return true;
     if(IsPosed()) return !DrivesAtPose(PoseSValue());
     return reference;
 }

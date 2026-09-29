@@ -873,12 +873,20 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     }
 
     // In pose mode, say so, and where between the poses the group is, in the
-    // top right corner: its dimensions aren't then theirs to change.
+    // top right corner: its dimensions aren't then theirs to change; or which
+    // pose is being edited, when they are, and are recorded in it.
     Group *active = SK.group.FindByIdNoOops(activeGroup);
-    if(active && active->PoseModeActive()) {
+    if(active && active->poseMode) {
+        std::string text;
         int k = active->PoseSegment(active->poseS);
-        std::string text = ssprintf("POSE  S = %.3f  %c to %c", active->poseS,
-                                    Group::PoseName(k), Group::PoseName(k + 1));
+        if(active->PoseEditing() >= 0) {
+            text = ssprintf("POSE  editing %c", Group::PoseName(active->PoseEditing()));
+        } else if(!active->PoseModeActive()) {
+            text = "POSE  ERR: teach at least two poses";
+        } else {
+            text = ssprintf("POSE  S = %.3f  %c to %c", active->poseS,
+                            Group::PoseName(k), Group::PoseName(k + 1));
+        }
         double h = Style::DefaultTextHeight() / camera.scale;
         double w = VectorFont::Builtin()->GetWidth(h, text);
         Vector u = camera.projRight, v = camera.projUp;

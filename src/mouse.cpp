@@ -1350,8 +1350,9 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
             SS.extraLine.draw = false;
             ClearPending();
             // In pose mode, S was free while dragging, but now is fixed again
-            // where the drag left it; solve for that, and for the paths.
-            if(SK.GetGroup(activeGroup)->PoseModeActive()) {
+            // where the drag left it; or the joints were, shaping a pose, and
+            // now hold where it left them. Solve for that, and for the paths.
+            if(SK.GetGroup(activeGroup)->poseMode) {
                 SS.MarkGroupDirty(activeGroup);
             }
             Invalidate();
@@ -1516,13 +1517,23 @@ void Constraint::SetValueFromExpr(Expr *e) {
 // like a length, to be.
 bool Constraint::ApplyEditedValue(const std::string &s) {
     // A dimension moving between its group's poses holds the value at S; to
-    // give it another, pose mode goes off, with every dimension where it is,
-    // and the new pose can then be taught.
+    // give it another at a pose, that pose is edited, so that the value is
+    // recorded in it. Between the poses, pose mode goes off instead, with
+    // every dimension where it is, and a pose can then be taught.
     if(IsPosed()) {
-        SK.GetGroup(group)->poseMode = 0;
-        SS.StopPosePlay();
-        Message(_("Pose mode is now off, so that this dimension can be changed. "
-                  "Teach the pose A or B to record the new values."));
+        Group *g = SK.GetGroup(group);
+        int nearest = (int)floor(g->poseS + 0.5);
+        if(fabs(g->poseS - nearest) < 1e-6) SS.EditPose(group, nearest);
+        g = SK.GetGroup(group);
+        if(g->PoseEditing() < 0) {
+            g->poseMode = 0;
+            g->poseEditing = 0;
+            SS.StopPosePlay();
+            Message(_("Pose mode is now off, so that this dimension can be changed, "
+                      "since the group was between two poses. To change a pose "
+                      "instead, choose edit beside it, in the poses in the Property "
+                      "Browser."));
+        }
     }
 
     bool isJoint = (type == Type::ANGLE && jointAngle != 0);

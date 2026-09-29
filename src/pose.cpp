@@ -39,33 +39,50 @@ static int InsertPoseBit(int bits, int i) {
     return low | ((bits >> i) << (i + 1));
 }
 
-// Record the values of all of the group's dimensions as the pose at index,
+// Record the values of all of the group's dimensions in the pose at index,
 // which may be one past the last, for a new pose. A new pose is moved to by
 // the dimensions that drive now, while those that only measure now measure on
-// the way. The group is then at that pose, so nothing moves.
-static void TeachPoseAt(hGroup hg, int index) {
+// the way. Returns whether that changed anything.
+bool SolveSpaceUI::RecordPose(hGroup hg, int index) {
     Group *g = SK.GetGroup(hg);
+    int bit = 1 << index;
+    bool changed = !(g->posesTaught & bit);
     for(Constraint &c : SK.constraint) {
         if(c.group != hg || !c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
-        int bit = 1 << index;
-        c.poseValue[index] = CurrentValue(c);
+        double v = CurrentValue(c);
         if(!(c.poseTaught & bit)) {
             if(c.reference) {
                 c.poseFree |= bit;
             } else {
                 c.poseFree &= ~bit;
             }
+            changed = true;
+        } else if(fabs(c.poseValue[index] - v) > 1e-9 * max(1.0, fabs(v))) {
+            changed = true;
         }
+        c.poseValue[index] = v;
         c.poseTaught |= bit;
         c.poseFree |= 1;
     }
-    g->posesTaught |= (1 << index);
+    g->posesTaught |= bit;
+    return changed;
+}
+
+// Teach the pose at index where the group is now, and edit it, if asked. The
+// group is then at that pose, so nothing moves.
+static void TeachPoseAt(hGroup hg, int index, bool edit) {
+    SS.RecordPose(hg, index);
+    Group *g = SK.GetGroup(hg);
     g->poseS = index;
+    if(edit) g->poseEditing = index + 1;
     SS.MarkGroupDirty(hg);
     // Solve now, so that the parameter for S exists as soon as it's needed.
     SS.GenerateAll();
 }
 
+// In pose mode, a new pose is edited as soon as it's taught, so that it can
+// be dragged into shape from where the group is; and so is one taught again
+// while another is being edited.
 void SolveSpaceUI::TeachPose(hGroup hg, int index) {
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount();
@@ -74,8 +91,10 @@ void SolveSpaceUI::TeachPose(hGroup hg, int index) {
         return;
     }
     if(index > n) index = n;
+    StopPosePlay();
     UndoRemember();
-    TeachPoseAt(hg, index);
+    bool edit = g->poseMode && (index == n || g->PoseEditing() >= 0);
+    TeachPoseAt(hg, index, edit);
 }
 
 // A new pose after the one at index, taught where the group is now.
@@ -87,6 +106,7 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         return;
     }
     int at = max(0, min(n, after + 1));
+    StopPosePlay();
     UndoRemember();
     for(Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
@@ -95,7 +115,7 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseFree   = InsertPoseBit(c.poseFree, at) | 1;
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
-    TeachPoseAt(hg, at);
+    TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0);
 }
 
 void SolveSpaceUI::DeletePose(hGroup hg, int index) {
@@ -112,6 +132,12 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseFree   = RemovePoseBit(c.poseFree, index) | 1;
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
+    int editing = g->poseEditing - 1;
+    if(editing == index) {
+        g->poseEditing = 0;
+    } else if(editing > index) {
+        g->poseEditing -= 1;
+    }
     if(g->poseS > index) g->poseS -= 1;
     g->poseS = max(0.0, min((double)max(0, n - 2), g->poseS));
     MarkGroupDirty(hg);
@@ -135,64 +161,119 @@ static bool WillDriveAt(const Constraint &c, const Group *g, double s, double *v
     return !(c.poseFree & (1 << (k + 1)));
 }
 
-// Turning pose mode on puts the dimensions that drive at S at their values
-// there, from wherever they are, in steps, so that joint angles turn the right
-// way. Turning it off leaves each at the value it has.
-void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
-    Group *g = SK.GetGroup(hg);
-    if(on == (g->poseMode != 0)) return;
-    if(!on) {
-        StopPosePlay();
-        UndoRemember();
-        g->poseMode = 0;
-        MarkGroupDirty(hg);
-        GenerateAll();
-        return;
-    }
-
-    if(g->PoseCount() < 2) {
-        Error(_("Teach the group at least two poses first: set its dimensions for "
-                "each and choose Analyze -> Teach New Pose (Ctrl+Shift+J). The poses "
-                "are also on the group's page in the Property Browser."));
-        return;
-    }
-    struct Move {
-        hConstraint h;
-        double      from, to;
-    };
-    std::vector<Move> moves;
+// Put the dimensions at their new values together, from wherever they are,
+// in steps small enough that no joint angle turns too far in one, so that
+// each turns the way its new value says. Returns false if the group couldn't
+// be solved on the way, and stops there.
+struct ValueMove {
+    hConstraint h;
+    double      from, to;
+};
+static bool StepValues(hGroup hg, const std::vector<ValueMove> &moves) {
     int steps = 1;
-    double s = g->poseS;
-    for(Constraint &c : SK.constraint) {
-        double to;
-        if(c.group != hg || !WillDriveAt(c, g, s, &to)) continue;
-        if(!c.ValueCanBeNegative() && to <= LENGTH_EPS) {
-            Error(_("At S = %.3f, %s would be %s, but what it measures can't be zero or "
-                    "negative. Move S back between the poses first."),
-                  s, c.DescriptionString().c_str(), ValueString(c, to).c_str());
-            return;
-        }
-        // Only what drives now can be moved there by its value.
-        if(c.reference) continue;
-        double from = CurrentValue(c);
-        moves.push_back({ c.h, from, to });
-        if(c.IsJointAngle()) {
-            steps = max(steps, (int)ceil(fabs(to - from) / MAX_JOINT_STEP));
+    for(const ValueMove &m : moves) {
+        Constraint *c = SK.constraint.FindByIdNoOops(m.h);
+        if(c && c->IsJointAngle()) {
+            steps = max(steps, (int)ceil(fabs(m.to - m.from) / MAX_JOINT_STEP));
         }
     }
-
-    UndoRemember();
-    poseWalk.hold = true;
-    for(int i = 1; i <= steps; i++) {
-        for(const Move &m : moves) {
+    SS.poseWalk.hold = true;
+    bool ok = true;
+    for(int i = 1; i <= steps && ok; i++) {
+        for(const ValueMove &m : moves) {
             Constraint *c = SK.constraint.FindByIdNoOops(m.h);
             if(c) c->valA = (i == steps) ? m.to : m.from + (m.to - m.from) * i / steps;
         }
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll();
+        ok = SK.GetGroup(hg)->IsSolvedOkay();
+    }
+    SS.poseWalk.hold = false;
+    return ok;
+}
+
+// Turning pose mode on puts the dimensions that drive at S at their values
+// there, from wherever they are, so that joint angles turn the right way; or
+// at the nearest pose, if S is beyond them where one would be zero or negative
+// and can't be. With fewer than two poses there's nothing to move between
+// yet, and pose mode is for shaping them, by dragging the joints. Turning it
+// off leaves each dimension at the value it has.
+void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
+    Group *g = SK.GetGroup(hg);
+    if(on == (g->poseMode != 0)) return;
+    StopPosePlay();
+    UndoRemember();
+    g->poseEditing = 0;
+    if(!on || g->PoseCount() < 2) {
+        g->poseMode = on ? 1 : 0;
         MarkGroupDirty(hg);
         GenerateAll();
+        return;
     }
-    poseWalk.hold = false;
+
+    std::vector<ValueMove> moves;
+    auto collect = [&](double s) {
+        moves.clear();
+        bool ok = true;
+        for(Constraint &c : SK.constraint) {
+            double to;
+            if(c.group != hg || !WillDriveAt(c, g, s, &to)) continue;
+            if(!c.ValueCanBeNegative() && to <= LENGTH_EPS) {
+                ok = false;
+                continue;
+            }
+            // Only what drives now can be moved there by its value.
+            if(c.reference) continue;
+            moves.push_back({ c.h, CurrentValue(c), to });
+        }
+        return ok;
+    };
+    if(!collect(g->poseS)) {
+        g->poseS = max(0.0, min(g->PoseCount() - 1.0, floor(g->poseS + 0.5)));
+        collect(g->poseS);
+    }
+    StepValues(hg, moves);
     SK.GetGroup(hg)->poseMode = 1;
+    MarkGroupDirty(hg);
+    GenerateAll();
+}
+
+// Hold the group at the pose at index, to change it: its dimensions are then
+// its own, as out of pose mode, to change, and drags turn its joints instead
+// of moving S; and whatever is done is recorded in the pose. From elsewhere,
+// it goes there along the moves first, or with just the one pose, by its
+// values. If it can't get there, it isn't edited, since what it would record
+// wouldn't be that pose.
+void SolveSpaceUI::EditPose(hGroup hg, int index) {
+    Group *g = SK.GetGroup(hg);
+    if(!g->poseMode || index < 0 || index >= g->PoseCount()) return;
+    StopPosePlay();
+    UndoRemember();
+    bool there;
+    if(g->PoseModeActive()) {
+        there = MovePoseTo(hg, index);
+    } else {
+        std::vector<ValueMove> moves;
+        for(Constraint &c : SK.constraint) {
+            if(c.group != hg || !c.CanBePosed() || !(c.poseTaught & (1 << index))) continue;
+            if(c.ActsAsReference()) continue;
+            moves.push_back({ c.h, CurrentValue(c), c.poseValue[index] });
+        }
+        there = StepValues(hg, moves);
+    }
+    if(!there) return;
+    g = SK.GetGroup(hg);
+    g->poseEditing = index + 1;
+    g->poseS = index;
+    MarkGroupDirty(hg);
+    GenerateAll();
+}
+
+// Stop editing a pose, and move between the poses again, from it.
+void SolveSpaceUI::StopPoseEdit(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    if(g->poseEditing == 0) return;
+    g->poseEditing = 0;
     MarkGroupDirty(hg);
     GenerateAll();
 }
@@ -203,6 +284,8 @@ void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
 bool SolveSpaceUI::MovePoseTo(hGroup hg, double s1) {
     Group *g = SK.GetGroup(hg);
     if(!g->PoseModeActive()) return false;
+    // Which stops any pose being edited, from where the move then starts.
+    g->poseEditing = 0;
     double s0 = g->poseS;
     int n = g->PoseCount();
 
@@ -268,7 +351,8 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
     }
     Group *g = SK.GetGroup(hg);
     if(!g->PoseModeActive()) {
-        Error(_("Turn on pose mode to play the moves between the poses."));
+        // In pose mode with fewer than two poses, which the poses say.
+        if(!g->poseMode) Error(_("Turn on pose mode to play the moves between the poses."));
         return;
     }
 
@@ -392,8 +476,9 @@ void SolveSpaceUI::TogglePosePreview(hGroup hg) {
         GW.Invalidate();
         return;
     }
-    if(!SK.GetGroup(hg)->PoseModeActive()) {
-        Error(_("Turn on pose mode to preview the paths between the poses."));
+    Group *g = SK.GetGroup(hg);
+    if(!g->PoseModeActive()) {
+        if(!g->poseMode) Error(_("Turn on pose mode to preview the paths between the poses."));
         return;
     }
 
@@ -447,6 +532,9 @@ void SolveSpaceUI::UpdatePoseWalk() {
     if(!g || !g->PoseModeActive()) return;
 
     hGroup hg = g->h;
+    // While a pose is being edited, the moves are walked as they now are.
+    int editing = g->poseEditing;
+    g->poseEditing = 0;
     std::vector<hEntity> points;
     if(posePreview.group == hg) {
         for(hEntity he : posePreview.points) {
@@ -569,6 +657,7 @@ void SolveSpaceUI::UpdatePoseWalk() {
 
     // And the solver's results for the group as they were, from the same start.
     SK.GetGroup(hg)->poseS = s0;
+    SK.GetGroup(hg)->poseEditing = editing;
     SolveGroup(hg, /*andFindFree=*/false);
     restore();
     if(!previewing) {

@@ -522,6 +522,7 @@ public:
     static void ScreenPoseMode(int link, uint32_t v);
     static void ScreenPoseTeach(int link, uint32_t v);
     static void ScreenPoseGo(int link, uint32_t v);
+    static void ScreenPoseEdit(int link, uint32_t v);
     static void ScreenPoseStep(int link, uint32_t v);
     static void ScreenPosePlay(int link, uint32_t v);
     static void ScreenPoseLoop(int link, uint32_t v);

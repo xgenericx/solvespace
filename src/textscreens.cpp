@@ -200,6 +200,14 @@ void TextWindow::ScreenPoseGo(int link, uint32_t v) {
     SS.UndoRemember();
     SS.MovePoseTo(PoseLinkGroup(v), PoseLinkIndex(v));
 }
+void TextWindow::ScreenPoseEdit(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    if(SK.GetGroup(hg)->PoseEditing() == PoseLinkIndex(v)) {
+        SS.StopPoseEdit(hg);
+    } else {
+        SS.EditPose(hg, PoseLinkIndex(v));
+    }
+}
 void TextWindow::ScreenPoseInsert(int link, uint32_t v) {
     SS.InsertPose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
@@ -282,7 +290,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     const char *mode = g->poseMode ? CHECK_TRUE : CHECK_FALSE;
 
     // On the home screen, for a group without poses, just how to begin.
-    if(onHome && n == 0) {
+    if(onHome && n == 0 && !g->poseMode) {
         Printf(true, "%Ft poses%E  %Fl%Ln%D%f[teach first pose]%E  "
                      "%Fg(set the dimensions below for it first)%E",
                PoseLink(hg, 0), &ScreenPoseTeach);
@@ -292,7 +300,18 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     Printf(false, "");
     Printf(false, "%Ft poses%E  %Fl%Lm%D%f%s%E  pose mode (the dimensions move with S)",
            hg.v, &ScreenPoseMode, mode);
-    if(on) {
+    // In pose mode with too few poses to move between, why it doesn't move;
+    // it's then for dragging the group into each pose, to teach it.
+    int editing = g->PoseEditing();
+    if(g->poseMode && n < 2) {
+        Printf(false, "   %FxERR%E  %Fxteach at least two poses to move between them%E");
+        Printf(false, "   %Fg(till then, drags turn the joints, to shape each pose)%E");
+    }
+    if(editing >= 0) {
+        Printf(false, "%Bd   %Fiediting %c%E  %Fl%Le%D%f[done]%E   "
+                      "%Fg(drags and values change it)%E",
+               Group::PoseName(editing), PoseLink(hg, editing), &ScreenPoseEdit);
+    } else if(on) {
         Printf(false, "%Bd   S  %s %Fl%Ls%D%f[change]%E   %Fg%s%E",
                s.c_str(), hg.v, &ScreenPoseChangeS, place.c_str());
     }
@@ -314,15 +333,24 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
             }
         }
         if(walked && walk.mismatch[i]) warn += "  arrives differently from how it leaves";
-        const char *at = (on && fabs(g->poseS - i) < 1e-6) ? ">" : " ";
+        bool here = (editing >= 0) ? (editing == i) : (on && fabs(g->poseS - i) < 1e-6);
+        const char *at = here ? ">" : " ",
+                   *edit = (editing == i) ? "[done]" : "[edit]";
         uint32_t link = PoseLink(hg, i);
         if(on) {
             Printf(false, "%Bp  %s%Ft%c%E  %Fl%Lt%D%f[teach]%E %Fl%Lg%D%f[go]%E "
-                          "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E%Fg%s%E%Fm%s%E",
+                          "%Fl%Le%D%f%s%E %Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E"
+                          "%Fg%s%E%Fm%s%E",
                    (i & 1) ? 'd' : 'a', at, Group::PoseName(i),
-                   link, &ScreenPoseTeach, link, &ScreenPoseGo,
+                   link, &ScreenPoseTeach, link, &ScreenPoseGo, link, &ScreenPoseEdit, edit,
                    link, &ScreenPoseInsert, link, &ScreenPoseDelete,
                    info.c_str(), warn.c_str());
+        } else if(g->poseMode) {
+            Printf(false, "%Bp  %s%Ft%c%E  %Fl%Lt%D%f[teach]%E %Fl%Le%D%f%s%E "
+                          "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E",
+                   (i & 1) ? 'd' : 'a', at, Group::PoseName(i),
+                   link, &ScreenPoseTeach, link, &ScreenPoseEdit, edit,
+                   link, &ScreenPoseInsert, link, &ScreenPoseDelete);
         } else {
             Printf(false, "%Bp  %s%Ft%c%E  %Fl%Lt%D%f[teach]%E "
                           "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E%Fg%s%E",
@@ -332,13 +360,16 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         }
     }
     if(n < Group::MAX_POSES) {
-        Printf(false, "   %Fl%Ln%D%f[teach new pose]%E  %Fg(Ctrl+Shift+J)%E",
-               PoseLink(hg, n), &ScreenPoseTeach);
+        Printf(false, "   %Fl%Ln%D%f[teach new pose]%E  %Fg(Ctrl+Shift+J%s)%E",
+               PoseLink(hg, n), &ScreenPoseTeach,
+               g->poseMode ? "; then drag it into shape" : "");
     } else {
         Printf(false, "   %Fg(%d poses, the most there can be)%E", (int)Group::MAX_POSES);
     }
     if(n < 2) {
-        Printf(false, "   %Fg(teach at least two poses, then turn on pose mode)%E");
+        if(!g->poseMode) {
+            Printf(false, "   %Fg(teach at least two poses, then turn on pose mode)%E");
+        }
         return;
     }
     Printf(false, "   %Fl%Ll%D%f%d moving%E  %Fg(dimensions that change between the poses)%E",
@@ -356,8 +387,13 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                   "path preview",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
            hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE);
-    Printf(false, "   %Fg(to choose which dimensions drive a move, move S into it, and%E");
-    Printf(false, "   %Fg tick them below)%E");
+    if(editing >= 0) {
+        Printf(false, "   %Fg(done, or moving S, stops editing; the dimensions then move%E");
+        Printf(false, "   %Fg with S again)%E");
+    } else {
+        Printf(false, "   %Fg(to choose which dimensions drive a move, move S into it, and%E");
+        Printf(false, "   %Fg tick them below; to change a pose, edit it)%E");
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -421,7 +457,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
 
     // In pose mode, with a choice to show only what drives the move.
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(g && g->PoseModeActive()) {
+    if(g && g->PosesMove()) {
         Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E hide non-driving",
                (hg == SS.GW.activeGroup) ? "active" : "this",
                hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE);

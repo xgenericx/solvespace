@@ -419,15 +419,19 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     // In pose mode, S is fixed where it was put, unless the group is being
     // dragged, when it is left free, so that the drag moves along the moves;
     // except where the drag has reached the first or last pose. Which it is
-    // decides which move the dimensions' equations are for, so first.
+    // decides which move the dimensions' equations are for, so first. But
+    // while a pose is being edited, or before there are two to move between,
+    // a drag shapes the pose instead, leaving the joints free, and what else
+    // changes between the poses.
+    bool dragging = false;
+    for(hParam hp : dragged) {
+        if(param.FindByIdNoOops(hp)) dragging = true;
+    }
+    g->poseEditDrag = dragging && g->PoseShaping();
     g->poseSFree = false;
     bool poseS = g->PoseModeActive() && param.FindByIdNoOops(g->PoseSParam());
     if(poseS) {
-        bool dragging = false;
-        for(hParam hp : dragged) {
-            if(param.FindByIdNoOops(hp)) dragging = true;
-        }
-        g->poseSFree = dragging && !g->poseHoldS;
+        g->poseSFree = dragging && !g->poseHoldS && g->PosesMove();
     }
 
     // Generate all the equations from constraints in this group

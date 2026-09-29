@@ -55,15 +55,24 @@ Poses:
   at the first and last pose. The dimensions driving the move that the group
   is in are highlighted in the sketch, and everything else can be hidden.
   The group's page shows for each move how many dimensions drive it, and
-  warns of any degrees of
-  freedom left, of moves that can't be solved, and of poses that a move
-  arrives at differently from how the next one leaves, as with an elbow
-  that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R) shows, faintly,
-  the lines and curves that move at each step, and the paths of the selected
-  points, if any, a tick at each step, red where the sketch can't be solved
-  or would jump. Joint angles keep counting turns through the moves.
-  Plain angles don't move, and dimensions that follow a joint angle follow
-  it. Older versions open the sketch as it was saved.
+  warns of any degrees of freedom left, of moves that can't be solved, and
+  of poses that a move arrives at differently from how the next one leaves,
+  as with an elbow that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R)
+  shows, faintly, the lines and curves that move at each step, and the
+  paths of the selected points, if any, a tick at each step, red where the
+  sketch can't be solved or would jump. Joint angles keep counting turns
+  through the moves. Plain angles don't move, and dimensions that follow a
+  joint angle follow it. Older versions open the sketch as it was saved.
+* Poses can be taught and changed by dragging. Edit beside a pose goes to
+  it and holds the group there, its dimensions its own, to type or make
+  reference or driving, as out of pose mode, and whatever is done is
+  recorded in the pose, until done, or S is moved. A drag then turns the
+  joints, and whatever else changes between the poses, while the structure
+  holds, instead of moving along the moves. In pose mode, a new pose is
+  edited as soon as it's taught, starting where the group is, and typing a
+  dimension's value at a pose edits that pose. Pose mode can be turned on
+  with fewer than two poses, which the poses then say; until there are two,
+  drags turn the joints, to shape each pose before it's taught.
 
 Misc:
 * Initialize the color picker to the current color instead of black.

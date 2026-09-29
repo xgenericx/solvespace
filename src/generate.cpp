@@ -341,6 +341,12 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         if(!g.PoseModeActive()) continue;
         if(Param *p = SK.param.FindByIdNoOops(g.PoseSParam())) g.poseS = p->val;
     }
+    // And the pose being edited, with whatever has been done to it, once it
+    // can be solved; which changes the moves, and so the paths.
+    for(Group &g : SK.group) {
+        if(g.PoseEditing() < 0 || !g.IsSolvedOkay()) continue;
+        if(RecordPose(g.h, g.PoseEditing())) poseWalk.dirty = true;
+    }
 
     // Make sure the point that we're tracing exists.
     if(traced.point.v && !SK.entity.FindByIdNoOops(traced.point)) {

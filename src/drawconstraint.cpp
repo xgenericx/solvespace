@@ -29,7 +29,7 @@ std::string Constraint::Label() const {
         // is shown with its sign, since that changes as the joint turns.
         result = SS.MmToStringSI((JointLeader() && ValueCanBeNegative()) ? valA : fabs(valA));
     }
-    if(ActsAsReference()) {
+    if(ActsAsReference() && !FreeWhileShaping()) {
         result += " REF";
     }
     // And what it follows, if it follows a joint angle.
@@ -610,7 +610,7 @@ bool Constraint::IsVisible() const {
     // In pose mode, everything but what drives the move that the group is in
     // can be hidden, to see what moves it.
     if(Group *g = SK.group.FindByIdNoOops(group)) {
-        if(g->PoseModeActive() && g->poseHideOthers && !(IsPoseDriver() && !IsPoseStructure())) {
+        if(g->PosesMove() && g->poseHideOthers && !(IsPoseDriver() && !IsPoseStructure())) {
             return false;
         }
     }

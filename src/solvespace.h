@@ -639,6 +639,9 @@ public:
     void InsertPose(hGroup hg, int after);
     void DeletePose(hGroup hg, int index);
     void SetPoseMode(hGroup hg, bool on);
+    void EditPose(hGroup hg, int index);
+    void StopPoseEdit(hGroup hg);
+    bool RecordPose(hGroup hg, int index);
     bool MovePoseTo(hGroup hg, double s);
     void StepPose(hGroup hg, int direction);
     void TogglePosePlay(hGroup hg);

@@ -874,3 +874,292 @@ TEST_CASE(two_pose_files) {
     CHECK_TRUE(Solved());
     CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 45);
 }
+
+// Drag the tip of the arm to a point, a little at a time, as by the mouse,
+// until it's there or can get no nearer; then let go.
+static void DragTipTo(const Arm &arm, Vector target) {
+    SS.GW.pending.point = arm.tip;
+    Vector from = PointAt(arm.tip);
+    for(int i = 1; i <= 40; i++) {
+        double t = min(1.0, i / 20.0);
+        SK.GetEntity(arm.tip)->PointForceTo(from.Plus(target.Minus(from).ScaledBy(t)));
+        SS.MarkGroupDirty(SS.GW.activeGroup);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.point = {};
+    SS.MarkGroupDirty(SS.GW.activeGroup);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+static bool Close(double a, double b) {
+    return fabs(a - b) < 1e-3;
+}
+
+static bool CloseTo(Vector a, Vector b) {
+    return a.Minus(b).Magnitude() < 1e-3;
+}
+
+// Pose mode can be turned on before there are two poses to move between,
+// which the poses then say, rather than refusing. Until there are, a drag
+// turns the joints, which would otherwise hold the arm where it is, and they
+// then hold it where the drag left it.
+TEST_CASE(pose_mode_before_two_poses) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    int dof = G()->solved.dof;
+    Vector tip = PointAt(arm.tip), target = Reach(50, 30, 10, 8);
+
+    // Out of pose mode, the joints hold the arm.
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
+
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->poseMode);
+    CHECK_FALSE(G()->PoseModeActive());
+    CHECK_TRUE(G()->PoseShaping());
+    CHECK_TRUE(Solved());
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == dof);
+    CHECK_FALSE(G()->poseEditDrag);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->valA, 50));
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->valA, 30));
+    CHECK_FALSE(Get(arm.shoulderAngle)->ActsAsReference());
+    // The lengths aren't what a pose is shaped by, so held it together.
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 10);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 8);
+
+    // With one pose, still nothing to move between.
+    SS.TeachPose(hg, 0);
+    CHECK_TRUE(G()->PoseCount() == 1);
+    CHECK_FALSE(G()->PoseModeActive());
+    SS.TogglePosePlay(hg);
+    CHECK_FALSE(SS.posePlay.playing);
+}
+
+// In pose mode, a new pose is edited as soon as it's taught, so that poses
+// can be taught by dragging: teach, drag it into shape, teach the next, drag
+// that, and so on. Each drag changes the pose being edited.
+TEST_CASE(teach_by_dragging) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+
+    SS.TeachPose(hg, 0);
+    CHECK_TRUE(G()->PoseEditing() == 0);
+    Vector a = Reach(50, 30, 10, 8), b = Reach(120, 60, 10, 8);
+    DragTipTo(arm, a);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[0], 50));
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->poseValue[0], 30));
+
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    // Taught as a copy of where it is, so nothing moved.
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), a));
+    CHECK_FALSE(G()->PosesMove());
+    DragTipTo(arm, b);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), b));
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[1], 120));
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->poseValue[1], 60));
+    // And the first pose is as it was left.
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[0], 50));
+    // While editing, S doesn't move, and the dimensions are the group's own.
+    CHECK_EQ_EPS(G()->poseS, 1);
+    CHECK_FALSE(Get(arm.shoulderAngle)->IsPosed());
+
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PosesMove());
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), b));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), a));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->valA, 85));
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->valA, 45));
+}
+
+// Editing a pose goes to it along the moves, and holds the group there: a drag
+// then changes that pose, turning the joints, and whatever else changes
+// between the poses, instead of moving S. The structure holds.
+TEST_CASE(edit_pose_by_dragging) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    CHECK_EQ_EPS(G()->poseS, 1);
+
+    SS.EditPose(hg, 0);
+    CHECK_TRUE(G()->PoseEditing() == 0);
+    CHECK_EQ_EPS(G()->poseS, 0);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(30, 45, 10, 8)));
+
+    Vector target = Reach(40, 60, 10, 8);
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(G()->poseS, 0);
+    CHECK_TRUE(G()->PoseEditing() == 0);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    // What the pose has recorded is where the group is.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.lowerLength,
+                           arm.upperLength }) {
+        CHECK_EQ_EPS(Get(hc)->poseValue[0], Get(hc)->valA);
+    }
+    CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[0], 10);
+    CHECK_TRUE(Get(arm.upperLength)->IsPoseStructure());
+
+    // B is as it was, and A is where it was left.
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(100, -60, 10, 12)));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+
+    // Not editing, a drag moves along the move again.
+    DragTipTo(arm, Reach(30 + 0.4 * 70, 45 - 0.4 * 105, 10, 8 + 0.4 * 4));
+    CHECK_TRUE(G()->poseS > 0.05);
+}
+
+// Typing a value for a dimension with the group at a pose edits that pose,
+// and the value is recorded in it; between poses, pose mode goes off.
+TEST_CASE(edit_value_at_pose) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+
+    SetValue(arm.lowerLength, 11);
+    CHECK_TRUE(G()->poseMode);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[1], 11);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[0], 8);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(100, -60, 10, 11)));
+    // And a joint, turned the way that its value says.
+    SetValue(arm.shoulderAngle, 460);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 460);
+
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 9.5);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 245);
+}
+
+// Anything that moves S stops editing; so does turning pose mode off, or
+// deleting the pose. Deleting one before it, the same pose is still edited.
+TEST_CASE(what_stops_editing) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SetValue(arm.shoulderAngle, 0);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    SS.StepPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    CHECK_TRUE(G()->poseS > 1);
+
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(G()->PoseEditing() < 0);
+
+    SS.EditPose(hg, 1);
+    SS.SetPoseMode(hg, false);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+
+    SS.EditPose(hg, 2);
+    SS.DeletePose(hg, 0);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 0);
+    SS.DeletePose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+}
+
+// While a pose is edited, the moves are still walked, for the paths and what
+// is found about them, as they now are; with the joints that only measure
+// solved for, so that they're there for the moves that they drive.
+TEST_CASE(walk_while_editing) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    // C is taught with the tip's position driving, and the joints measuring.
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    Vector tipC = Reach(100, 40, 10, 8);
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(arm.tip), tipC));
+    SS.TeachPose(hg, 2);
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
+    CHECK_TRUE(Solved());
+
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 2);
+    CHECK_TRUE(G()->PoseEditing() == 2);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Get(arm.shoulderAngle)->JointAngleHasParam());
+    CHECK_TRUE(Near(PointAt(arm.tip), tipC));
+    Vector target = tipC.Plus(Vector::From(1, -1, 0));
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_TRUE(Close(fabs(Get(arm.tipX)->poseValue[2]), fabs(target.x)));
+    CHECK_TRUE(Close(fabs(Get(arm.tipY)->poseValue[2]), fabs(target.y)));
+
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    CHECK_TRUE(SS.poseWalk.group == hg);
+    CHECK_TRUE(SS.poseWalk.segmentSolved[0] && SS.poseWalk.segmentSolved[1]);
+    CHECK_TRUE(SS.poseWalk.segmentDof[1] == 0);
+    int last = (int)SS.posePreview.paths[0].size() - 1;
+    CHECK_TRUE(CloseTo(SS.posePreview.paths[0][last], target));
+    // And left as it was, still being edited.
+    CHECK_TRUE(G()->PoseEditing() == 2);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_TRUE(Solved());
+}
+
+// Turning pose mode on with S beyond the poses, where a length would be
+// negative, goes to the nearest pose, rather than refusing.
+TEST_CASE(pose_mode_on_beyond_the_poses) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.lowerLength, 2);
+    SS.TeachPose(hg, 1);
+    G()->poseS = 1.4;
+
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseModeActive());
+    CHECK_EQ_EPS(G()->poseS, 1);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 2);
+}

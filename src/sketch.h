@@ -224,6 +224,10 @@ public:
     // last pose, which it can't go beyond.
     bool        poseSFree;
     bool        poseHoldS;
+    // Not saved: the pose being edited, plus one, if any; and whether the last
+    // solve was for a drag that shapes a pose, which frees the joints.
+    int         poseEditing;
+    bool        poseEditDrag;
     enum { MAX_POSES = 20, DEFAULT_POSE_STEPS = 20 };
     static const int POSE_S_PARAM = 64, POSE_S_EQUATION = 64;
 
@@ -325,6 +329,15 @@ public:
         return n;
     }
     bool PoseModeActive() const { return poseMode && PoseCount() >= 2; }
+    // The pose being edited, or -1: then the group is held at it, and its
+    // dimensions are its own, as out of pose mode, and are recorded in it.
+    int PoseEditing() const {
+        return (poseMode && poseEditing > 0 && poseEditing <= PoseCount()) ? poseEditing - 1 : -1;
+    }
+    // Whether it moves between its poses as S says; or, in pose mode, is
+    // being shaped into a pose, so that drags turn its joints.
+    bool PosesMove() const { return PoseModeActive() && PoseEditing() < 0; }
+    bool PoseShaping() const { return poseMode && !PosesMove(); }
     int PoseSteps() const { return poseSteps > 0 ? poseSteps : DEFAULT_POSE_STEPS; }
     hParam PoseSParam() const { return h.param(POSE_S_PARAM); }
     // The move that S is in, from pose k to pose k + 1; the first or last
@@ -827,6 +840,9 @@ public:
     bool IsPoseStructure() const;
     bool DrivesAtPose(double s) const;
     bool IsPoseDriver() const;
+    bool HasAllPoses() const;
+    bool IsPoseEditable() const;
+    bool FreeWhileShaping() const;
     bool ActsAsReference() const;
     double PoseSValue() const;
     double ValueAtPose(double s) const;
