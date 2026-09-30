@@ -485,6 +485,9 @@ public:
     int      animationSpeed; //milliseconds
     double   cameraTangent;
     double   gridSpacing;
+    // How far a dimension's spinners step it: angles, in degrees, and lengths.
+    double   nudgeAngle;
+    double   nudgeLength;
     double   exportScale;
     double   exportOffset;
     bool     arcDimDefaultDiameter;

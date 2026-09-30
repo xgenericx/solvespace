@@ -238,6 +238,24 @@ void TextWindow::ScreenPoseChangeSteps(int link, uint32_t v) {
 void TextWindow::ScreenPosePreview(int link, uint32_t v) {
     SS.TogglePosePreview(hGroup{ v });
 }
+// Step a dimension down or up, by its spinners.
+void TextWindow::ScreenNudgeConstraint(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c || !c->Nudge((link == '+') ? 1 : -1)) return;
+    // Solve now, since the screen is redrawn as soon as this returns.
+    SS.GenerateAll();
+}
+// Change how far the spinners step angles, 'a', or lengths, 'l'.
+void TextWindow::ScreenChangeNudge(int link, uint32_t v) {
+    if(link == 'a') {
+        SS.TW.ShowEditControl(3, SS.DegreeToString(SS.nudgeAngle));
+        SS.TW.edit.meaning = Edit::NUDGE_ANGLE;
+    } else {
+        SS.TW.ShowEditControl(3, SS.MmToString(SS.nudgeLength, true));
+        SS.TW.edit.meaning = Edit::NUDGE_LENGTH;
+    }
+}
+
 // What a dimension does in the move: 'd' drives, 'h' held, 'f' free. One not
 // taking part in the moves is held or free by being a reference or not.
 void TextWindow::ScreenPoseState(int link, uint32_t v) {
@@ -472,7 +490,7 @@ std::string TextWindow::PadToColumns(const std::string &str, int cols) {
     return str + std::string(max(0, cols - width), ' ');
 }
 void TextWindow::ShowGroupDimensions(hGroup hg) {
-    const int VALUE_COLS = 15, DRIVES_COLS = 7, HELD_COLS = 5, FREE_COLS = 5,
+    const int VALUE_COLS = 15, NUDGE_COLS = 7, DRIVES_COLS = 7, HELD_COLS = 5, FREE_COLS = 5,
               REF_COLS = 5, DEL_COLS = 5;
 
     // In pose mode, which move is chosen, what each does in it, and whether
@@ -515,7 +533,12 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     } else {
         Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
     }
+    // How far the spinners step them.
+    Printf(false, "   %Fgstep by%E %Fl%La%f%s%E%Fg,%E %Fl%Ll%f%s%E",
+           &ScreenChangeNudge, (SS.DegreeToString(SS.nudgeAngle) + "°").c_str(),
+           &ScreenChangeNudge, SS.MmToString(SS.nudgeLength, true).c_str());
     std::string header = "   " + PadToColumns("value", VALUE_COLS) +
+                         PadToColumns("step", NUDGE_COLS) +
                          (posing ? PadToColumns("drives", DRIVES_COLS) +
                                    PadToColumns("held", HELD_COLS) +
                                    PadToColumns("free", FREE_COLS)
@@ -561,6 +584,10 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         auto pad = [&](const char *s, int cols, bool shown) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };
+        // Spinners, where its value can be stepped now.
+        bool nudge = c.CanNudge();
+        const char *down = nudge ? "[-]" : "", *up = nudge ? "[+]" : "";
+        std::string nudgePad = std::string(NUDGE_COLS - (nudge ? 6 : 0), ' ');
         // Always leave at least one space after a value, however long.
         std::string valuePad = PadToColumns(value + " ", VALUE_COLS).substr(value.size()),
                     drivesPad = pad(drives, DRIVES_COLS, posing),
@@ -617,6 +644,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         }
         Printf(false, "%Bp   "
                       "%Fp%Ll%D%f%h%s%E%s"
+                      "%Fl%L-%D%f%h%s%E%Fl%L+%D%f%h%s%E%s"
                       "%Fl%Ld%D%f%h%s%E%s"
                       "%Fl%Lh%D%f%h%s%E%s"
                       "%Fl%Lf%D%f%h%s%E%s"
@@ -635,6 +663,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                         : (&TextWindow::ScreenEditConstraintValue),
                (&TextWindow::ScreenHoverConstraint),
                value.c_str(), valuePad.c_str(),
+               // Step it down or up.
+               c.h.v, (&TextWindow::ScreenNudgeConstraint), (&TextWindow::ScreenHoverConstraint),
+               down,
+               c.h.v, (&TextWindow::ScreenNudgeConstraint), (&TextWindow::ScreenHoverConstraint),
+               up, nudgePad.c_str(),
                // In pose mode, what it does in the move.
                c.h.v, (&TextWindow::ScreenPoseState), (&TextWindow::ScreenHoverConstraint),
                drives, drivesPad.c_str(),
@@ -1483,6 +1516,20 @@ void TextWindow::EditControlDone(std::string s) {
         case Edit::CONSTRAINT_VALUE:
             if(Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint)) {
                 if(c->ApplyEditedValue(s)) SS.GenerateAll();
+            }
+            break;
+
+        case Edit::NUDGE_ANGLE:
+        case Edit::NUDGE_LENGTH:
+            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                double v = (edit.meaning == Edit::NUDGE_ANGLE) ? e->Eval() : SS.ExprToMm(e);
+                if(v <= 0) {
+                    Error(_("The spinners' step must be more than zero."));
+                } else if(edit.meaning == Edit::NUDGE_ANGLE) {
+                    SS.nudgeAngle = v;
+                } else {
+                    SS.nudgeLength = v;
+                }
             }
             break;
 

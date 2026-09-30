@@ -381,7 +381,9 @@ public:
         CONSTRAINT_VALUE      = 900,
         // For poses
         POSE_S                = 901,
-        POSE_STEPS            = 902
+        POSE_STEPS            = 902,
+        NUDGE_ANGLE           = 903,
+        NUDGE_LENGTH          = 904
     };
     struct {
         bool        showAgain;
@@ -533,6 +535,8 @@ public:
     static void ScreenPoseInsert(int link, uint32_t v);
     static void ScreenPoseDelete(int link, uint32_t v);
     static void ScreenPoseState(int link, uint32_t v);
+    static void ScreenNudgeConstraint(int link, uint32_t v);
+    static void ScreenChangeNudge(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 
     // These ones do stuff with the edit control

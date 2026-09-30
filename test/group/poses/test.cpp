@@ -1654,3 +1654,74 @@ TEST_CASE(structure_held_from_files_before) {
     CHECK_EQ_EPS(Get(arm.upperLength)->valA, 10);
     CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 52.5);
 }
+
+// The spinners step one dimension by the step for its kind, the others
+// staying as they are: at a pose, editing the pose, and never in the middle
+// of a move that it drives, nor below zero where it can't be.
+TEST_CASE(spinners) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    auto nudge = [&](hConstraint hc, int direction) {
+        TextWindow::ScreenNudgeConstraint(direction > 0 ? '+' : '-', hc.v);
+    };
+    SS.nudgeAngle = 1;
+    SS.nudgeLength = 1;
+
+    nudge(arm.shoulderAngle, 1);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 31);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 45);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(31, 45, 10, 8)));
+    nudge(arm.upperLength, -1);
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 9);
+    // A reference only measures, so has none.
+    CHECK_FALSE(Get(arm.tipX)->CanNudge());
+    double tipX = Get(arm.tipX)->valA;
+    nudge(arm.tipX, 1);
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, tipX);
+    SS.nudgeAngle = 5;
+    nudge(arm.shoulderAngle, -1);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 26);
+    SS.nudgeAngle = 1;
+
+    // With poses, at B: the move to it is edited, only there.
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    nudge(arm.shoulderAngle, 1);
+    CHECK_TRUE(G()->poseMode);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 61);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 26);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 45);
+
+    // In the middle of the move that it drives, none.
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_FALSE(Get(arm.shoulderAngle)->CanNudge());
+    nudge(arm.shoulderAngle, 1);
+    CHECK_TRUE(G()->poseMode);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    CHECK_EQ_EPS(G()->poseS, 0.5);
+
+    // But one held in every move can be, anywhere, and is so in every pose.
+    CHECK_TRUE(Get(arm.lowerLength)->PoseStateInChosenMove() == HELD);
+    CHECK_TRUE(Get(arm.lowerLength)->CanNudge());
+    nudge(arm.lowerLength, 1);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 9);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[0], 9);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[1], 9);
+    CHECK_EQ_EPS(G()->poseS, 0.5);
+
+    // Nor stepped to zero, where it can't be.
+    SS.nudgeLength = 20;
+    nudge(arm.lowerLength, -1);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 9);
+    CHECK_TRUE(Solved());
+}

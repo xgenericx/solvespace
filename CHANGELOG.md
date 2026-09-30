@@ -33,7 +33,9 @@ Constraints:
   A follower can be paused and resumed (select it alone and use Z or J, or
   from the list of dimensions), without anything moving.
 * The dimensions of the active group are listed on the home screen, where
-  they can be edited, made reference or driving, and deleted.
+  they can be edited, made reference or driving, and deleted; and stepped
+  down or up by spinners, the others staying as they are, by a step for
+  angles and one for lengths, which can be changed there.
 
 Poses:
 * A group can be taught a list of up to 20 poses, A, B, C and so on, each

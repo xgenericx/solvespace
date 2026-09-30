@@ -1504,17 +1504,6 @@ void Constraint::SetValueFromExpr(Expr *e) {
     }
 }
 
-// Set the value that the user typed, and solve. A joint angle is turned to its
-// new value through the values in between, a step at a time, so that it turns
-// the way the value says and as many times: from 90 to -90 turns clockwise,
-// and from 0 to 720 turns twice, which matters when the result depends on the
-// path. That also never asks the solver to start from the opposite of where it
-// must end, from where it could turn either way.
-//
-// For a dimension that follows a joint angle by a ratio, that can be typed as
-// "ratio" or "ratio, value at zero". Returns false, having changed nothing, if
-// it can't be parsed, or if it would ask a dimension that can't be negative,
-// like a length, to be.
 // In pose mode, one that's held in every move has the one value, in every
 // pose, so that's where a new one goes.
 static void HoldInEveryPose(hConstraint hc) {
@@ -1527,6 +1516,60 @@ static void HoldInEveryPose(hConstraint hc) {
     for(int i = 0; i < n; i++) c->poseValue[i] = c->IsJointAngle() ? c->JointAngleValue() : c->valA;
 }
 
+// Whether its spinners can step it now: it has a value of its own, that it
+// holds, not measures; and it isn't driving a move between poses with S in
+// the middle of it, where a new value would turn pose mode off.
+bool Constraint::CanNudge() const {
+    if(!HasLabel() || type == Type::COMMENT || JointLeader() || ActsAsReference()) return false;
+    if(IsPoseDriver()) {
+        double s = SK.GetGroup(group)->poseS;
+        return fabs(s - floor(s + 0.5)) < 1e-6;
+    }
+    return true;
+}
+
+// Step it up or down, as its spinners do, by the step for its kind, as if the
+// value one step on had been typed; so a joint angle turns on through it, and
+// at a pose, the pose is edited. Nothing that can't be negative is stepped
+// to zero or below. Returns whether it was.
+bool Constraint::Nudge(int direction) {
+    if(!CanNudge()) return false;
+    double value, step;
+    switch(type) {
+        case Type::ANGLE:
+            value = jointAngle ? valA : fabs(valA);
+            step = SS.nudgeAngle;
+            break;
+        case Type::LENGTH_RATIO:
+        case Type::ARC_ARC_LEN_RATIO:
+        case Type::ARC_LINE_LEN_RATIO:
+            value = fabs(valA);
+            step = 0.01;
+            break;
+        default:
+            // As it's edited: in the units shown, and as a radius, if shown so.
+            value = fabs(valA) / SS.MmPerUnit();
+            if(type == Type::DIAMETER && other) value /= 2;
+            step = SS.nudgeLength / SS.MmPerUnit();
+            break;
+    }
+    double to = value + direction * step;
+    bool plainAngle = (type == Type::ANGLE && !jointAngle);
+    if((!ValueCanBeNegative() || plainAngle) && to <= 1e-9) return false;
+    return ApplyEditedValue(ssprintf("%.12g", to));
+}
+
+// Set the value that the user typed, and solve. A joint angle is turned to its
+// new value through the values in between, a step at a time, so that it turns
+// the way the value says and as many times: from 90 to -90 turns clockwise,
+// and from 0 to 720 turns twice, which matters when the result depends on the
+// path. That also never asks the solver to start from the opposite of where it
+// must end, from where it could turn either way.
+//
+// For a dimension that follows a joint angle by a ratio, that can be typed as
+// "ratio" or "ratio, value at zero". Returns false, having changed nothing, if
+// it can't be parsed, or if it would ask a dimension that can't be negative,
+// like a length, to be.
 bool Constraint::ApplyEditedValue(const std::string &s) {
     // A dimension driving its group's move holds the value at S; to give it
     // another at a pose, that pose is edited, so that the value is recorded

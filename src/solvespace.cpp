@@ -69,6 +69,9 @@ void SolveSpaceUI::Init() {
     cameraTangent = settings->ThawFloat("CameraTangent", 0.3f/1e3);
     // Grid spacing
     gridSpacing = settings->ThawFloat("GridSpacing", 5.0);
+    // Spinner steps
+    nudgeAngle = settings->ThawFloat("NudgeAngle", 1.0);
+    nudgeLength = settings->ThawFloat("NudgeLength", 1.0);
     // Export scale factor
     exportScale = settings->ThawFloat("ExportScale", 1.0);
     // Export offset (cutter radius comp)
@@ -256,6 +259,9 @@ void SolveSpaceUI::Exit() {
     settings->FreezeFloat("CameraTangent", (float)cameraTangent);
     // Grid spacing
     settings->FreezeFloat("GridSpacing", gridSpacing);
+    // Spinner steps
+    settings->FreezeFloat("NudgeAngle", nudgeAngle);
+    settings->FreezeFloat("NudgeLength", nudgeLength);
     // Export scale
     settings->FreezeFloat("ExportScale", exportScale);
     // Export offset (cutter radius comp)

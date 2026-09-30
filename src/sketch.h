@@ -899,6 +899,8 @@ public:
     std::string EditValueString() const;
     void SetValueFromExpr(Expr *e);
     bool ApplyEditedValue(const std::string &s);
+    bool CanNudge() const;
+    bool Nudge(int direction);
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };
     void Draw(DrawAs how, Canvas *canvas);
