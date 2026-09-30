@@ -106,12 +106,15 @@ Poses:
   as with an elbow that flips. Analyze -> Preview Pose Paths (Ctrl+Shift+R)
   shows, faintly, the lines and curves that move at each step, and the
   paths of the selected points, if any, a tick at each step, red where the
-  sketch can't be solved or would jump. Joint angles keep counting turns
-  through the moves, and one that only measures keeps its count, one solve
-  to the next, even where the geometry is nearly singular, and at a pose is
-  counted from where it was taught. Plain angles don't move, and dimensions
-  that follow a joint angle follow it. Older versions open the sketch as it
-  was saved.
+  sketch can't be solved or would jump. Shaping a pose by dragging walks all
+  of the moves again as it goes, as often as leaves the drag time to follow
+  the mouse, so that the paths, the moves' timing, and the motion window's
+  tables and plots show what it does to all of them. Joint angles keep
+  counting turns through the moves, and one that only measures keeps its
+  count, one solve to the next, even where the geometry is nearly singular,
+  and at a pose is counted from where it was taught. Plain angles don't
+  move, and dimensions that follow a joint angle follow it. Older versions
+  open the sketch as it was saved.
 * Poses can be taught and changed by dragging. Edit beside a pose goes to
   it and holds the group there, its dimensions its own, to type or make
   reference or driving, as out of pose mode, and whatever is done is

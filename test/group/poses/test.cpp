@@ -2330,3 +2330,77 @@ TEST_CASE(curves_from_the_walk) {
     CHECK_TRUE(worstSpeed < 0.05 * topSpeed);
 }
 
+// Shaping a pose by dragging walks all of the moves again as it's done, so
+// that what it does to all of them shows: as they are, without the drag
+// pulling at them, and leaving the drag as it was; but no more often than
+// leaves the drag as much time again. Dragging along the moves doesn't, as
+// that doesn't change them.
+TEST_CASE(walk_while_dragging) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    size_t shoulder = TimedIndex(arm.shoulderAngle);
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+
+    // Dragging the tip at B, as by the mouse, with time enough to walk.
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    Vector from = PointAt(arm.tip), target = Reach(70, 50, 10, 8);
+    for(int i = 1; i <= 20; i++) {
+        SK.GetEntity(arm.tip)->PointForceTo(from.Plus(target.Minus(from).ScaledBy(i / 20.0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    // Both moves timed as B now is: the shoulder from 30 degrees to B in 2 s,
+    // speeding up for 0.5 s, and from B to 100 in 3 s, speeding up for 1.5.
+    CHECK_FALSE(SS.poseWalk.dirty);
+    double b = Get(arm.shoulderAngle)->poseValue[1];
+    CHECK_TRUE(fabs(b - 70) < 0.05);
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakSpeed[shoulder], (b - 30) / 1.5);
+    CHECK_EQ_EPS(SS.poseTiming.moves[1].peakSpeed[shoulder], (100 - b) / 1.5);
+    // The walk put everything back as the drag had it.
+    CHECK_TRUE(G()->poseEditDrag);
+    SS.poseWalk.dirty = true;
+    SS.poseWalk.posesChanged = true;
+    SS.poseWalk.nextWalk = 0;
+    SS.UpdatePoseWalk();
+    CHECK_FALSE(SS.poseWalk.dirty);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_TRUE(G()->poseEditDrag);
+    // And found what walking without the drag does.
+    std::vector<int> dof = SS.poseWalk.segmentDof;
+    std::vector<double> value = SS.poseTiming.values[shoulder];
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.segmentDof == dof);
+    CHECK_TRUE(SS.poseTiming.values[shoulder].size() == value.size());
+    for(size_t k = 0; k < value.size(); k++) {
+        CHECK_EQ_EPS(SS.poseTiming.values[shoulder][k], value[k]);
+    }
+
+    // Too soon after the last walk, not yet; with nothing but S changed, not
+    // at all.
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    SS.poseWalk.dirty = true;
+    SS.poseWalk.posesChanged = true;
+    SS.poseWalk.nextWalk = GetMilliseconds() + 100000;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.dirty);
+    SS.poseWalk.nextWalk = 0;
+    SS.poseWalk.posesChanged = false;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.dirty);
+    SS.poseWalk.posesChanged = true;
+    SS.UpdatePoseWalk();
+    CHECK_FALSE(SS.poseWalk.dirty);
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+}
+

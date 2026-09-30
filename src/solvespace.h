@@ -655,6 +655,7 @@ public:
     void SetPoseState(hConstraint hc, int state);
     void TogglePosePreview(hGroup hg);
     void UpdatePoseWalk();
+    void WalkPoseMoves();
     void ClearPosePreview();
     int PoseDimensionsThatDiffer(hGroup hg);
     int PoseDrivers(hGroup hg, int to);
@@ -727,7 +728,8 @@ public:
     // What walking the active group along its moves found: for each move,
     // its degrees of freedom, and whether it could be solved all the way; and
     // for each pose, whether the group arrives there differently from how it
-    // leaves. Walked again when anything but S has changed, unless held.
+    // leaves. Walked again when anything but S has changed, unless held; and
+    // while dragging, when the poses have, no sooner than the time given.
     struct {
         hGroup              group;
         std::vector<int>    segmentDof;
@@ -735,6 +737,10 @@ public:
         std::vector<int>    mismatch;
         bool                dirty;
         bool                hold;
+        bool                posesChanged;
+        bool                walking;
+        int64_t             nextWalk;
+        Platform::TimerRef  timer;
     } poseWalk;
     // The paths of some points as their group goes along its moves, a sample
     // at each step, each one OK, EXTRAPOLATED beyond the poses, FAILED to

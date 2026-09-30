@@ -619,6 +619,63 @@ void SolveSpaceUI::TogglePosePreview(hGroup hg) {
     GW.Invalidate();
 }
 
+// Whether something's being dragged, which the solver pulls toward the mouse.
+static bool Dragging() {
+    switch(SS.GW.pending.operation) {
+        case GraphicsWindow::Pending::DRAGGING_POINTS:
+        case GraphicsWindow::Pending::DRAGGING_NEW_POINT:
+        case GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT:
+        case GraphicsWindow::Pending::DRAGGING_NEW_CUBIC_POINT:
+        case GraphicsWindow::Pending::DRAGGING_NEW_ARC_POINT:
+        case GraphicsWindow::Pending::DRAGGING_RADIUS:
+        case GraphicsWindow::Pending::DRAGGING_NORMAL:
+        case GraphicsWindow::Pending::DRAGGING_NEW_RADIUS:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Walk the active group along its moves again, if anything but S has changed
+// them. While dragging, only if the poses have, as in shaping one by dragging
+// it, since moving along the moves doesn't change them; then all of the moves,
+// so that what that does to all of them shows as it's done, but no more often
+// than leaves the drag as much time again, with where it stops walked after.
+// And without what's dragged pulling at the group at each step of the walk,
+// with the drag as it was after. Then show what it found.
+void SolveSpaceUI::UpdatePoseWalk() {
+    if(!poseWalk.dirty || poseWalk.hold) return;
+    if(Dragging()) {
+        if(!poseWalk.posesChanged) return;
+        int64_t now = GetMilliseconds();
+        if(now < poseWalk.nextWalk) {
+            if(!poseWalk.timer) {
+                poseWalk.timer = Platform::CreateTimer();
+                poseWalk.timer->onTimeout = [this] {
+                    UpdatePoseWalk();
+                    GW.Invalidate();
+                };
+            }
+            poseWalk.timer->RunAfter((unsigned)(poseWalk.nextWalk - now));
+            return;
+        }
+    }
+    int64_t started = GetMilliseconds();
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    bool editDrag = g && g->poseEditDrag, sFree = g && g->poseSFree;
+    poseWalk.walking = true;
+    WalkPoseMoves();
+    poseWalk.walking = false;
+    poseWalk.posesChanged = false;
+    if((g = SK.group.FindByIdNoOops(GW.activeGroup)) != NULL) {
+        g->poseEditDrag = editDrag;
+        g->poseSFree = sFree;
+    }
+    int64_t now = GetMilliseconds();
+    poseWalk.nextWalk = now + (now - started);
+    ScheduleShowTW();
+}
+
 // Walk the active group along all of its moves: solve it at each step of S
 // from the first pose to the last, and beyond them to S if it's outside, each
 // step starting from the last, as the moves would be made, outward from
@@ -628,11 +685,7 @@ void SolveSpaceUI::TogglePosePreview(hGroup hg) {
 // be if the dimensions driving one could leave it in either of two
 // arrangements, like an arm with its elbow up or down; and the paths of the
 // points previewed. Then put everything back as it was.
-void SolveSpaceUI::UpdatePoseWalk() {
-    if(!poseWalk.dirty || poseWalk.hold) return;
-    // Not while dragging; it's done again once the drag has finished.
-    if(GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS) return;
-
+void SolveSpaceUI::WalkPoseMoves() {
     poseWalk.dirty = false;
     poseWalk.group = {};
     poseWalk.segmentDof.clear();

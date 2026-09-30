@@ -345,7 +345,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // can be solved; which changes the moves, and so the paths.
     for(Group &g : SK.group) {
         if(g.PoseEditing() < 0 || !g.IsSolvedOkay()) continue;
-        if(RecordPose(g.h, g.PoseEditing())) poseWalk.dirty = true;
+        if(RecordPose(g.h, g.PoseEditing())) {
+            poseWalk.dirty = true;
+            poseWalk.posesChanged = true;
+        }
     }
 
     // Make sure the point that we're tracing exists.
@@ -484,6 +487,8 @@ void SolveSpaceUI::UpdateCenterOfMass() {
 
 void SolveSpaceUI::MarkDraggedParams() {
     sys.dragged.clear();
+    // Walking the moves during a drag, as they are, nothing's dragged.
+    if(poseWalk.walking) return;
 
     for(int i = -1; i < SS.GW.pending.points.n; i++) {
         hEntity hp;
