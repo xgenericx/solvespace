@@ -387,7 +387,9 @@ public:
         POSE_TIME             = 905,
         POSE_PLAY_SPEED       = 906,
         DIM_MAX_SPEED         = 907,
-        DIM_MAX_ACCEL         = 908
+        DIM_MAX_ACCEL         = 908,
+        DIM_PEAK_SPEED        = 909,
+        DIM_PEAK_ACCEL        = 910
     };
     struct {
         bool        showAgain;
@@ -427,6 +429,11 @@ public:
     void ShowGroupDimensions(hGroup hg);
     void ShowPoses(hGroup hg, bool onHome);
     void ShowTrajectory(hGroup hg);
+    // Whether the trajectory shows the peaks of the dimensions in all of the
+    // moves, or in the one that S is in; and whether to scroll to it when it's
+    // next shown, having come to it from the home screen.
+    bool peaksInAllMoves;
+    bool scrollToTrajectory;
     std::string PadToColumns(const std::string &str, int cols);
     void ShowGroupInfo();
     void ShowGroupSolveInfo();
@@ -545,6 +552,9 @@ public:
     static void ScreenPoseChangeTime(int link, uint32_t v);
     static void ScreenPoseChangeSpeed(int link, uint32_t v);
     static void ScreenChangeDimLimit(int link, uint32_t v);
+    static void ScreenChangePeak(int link, uint32_t v);
+    static void ScreenPosePeaks(int link, uint32_t v);
+    static void ScreenShowTrajectory(int link, uint32_t v);
     static void ScreenPoseExport(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 

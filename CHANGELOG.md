@@ -76,11 +76,16 @@ Poses:
   start and stop together, and those free in it, like the joints of an arm
   moved by the position of its tool, are kept to theirs too, by taking
   longer. Playing goes in real time, at a speed that can be changed. The
-  group's page shows each move's time, and what set it, and for each of the
-  dimensions that drive any move, its limits and its fastest speed and
-  acceleration through all of the moves; and exports, through all of them,
-  a table of the time, S, and each one's value, speed and acceleration, and
-  plots of those against time, with the poses and limits marked.
+  group's page, which the home screen links to, shows each move's time, and
+  what set it, and for each of the dimensions that drive any move, its
+  limits and its fastest speed and acceleration, in the move that S is in or
+  the most in any. In a move with its time typed, the top speed or the
+  acceleration of one that drives it can be set there instead of how long
+  the move speeds up for, which is then found for it, keeping the time; or
+  what it could be in that time is said. And it exports, through all of the
+  moves, a table of the time, S, and each one's value, speed and
+  acceleration, and plots of those against time, with the poses and limits
+  marked.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping

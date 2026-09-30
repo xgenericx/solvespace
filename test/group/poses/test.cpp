@@ -1945,3 +1945,249 @@ TEST_CASE(timing_saved_and_kept) {
     CHECK_EQ_EPS(G()->poseTime[1], 2.5);
     CHECK_EQ_EPS(G()->poseAccel[1], 0.2);
 }
+
+// The arm taught pose A at 30 and 45 degrees, B at 60 and 60, and C at 100
+// and 60, moved by its joints: the move to B taking 2 s, speeding up for a
+// quarter of that, and the move to C 3 s, speeding up to half way.
+static Arm TimedArm() {
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SS.TeachPose(hg, 2);
+    G()->poseTime[1] = 2;
+    G()->poseTime[2] = 3;
+    G()->poseAccel[2] = 0.5;
+    SS.SetPoseMode(hg, true);
+    Retime();
+    return arm;
+}
+
+static size_t TimedIndex(hConstraint hc) {
+    const auto &dims = SS.poseTiming.dims;
+    return std::find(dims.begin(), dims.end(), hc) - dims.begin();
+}
+
+// The peaks of each dimension in each move, and the most in any: going D in
+// time T, speeding up for ta, the top speed is D / (T - ta), and the
+// acceleration D / (ta (T - ta)).
+TEST_CASE(peaks_in_each_move) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    CHECK_TRUE(SS.PoseTimingReady(SS.GW.activeGroup));
+    const auto &tm = SS.poseTiming;
+    size_t shoulder = TimedIndex(arm.shoulderAngle), elbow = TimedIndex(arm.elbowAngle);
+    CHECK_TRUE(shoulder < tm.dims.size() && elbow < tm.dims.size());
+    // To B, 30 degrees and 15, in 2 s, speeding up for 0.5 s.
+    CHECK_EQ_EPS(tm.moves[0].peakSpeed[shoulder], 30 / 1.5);
+    CHECK_EQ_EPS(tm.moves[0].peakAccel[shoulder], 30 / (0.5 * 1.5));
+    CHECK_EQ_EPS(tm.moves[0].peakSpeed[elbow], 15 / 1.5);
+    CHECK_EQ_EPS(tm.moves[0].peakAccel[elbow], 15 / (0.5 * 1.5));
+    // To C, 40 degrees at the shoulder in 3 s, speeding up for 1.5 s; the
+    // elbow still.
+    CHECK_EQ_EPS(tm.moves[1].peakSpeed[shoulder], 40 / 1.5);
+    CHECK_EQ_EPS(tm.moves[1].peakAccel[shoulder], 40 / (1.5 * 1.5));
+    CHECK_EQ_EPS(tm.moves[1].peakSpeed[elbow], 0);
+    CHECK_EQ_EPS(tm.moves[1].peakAccel[elbow], 0);
+    // The most in any, from whichever.
+    CHECK_EQ_EPS(tm.peakSpeed[shoulder], 40 / 1.5);
+    CHECK_EQ_EPS(tm.peakAccel[shoulder], 30 / (0.5 * 1.5));
+}
+
+// In a move with its time typed, the top speed or the acceleration wanted of
+// one that drives it sets how long the move speeds up for, keeping the time;
+// and what can't be had in that time isn't.
+TEST_CASE(peak_sets_how_long_a_move_speeds_up) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    size_t shoulder = TimedIndex(arm.shoulderAngle), elbow = TimedIndex(arm.elbowAngle);
+    double lo, hi;
+    // To B, the shoulder goes 30 degrees in 2 s: at a top speed of 25 degrees
+    // a second, speeding up for 2 - 30 / 25 s.
+    CHECK_TRUE(SS.PosePeakCanBeSet(hg, 1, arm.shoulderAngle));
+    double ta = SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, /*accel=*/false, 25, &lo, &hi);
+    CHECK_EQ_EPS(ta, 0.8);
+    CHECK_EQ_EPS(lo, 15);
+    CHECK_EQ_EPS(hi, 30);
+    G()->poseAccel[1] = ta / G()->poseTime[1];
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].time, 2);
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].accel, 0.8);
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakSpeed[shoulder], 25);
+    // And the elbow with it, in proportion.
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakSpeed[elbow], 12.5);
+
+    // At an acceleration of 60 degrees a second squared.
+    ta = SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, /*accel=*/true, 60, &lo, &hi);
+    CHECK_EQ_EPS(ta, 1 - sqrt(0.5));
+    CHECK_EQ_EPS(lo, 30);
+    G()->poseAccel[1] = ta / G()->poseTime[1];
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].time, 2);
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[shoulder], 60);
+
+    // As fast as it can go at the top, or as gently as it can speed up: to
+    // half way, then slowing down; and a little past those, as rounded, the
+    // same.
+    CHECK_EQ_EPS(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, false, 30, &lo, &hi), 1);
+    CHECK_EQ_EPS(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, false, 30.01, &lo, &hi), 1);
+    CHECK_EQ_EPS(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, true, 30, &lo, &hi), 1);
+    CHECK_EQ_EPS(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, true, 29.99, &lo, &hi), 1);
+    // Beyond those, or no faster than going steadily all the way, it can't.
+    CHECK_TRUE(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, false, 31, &lo, &hi) < 0);
+    CHECK_TRUE(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, false, 15, &lo, &hi) < 0);
+    CHECK_EQ_EPS(lo, 15);
+    CHECK_EQ_EPS(hi, 30);
+    CHECK_TRUE(SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, true, 20, &lo, &hi) < 0);
+    CHECK_EQ_EPS(lo, 30);
+    // However hard, speeding up in very little time, exactly.
+    ta = SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, true, 1e6, &lo, &hi);
+    CHECK_TRUE(ta > 0 && ta < 1e-4);
+    CHECK_TRUE(fabs(30 / (ta * (2 - ta)) / 1e6 - 1) < 1e-9);
+
+    // Only for one that drives the move and changes in it, with the move's
+    // time typed.
+    CHECK_FALSE(SS.PosePeakCanBeSet(hg, 1, arm.upperLength));
+    CHECK_FALSE(SS.PosePeakCanBeSet(hg, 2, arm.elbowAngle));
+    CHECK_TRUE(SS.PoseRampForPeak(hg, 2, arm.elbowAngle, false, 10, &lo, &hi) < 0);
+    CHECK_EQ_EPS(lo, 0);
+    CHECK_TRUE(SS.PosePeakCanBeSet(hg, 2, arm.shoulderAngle));
+    G()->poseTime[2] = 0;
+    CHECK_FALSE(SS.PosePeakCanBeSet(hg, 2, arm.shoulderAngle));
+}
+
+// The text window lays out its rows only with a canvas, which the headless
+// build doesn't make; given one, they can be read, and clicked. Afterwards,
+// what showing and clicking them changed is put back.
+class TextWindowShown {
+public:
+    TextWindowShown() {
+        SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
+    }
+    ~TextWindowShown() {
+        SS.TW.canvas = nullptr;
+        SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+        SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
+        SS.TW.peaksInAllMoves = false;
+        SS.TW.scrollPos = 0;
+        SS.posePlay.speed = 0;
+    }
+};
+
+// A row of the text window, with anything but ASCII as '?'.
+static std::string RowText(int r) {
+    std::string s;
+    for(int c = 0; c < TextWindow::MAX_COLS; c++) {
+        uint32_t ch = SS.TW.text[r][c];
+        s += (ch < 0x80) ? (char)ch : '?';
+    }
+    return s;
+}
+
+static int FindRow(const std::string &what, int from = 0) {
+    for(int r = std::max(0, from); r < SS.TW.rows; r++) {
+        if(RowText(r).find(what) != std::string::npos) return r;
+    }
+    return -1;
+}
+
+// Click there, as with the mouse, and show the window again; or false, if
+// it's not a link.
+static bool ClickAt(int r, int c) {
+    if(r < 0 || r >= SS.TW.rows || c < 0 || c >= TextWindow::MAX_COLS) return false;
+    auto item = SS.TW.meta[r][c];
+    if(item.link == TextWindow::NOT_A_LINK || !item.f) return false;
+    SS.TW.hoveredRow = r;
+    SS.TW.hoveredCol = c;
+    item.f(item.link, item.data);
+    SS.TW.Show();
+    return true;
+}
+
+static bool Click(int r, const std::string &what) {
+    if(r < 0) return false;
+    size_t c = RowText(r).find(what);
+    return c != std::string::npos && ClickAt(r, (int)c);
+}
+
+// On the group's page, the trajectory shows the peaks in the move that S is
+// in, or the most in any; in a move with its time typed, clicking one sets
+// it. From the home screen, it's a link away, and the speed to play at can be
+// changed there.
+TEST_CASE(trajectory_on_the_text_window) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    TextWindowShown shown;
+    std::string shoulderName = Get(arm.shoulderAngle)->DescriptionString();
+
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    SS.TW.Show();
+    CHECK_TRUE(Click(FindRow("speed 1x"), "[change]"));
+    CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::POSE_PLAY_SPEED);
+    SS.TW.EditControlDone("2");
+    CHECK_EQ_EPS(SS.posePlay.speed, 2);
+    SS.TW.Show();
+    CHECK_TRUE(Click(FindRow("speed 2x"), "[trajectory]"));
+    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::GROUP_INFO);
+    CHECK_TRUE(SS.TW.shown.group == hg);
+    int top = FindRow("[export table and plots]");
+    CHECK_TRUE(top >= 0);
+    CHECK_TRUE(SS.TW.scrollPos == std::max(0, SS.TW.top[top] - 1));
+    CHECK_FALSE(SS.TW.scrollToTrajectory);
+    CHECK_TRUE(FindRow("[trajectory]") < 0);
+
+    // At B, the peaks in the move to B; its time typed, they can be set.
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    SS.TW.Show();
+    CHECK_TRUE(FindRow("in A to B") >= 0);
+    int table = FindRow("peak speed");
+    CHECK_TRUE(table >= 0);
+    int speedAt = (int)RowText(table).find("peak speed"),
+        accelAt = (int)RowText(table).find("peak accel");
+    int shoulder = FindRow(shoulderName, table);
+    CHECK_TRUE(shoulder >= 0);
+    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(30 / 1.5)) != std::string::npos);
+    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(30 / 0.75)) != std::string::npos);
+    CHECK_TRUE(ClickAt(shoulder, speedAt));
+    CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::DIM_PEAK_SPEED);
+    CHECK_TRUE(SS.TW.edit.i == 1);
+    SS.TW.EditControlDone("25");
+    CHECK_EQ_EPS(G()->poseTime[1], 2);
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.8 / 2);
+    Retime();
+    SS.TW.Show();
+    shoulder = FindRow(shoulderName, FindRow("peak speed"));
+    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(25)) != std::string::npos);
+    // One that can't be had in that time leaves it as it was.
+    CHECK_TRUE(ClickAt(shoulder, accelAt));
+    CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::DIM_PEAK_ACCEL);
+    SS.TW.EditControlDone("10");
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.4);
+
+    // The most in any move, which are only shown; then the move's again.
+    CHECK_TRUE(Click(FindRow("in all the moves"), "in all the moves"));
+    CHECK_TRUE(SS.TW.peaksInAllMoves);
+    shoulder = FindRow(shoulderName, FindRow("peak speed"));
+    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(40 / 1.5)) != std::string::npos);
+    CHECK_FALSE(ClickAt(shoulder, speedAt));
+    CHECK_TRUE(Click(FindRow("in A to B"), "in A to B"));
+    CHECK_FALSE(SS.TW.peaksInAllMoves);
+
+    // A move in the list goes to the pose it goes to, which chooses it; as
+    // fast as its limits allow, its peaks can't be set.
+    CHECK_TRUE(Click(FindRow("B to C"), "B to C"));
+    CHECK_EQ_EPS(G()->poseS, 2);
+    CHECK_TRUE(FindRow("in B to C") >= 0);
+    G()->poseTime[2] = 0;
+    Retime();
+    SS.TW.Show();
+    CHECK_TRUE(FindRow("(to set the peaks in the move, type its time)") >= 0);
+    shoulder = FindRow(shoulderName, FindRow("peak speed"));
+    CHECK_FALSE(ClickAt(shoulder, speedAt));
+}

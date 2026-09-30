@@ -671,15 +671,19 @@ public:
 
     // Timing the moves between poses, and what the dimensions do in time;
     // see trajectory.cpp. For each move: its time, in seconds; the time it
-    // speeds up for, and slows down for; and what set that, if not typed.
+    // speeds up for, and slows down for; what set that, if not typed; and of
+    // the dimensions that drive any move, the fastest each changes in it, and
+    // speeds up or slows down.
     enum {
         MOVE_TIME_TYPED = 0, MOVE_TIME_DEFAULT = 1, MOVE_TIME_SPEED = 2, MOVE_TIME_ACCEL = 3
     };
     struct PoseMoveTiming {
-        double      time;
-        double      accel;
-        int         why;
-        hConstraint limitedBy;
+        double              time;
+        double              accel;
+        int                 why;
+        hConstraint         limitedBy;
+        std::vector<double> peakSpeed;
+        std::vector<double> peakAccel;
     };
     // Found with the walk: the moves' timing, and of the dimensions that drive
     // any move, the fastest each changes, and speeds up or slows down, in any.
@@ -704,6 +708,9 @@ public:
     };
     std::vector<hConstraint> PoseCapturedDimensions(hGroup hg);
     void UpdatePoseTiming(hGroup hg, int steps, const std::vector<std::vector<double>> &values);
+    bool PosePeakCanBeSet(hGroup hg, int to, hConstraint hc);
+    double PoseRampForPeak(hGroup hg, int to, hConstraint hc, bool accel, double want,
+                           double *lo, double *hi);
     bool PoseTimingReady(hGroup hg);
     double PoseTimelineLength(hGroup hg);
     double PoseSAtTime(hGroup hg, double t, double *sDot = NULL, double *sDotDot = NULL);

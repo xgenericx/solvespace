@@ -6,7 +6,9 @@
 // down evenly, the same way. Those driving the move all start and stop
 // together, each in proportion; those free in it go as the sketch takes them,
 // found by walking the move, and are kept to their limits too, if they have
-// any, by taking longer. What the dimensions that drive any move do, all the
+// any, by taking longer. In a move with its time typed, how long it speeds up
+// for can instead be found from the top speed or the acceleration wanted of
+// one of those driving it. What the dimensions that drive any move do, all the
 // way through all of the moves, can be sampled in time, and exported, as a
 // table and as plots.
 //-----------------------------------------------------------------------------
@@ -227,14 +229,66 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
             m.time *= stretch;
             m.accel *= stretch;
         }
+        m.peakSpeed.assign(poseTiming.dims.size(), 0);
+        m.peakAccel.assign(poseTiming.dims.size(), 0);
         for(size_t i = 0; i < poseTiming.dims.size(); i++) {
-            double pv, pa;
-            peaks(i, &pv, &pa);
-            poseTiming.peakSpeed[i] = max(poseTiming.peakSpeed[i], pv);
-            poseTiming.peakAccel[i] = max(poseTiming.peakAccel[i], pa);
+            peaks(i, &m.peakSpeed[i], &m.peakAccel[i]);
+            poseTiming.peakSpeed[i] = max(poseTiming.peakSpeed[i], m.peakSpeed[i]);
+            poseTiming.peakAccel[i] = max(poseTiming.peakAccel[i], m.peakAccel[i]);
         }
         poseTiming.moves.push_back(m);
     }
+}
+
+// Whether the top speed and acceleration of a dimension in a move can be set:
+// if it drives the move, and changes in it, and the move's time is typed, by
+// how long the move speeds up for, and slows down for, in that time.
+bool SolveSpaceUI::PosePeakCanBeSet(hGroup hg, int to, hConstraint hc) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!g || !c || c->group != hg || to < 1 || to >= g->PoseCount()) return false;
+    if(g->poseTime[to] <= 0 || !c->HasAllPoses()) return false;
+    if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) return false;
+    // As taught, one that didn't change may differ by as little as solving
+    // leaves.
+    double from = c->poseValue[to - 1];
+    return fabs(c->poseValue[to] - from) > 1e-9 * max(1.0, fabs(from));
+}
+
+// How long a move must speed up for, and slow down for, in the time typed for
+// it, for a dimension that drives it to go at this top speed, or to speed up
+// and slow down at this acceleration; or -1 if it can't in that time, with the
+// most and least that it could, from lo to hi. Going D in time T, speeding up
+// for ta, its top speed is D / (T - ta): from just over D / T, speeding up in
+// no time, to 2 D / T, speeding up to half way and slowing down from there.
+// And its acceleration D / (ta (T - ta)): from 4 D / T^2, at half way, up.
+double SolveSpaceUI::PoseRampForPeak(hGroup hg, int to, hConstraint hc, bool accel,
+                                     double want, double *lo, double *hi) {
+    *lo = *hi = 0;
+    if(!PosePeakCanBeSet(hg, to, hc)) return -1;
+    Group *g = SK.GetGroup(hg);
+    Constraint *c = SK.GetConstraint(hc);
+    double T = g->poseTime[to], d = fabs(c->poseValue[to] - c->poseValue[to - 1]), ta;
+    // What's typed may be a value as shown, rounded, so just past the end
+    // that can be reached is taken as that end.
+    const double ROUNDED = 1e-3;
+    if(!accel) {
+        *lo = d / T;
+        *hi = 2 * d / T;
+        if(!(want > *lo) || want > *hi * (1 + ROUNDED)) return -1;
+        ta = T - d / min(want, *hi);
+    } else {
+        *lo = 4 * d / (T * T);
+        *hi = INFINITY;
+        if(!(want >= *lo * (1 - ROUNDED))) return -1;
+        // The smaller root of ta^2 - T ta + D / a, as the larger one divides
+        // their product, which keeps it exact however hard the acceleration.
+        double a = max(want, *lo);
+        ta = 2 * d / (a * (T + sqrt(max(0.0, T * T - 4 * d / a))));
+    }
+    // Speeding up in no time at all is a time of zero, which means the
+    // default; so for as good as that, very nearly none.
+    return max(1e-6 * T, min(ta, T / 2));
 }
 
 // Whether the moves of the group are timed as they now are; if not, and it's

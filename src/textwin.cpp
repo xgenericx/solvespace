@@ -323,6 +323,8 @@ void TextWindow::ShowEditControl(int col, const std::string &str, int halfRow) {
     if(halfRow < 0) halfRow = top[hoveredRow];
     editControl.halfRow = halfRow;
     editControl.col = col;
+    // Without a window, as when testing, there's nothing to edit it in.
+    if(!window) return;
 
     int x = LEFT_MARGIN + CHAR_WIDTH_*col;
     int y = (halfRow - SS.TW.scrollPos)*(LINE_HEIGHT/2);
@@ -590,6 +592,8 @@ void TextWindow::Show() {
             case Screen::TANGENT_ARC:        ShowTangentArc();       break;
         }
     }
+    // Scrolled to the trajectory if it was shown; if not, not later either.
+    scrollToTrajectory = false;
     Printf(false, "");
 
     // Make sure there's room for the color picker
