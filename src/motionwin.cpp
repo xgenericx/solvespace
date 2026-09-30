@@ -557,9 +557,10 @@ void MotionWindow::PaintPlots(UiCanvas *uiCanvas, double width) {
         }
         int x = (int)X(b, nowTime);
         uiCanvas->DrawLine(x, t, x, bt, now, 1, 5);
-        // The range plotted, inside the top and bottom.
-        uiCanvas->DrawBitmapText(InUnits(c, hi, q), l + 3, t + CHAR_HEIGHT + 1, label, 6);
-        uiCanvas->DrawBitmapText(InUnits(c, lo, q), l + 3, bt - 2, label, 6);
+        // The range plotted, inside the top and bottom, under everything
+        // plotted, so as to hide none of it.
+        uiCanvas->DrawBitmapText(InUnits(c, hi, q), l + 3, t + CHAR_HEIGHT + 1, label, 2);
+        uiCanvas->DrawBitmapText(InUnits(c, lo, q), l + 3, bt - 2, label, 2);
     }
 }
 
