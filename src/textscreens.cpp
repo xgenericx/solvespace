@@ -478,14 +478,16 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     if(timed) {
         for(const auto &m : SS.poseTiming.moves) total += m.time;
     }
+    // Printf() has no %g, so the numbers here are formatted beforehand.
     double speed = (SS.posePlay.speed > 0) ? SS.posePlay.speed : 1;
+    std::string speedText = ssprintf("%.3gx", speed),
+                totalText = timed ? ssprintf("%.3g s in all", total) : std::string();
     Printf(false, "%Ba   %Fl%L<%D%f[< step]%E  %Fl%Ly%D%f[%s]%E  %Fl%L>%D%f[step >]%E   "
-                  "%Fl%Ll%D%f%s%E loop   speed %.3gx %Fl%Ls%D%f[change]%E   %Fg%s%E",
+                  "%Fl%Ll%D%f%s%E loop   speed %s %Fl%Ls%D%f[change]%E   %Fg%s%E",
            hg.v, &ScreenPoseStep, hg.v, &ScreenPosePlay, playing ? "stop" : "play",
            hg.v, &ScreenPoseStep,
            hg.v, &ScreenPoseLoop, SS.posePlay.loop ? CHECK_TRUE : CHECK_FALSE,
-           speed, hg.v, &ScreenPoseChangeSpeed,
-           timed ? ssprintf("%.3g s in all", total).c_str() : "");
+           speedText.c_str(), hg.v, &ScreenPoseChangeSpeed, totalText.c_str());
     Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E in each move   %Fl%Ll%D%f%s%E "
                   "path preview",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
@@ -515,8 +517,9 @@ void TextWindow::ShowTrajectory(hGroup hg) {
 
     double total = 0;
     for(const auto &m : tm.moves) total += m.time;
-    Printf(true, "%Ft trajectory%E   %.4g s in all   %Fl%Ll%D%f[export table and plots]%E",
-           total, hg.v, &ScreenPoseExport);
+    std::string totalText = ssprintf("%.4g s in all", total);
+    Printf(true, "%Ft trajectory%E   %s   %Fl%Ll%D%f[export table and plots]%E",
+           totalText.c_str(), hg.v, &ScreenPoseExport);
     for(int k = 0; k + 1 < n; k++) {
         const auto &m = tm.moves[k];
         std::string why;
@@ -531,10 +534,12 @@ void TextWindow::ShowTrajectory(hGroup hg) {
                 why = "by the acceleration of " + (by ? by->DescriptionString() : std::string("?"));
                 break;
         }
-        Printf(false, "%Bp   %c to %c  %Fl%Lw%D%f%.4g s%E, speeding up and slowing down for "
-                      "%.3g s  %Fg%s%E",
+        std::string time = ssprintf("%.4g s", m.time), accel = ssprintf("%.3g s", m.accel);
+        Printf(false, "%Bp   %c to %c  %Fl%Lw%D%f%s%E, speeding up and slowing down for "
+                      "%s  %Fg%s%E",
                (k & 1) ? 'd' : 'a', Group::PoseName(k), Group::PoseName(k + 1),
-               PoseLink(hg, k + 1), &ScreenPoseChangeTime, m.time, m.accel, why.c_str());
+               PoseLink(hg, k + 1), &ScreenPoseChangeTime, time.c_str(), accel.c_str(),
+               why.c_str());
     }
     if(tm.dims.empty()) {
         Printf(false, "   %Fg(nothing drives any move)%E");
