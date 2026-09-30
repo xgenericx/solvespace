@@ -383,7 +383,11 @@ public:
         POSE_S                = 901,
         POSE_STEPS            = 902,
         NUDGE_ANGLE           = 903,
-        NUDGE_LENGTH          = 904
+        NUDGE_LENGTH          = 904,
+        POSE_TIME             = 905,
+        POSE_PLAY_SPEED       = 906,
+        DIM_MAX_SPEED         = 907,
+        DIM_MAX_ACCEL         = 908
     };
     struct {
         bool        showAgain;
@@ -422,6 +426,7 @@ public:
     void ShowListOfGroups();
     void ShowGroupDimensions(hGroup hg);
     void ShowPoses(hGroup hg, bool onHome);
+    void ShowTrajectory(hGroup hg);
     std::string PadToColumns(const std::string &str, int cols);
     void ShowGroupInfo();
     void ShowGroupSolveInfo();
@@ -537,6 +542,10 @@ public:
     static void ScreenPoseState(int link, uint32_t v);
     static void ScreenNudgeConstraint(int link, uint32_t v);
     static void ScreenChangeNudge(int link, uint32_t v);
+    static void ScreenPoseChangeTime(int link, uint32_t v);
+    static void ScreenPoseChangeSpeed(int link, uint32_t v);
+    static void ScreenChangeDimLimit(int link, uint32_t v);
+    static void ScreenPoseExport(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 
     // These ones do stuff with the edit control

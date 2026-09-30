@@ -662,7 +662,54 @@ public:
         int                 direction;
         bool                loop;
         Platform::TimerRef  timer;
+        // Where it is, in seconds from the first pose; how much faster than
+        // real time it plays, or 0 for real time; and when it was last moved.
+        double              time;
+        double              speed;
+        int64_t             lastMillis;
     } posePlay;
+
+    // Timing the moves between poses, and what the dimensions do in time;
+    // see trajectory.cpp. For each move: its time, in seconds; the time it
+    // speeds up for, and slows down for; and what set that, if not typed.
+    enum {
+        MOVE_TIME_TYPED = 0, MOVE_TIME_DEFAULT = 1, MOVE_TIME_SPEED = 2, MOVE_TIME_ACCEL = 3
+    };
+    struct PoseMoveTiming {
+        double      time;
+        double      accel;
+        int         why;
+        hConstraint limitedBy;
+    };
+    // Found with the walk: the moves' timing, and of the dimensions that drive
+    // any move, the fastest each changes, and speeds up or slows down, in any.
+    struct {
+        hGroup                          group;
+        std::vector<PoseMoveTiming>     moves;
+        std::vector<hConstraint>        dims;
+        std::vector<double>             peakSpeed;
+        std::vector<double>             peakAccel;
+    } poseTiming;
+    // What the dimensions that drive any move do through all of the moves,
+    // sampled in time: their values, and how fast those change, and speed up.
+    struct PoseTrajectory {
+        std::vector<hConstraint>            dims;
+        std::vector<double>                 time;
+        std::vector<double>                 s;
+        std::vector<int>                    move;
+        std::vector<std::vector<double>>    value;
+        std::vector<std::vector<double>>    speed;
+        std::vector<std::vector<double>>    accel;
+        bool                                solved;
+    };
+    std::vector<hConstraint> PoseCapturedDimensions(hGroup hg);
+    void UpdatePoseTiming(hGroup hg, int steps, const std::vector<std::vector<double>> &values);
+    bool PoseTimingReady(hGroup hg);
+    double PoseTimelineLength(hGroup hg);
+    double PoseSAtTime(hGroup hg, double t, double *sDot = NULL, double *sDotDot = NULL);
+    double PoseTimeAtS(hGroup hg, double s);
+    PoseTrajectory SamplePoseTrajectory(hGroup hg, double rate);
+    bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg);
     // What walking the active group along its moves found: for each move,
     // its degrees of freedom, and whether it could be solved all the way; and
     // for each pose, whether the group arrives there differently from how it

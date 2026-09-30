@@ -235,6 +235,12 @@ public:
     bool        poseEditDrag;
     enum { MAX_POSES = 20, DEFAULT_POSE_STEPS = 20 };
     static const int POSE_S_PARAM = 64, POSE_S_EQUATION = 64;
+    // For the move to each pose, its time, in seconds, or 0 to take as little
+    // as its dimensions' limits allow; and of that, the time that it speeds up
+    // for at the start, and slows down for at the end, as a fraction, or 0 for
+    // the default. Each move starts and ends at rest.
+    double      poseTime[MAX_POSES];
+    double      poseAccel[MAX_POSES];
 
     bool        clean;
     bool        dofCheckOk;
@@ -816,6 +822,11 @@ public:
     int         poseHeld;
     // What it does in a move: set by S, held at its own value, or free.
     enum { POSE_DRIVES = 0, POSE_HELD = 1, POSE_FREE = 2 };
+    // How fast it may change, and how fast that may change, in the moves
+    // between poses: per second, and per second per second, in its units,
+    // millimetres or degrees; or 0 for no limit.
+    double      maxSpeed;
+    double      maxAccel;
 
     bool Equals(const ConstraintBase &c) const {
         for(int i = 0; i < Group::MAX_POSES; i++) {
@@ -829,7 +840,8 @@ public:
             comment == c.comment && jointAngle == c.jointAngle &&
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
-            poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld;
+            poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld &&
+            maxSpeed == c.maxSpeed && maxAccel == c.maxAccel;
     }
 
     bool HasLabel() const;
@@ -901,6 +913,7 @@ public:
     bool ApplyEditedValue(const std::string &s);
     bool CanNudge() const;
     bool Nudge(int direction);
+    double MeasuredValue() const;
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };
     void Draw(DrawAs how, Canvas *canvas);

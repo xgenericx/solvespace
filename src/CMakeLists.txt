@@ -145,6 +145,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         polyline.cpp
         polygon.cpp
         pose.cpp
+        trajectory.cpp
         resource.cpp
         request.cpp
         style.cpp

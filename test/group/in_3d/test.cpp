@@ -684,7 +684,7 @@ TEST_CASE(arm_in_3d_saved) {
 TEST_CASE(render_arm_in_3d) {
     CHECK_LOAD("workplane.slvs");
     Sketch3d();
-    Arm3d arm = MakeArm3d(30, -45);
+    MakeArm3d(30, -45);
     CHECK_TRUE(Solved());
     SS.GW.scale = 45;
     CHECK_RENDER_ISO("render_arm.png");

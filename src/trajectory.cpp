@@ -1,0 +1,519 @@
+//-----------------------------------------------------------------------------
+// The moves between a group's poses in time. Each move, from rest to rest,
+// takes the time typed for it, or else as little as the limits on the speeds
+// and accelerations of its dimensions allow, with S going from pose to pose
+// along a trapezoidal profile: speeding up evenly, then steady, then slowing
+// down evenly, the same way. Those driving the move all start and stop
+// together, each in proportion; those free in it go as the sketch takes them,
+// found by walking the move, and are kept to their limits too, if they have
+// any, by taking longer. What the dimensions that drive any move do, all the
+// way through all of the moves, can be sampled in time, and exported, as a
+// table and as plots.
+//-----------------------------------------------------------------------------
+#include "solvespace.h"
+
+namespace SolveSpace {
+
+// The fraction of a move's time that it speeds up for, and slows down for,
+// unless given; and without a limit on acceleration, when timed by speed.
+static const double DEFAULT_ACCEL = 0.25;
+
+// What it measures now, as the sketch is, whatever it holds its value to; a
+// joint angle counting its turns. So measured as if it held its own value,
+// not one from its poses, or that of a joint angle that it follows.
+double Constraint::MeasuredValue() const {
+    if(IsJointAngle()) return JointAngleValue();
+    Constraint c = *this;
+    c.poseTaught = 0;
+    c.jointLeader = {};
+    c.ModifyToSatisfy();
+    return c.valA;
+}
+
+// A trapezoidal profile for S, from 0 to 1 in time T: speeding up evenly for
+// ta, with acceleration a, to the top speed vmax, then slowing down evenly
+// for ta at the end.
+struct Profile {
+    double T, ta, vmax, a;
+};
+static Profile ProfileOf(double T, double ta) {
+    Profile p;
+    p.T = T;
+    p.ta = max(0.0, min(ta, T / 2));
+    p.vmax = 1 / (T - p.ta);
+    p.a = (p.ta > 0) ? p.vmax / p.ta : 0;
+    return p;
+}
+static void ProfileAt(const Profile &p, double tau, double *s, double *sd, double *sdd) {
+    tau = max(0.0, min(p.T, tau));
+    if(tau < p.ta) {
+        *s = p.a * tau * tau / 2;
+        *sd = p.a * tau;
+        *sdd = p.a;
+    } else if(tau <= p.T - p.ta) {
+        *s = p.a * p.ta * p.ta / 2 + p.vmax * (tau - p.ta);
+        *sd = p.vmax;
+        *sdd = 0;
+    } else {
+        double left = p.T - tau;
+        *s = 1 - p.a * left * left / 2;
+        *sd = p.a * left;
+        *sdd = -p.a;
+    }
+}
+// How fast S goes where it's at s, and speeds up there.
+static void ProfileAtS(const Profile &p, double s, double *sd, double *sdd) {
+    double sa = p.a * p.ta * p.ta / 2;
+    if(p.ta > 0 && s < sa) {
+        *sd = sqrt(2 * p.a * s);
+        *sdd = p.a;
+    } else if(p.ta > 0 && s > 1 - sa) {
+        *sd = sqrt(2 * p.a * max(0.0, 1 - s));
+        *sdd = -p.a;
+    } else {
+        *sd = p.vmax;
+        *sdd = 0;
+    }
+}
+static double ProfileTimeAtS(const Profile &p, double s) {
+    s = max(0.0, min(1.0, s));
+    double sa = p.a * p.ta * p.ta / 2;
+    if(p.ta > 0 && s < sa) return sqrt(2 * s / p.a);
+    if(p.ta > 0 && s > 1 - sa) return p.T - sqrt(2 * (1 - s) / p.a);
+    return p.ta + (s - sa) / p.vmax;
+}
+
+// The dimensions that drive any of the group's moves.
+std::vector<hConstraint> SolveSpaceUI::PoseCapturedDimensions(hGroup hg) {
+    std::vector<hConstraint> dims;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || g->PoseCount() < 2) return dims;
+    int n = g->PoseCount();
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.HasAllPoses()) continue;
+        for(int to = 1; to < n; to++) {
+            if(c.PoseStateIn(to) == Constraint::POSE_DRIVES) {
+                dims.push_back(c.h);
+                break;
+            }
+        }
+    }
+    return dims;
+}
+
+// Time the moves, and find the peaks of the dimensions that drive any, from
+// their values at each of the steps of the walk along the moves, which has
+// just been done: the steps of each move, and each dimension's values at
+// each step from the first pose to the last.
+void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
+                                    const std::vector<std::vector<double>> &values) {
+    poseTiming.group = hg;
+    poseTiming.moves.clear();
+    poseTiming.dims = PoseCapturedDimensions(hg);
+    poseTiming.peakSpeed.assign(poseTiming.dims.size(), 0);
+    poseTiming.peakAccel.assign(poseTiming.dims.size(), 0);
+    Group *g = SK.GetGroup(hg);
+    int n = g->PoseCount();
+    const double h = 1.0 / steps;
+
+    for(int k = 0; k + 1 < n; k++) {
+        int to = k + 1;
+        PoseMoveTiming m = {};
+        // Those driving it limit it in proportion to how far each goes: as a
+        // fraction of the move, to V of it per second, and A per second per
+        // second.
+        double V = INFINITY, A = INFINITY;
+        hConstraint byV = {}, byA = {};
+        for(hConstraint hc : poseTiming.dims) {
+            Constraint *c = SK.GetConstraint(hc);
+            if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+            double d = fabs(c->poseValue[to] - c->poseValue[k]);
+            if(d < 1e-12) continue;
+            if(c->maxSpeed > 0 && c->maxSpeed / d < V) {
+                V = c->maxSpeed / d;
+                byV = hc;
+            }
+            if(c->maxAccel > 0 && c->maxAccel / d < A) {
+                A = c->maxAccel / d;
+                byA = hc;
+            }
+        }
+        bool typed = (g->poseTime[to] > 0);
+        if(typed) {
+            m.time = g->poseTime[to];
+            double f = (g->poseAccel[to] > 0) ? g->poseAccel[to] : DEFAULT_ACCEL;
+            m.accel = min(0.5, f) * m.time;
+            m.why = MOVE_TIME_TYPED;
+        } else if(std::isfinite(V) && std::isfinite(A)) {
+            // As fast as they allow: at top speed for a while, unless it's
+            // reached only at half way, or not at all.
+            if(V * V / A >= 1) {
+                m.accel = 1 / sqrt(A);
+                m.time = 2 * m.accel;
+                m.why = MOVE_TIME_ACCEL;
+                m.limitedBy = byA;
+            } else {
+                m.accel = V / A;
+                m.time = 1 / V + V / A;
+                m.why = MOVE_TIME_SPEED;
+                m.limitedBy = byV;
+            }
+        } else if(std::isfinite(V)) {
+            m.time = 1 / (V * (1 - DEFAULT_ACCEL));
+            m.accel = DEFAULT_ACCEL * m.time;
+            m.why = MOVE_TIME_SPEED;
+            m.limitedBy = byV;
+        } else if(std::isfinite(A)) {
+            m.accel = 1 / sqrt(A);
+            m.time = 2 * m.accel;
+            m.why = MOVE_TIME_ACCEL;
+            m.limitedBy = byA;
+        } else {
+            m.time = 1;
+            m.accel = DEFAULT_ACCEL;
+            m.why = MOVE_TIME_DEFAULT;
+        }
+
+        // The peaks of each over the move: for those driving it, in
+        // proportion; for those free in it, from how their values change along
+        // it, and how fast S goes along it and speeds up.
+        auto peaks = [&](size_t i, double *pv, double *pa) {
+            *pv = *pa = 0;
+            Constraint *c = SK.GetConstraint(poseTiming.dims[i]);
+            int state = c->PoseStateIn(to);
+            Profile p = ProfileOf(m.time, m.accel);
+            if(state == Constraint::POSE_DRIVES) {
+                double d = fabs(c->poseValue[to] - c->poseValue[k]);
+                *pv = d * p.vmax;
+                *pa = d * p.a;
+                return;
+            }
+            if(state == Constraint::POSE_HELD || i >= values.size()) return;
+            const std::vector<double> &y = values[i];
+            for(int j = 0; j <= steps; j++) {
+                int at = k * steps + j;
+                if(at >= (int)y.size() || !std::isfinite(y[at])) continue;
+                int lo = max(k * steps, at - 1), hi = min(to * steps, at + 1);
+                if(hi >= (int)y.size() || !std::isfinite(y[lo]) || !std::isfinite(y[hi])) continue;
+                double d1 = (y[hi] - y[lo]) / ((hi - lo) * h), d2 = 0;
+                if(lo < at && at < hi) d2 = (y[hi] - 2 * y[at] + y[lo]) / (h * h);
+                double sd, sdd;
+                ProfileAtS(p, j * h, &sd, &sdd);
+                *pv = max(*pv, fabs(d1 * sd));
+                *pa = max(*pa, fabs(d2 * sd * sd + d1 * sdd));
+            }
+        };
+        // And unless typed, it takes longer if those free in it would go
+        // too fast; with the same shape, speeds go as 1 / time, and
+        // accelerations as 1 / time squared.
+        if(!typed) {
+            double stretch = 1;
+            for(size_t i = 0; i < poseTiming.dims.size(); i++) {
+                Constraint *c = SK.GetConstraint(poseTiming.dims[i]);
+                if(c->PoseStateIn(to) != Constraint::POSE_FREE) continue;
+                double pv, pa;
+                peaks(i, &pv, &pa);
+                if(c->maxSpeed > 0 && pv / c->maxSpeed > stretch) {
+                    stretch = pv / c->maxSpeed;
+                    m.why = MOVE_TIME_SPEED;
+                    m.limitedBy = c->h;
+                }
+                if(c->maxAccel > 0 && sqrt(pa / c->maxAccel) > stretch) {
+                    stretch = sqrt(pa / c->maxAccel);
+                    m.why = MOVE_TIME_ACCEL;
+                    m.limitedBy = c->h;
+                }
+            }
+            m.time *= stretch;
+            m.accel *= stretch;
+        }
+        for(size_t i = 0; i < poseTiming.dims.size(); i++) {
+            double pv, pa;
+            peaks(i, &pv, &pa);
+            poseTiming.peakSpeed[i] = max(poseTiming.peakSpeed[i], pv);
+            poseTiming.peakAccel[i] = max(poseTiming.peakAccel[i], pa);
+        }
+        poseTiming.moves.push_back(m);
+    }
+}
+
+// Whether the moves of the group are timed as they now are; if not, and it's
+// the active group, walk them now, to time them.
+bool SolveSpaceUI::PoseTimingReady(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PoseModeActive()) return false;
+    int n = g->PoseCount();
+    if(poseTiming.group != hg || (int)poseTiming.moves.size() != n - 1 || poseWalk.dirty) {
+        if(hg != GW.activeGroup) return false;
+        poseWalk.dirty = true;
+        UpdatePoseWalk();
+    }
+    return poseTiming.group == hg && (int)poseTiming.moves.size() == n - 1;
+}
+
+double SolveSpaceUI::PoseTimelineLength(hGroup hg) {
+    if(!PoseTimingReady(hg)) return 0;
+    double t = 0;
+    for(const PoseMoveTiming &m : poseTiming.moves) t += m.time;
+    return t;
+}
+
+// S at time t, from the first pose, and how fast it goes, and speeds up.
+double SolveSpaceUI::PoseSAtTime(hGroup hg, double t, double *sDot, double *sDotDot) {
+    double sd = 0, sdd = 0, s = 0;
+    if(PoseTimingReady(hg)) {
+        int k = 0, n = (int)poseTiming.moves.size();
+        t = max(0.0, t);
+        while(k < n - 1 && t > poseTiming.moves[k].time) {
+            t -= poseTiming.moves[k].time;
+            k++;
+        }
+        Profile p = ProfileOf(poseTiming.moves[k].time, poseTiming.moves[k].accel);
+        ProfileAt(p, t, &s, &sd, &sdd);
+        s += k;
+    }
+    if(sDot) *sDot = sd;
+    if(sDotDot) *sDotDot = sdd;
+    return s;
+}
+
+// The time at which S is at s, from the first pose; beyond the poses, at
+// the first or the last.
+double SolveSpaceUI::PoseTimeAtS(hGroup hg, double s) {
+    if(!PoseTimingReady(hg)) return 0;
+    int n = (int)poseTiming.moves.size();
+    s = max(0.0, min((double)n, s));
+    int k = min(n - 1, (int)floor(s));
+    double t = 0;
+    for(int i = 0; i < k; i++) t += poseTiming.moves[i].time;
+    Profile p = ProfileOf(poseTiming.moves[k].time, poseTiming.moves[k].accel);
+    return t + ProfileTimeAtS(p, s - k);
+}
+
+// Sample what the dimensions that drive any move do, through all of them,
+// at rate samples a second, or at least ten in each: by solving the group at
+// each, from the one nearest where it is outward, each from the last, as the
+// moves would be made; then putting everything back as it was. The speeds and
+// accelerations of those driving the move are as the profile says; of the
+// others, from their values at the samples either side.
+SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, double rate) {
+    PoseTrajectory tr = {};
+    tr.solved = true;
+    if(!PoseTimingReady(hg)) {
+        tr.solved = false;
+        return tr;
+    }
+    tr.dims = poseTiming.dims;
+    std::vector<PoseMoveTiming> moves = poseTiming.moves;
+    double start = 0;
+    for(size_t k = 0; k < moves.size(); k++) {
+        int count = max(10, (int)ceil(moves[k].time * rate));
+        Profile p = ProfileOf(moves[k].time, moves[k].accel);
+        for(int j = (k == 0) ? 0 : 1; j <= count; j++) {
+            double tau = moves[k].time * j / count, s, sd, sdd;
+            ProfileAt(p, tau, &s, &sd, &sdd);
+            tr.time.push_back(start + tau);
+            tr.s.push_back(k + s);
+            tr.move.push_back((int)k);
+        }
+        start += moves[k].time;
+    }
+    size_t count = tr.time.size(), dims = tr.dims.size();
+    tr.value.assign(dims, std::vector<double>(count, 0));
+    tr.speed.assign(dims, std::vector<double>(count, 0));
+    tr.accel.assign(dims, std::vector<double>(count, 0));
+
+    Group *g = SK.GetGroup(hg);
+    const double s0 = g->poseS;
+    const int editing = g->poseEditing;
+    g->poseEditing = 0;
+    std::vector<double> saved;
+    for(const Param &p : SK.param) saved.push_back(p.val);
+    auto restore = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = saved[i++];
+    };
+    auto solveAt = [&](size_t i) {
+        SK.GetGroup(hg)->poseS = tr.s[i];
+        SolveGroup(hg, /*andFindFree=*/false);
+        if(!SK.GetGroup(hg)->IsSolvedOkay()) tr.solved = false;
+        for(size_t d = 0; d < dims; d++) {
+            tr.value[d][i] = SK.GetConstraint(tr.dims[d])->MeasuredValue();
+        }
+    };
+    size_t nearest = 0;
+    for(size_t i = 0; i < count; i++) {
+        if(fabs(tr.s[i] - s0) < fabs(tr.s[nearest] - s0)) nearest = i;
+    }
+    for(size_t i = nearest + 1; i-- > 0;) solveAt(i);
+    restore();
+    for(size_t i = nearest + 1; i < count; i++) solveAt(i);
+    restore();
+    g = SK.GetGroup(hg);
+    g->poseS = s0;
+    g->poseEditing = editing;
+    SolveGroup(hg, /*andFindFree=*/false);
+    restore();
+
+    for(size_t d = 0; d < dims; d++) {
+        Constraint *c = SK.GetConstraint(tr.dims[d]);
+        for(size_t i = 0; i < count; i++) {
+            int k = tr.move[i], to = k + 1;
+            if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) {
+                double sd, sdd, delta = c->poseValue[to] - c->poseValue[k];
+                PoseSAtTime(hg, tr.time[i], &sd, &sdd);
+                // At the end of a move, at rest.
+                if(tr.time[i] > 0 && fabs(tr.s[i] - to) < 1e-12) sd = 0;
+                tr.speed[d][i] = delta * sd;
+                tr.accel[d][i] = delta * sdd;
+            } else {
+                size_t lo = (i > 0) ? i - 1 : i, hi = (i + 1 < count) ? i + 1 : i;
+                double dt = tr.time[hi] - tr.time[lo];
+                tr.speed[d][i] = (dt > 0) ? (tr.value[d][hi] - tr.value[d][lo]) / dt : 0;
+            }
+        }
+        // Those not driving, how fast their speeds change, likewise.
+        for(size_t i = 0; i < count; i++) {
+            int to = tr.move[i] + 1;
+            if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) continue;
+            size_t lo = (i > 0) ? i - 1 : i, hi = (i + 1 < count) ? i + 1 : i;
+            double dt = tr.time[hi] - tr.time[lo];
+            tr.accel[d][i] = (dt > 0) ? (tr.speed[d][hi] - tr.speed[d][lo]) / dt : 0;
+        }
+    }
+    return tr;
+}
+
+// A dimension's units, and the factor from its internal ones, in which it
+// is shown and exported: degrees for angles, the units of the sketch for
+// distances, and none for ratios.
+static std::string UnitOf(const Constraint &c, double *scale) {
+    *scale = 1;
+    if(c.type == Constraint::Type::ANGLE) return "deg";
+    if(c.ValueIsDistance()) {
+        *scale = 1 / SS.MmPerUnit();
+        return SS.UnitName();
+    }
+    return "";
+}
+
+// Export what the dimensions that drive any move do through all of them: a
+// table, as comma separated values, of the time, S, the move, and each one's
+// value, speed and acceleration; and plots of those, as an SVG, each against
+// time, with the poses marked, and the limits.
+bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
+                                        const Platform::Path &svg) {
+    PoseTrajectory tr = SamplePoseTrajectory(hg, 100);
+    if(tr.time.empty()) return false;
+    size_t count = tr.time.size(), dims = tr.dims.size();
+
+    std::string out = "time (s),S,move";
+    std::vector<double> scale(dims);
+    std::vector<std::string> unit(dims), name(dims);
+    for(size_t d = 0; d < dims; d++) {
+        Constraint *c = SK.GetConstraint(tr.dims[d]);
+        unit[d] = UnitOf(*c, &scale[d]);
+        name[d] = c->DescriptionString();
+        std::string u = unit[d].empty() ? "" : " (" + unit[d] + ")",
+                    us = unit[d].empty() ? " (/s)" : " (" + unit[d] + "/s)",
+                    uss = unit[d].empty() ? " (/s^2)" : " (" + unit[d] + "/s^2)";
+        out += "," + name[d] + u + "," + name[d] + " speed" + us + "," + name[d] + " accel" + uss;
+    }
+    out += "\n";
+    for(size_t i = 0; i < count; i++) {
+        int k = tr.move[i];
+        out += ssprintf("%.6f,%.9g,%c-%c", tr.time[i], tr.s[i],
+                        Group::PoseName(k), Group::PoseName(k + 1));
+        for(size_t d = 0; d < dims; d++) {
+            // Adding zero makes any negative zero plain zero.
+            out += ssprintf(",%.9g,%.9g,%.9g", tr.value[d][i] * scale[d] + 0.0,
+                            tr.speed[d][i] * scale[d] + 0.0, tr.accel[d][i] * scale[d] + 0.0);
+        }
+        out += "\n";
+    }
+    if(!Platform::WriteFile(csv, out)) return false;
+
+    // For each, a panel of three plots, one above the next.
+    const double W = 900, plotW = 760, plotH = 120, left = 110, gap = 40, titleH = 30;
+    const double panelH = titleH + 3 * (plotH + gap);
+    double total = tr.time.back();
+    std::string s = ssprintf("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.0f\" "
+                             "height=\"%.0f\" font-family=\"sans-serif\" font-size=\"12\">\n"
+                             "<rect width=\"100%%\" height=\"100%%\" fill=\"white\"/>\n",
+                             W, panelH * dims + 20);
+    std::vector<double> boundaries = { 0 };
+    for(size_t i = 0; i < count; i++) {
+        if(i + 1 < count && tr.move[i + 1] != tr.move[i]) boundaries.push_back(tr.time[i]);
+    }
+    boundaries.push_back(total);
+    for(size_t d = 0; d < dims; d++) {
+        Constraint *c = SK.GetConstraint(tr.dims[d]);
+        double top = d * panelH + 10;
+        s += ssprintf("<text x=\"10\" y=\"%.1f\" font-size=\"15\" font-weight=\"bold\">%s</text>\n",
+                      top + 18, name[d].c_str());
+        const std::vector<double> *series[3] = { &tr.value[d], &tr.speed[d], &tr.accel[d] };
+        const char *labels[3] = { "value", "speed", "accel" };
+        double limits[3] = { 0, c->maxSpeed, c->maxAccel };
+        for(int q = 0; q < 3; q++) {
+            double y0 = top + titleH + q * (plotH + gap);
+            double lo = INFINITY, hi = -INFINITY;
+            for(double v : *series[q]) {
+                lo = min(lo, v * scale[d]);
+                hi = max(hi, v * scale[d]);
+            }
+            if(limits[q] > 0) {
+                lo = min(lo, -limits[q] * scale[d]);
+                hi = max(hi, limits[q] * scale[d]);
+            }
+            if(!(hi > lo)) {
+                lo -= 1;
+                hi += 1;
+            }
+            auto X = [&](double t) { return left + plotW * t / max(total, 1e-9); };
+            auto Y = [&](double v) { return y0 + plotH * (hi - v) / (hi - lo); };
+            std::string u = unit[d] + (q == 1 ? "/s" : q == 2 ? "/s^2" : "");
+            s += ssprintf("<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" "
+                          "fill=\"none\" stroke=\"#999\"/>\n", left, y0, plotW, plotH);
+            s += ssprintf("<text x=\"10\" y=\"%.1f\">%s</text>\n", y0 + plotH / 2, labels[q]);
+            s += ssprintf("<text x=\"10\" y=\"%.1f\" fill=\"#666\">%s</text>\n",
+                          y0 + plotH / 2 + 15, u.c_str());
+            s += ssprintf("<text x=\"%.1f\" y=\"%.1f\" text-anchor=\"end\" fill=\"#666\">%.4g</text>\n",
+                          left - 5, y0 + 10, hi);
+            s += ssprintf("<text x=\"%.1f\" y=\"%.1f\" text-anchor=\"end\" fill=\"#666\">%.4g</text>\n",
+                          left - 5, y0 + plotH, lo);
+            // The poses, with the time of each.
+            for(size_t b = 0; b < boundaries.size(); b++) {
+                s += ssprintf("<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" "
+                              "stroke=\"#bbb\" stroke-dasharray=\"4 3\"/>\n",
+                              X(boundaries[b]), y0, X(boundaries[b]), y0 + plotH);
+                if(q == 2) {
+                    s += ssprintf("<text x=\"%.1f\" y=\"%.1f\" text-anchor=\"middle\" "
+                                  "fill=\"#666\">%c %.3g s</text>\n", X(boundaries[b]),
+                                  y0 + plotH + 15, Group::PoseName((int)b), boundaries[b]);
+                }
+            }
+            if(lo < 0 && hi > 0) {
+                s += ssprintf("<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" "
+                              "stroke=\"#ddd\"/>\n", left, Y(0), left + plotW, Y(0));
+            }
+            if(limits[q] > 0) {
+                for(double sign : { 1.0, -1.0 }) {
+                    double v = sign * limits[q] * scale[d];
+                    s += ssprintf("<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" "
+                                  "stroke=\"#d33\" stroke-dasharray=\"6 3\"/>\n",
+                                  left, Y(v), left + plotW, Y(v));
+                }
+            }
+            std::string points;
+            for(size_t i = 0; i < count; i++) {
+                points += ssprintf("%.2f,%.2f ", X(tr.time[i]), Y((*series[q])[i] * scale[d]));
+            }
+            s += "<polyline fill=\"none\" stroke=\"#1565c0\" stroke-width=\"1.5\" points=\"" +
+                 points + "\"/>\n";
+        }
+    }
+    s += "</svg>\n";
+    return Platform::WriteFile(svg, s);
+}
+
+} // namespace SolveSpace

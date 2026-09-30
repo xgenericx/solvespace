@@ -136,6 +136,13 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseHeld   = InsertPoseBit(c.poseHeld, at);
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
+    // The new move to it is timed by its limits, to begin with.
+    for(int i = n - 1; i >= at; i--) {
+        g->poseTime[i + 1] = g->poseTime[i];
+        g->poseAccel[i + 1] = g->poseAccel[i];
+    }
+    g->poseTime[at] = 0;
+    g->poseAccel[at] = 0;
     TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
 }
 
@@ -154,6 +161,12 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseHeld   = RemovePoseBit(c.poseHeld, index);
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
+    for(int i = index; i < Group::MAX_POSES - 1; i++) {
+        g->poseTime[i] = g->poseTime[i + 1];
+        g->poseAccel[i] = g->poseAccel[i + 1];
+    }
+    g->poseTime[Group::MAX_POSES - 1] = 0;
+    g->poseAccel[Group::MAX_POSES - 1] = 0;
     int editing = g->poseEditing - 1;
     if(editing == index) {
         g->poseEditing = 0;
@@ -433,8 +446,10 @@ void SolveSpaceUI::StepPose(hGroup hg, int direction) {
     MovePoseTo(hg, next / steps);
 }
 
-// Play the moves a step at a time, towards the first or the last pose; or
-// stop playing them.
+// Play the moves in time, as they're timed, towards the first or the last
+// pose, at the speed chosen; or stop playing them. Each frame goes to where S
+// is at the time played to, however long the last one took, so that a sketch
+// slow to solve skips frames, rather than falling behind.
 void SolveSpaceUI::TogglePosePlay(hGroup hg) {
     if(posePlay.playing) {
         StopPosePlay();
@@ -446,6 +461,7 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
         if(!g->poseMode) Error(_("Turn on pose mode to play the moves between the poses."));
         return;
     }
+    if(!PoseTimingReady(hg)) return;
 
     double last = g->PoseCount() - 1;
     UndoRemember();
@@ -456,30 +472,39 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
     } else if(g->poseS <= 1e-6 || posePlay.direction == 0) {
         posePlay.direction = 1;
     }
+    posePlay.time = PoseTimeAtS(hg, g->poseS);
+    posePlay.lastMillis = GetMilliseconds();
     if(!posePlay.timer) posePlay.timer = Platform::CreateTimer();
     posePlay.timer->onTimeout = [this] {
         if(!posePlay.playing) return;
         Group *g = SK.group.FindByIdNoOops(posePlay.group);
         // Stop for anything else, like a drag.
         if(!g || !g->PoseModeActive() ||
-           GW.pending.operation != GraphicsWindow::Pending::NONE) {
+           GW.pending.operation != GraphicsWindow::Pending::NONE ||
+           !PoseTimingReady(posePlay.group)) {
             StopPosePlay();
             return;
         }
-        int steps = g->PoseSteps();
-        double s = g->poseS, last = g->PoseCount() - 1;
-        if(s > last) posePlay.direction = -1;
-        if(s < 0) posePlay.direction = 1;
-        double k = s * steps;
-        double next = (posePlay.direction > 0) ? floor(k + 1e-6) + 1 : ceil(k - 1e-6) - 1;
-        next = max(0.0, min(last, next / steps));
-        if(!MovePoseTo(posePlay.group, next)) {
+        int64_t now = GetMilliseconds();
+        double speed = (posePlay.speed > 0) ? posePlay.speed : 1;
+        posePlay.time += posePlay.direction * speed * (now - posePlay.lastMillis) / 1000.0;
+        posePlay.lastMillis = now;
+        double total = PoseTimelineLength(posePlay.group);
+        bool atEnd = false;
+        if(posePlay.time >= total) {
+            posePlay.time = total;
+            atEnd = true;
+        } else if(posePlay.time <= 0) {
+            posePlay.time = 0;
+            atEnd = true;
+        }
+        if(!MovePoseTo(posePlay.group, PoseSAtTime(posePlay.group, posePlay.time))) {
             StopPosePlay();
             Error(_("Stopped playing at S = %.3f, where the sketch can't be solved."),
                   SK.GetGroup(posePlay.group)->poseS);
             return;
         }
-        if(next <= 0 || next >= last) {
+        if(atEnd) {
             if(posePlay.loop) {
                 posePlay.direction = -posePlay.direction;
             } else {
@@ -488,7 +513,7 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
             }
         }
         ScheduleShowTW();
-        posePlay.timer->RunAfter(50);
+        posePlay.timer->RunAfter(15);
     };
     posePlay.timer->RunAfterNextFrame();
     ScheduleShowTW();
@@ -680,6 +705,11 @@ void SolveSpaceUI::UpdatePoseWalk() {
     poseWalk.segmentDof.assign(n - 1, -1);
     poseWalk.segmentSolved.assign(n - 1, 1);
     poseWalk.mismatch.assign(n, 0);
+    // And the values of the dimensions that drive any move, at each step from
+    // the first pose to the last, to time the moves by.
+    std::vector<hConstraint> captured = PoseCapturedDimensions(hg);
+    std::vector<std::vector<double>> capturedAt(captured.size(),
+                                                std::vector<double>(lastK + 1, NAN));
 
     std::vector<double> saved;
     for(const Param &p : SK.param) saved.push_back(p.val);
@@ -735,6 +765,11 @@ void SolveSpaceUI::UpdatePoseWalk() {
             posePreview.paths[i][j] = SK.GetEntity(points[i])->PointGetNum();
         }
         for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = piecesOf(curves[i]);
+        if(ok && k >= 0 && k <= lastK) {
+            for(size_t i = 0; i < captured.size(); i++) {
+                capturedAt[i][k] = SK.GetConstraint(captured[i])->MeasuredValue();
+            }
+        }
     };
 
     int kstart = max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
@@ -748,6 +783,7 @@ void SolveSpaceUI::UpdatePoseWalk() {
     SK.GetGroup(hg)->poseEditing = editing;
     SolveGroup(hg, /*andFindFree=*/false);
     restore();
+    UpdatePoseTiming(hg, steps, capturedAt);
     if(!previewing) {
         posePreview.paths.clear();
         posePreview.flags.clear();

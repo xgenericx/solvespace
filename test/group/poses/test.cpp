@@ -1725,3 +1725,223 @@ TEST_CASE(spinners) {
     CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 9);
     CHECK_TRUE(Solved());
 }
+
+// Walk the moves again, which times them.
+static void Retime() {
+    SS.MarkGroupDirty(SS.GW.activeGroup);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+// A move takes as little time as the limits of those driving it allow, all
+// starting and stopping together, speeding up evenly, going at the top speed,
+// then slowing down evenly: here, for the shoulder, which goes furthest, at
+// 10 degrees a second, and 20 a second squared, from 30 degrees to 60, speeding
+// up for half a second, then 2.5 s at the top speed, then slowing down.
+TEST_CASE(move_timed_by_limits) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    // With no limits, a second.
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].time, 1);
+    CHECK_TRUE(SS.poseTiming.moves[0].why == SolveSpaceUI::MOVE_TIME_DEFAULT);
+
+    // TaughtArm goes from 30 to 100 degrees at the shoulder; 70 degrees.
+    Get(arm.shoulderAngle)->maxSpeed = 10;
+    Get(arm.shoulderAngle)->maxAccel = 20;
+    Retime();
+    const auto &m = SS.poseTiming.moves[0];
+    CHECK_EQ_EPS(m.accel, 0.5);
+    CHECK_EQ_EPS(m.time, 7 + 0.5);
+    CHECK_TRUE(m.why == SolveSpaceUI::MOVE_TIME_SPEED);
+    CHECK_TRUE(m.limitedBy == arm.shoulderAngle);
+    size_t shoulder = 0;
+    for(size_t i = 0; i < SS.poseTiming.dims.size(); i++) {
+        if(SS.poseTiming.dims[i] == arm.shoulderAngle) shoulder = i;
+    }
+    CHECK_EQ_EPS(SS.poseTiming.peakSpeed[shoulder], 10);
+    CHECK_EQ_EPS(SS.poseTiming.peakAccel[shoulder], 20);
+    CHECK_EQ_EPS(SS.PoseTimelineLength(hg), 7.5);
+
+    // Too short to reach the top speed: speeding up to half way, then down.
+    Get(arm.shoulderAngle)->maxSpeed = 1000;
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].accel, sqrt(70.0 / 20));
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].time, 2 * sqrt(70.0 / 20));
+    CHECK_TRUE(SS.poseTiming.moves[0].why == SolveSpaceUI::MOVE_TIME_ACCEL);
+
+    // Typed, as typed, however fast that makes it: 70 degrees in 2 s,
+    // speeding up for half a second, is 70 / 1.5 degrees a second at the top.
+    Get(arm.shoulderAngle)->maxSpeed = 10;
+    G()->poseTime[1] = 2;
+    G()->poseAccel[1] = 0.25;
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].time, 2);
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].accel, 0.5);
+    CHECK_TRUE(SS.poseTiming.moves[0].why == SolveSpaceUI::MOVE_TIME_TYPED);
+    CHECK_EQ_EPS(SS.poseTiming.peakSpeed[shoulder], 70 / 1.5);
+
+    // And S in time: half way through, half way along; and back again.
+    CHECK_EQ_EPS(SS.PoseSAtTime(hg, 1), 0.5);
+    CHECK_EQ_EPS(SS.PoseSAtTime(hg, 0), 0);
+    CHECK_EQ_EPS(SS.PoseSAtTime(hg, 2), 1);
+    for(double s : { 0.05, 0.3, 0.5, 0.8, 0.97 }) {
+        CHECK_EQ_EPS(SS.PoseSAtTime(hg, SS.PoseTimeAtS(hg, s)), s);
+    }
+    double sd, sdd;
+    SS.PoseSAtTime(hg, 0.25, &sd, &sdd);
+    CHECK_EQ_EPS(sdd, (1 / 1.5) / 0.5);
+    SS.PoseSAtTime(hg, 1, &sd, &sdd);
+    CHECK_EQ_EPS(sd, 1 / 1.5);
+    CHECK_EQ_EPS(sdd, 0);
+}
+
+// In a move made by the tip's position, the joints are free, and turn as the
+// tip's straight line takes them; with limits of their own, the move takes
+// long enough to keep them to those.
+TEST_CASE(free_joints_keep_to_their_limits) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    DriveByTip(arm);
+    CHECK_TRUE(Solved());
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+        Get(hc)->maxSpeed = 20;
+        Get(hc)->maxAccel = 100;
+    }
+    Retime();
+    const auto &m = SS.poseTiming.moves[1];
+    CHECK_TRUE(m.time > 1);
+    CHECK_TRUE(m.limitedBy == arm.shoulderAngle || m.limitedBy == arm.elbowAngle);
+    // The one that set it is at its limit; neither over.
+    double worst = 0;
+    for(size_t i = 0; i < SS.poseTiming.dims.size(); i++) {
+        Constraint *c = Get(SS.poseTiming.dims[i]);
+        if(c->maxSpeed > 0) {
+            CHECK_TRUE(SS.poseTiming.peakSpeed[i] <= c->maxSpeed * (1 + 1e-6));
+            worst = std::max(worst, SS.poseTiming.peakSpeed[i] / c->maxSpeed);
+        }
+        if(c->maxAccel > 0) {
+            CHECK_TRUE(SS.poseTiming.peakAccel[i] <= c->maxAccel * (1 + 1e-6));
+            worst = std::max(worst, SS.poseTiming.peakAccel[i] / c->maxAccel);
+        }
+    }
+    CHECK_EQ_EPS(worst, 1);
+    // The move to B, by the joints, is timed by them, as they drive it.
+    CHECK_TRUE(SS.poseTiming.moves[0].why != SolveSpaceUI::MOVE_TIME_DEFAULT);
+}
+
+// What the dimensions that drive any move do through all of them: the joints,
+// which drive the move to B, and the tip's position, which drives the move to
+// C, all the way through both; exported as a table and as plots.
+TEST_CASE(trajectory_sampled_and_exported) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    DriveByTip(arm);
+    G()->poseTime[1] = 2;
+    G()->poseTime[2] = 3;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+
+    std::vector<hConstraint> dims = SS.PoseCapturedDimensions(hg);
+    CHECK_TRUE(dims.size() == 4);
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
+        CHECK_TRUE(std::find(dims.begin(), dims.end(), hc) != dims.end());
+    }
+    CHECK_TRUE(std::find(dims.begin(), dims.end(), arm.upperLength) == dims.end());
+
+    SolveSpaceUI::PoseTrajectory tr = SS.SamplePoseTrajectory(hg, 50);
+    CHECK_TRUE(tr.solved);
+    CHECK_TRUE(tr.time.size() == 1 + 100 + 150);
+    CHECK_EQ_EPS(tr.time.front(), 0);
+    CHECK_EQ_EPS(tr.time.back(), 5);
+    CHECK_EQ_EPS(tr.s.back(), 2);
+    for(size_t i = 1; i < tr.time.size(); i++) CHECK_TRUE(tr.time[i] > tr.time[i - 1]);
+    size_t shoulder = std::find(tr.dims.begin(), tr.dims.end(), arm.shoulderAngle) - tr.dims.begin(),
+           tipX = std::find(tr.dims.begin(), tr.dims.end(), arm.tipX) - tr.dims.begin();
+    // At each pose, as taught, whatever drives it; and the joints all the way,
+    // as the tip takes them in the move to C.
+    CHECK_EQ_EPS(tr.value[shoulder][0], 30);
+    CHECK_EQ_EPS(tr.value[shoulder][100], 60);
+    CHECK_EQ_EPS(tr.value[shoulder].back(), 100);
+    CHECK_EQ_EPS(tr.value[tipX][100], Get(arm.tipX)->poseValue[1]);
+    CHECK_EQ_EPS(tr.value[tipX].back(), Get(arm.tipX)->poseValue[2]);
+    // Driving the move to C, the tip goes in proportion, along its line.
+    for(size_t i : { 130, 175, 220 }) {
+        double s = tr.s[i] - 1, from = Get(arm.tipX)->poseValue[1], to = Get(arm.tipX)->poseValue[2];
+        CHECK_EQ_EPS(tr.value[tipX][i], from + s * (to - from));
+    }
+    // At rest at the poses; at the top speed in the middle of a move.
+    CHECK_EQ_EPS(tr.speed[shoulder][0], 0);
+    CHECK_EQ_EPS(tr.speed[shoulder][100], 0);
+    CHECK_EQ_EPS(tr.speed[shoulder][50], 30 / 1.5);
+    // The table, with a row for each sample, and the plots, three for each.
+    Platform::Path csv = helper->GetAssetPath(__FILE__, "trajectory.csv", "out"),
+                   svg = helper->GetAssetPath(__FILE__, "trajectory.svg", "out");
+    CHECK_TRUE(SS.ExportPoseTrajectory(hg, csv, svg));
+    std::string table, plots;
+    CHECK_TRUE(ReadFile(csv, &table));
+    CHECK_TRUE(ReadFile(svg, &plots));
+    RemoveFile(csv);
+    RemoveFile(svg);
+    // Exported at a hundred samples a second.
+    CHECK_TRUE(std::count(table.begin(), table.end(), '\n') == (long)(1 + 1 + 200 + 300));
+    CHECK_TRUE(table.find(Get(arm.tipX)->DescriptionString() + " speed") != std::string::npos);
+    size_t polylines = 0;
+    for(size_t at = plots.find("<polyline"); at != std::string::npos;
+        at = plots.find("<polyline", at + 1)) polylines++;
+    CHECK_TRUE(polylines == 12);
+    CHECK_TRUE(plots.find("</svg>") != std::string::npos);
+}
+
+// The moves' times and the limits are saved; and a pose inserted or deleted
+// keeps the others' moves as they were timed.
+TEST_CASE(timing_saved_and_kept) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseTime[1] = 2.5;
+    G()->poseAccel[1] = 0.2;
+    Get(arm.shoulderAngle)->maxSpeed = 15;
+    Get(arm.elbowAngle)->maxAccel = 40;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "timing.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_EQ_EPS(G()->poseTime[1], 2.5);
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.2);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->maxSpeed, 15);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->maxAccel, 40);
+
+    SS.InsertPose(hg, 0);
+    CHECK_EQ_EPS(G()->poseTime[1], 0);
+    CHECK_EQ_EPS(G()->poseTime[2], 2.5);
+    SS.DeletePose(hg, 1);
+    CHECK_EQ_EPS(G()->poseTime[1], 2.5);
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.2);
+}
