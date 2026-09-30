@@ -507,9 +507,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             if(!walk.segmentSolved[to - 1]) {
                 Printf(false, "   %Fxthe move can't be solved with these driving%E");
             } else if(dof > 0) {
-                Printf(false, "   %Fm%d degree%s of freedom left in the group in it: what's%E",
-                       dof, dof == 1 ? "" : "s");
-                Printf(false, "   %Fm free goes where it will, and needn't keep to the poses%E");
+                Printf(false, "   %Fm%d degree%s of freedom left%E", dof, dof == 1 ? "" : "s");
             } else {
                 Printf(false, "   %Fsthe move is fully driven%E");
             }
@@ -525,10 +523,16 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                          PadToColumns("del", DEL_COLS) + "constraint";
     Printf(false, "%Ft%s", header.c_str());
 
-    int a = 0;
+    int a = 0, hidden = 0;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
+        // In pose mode, showing only what drives the move, just those.
+        bool driving = posing && c.DrivesChosenMove();
+        if(posing && g->poseHideOthers && !driving) {
+            hidden++;
+            continue;
+        }
 
         // Whether it's a reference, and whether it drives the move, are shown
         // in their own columns; whether it only measures, by the colour of
@@ -591,6 +595,26 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                 posed = "  held, though taught " + from + ", " + to;
             }
         }
+        // The kind of dimension, by the colour of its name.
+        char kind = 'l';
+        switch(c.type) {
+            case Constraint::Type::ANGLE:
+                kind = c.jointAngle ? 'j' : 'o';
+                break;
+            case Constraint::Type::DIAMETER:
+                kind = 'n';
+                break;
+            case Constraint::Type::LENGTH_RATIO:
+            case Constraint::Type::ARC_ARC_LEN_RATIO:
+            case Constraint::Type::ARC_LINE_LEN_RATIO:
+            case Constraint::Type::LENGTH_DIFFERENCE:
+            case Constraint::Type::ARC_ARC_DIFFERENCE:
+            case Constraint::Type::ARC_LINE_DIFFERENCE:
+                kind = 'v';
+                break;
+            default:
+                break;
+        }
         Printf(false, "%Bp   "
                       "%Fp%Ll%D%f%h%s%E%s"
                       "%Fl%Ld%D%f%h%s%E%s"
@@ -598,10 +622,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                       "%Fl%Lf%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
-                      "%Fl%Ll%D%f%h%s%E"
+                      "%Fp%Ll%D%f%h%s%E"
                       "%Fp%Ll%D%f%h%s%E"
                       "%Fg%s%E",
-               (a & 1) ? 'd' : 'a',
+               // What drives the move is highlighted, as it is in the sketch.
+               driving ? 'i' : ((a & 1) ? 'd' : 'a'),
                // The value; a driving one can be edited, a reference one is
                // only measured, so clicking it just selects the constraint.
                measures ? 'g' : 'l',
@@ -628,6 +653,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                (&TextWindow::ScreenHoverConstraint),
                std::string(DEL_COLS - 3, ' ').c_str(),
                // Select it in the sketch.
+               kind,
                c.h.v,
                (&TextWindow::ScreenSelectConstraint),
                (&TextWindow::ScreenHoverConstraint),
@@ -641,7 +667,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                posed.c_str());
         a++;
     }
-    if(a == 0) Printf(false, "%Ba   (none)");
+    if(hidden > 0) {
+        Printf(false, "   %Fg(%d not driving the move, hidden)%E", hidden);
+    } else if(a == 0) {
+        Printf(false, "%Ba   (none)");
+    }
 }
 
 

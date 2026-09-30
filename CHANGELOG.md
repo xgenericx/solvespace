@@ -56,7 +56,10 @@ Poses:
   else has changed, the rest held, and references free. A drag from a pose
   goes on into whichever move it's dragged along. The list says whether the
   move is fully driven, or how many degrees of freedom are left in it, or
-  which of those driving or held to make free, when there are too many.
+  which of those driving or held to make free, when there are too many. Its
+  rows for what drives the move are highlighted, and showing only what
+  drives hides the others; and each dimension's name is coloured by its
+  kind: distances, angles, joint angles, diameters, and ratios.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping

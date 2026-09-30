@@ -208,6 +208,10 @@ const TextWindow::Color TextWindow::fgColors[] = {
     { 'i', RGBi(  0, 255, 255) },  // Info      : cyan
     { 'g', RGBi(128, 128, 128) },  // Disabled  : gray
     { 'b', RGBi(200, 200, 200) },
+    { 'o', RGBi(255, 165,  70) },  // Angles    : orange
+    { 'j', RGBi(255, 130, 210) },  // Joints    : pink
+    { 'n', RGBi(130, 230, 130) },  // Diameters : green
+    { 'v', RGBi(185, 150, 255) },  // Ratios    : violet
     { 0,   RGBi(  0,   0,   0) }
 };
 /** Background color codes. */
@@ -216,6 +220,7 @@ const TextWindow::Color TextWindow::bgColors[] = {
     { 't', RGBi( 34,  15,  15) },
     { 'a', RGBi( 25,  25,  25) },  // Alternate : dark gray
     { 'r', RGBi(255, 255, 255) },  // Reverse   : white
+    { 'i', RGBi(  0,  55,  62) },  // Drives    : dark cyan, as the sketch's analyze
     { 0,   RGBi(  0,   0,   0) }
 };
 
