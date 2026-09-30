@@ -105,6 +105,7 @@ const MenuEntry Menu[] = {
 { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 { 1, N_("Show &Toolbar"),               Command::SHOW_TOOLBAR,     C|'\t',  KC, mView  },
 { 1, N_("Show Property Bro&wser"),      Command::SHOW_TEXT_WND,    '\t',    KC, mView  },
+{ 1, N_("Show &Motion Window"),         Command::SHOW_MOTION_WND,  S|'\t',  KC, mView  },
 { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Full Screen"),                Command::FULL_SCREEN,      C|F|11,  KC, mView  },
 
@@ -333,6 +334,8 @@ void GraphicsWindow::PopulateMainMenu() {
                 showToolbarMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::SHOW_TEXT_WND) {
                 showTextWndMenuItem = menuItem;
+            } else if(Menu[i].cmd == Command::SHOW_MOTION_WND) {
+                showMotionWndMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::FULL_SCREEN) {
                 fullScreenMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::UNITS_MM) {
@@ -904,6 +907,12 @@ void GraphicsWindow::MenuView(Command id) {
             SS.GW.EnsureValidActives();
             break;
 
+        case Command::SHOW_MOTION_WND:
+            SS.GW.showMotionWindow = !SS.GW.showMotionWindow;
+            SS.GW.EnsureValidActives();
+            SS.MW.Show();
+            break;
+
         case Command::UNITS_INCHES:
             SS.viewUnits = Unit::INCHES;
             SS.ScheduleShowTW();
@@ -1011,6 +1020,8 @@ void GraphicsWindow::EnsureValidActives() {
 
     if(SS.TW.window) SS.TW.window->SetVisible(SS.GW.showTextWindow);
     showTextWndMenuItem->SetActive(SS.GW.showTextWindow);
+    if(SS.MW.window) SS.MW.window->SetVisible(SS.GW.showMotionWindow);
+    showMotionWndMenuItem->SetActive(SS.GW.showMotionWindow);
 
     showGridMenuItem->SetActive(SS.GW.showSnapGrid);
     dimSolidModelMenuItem->SetActive(SS.GW.dimSolidModel);

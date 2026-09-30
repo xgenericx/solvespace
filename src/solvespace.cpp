@@ -124,6 +124,8 @@ void SolveSpaceUI::Init() {
     gCode.plungeFeed    = settings->ThawFloat("GCode_PlungeFeed", 10.0);
     // Show toolbar in the graphics window
     showToolbar = settings->ThawBool("ShowToolbar", true);
+    // Show the motion window
+    GW.showMotionWindow = settings->ThawBool("ShowMotionWindow", false);
     // Recent files menus
     for(size_t i = 0; i < MAX_RECENT; i++) {
         std::string rawPath = settings->ThawString("RecentFile_" + std::to_string(i), "");
@@ -158,6 +160,11 @@ void SolveSpaceUI::Init() {
         GW.window->ThawPosition(settings, "GraphicsWindow");
         TW.window->SetVisible(true);
         GW.window->SetVisible(true);
+        if(MW.window) {
+            MW.window->ThawPosition(settings, "MotionWindow");
+            MW.window->SetVisible(GW.showMotionWindow);
+            MW.Show();
+        }
         GW.window->Focus();
 
         // Do this once the window is created.
@@ -213,6 +220,8 @@ void SolveSpaceUI::Exit() {
 
     GW.window->FreezePosition(settings, "GraphicsWindow");
     TW.window->FreezePosition(settings, "TextWindow");
+    if(MW.window) MW.window->FreezePosition(settings, "MotionWindow");
+    settings->FreezeBool("ShowMotionWindow", GW.showMotionWindow);
 
     // Recent files
     for(size_t i = 0; i < MAX_RECENT; i++) {
@@ -334,6 +343,10 @@ void SolveSpaceUI::Refresh() {
         scheduledShowTW = false;
         TW.Show();
     }
+    if(scheduledShowMW) {
+        scheduledShowMW = false;
+        MW.Show();
+    }
 }
 
 void SolveSpaceUI::ScheduleGenerateAll() {
@@ -343,6 +356,11 @@ void SolveSpaceUI::ScheduleGenerateAll() {
 
 void SolveSpaceUI::ScheduleShowTW() {
     scheduledShowTW = true;
+    refreshTimer->RunAfterProcessingEvents();
+}
+
+void SolveSpaceUI::ScheduleShowMW() {
+    scheduledShowMW = true;
     refreshTimer->RunAfterProcessingEvents();
 }
 
@@ -556,6 +574,7 @@ void SolveSpaceUI::AfterNewFile() {
 
     GW.Init();
     TW.Init();
+    MW.Init();
 
     unsaved = false;
 
@@ -692,6 +711,7 @@ void SolveSpaceUI::UpdateWindowTitles() {
     }
 
     TW.window->SetTitle(C_("title", "Property Browser"));
+    if(MW.window) MW.window->SetTitle(C_("title", "Motion"));
 }
 
 void SolveSpaceUI::MenuFile(Command id) {
@@ -1172,6 +1192,7 @@ void SolveSpaceUI::Clear() {
         if(i < redo.cnt) redo.d[i].Clear();
     }
     TW.window = NULL;
+    MW.window = NULL;
     GW.openRecentMenu = NULL;
     GW.linkRecentMenu = NULL;
     GW.showGridMenuItem = NULL;
@@ -1180,6 +1201,7 @@ void SolveSpaceUI::Clear() {
     GW.explodeMenuItem = NULL;
     GW.showToolbarMenuItem = NULL;
     GW.showTextWndMenuItem = NULL;
+    GW.showMotionWndMenuItem = NULL;
     GW.fullScreenMenuItem = NULL;
     GW.unitsMmMenuItem = NULL;
     GW.unitsMetersMenuItem = NULL;

@@ -151,6 +151,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         style.cpp
         textscreens.cpp
         textwin.cpp
+        motionwin.cpp
         toolbar.cpp
         ttf.cpp
         undoredo.cpp

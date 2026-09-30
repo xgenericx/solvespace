@@ -196,7 +196,7 @@ static Button *buttons[] = {
 };
 
 /** Foreground color codes. */
-const TextWindow::Color TextWindow::fgColors[] = {
+const TextGridWindow::Color TextGridWindow::fgColors[] = {
     { 'd', RGBi(255, 255, 255) },  // Default   : white
     { 'l', RGBi(100, 200, 255) },  // links     : blue
     { 't', RGBi(255, 200, 100) },  // tree/text : yellow
@@ -215,7 +215,7 @@ const TextWindow::Color TextWindow::fgColors[] = {
     { 0,   RGBi(  0,   0,   0) }
 };
 /** Background color codes. */
-const TextWindow::Color TextWindow::bgColors[] = {
+const TextGridWindow::Color TextGridWindow::bgColors[] = {
     { 'd', RGBi(  0,   0,   0) },  // Default   : black
     { 't', RGBi( 34,  15,  15) },
     { 'a', RGBi( 25,  25,  25) },  // Alternate : dark gray
@@ -224,7 +224,7 @@ const TextWindow::Color TextWindow::bgColors[] = {
     { 0,   RGBi(  0,   0,   0) }
 };
 
-void TextWindow::MakeColorTable(const Color *in, float *out) {
+void TextGridWindow::MakeColorTable(const Color *in, float *out) {
     int i;
     for(i = 0; in[i].c != 0; i++) {
         int c = in[i].c;
@@ -311,7 +311,7 @@ void TextWindow::ClearSuper() {
     Show();
 }
 
-void TextWindow::HideEditControl() {
+void TextGridWindow::HideEditControl() {
     editControl.colorPicker.show = false;
     if(window) {
         window->HideEditor();
@@ -319,7 +319,7 @@ void TextWindow::HideEditControl() {
     }
 }
 
-void TextWindow::ShowEditControl(int col, const std::string &str, int halfRow) {
+void TextGridWindow::ShowEditControl(int col, const std::string &str, int halfRow) {
     if(halfRow < 0) halfRow = top[hoveredRow];
     editControl.halfRow = halfRow;
     editControl.col = col;
@@ -327,7 +327,7 @@ void TextWindow::ShowEditControl(int col, const std::string &str, int halfRow) {
     if(!window) return;
 
     int x = LEFT_MARGIN + CHAR_WIDTH_*col;
-    int y = (halfRow - SS.TW.scrollPos)*(LINE_HEIGHT/2);
+    int y = (halfRow - scrollPos)*(LINE_HEIGHT/2);
 
     double width, height;
     window->GetContentSize(&width, &height);
@@ -354,9 +354,13 @@ void TextWindow::ShowEditControlWithColorPicker(int col, RgbaColor rgb) {
     ShowEditControl(col, ssprintf("%.2f, %.2f, %.2f", rgb.redF(), rgb.greenF(), rgb.blueF()));
 }
 
-void TextWindow::ClearScreen() {
+void TextGridWindow::ClearScreen() {
+    // Only the rows shown since this was last done have anything to clear;
+    // the first time, all of them.
+    int upTo = clearedOnce ? max(0, min(rows, (int)MAX_ROWS)) : (int)MAX_ROWS;
+    clearedOnce = true;
     int i, j;
-    for(i = 0; i < MAX_ROWS; i++) {
+    for(i = 0; i < upTo; i++) {
         for(j = 0; j < MAX_COLS; j++) {
             text[i][j] = ' ';
             meta[i][j].fg = 'd';
@@ -372,7 +376,7 @@ void TextWindow::ClearScreen() {
 // Scrolling seemed to be broken, but was actually at the MAX_ROWS.
 static const char* endString = "    **** End of Text Screen ****";
 
-void TextWindow::Printf(bool halfLine, const char *fmt, ...) {
+void TextGridWindow::Printf(bool halfLine, const char *fmt, ...) {
     if(!canvas) return;
 
     if(rows >= MAX_ROWS) return;
@@ -392,9 +396,13 @@ void TextWindow::Printf(bool halfLine, const char *fmt, ...) {
     top[r] = (r == 0) ? 0 : (top[r-1] + (halfLine ? 3 : 2));
     rows++;
 
+    // Nothing left in the row from before, not even what isn't drawn.
     for(c = 0; c < MAX_COLS; c++) {
         text[r][c] = ' ';
         meta[r][c].link = NOT_A_LINK;
+        meta[r][c].data = 0;
+        meta[r][c].f = NULL;
+        meta[r][c].h = NULL;
     }
 
     char fg = 'd';
@@ -592,8 +600,6 @@ void TextWindow::Show() {
             case Screen::TANGENT_ARC:        ShowTangentArc();       break;
         }
     }
-    // Scrolled to the trajectory if it was shown; if not, not later either.
-    scrollToTrajectory = false;
     Printf(false, "");
 
     // Make sure there's room for the color picker
@@ -607,9 +613,12 @@ void TextWindow::Show() {
     }
 
     if(window) Resize();
+
+    // Whatever changed what's shown here may change the motion, too.
+    SS.ScheduleShowMW();
 }
 
-void TextWindow::Resize()
+void TextGridWindow::Resize()
 {
     double width, height;
     window->GetContentSize(&width, &height);
@@ -819,7 +828,7 @@ bool TextWindow::DrawOrHitTestColorPicker(UiCanvas *uiCanvas, DrawOrHitHow how, 
     window->GetContentSize(&width, &height);
 
     int px = LEFT_MARGIN + CHAR_WIDTH_*editControl.col;
-    int py = (editControl.halfRow - SS.TW.scrollPos)*(LINE_HEIGHT/2);
+    int py = (editControl.halfRow - scrollPos)*(LINE_HEIGHT/2);
 
     py += LINE_HEIGHT + 5;
 
@@ -991,17 +1000,18 @@ bool TextWindow::DrawOrHitTestColorPicker(UiCanvas *uiCanvas, DrawOrHitHow how, 
     return true;
 }
 
-void TextWindow::Paint() {
-    if (!canvas) return;
+// Start painting the window, if there's a canvas to: set up for the window's
+// size, in pixels from its top left.
+bool TextGridWindow::StartPaint(UiCanvas *uiCanvas, double *width, double *height) {
+    if (!canvas) return false;
 
-    double width, height;
-    window->GetContentSize(&width, &height);
-    if(halfRows != (int)height / (LINE_HEIGHT/2))
+    window->GetContentSize(width, height);
+    if(halfRows != (int)*height / (LINE_HEIGHT/2))
         Resize();
 
     Camera camera = {};
-    camera.width      = width;
-    camera.height     = height;
+    camera.width      = *width;
+    camera.height     = *height;
     camera.pixelRatio = window->GetDevicePixelRatio();
     camera.gridFit    = (window->GetDevicePixelRatio() == 1);
     camera.LoadIdentity();
@@ -1015,10 +1025,67 @@ void TextWindow::Paint() {
     canvas->SetCamera(camera);
     canvas->StartFrame();
 
-    UiCanvas uiCanvas = {};
-    uiCanvas.canvas = canvas;
-    uiCanvas.flip = true;
+    *uiCanvas = {};
+    uiCanvas->canvas = canvas;
+    uiCanvas->flip = true;
+    return true;
+}
 
+void TextGridWindow::FinishPaint() {
+    canvas->FlushFrame();
+    canvas->FinishFrame();
+    canvas->Clear();
+}
+
+// Which row and column of the text is at a point in the window.
+bool TextGridWindow::RowColAt(double x, double y, int *r, int *c) {
+    *c = (int)((x - LEFT_MARGIN) / CHAR_WIDTH_);
+    int hh = (LINE_HEIGHT)/2;
+    y += scrollPos*hh;
+    for(*r = 0; *r < rows; (*r)++) {
+        if(y >= top[*r]*hh && y <= (top[*r]+2)*hh) {
+            break;
+        }
+    }
+    return *r >= 0 && *c >= 0 && *r < rows && *c < MAX_COLS;
+}
+
+void TextWindow::Paint() {
+    UiCanvas uiCanvas;
+    double width, height;
+    if(!StartPaint(&uiCanvas, &width, &height)) return;
+
+    PaintText(&uiCanvas, width);
+
+    // The line to indicate the column of radio buttons that indicates the
+    // active group.
+    SS.GW.GroupSelection();
+    auto const &gs = SS.GW.gs;
+    // Make sure this test agrees with test to determine which screen is drawn
+    if(!SS.GW.pending.description && gs.n == 0 && gs.constraints == 0 &&
+        shown.screen == Screen::LIST_OF_GROUPS)
+    {
+        int x = 29, y = 70 + LINE_HEIGHT;
+        y -= scrollPos*(LINE_HEIGHT/2);
+
+        RgbaColor color = RgbaColor::FromFloat(fgColorTable['t'*3+0],
+                                               fgColorTable['t'*3+1],
+                                               fgColorTable['t'*3+2]);
+        uiCanvas.DrawLine(x, y, x, y+40, color);
+    }
+
+    // The header has some icons that are drawn separately from the text
+    DrawOrHitTestIcons(&uiCanvas, PAINT, 0, 0);
+
+    // And we may show a color picker for certain editable fields
+    DrawOrHitTestColorPicker(&uiCanvas, PAINT, false, 0, 0);
+
+    FinishPaint();
+}
+
+// The text, on its backgrounds, and the underline of a link hovered over.
+void TextGridWindow::PaintText(UiCanvas *uiCanvas, double width) {
+    UiCanvas &ui = *uiCanvas;
     int r, c, a;
     for(a = 0; a < 2; a++) {
         for(r = 0; r < rows; r++) {
@@ -1050,15 +1117,15 @@ void TextWindow::Paint() {
                     if(bg != 'd') {
                         // Move the quad down a bit, so that the descenders
                         // still have the correct background.
-                        uiCanvas.DrawRect(x, x + CHAR_WIDTH_, y + adj, y + adj + bh,
-                                          /*fillColor=*/bgRgb, /*outlineColor=*/{});
+                        ui.DrawRect(x, x + CHAR_WIDTH_, y + adj, y + adj + bh,
+                                    /*fillColor=*/bgRgb, /*outlineColor=*/{});
                     }
                 } else if(a == 1) {
                     RgbaColor fgRgb = RgbaColor::FromFloat(fgColorTable[fg*3+0],
                                                            fgColorTable[fg*3+1],
                                                            fgColorTable[fg*3+2]);
                     if(text[r][c] != ' ') {
-                        uiCanvas.DrawBitmapChar(text[r][c], x, y + CHAR_HEIGHT, fgRgb);
+                        ui.DrawBitmapChar(text[r][c], x, y + CHAR_HEIGHT, fgRgb);
                     }
 
                     // If this is a link and it's hovered, then draw the
@@ -1097,41 +1164,14 @@ void TextWindow::Paint() {
                                                      fgColorTable[fg*3+1],
                                                      fgColorTable[fg*3+2]);
                         int yp = y + CHAR_HEIGHT;
-                        uiCanvas.DrawLine(LEFT_MARGIN + cs*CHAR_WIDTH_, yp,
-                                          LEFT_MARGIN + cf*CHAR_WIDTH_, yp,
-                                          fgRgb);
+                        ui.DrawLine(LEFT_MARGIN + cs*CHAR_WIDTH_, yp,
+                                    LEFT_MARGIN + cf*CHAR_WIDTH_, yp,
+                                    fgRgb);
                     }
                 }
             }
         }
     }
-
-    // The line to indicate the column of radio buttons that indicates the
-    // active group.
-    SS.GW.GroupSelection();
-    auto const &gs = SS.GW.gs;
-    // Make sure this test agrees with test to determine which screen is drawn
-    if(!SS.GW.pending.description && gs.n == 0 && gs.constraints == 0 &&
-        shown.screen == Screen::LIST_OF_GROUPS)
-    {
-        int x = 29, y = 70 + LINE_HEIGHT;
-        y -= scrollPos*(LINE_HEIGHT/2);
-
-        RgbaColor color = RgbaColor::FromFloat(fgColorTable['t'*3+0],
-                                               fgColorTable['t'*3+1],
-                                               fgColorTable['t'*3+2]);
-        uiCanvas.DrawLine(x, y, x, y+40, color);
-    }
-
-    // The header has some icons that are drawn separately from the text
-    DrawOrHitTestIcons(&uiCanvas, PAINT, 0, 0);
-
-    // And we may show a color picker for certain editable fields
-    DrawOrHitTestColorPicker(&uiCanvas, PAINT, false, 0, 0);
-
-    canvas->FlushFrame();
-    canvas->FinishFrame();
-    canvas->Clear();
 }
 
 void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
@@ -1162,16 +1202,8 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
     hoveredCol = 0;
 
     // Find the corresponding character in the text buffer
-    int c = (int)((x - LEFT_MARGIN) / CHAR_WIDTH_);
-    int hh = (LINE_HEIGHT)/2;
-    y += scrollPos*hh;
-    int r;
-    for(r = 0; r < rows; r++) {
-        if(y >= top[r]*hh && y <= (top[r]+2)*hh) {
-            break;
-        }
-    }
-    if(r >= 0 && c >= 0 && r < rows && c < MAX_COLS) {
+    int r, c;
+    if(RowColAt(x, y, &r, &c)) {
         window->SetCursor(Window::Cursor::POINTER);
 
         hoveredRow = r;
@@ -1212,7 +1244,7 @@ void TextWindow::MouseLeave() {
     window->Invalidate();
 }
 
-void TextWindow::ScrollbarEvent(double newPos) {
+void TextGridWindow::ScrollbarEvent(double newPos) {
     if(window->IsEditorVisible()) {
         // An edit field is active. Do not move the scrollbar.
         return;

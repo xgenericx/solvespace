@@ -109,6 +109,7 @@ enum class Command : uint32_t {
     CENTER_VIEW,
     SHOW_TOOLBAR,
     SHOW_TEXT_WND,
+    SHOW_MOTION_WND,
     UNITS_INCHES,
     UNITS_FEET_INCHES,
     UNITS_MM,
@@ -203,7 +204,10 @@ enum class Command : uint32_t {
 
 class Button;
 
-class TextWindow {
+// A window of rows of text, in colours, with links in it, and an edit control
+// to type into, scrolled up and down: the property browser, and the motion
+// window.
+class TextGridWindow {
 public:
     enum {
         MAX_COLS = 100,
@@ -252,16 +256,49 @@ public:
 
     int top[MAX_ROWS]; // in half-line units, or -1 for unused
     int rows;
+    bool clearedOnce;
 
     Platform::WindowRef window;
     std::shared_ptr<ViewportCanvas> canvas;
 
+    void MakeColorTable(const Color *in, float *out);
+    void Printf(bool half, const char *fmt, ...);
+    void ClearScreen();
+    void Resize();
+    void ScrollbarEvent(double newPos);
+    std::string PadToColumns(const std::string &str, int cols);
+
+    // Painting: the canvas, set up for the window; the text on it; and then
+    // done. And which row and column of the text is at a point.
+    bool StartPaint(UiCanvas *uiCanvas, double *width, double *height);
+    void PaintText(UiCanvas *uiCanvas, double width);
+    void FinishPaint();
+    bool RowColAt(double x, double y, int *r, int *c);
+
+    struct {
+        int     halfRow;
+        int     col;
+
+        struct {
+            RgbaColor rgb;
+            double    h, s, v;
+            bool      show;
+            bool      picker1dActive;
+            bool      picker2dActive;
+        }       colorPicker;
+    } editControl;
+
+    void HideEditControl();
+    void ShowEditControl(int col, const std::string &str, int halfRow = -1);
+};
+
+class TextWindow : public TextGridWindow {
+public:
     void Draw(Canvas *canvas);
 
     void Paint();
     void MouseEvent(bool isClick, bool leftDown, double x, double y);
     void MouseLeave();
-    void ScrollbarEvent(double newPos);
 
     enum DrawOrHitHow : uint32_t {
         PAINT = 0,
@@ -281,12 +318,8 @@ public:
                                   bool leftDown, double x, double y);
 
     void Init();
-    void MakeColorTable(const Color *in, float *out);
-    void Printf(bool half, const char *fmt, ...);
-    void ClearScreen();
 
     void Show();
-    void Resize();
 
     // State for the screen that we are showing in the text window.
     enum class Screen : uint32_t {
@@ -389,7 +422,9 @@ public:
         DIM_MAX_SPEED         = 907,
         DIM_MAX_ACCEL         = 908,
         DIM_PEAK_SPEED        = 909,
-        DIM_PEAK_ACCEL        = 910
+        DIM_PEAK_ACCEL        = 910,
+        POSE_RAMP             = 911,
+        POSE_AT_TIME          = 912
     };
     struct {
         bool        showAgain;
@@ -403,21 +438,6 @@ public:
 
     static void ReportHowGroupSolved(hGroup hg);
 
-    struct {
-        int     halfRow;
-        int     col;
-
-        struct {
-            RgbaColor rgb;
-            double    h, s, v;
-            bool      show;
-            bool      picker1dActive;
-            bool      picker2dActive;
-        }       colorPicker;
-    } editControl;
-
-    void HideEditControl();
-    void ShowEditControl(int col, const std::string &str, int halfRow = -1);
     void ShowEditControlWithColorPicker(int col, RgbaColor rgb);
 
     void ClearSuper();
@@ -428,13 +448,6 @@ public:
     void ShowListOfGroups();
     void ShowGroupDimensions(hGroup hg);
     void ShowPoses(hGroup hg, bool onHome);
-    void ShowTrajectory(hGroup hg);
-    // Whether the trajectory shows the peaks of the dimensions in all of the
-    // moves, or in the one that S is in; and whether to scroll to it when it's
-    // next shown, having come to it from the home screen.
-    bool peaksInAllMoves;
-    bool scrollToTrajectory;
-    std::string PadToColumns(const std::string &str, int cols);
     void ShowGroupInfo();
     void ShowGroupSolveInfo();
     void ShowConfiguration();
@@ -551,11 +564,7 @@ public:
     static void ScreenChangeNudge(int link, uint32_t v);
     static void ScreenPoseChangeTime(int link, uint32_t v);
     static void ScreenPoseChangeSpeed(int link, uint32_t v);
-    static void ScreenChangeDimLimit(int link, uint32_t v);
-    static void ScreenChangePeak(int link, uint32_t v);
-    static void ScreenPosePeaks(int link, uint32_t v);
-    static void ScreenShowTrajectory(int link, uint32_t v);
-    static void ScreenPoseExport(int link, uint32_t v);
+    static void ScreenShowMotion(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 
     // These ones do stuff with the edit control
@@ -600,6 +609,94 @@ public:
     bool EditControlDoneForPaste(const std::string &s);
     bool EditControlDoneForView(const std::string &s);
     void EditControlDone(std::string s);
+
+    // A link's data for a pose of a group: the group, and which pose.
+    static uint32_t PoseLink(hGroup hg, int index) { return (hg.v << 5) | (uint32_t)index; }
+    static hGroup PoseLinkGroup(uint32_t v) { return hGroup{ v >> 5 }; }
+    static int PoseLinkIndex(uint32_t v) { return (int)(v & 31); }
+    // The colour of a dimension's name, by its kind.
+    static char KindColor(const Constraint *c);
+};
+
+// The motion of the active group, as it goes between its poses in time:
+// playing it, and going to a time; a table of the moves, how long each takes
+// and what set that; a table of the dimensions that drive any move, their
+// limits, and how fast each goes, and speeds up or slows down, in the move
+// that S is in, and in any; and plots of those, a row of them for each, of its
+// value, speed and acceleration against time, which S can be moved along by
+// clicking or dragging on them. Hovering over any of it says what it is.
+class MotionWindow : public TextGridWindow {
+public:
+    void Init();
+    void Show();
+    void ShowMotion();
+    void Paint();
+    void MouseEvent(bool isClick, bool leftDown, double x, double y);
+    void MouseLeave();
+    void EditAt(int col, const std::string &str);
+    void EditControlDone(std::string s);
+
+    struct {
+        TextWindow::Edit    meaning;
+        hGroup              group;
+        int                 i;
+        hConstraint         constraint;
+    } edit;
+
+    // What the cells of the tables are, from one column to another of a row
+    // of the text, said when hovered over; and what's said now.
+    struct Tip {
+        int         row, col0, col1;
+        std::string text;
+    };
+    std::vector<Tip>    tips;
+    std::string         shownTip;
+    void AddTip(int col0, int col1, const std::string &text);
+    const Tip *TipAt(int row, int col);
+
+    // The plots: for each of the dimensions that drive any move, the row of
+    // text that its plots begin on; its value, speed and acceleration at each
+    // of the times, found from the walk; and the range of each to plot.
+    enum { PLOT_ROWS = 4, PLOT_NAME_COLS = 24 };
+    enum { VALUE = 0, SPEED = 1, ACCEL = 2 };
+    hGroup                              group;
+    int                                 plotHeaderRow;
+    std::vector<hConstraint>            plotDims;
+    std::vector<int>                    plotRow;
+    std::vector<double>                 curveTime;
+    std::vector<std::vector<double>>    curve[3];
+    std::vector<double>                 curveLow[3], curveHigh[3];
+    std::vector<double>                 poseTimes;
+    double                              totalTime;
+    double                              nowTime;
+    bool                                scrubbing;
+    int                                 scrubColumn;
+
+    // Where each plot is in the window, for a window this wide; which column
+    // of them a point is in, and the time there; and the time at a point
+    // across a column, as far as the plots go, as when dragging.
+    struct PlotBox {
+        double      left, right, top, bottom;
+        size_t      dim;
+        int         quantity;
+    };
+    std::vector<PlotBox> PlotBoxes(double width);
+    bool PlotTimeAt(double width, double x, double y, int *column, double *t);
+    double PlotTimeAcross(double width, int column, double x);
+    void ScrubTo(double t);
+    void PaintPlots(UiCanvas *uiCanvas, double width);
+
+    // What's typed for them, shared with the property browser.
+    static bool EditPlaySpeed(const std::string &s);
+    static bool EditMoveTime(hGroup hg, int to, const std::string &s);
+
+    static void ScreenChangeSpeed(int link, uint32_t v);
+    static void ScreenChangeTimeNow(int link, uint32_t v);
+    static void ScreenChangeMoveTime(int link, uint32_t v);
+    static void ScreenChangeRamp(int link, uint32_t v);
+    static void ScreenChangeLimit(int link, uint32_t v);
+    static void ScreenChangePeak(int link, uint32_t v);
+    static void ScreenExport(int link, uint32_t v);
 };
 
 class GraphicsWindow {
@@ -631,6 +728,7 @@ public:
     Platform::MenuItemRef explodeMenuItem;
     Platform::MenuItemRef showToolbarMenuItem;
     Platform::MenuItemRef showTextWndMenuItem;
+    Platform::MenuItemRef showMotionWndMenuItem;
     Platform::MenuItemRef fullScreenMenuItem;
 
     Platform::MenuItemRef unitsMmMenuItem;
@@ -895,6 +993,7 @@ public:
     ShowConstraintMode showConstraints;
 
     bool    showTextWindow;
+    bool    showMotionWindow;
     bool    showShaded;
     bool    showEdges;
     bool    showOutlines;

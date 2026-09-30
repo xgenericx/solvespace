@@ -2061,133 +2061,272 @@ TEST_CASE(peak_sets_how_long_a_move_speeds_up) {
     CHECK_FALSE(SS.PosePeakCanBeSet(hg, 2, arm.shoulderAngle));
 }
 
-// The text window lays out its rows only with a canvas, which the headless
-// build doesn't make; given one, they can be read, and clicked. Afterwards,
-// what showing and clicking them changed is put back.
-class TextWindowShown {
+// The property browser and the motion window lay out their rows only with a
+// canvas, which the headless build doesn't make; given one, they can be read,
+// and clicked. Afterwards, what showing and clicking them changed is put back.
+class WindowsShown {
 public:
-    TextWindowShown() {
+    WindowsShown() {
         SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
+        SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
     }
-    ~TextWindowShown() {
+    ~WindowsShown() {
         SS.TW.canvas = nullptr;
+        SS.MW.canvas = nullptr;
         SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
         SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
-        SS.TW.peaksInAllMoves = false;
+        SS.MW.edit.meaning = TextWindow::Edit::NOTHING;
         SS.TW.scrollPos = 0;
+        SS.MW.scrollPos = 0;
+        SS.GW.showMotionWindow = false;
         SS.posePlay.speed = 0;
     }
 };
 
-// A row of the text window, with anything but ASCII as '?'.
-static std::string RowText(int r) {
+// A row of one, with anything but ASCII as '?'.
+static std::string RowText(TextGridWindow *w, int r) {
     std::string s;
-    for(int c = 0; c < TextWindow::MAX_COLS; c++) {
-        uint32_t ch = SS.TW.text[r][c];
+    for(int c = 0; c < TextGridWindow::MAX_COLS; c++) {
+        uint32_t ch = w->text[r][c];
         s += (ch < 0x80) ? (char)ch : '?';
     }
     return s;
 }
 
-static int FindRow(const std::string &what, int from = 0) {
-    for(int r = std::max(0, from); r < SS.TW.rows; r++) {
-        if(RowText(r).find(what) != std::string::npos) return r;
+static int FindRow(TextGridWindow *w, const std::string &what, int from = 0) {
+    for(int r = std::max(0, from); r < w->rows; r++) {
+        if(RowText(w, r).find(what) != std::string::npos) return r;
     }
     return -1;
 }
 
-// Click there, as with the mouse, and show the window again; or false, if
-// it's not a link.
-static bool ClickAt(int r, int c) {
-    if(r < 0 || r >= SS.TW.rows || c < 0 || c >= TextWindow::MAX_COLS) return false;
-    auto item = SS.TW.meta[r][c];
-    if(item.link == TextWindow::NOT_A_LINK || !item.f) return false;
-    SS.TW.hoveredRow = r;
-    SS.TW.hoveredCol = c;
+// Click there, as with the mouse, and show it again; or false, if it's not a
+// link.
+static bool ClickAt(TextGridWindow *w, int r, int c) {
+    if(r < 0 || r >= w->rows || c < 0 || c >= TextGridWindow::MAX_COLS) return false;
+    auto item = w->meta[r][c];
+    if(item.link == TextGridWindow::NOT_A_LINK || !item.f) return false;
+    w->hoveredRow = r;
+    w->hoveredCol = c;
     item.f(item.link, item.data);
-    SS.TW.Show();
+    if(w == &SS.TW) {
+        SS.TW.Show();
+    } else {
+        SS.MW.Show();
+    }
     return true;
 }
 
-static bool Click(int r, const std::string &what) {
+static bool Click(TextGridWindow *w, int r, const std::string &what) {
     if(r < 0) return false;
-    size_t c = RowText(r).find(what);
-    return c != std::string::npos && ClickAt(r, (int)c);
+    size_t c = RowText(w, r).find(what);
+    return c != std::string::npos && ClickAt(w, r, (int)c);
 }
 
-// On the group's page, the trajectory shows the peaks in the move that S is
-// in, or the most in any; in a move with its time typed, clicking one sets
-// it. From the home screen, it's a link away, and the speed to play at can be
-// changed there.
-TEST_CASE(trajectory_on_the_text_window) {
+// The property browser's play row: the speed to play at, changed there; and a
+// link to the motion window, which shows it.
+TEST_CASE(play_row_shows_the_motion) {
     CHECK_LOAD("workplane.slvs");
-    Arm arm = TimedArm();
-    hGroup hg = SS.GW.activeGroup;
-    TextWindowShown shown;
-    std::string shoulderName = Get(arm.shoulderAngle)->DescriptionString();
-
+    TimedArm();
+    WindowsShown shown;
+    TextGridWindow *tw = &SS.TW;
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
     SS.TW.Show();
-    CHECK_TRUE(Click(FindRow("speed 1x"), "[change]"));
+    CHECK_TRUE(Click(tw, FindRow(tw, "speed 1x"), "[change]"));
     CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::POSE_PLAY_SPEED);
     SS.TW.EditControlDone("2");
     CHECK_EQ_EPS(SS.posePlay.speed, 2);
     SS.TW.Show();
-    CHECK_TRUE(Click(FindRow("speed 2x"), "[trajectory]"));
-    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::GROUP_INFO);
-    CHECK_TRUE(SS.TW.shown.group == hg);
-    int top = FindRow("[export table and plots]");
-    CHECK_TRUE(top >= 0);
-    CHECK_TRUE(SS.TW.scrollPos == std::max(0, SS.TW.top[top] - 1));
-    CHECK_FALSE(SS.TW.scrollToTrajectory);
-    CHECK_TRUE(FindRow("[trajectory]") < 0);
-
-    // At B, the peaks in the move to B; its time typed, they can be set.
-    CHECK_TRUE(SS.MovePoseTo(hg, 1));
-    SS.TW.Show();
-    CHECK_TRUE(FindRow("in A to B") >= 0);
-    int table = FindRow("peak speed");
-    CHECK_TRUE(table >= 0);
-    int speedAt = (int)RowText(table).find("peak speed"),
-        accelAt = (int)RowText(table).find("peak accel");
-    int shoulder = FindRow(shoulderName, table);
-    CHECK_TRUE(shoulder >= 0);
-    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(30 / 1.5)) != std::string::npos);
-    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(30 / 0.75)) != std::string::npos);
-    CHECK_TRUE(ClickAt(shoulder, speedAt));
-    CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::DIM_PEAK_SPEED);
-    CHECK_TRUE(SS.TW.edit.i == 1);
-    SS.TW.EditControlDone("25");
-    CHECK_EQ_EPS(G()->poseTime[1], 2);
-    CHECK_EQ_EPS(G()->poseAccel[1], 0.8 / 2);
-    Retime();
-    SS.TW.Show();
-    shoulder = FindRow(shoulderName, FindRow("peak speed"));
-    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(25)) != std::string::npos);
-    // One that can't be had in that time leaves it as it was.
-    CHECK_TRUE(ClickAt(shoulder, accelAt));
-    CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::DIM_PEAK_ACCEL);
-    SS.TW.EditControlDone("10");
-    CHECK_EQ_EPS(G()->poseAccel[1], 0.4);
-
-    // The most in any move, which are only shown; then the move's again.
-    CHECK_TRUE(Click(FindRow("in all the moves"), "in all the moves"));
-    CHECK_TRUE(SS.TW.peaksInAllMoves);
-    shoulder = FindRow(shoulderName, FindRow("peak speed"));
-    CHECK_TRUE(RowText(shoulder).find(SS.DegreeToString(40 / 1.5)) != std::string::npos);
-    CHECK_FALSE(ClickAt(shoulder, speedAt));
-    CHECK_TRUE(Click(FindRow("in A to B"), "in A to B"));
-    CHECK_FALSE(SS.TW.peaksInAllMoves);
-
-    // A move in the list goes to the pose it goes to, which chooses it; as
-    // fast as its limits allow, its peaks can't be set.
-    CHECK_TRUE(Click(FindRow("B to C"), "B to C"));
-    CHECK_EQ_EPS(G()->poseS, 2);
-    CHECK_TRUE(FindRow("in B to C") >= 0);
-    G()->poseTime[2] = 0;
-    Retime();
-    SS.TW.Show();
-    CHECK_TRUE(FindRow("(to set the peaks in the move, type its time)") >= 0);
-    shoulder = FindRow(shoulderName, FindRow("peak speed"));
-    CHECK_FALSE(ClickAt(shoulder, speedAt));
+    CHECK_FALSE(SS.GW.showMotionWindow);
+    CHECK_TRUE(Click(tw, FindRow(tw, "speed 2x"), "[motion]"));
+    CHECK_TRUE(SS.GW.showMotionWindow);
+    CHECK_TRUE(FindRow(&SS.MW, "motion of") >= 0);
+    CHECK_TRUE(FindRow(&SS.MW, "speed 2x") >= 0);
 }
+
+// The motion window's tables: the moves, with their times, typed or auto, and
+// how long each speeds up for, set there; and the dimensions, with their
+// limits, and their peaks in the move that S is in, set there if its time is
+// typed; and what each of those is, said when hovered over.
+TEST_CASE(motion_window_tables) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    WindowsShown shown;
+    TextGridWindow *mw = &SS.MW;
+    std::string shoulderName = Get(arm.shoulderAngle)->DescriptionString();
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    SS.MW.Show();
+    // At B, the end of the move to B, which is chosen: 2 s of the 5 in all.
+    CHECK_TRUE(FindRow(mw, "at 2.000 s of 5 s") >= 0);
+    int moves = FindRow(mw, "speeds up");
+    CHECK_TRUE(moves >= 0);
+    int timeAt = (int)RowText(mw, moves).find("time"),
+        rampAt = (int)RowText(mw, moves).find("speeds up");
+    CHECK_TRUE(FindRow(mw, ">A to B", moves) == moves + 1);
+    int toC = FindRow(mw, " B to C", moves);
+    CHECK_TRUE(toC == moves + 2);
+
+    // The move to C made auto: with no limits, it takes a second, and how
+    // long it speeds up for is worked out, and says so.
+    CHECK_TRUE(ClickAt(mw, toC, timeAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::POSE_TIME);
+    CHECK_TRUE(SS.MW.edit.i == 2);
+    SS.MW.EditControlDone("auto");
+    CHECK_EQ_EPS(G()->poseTime[2], 0);
+    Retime();
+    SS.MW.Show();
+    CHECK_TRUE(RowText(mw, toC).find("no limits, so a second") != std::string::npos);
+    CHECK_FALSE(ClickAt(mw, toC, rampAt));
+    const MotionWindow::Tip *tip = SS.MW.TipAt(toC, rampAt);
+    CHECK_TRUE(tip && tip->text.find("worked out") != std::string::npos);
+    // The move to B, typed, speeding up for 0.8 s of its 2, keeping them;
+    // but not for more than half of it.
+    CHECK_TRUE(ClickAt(mw, moves + 1, rampAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::POSE_RAMP);
+    SS.MW.EditControlDone("0.8");
+    CHECK_EQ_EPS(G()->poseTime[1], 2);
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.4);
+    CHECK_TRUE(ClickAt(mw, moves + 1, rampAt));
+    SS.MW.EditControlDone("1.5");
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.4);
+    Retime();
+    SS.MW.Show();
+
+    // The shoulder, which goes 30 degrees to B in 2 s, speeding up for 0.8:
+    // at the top, 25 degrees a second. Set to 20, it speeds up for 0.5 s.
+    int dims = FindRow(mw, "max speed");
+    CHECK_TRUE(dims >= 0);
+    CHECK_TRUE(FindRow(mw, "in A to B", dims - 1) == dims - 1);
+    int limitAt = (int)RowText(mw, dims).find("max speed"),
+        peakAt = (int)RowText(mw, dims).find("speed", limitAt + 10);
+    int shoulder = FindRow(mw, shoulderName, dims);
+    CHECK_TRUE(shoulder > dims);
+    CHECK_TRUE(RowText(mw, shoulder).find(SS.DegreeToString(25)) != std::string::npos);
+    CHECK_TRUE(ClickAt(mw, shoulder, peakAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::DIM_PEAK_SPEED);
+    CHECK_TRUE(SS.MW.edit.i == 1);
+    SS.MW.EditControlDone("20");
+    CHECK_EQ_EPS(G()->poseAccel[1], 0.25);
+    // With a limit of 15 degrees a second, the move to B, typed, goes past it.
+    CHECK_TRUE(ClickAt(mw, shoulder, limitAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::DIM_MAX_SPEED);
+    SS.MW.EditControlDone("15");
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->maxSpeed, 15);
+    Retime();
+    SS.MW.Show();
+    shoulder = FindRow(mw, shoulderName, FindRow(mw, "max speed"));
+    CHECK_TRUE(SS.MW.meta[shoulder][peakAt].fg == 'x');
+
+    // Choosing the move to C, timed auto, which keeps to the limit; its peaks
+    // can't be set, and say why.
+    CHECK_TRUE(Click(mw, toC, "B to C"));
+    CHECK_EQ_EPS(G()->poseS, 2);
+    CHECK_TRUE(FindRow(mw, "in B to C") >= 0);
+    CHECK_EQ_EPS(SS.poseTiming.moves[1].peakSpeed[TimedIndex(arm.shoulderAngle)], 15);
+    shoulder = FindRow(mw, shoulderName, FindRow(mw, "max speed"));
+    CHECK_FALSE(ClickAt(mw, shoulder, peakAt));
+    tip = SS.MW.TipAt(shoulder, peakAt);
+    CHECK_TRUE(tip && tip->text.find("type its time") != std::string::npos);
+}
+
+// The motion window's plots: a row for each dimension that drives any move,
+// of its value, speed and acceleration in time, from the walk; S moved along
+// them by clicking or dragging.
+TEST_CASE(motion_window_plots) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    WindowsShown shown;
+    SS.MW.Show();
+    const MotionWindow &mw = SS.MW;
+    CHECK_TRUE(mw.plotDims.size() == SS.poseTiming.dims.size());
+    CHECK_EQ_EPS(mw.totalTime, 5);
+    size_t shoulder = std::find(mw.plotDims.begin(), mw.plotDims.end(), arm.shoulderAngle) -
+                      mw.plotDims.begin();
+    CHECK_TRUE(shoulder < mw.plotDims.size());
+    // Driving both moves, the shoulder goes in proportion to S along each, as
+    // the profile takes S: exactly.
+    CHECK_TRUE(mw.curveTime.size() > 100);
+    for(size_t j = 0; j < mw.curveTime.size(); j += 37) {
+        double sd, sdd, s = SS.PoseSAtTime(hg, mw.curveTime[j], &sd, &sdd);
+        int k = std::min(1, (int)floor(s));
+        double from = Get(arm.shoulderAngle)->poseValue[k],
+               d = Get(arm.shoulderAngle)->poseValue[k + 1] - from;
+        CHECK_EQ_EPS(mw.curve[MotionWindow::VALUE][shoulder][j], from + d * (s - k));
+        CHECK_EQ_EPS(mw.curve[MotionWindow::SPEED][shoulder][j], d * sd);
+        CHECK_EQ_EPS(mw.curve[MotionWindow::ACCEL][shoulder][j], d * sdd);
+    }
+
+    // Three plots for each, across a window 1000 wide.
+    std::vector<MotionWindow::PlotBox> boxes = SS.MW.PlotBoxes(1000);
+    CHECK_TRUE(boxes.size() == 3 * mw.plotDims.size());
+    const MotionWindow::PlotBox b = boxes[3 * shoulder + MotionWindow::SPEED];
+    CHECK_TRUE(b.dim == shoulder && b.quantity == MotionWindow::SPEED);
+    // Half way across one is half way through the time; clicking there moves
+    // S to where it is then.
+    int column;
+    double t;
+    CHECK_TRUE(SS.MW.PlotTimeAt(1000, (b.left + b.right) / 2, (b.top + b.bottom) / 2,
+                                &column, &t));
+    CHECK_TRUE(column == MotionWindow::SPEED);
+    CHECK_EQ_EPS(t, 2.5);
+    SS.MW.ScrubTo(t);
+    CHECK_EQ_EPS(G()->poseS, SS.PoseSAtTime(hg, 2.5));
+    SS.MW.Show();
+    CHECK_EQ_EPS(SS.MW.nowTime, 2.5);
+    // Dragged past the ends, as far as they go; and off them, no time.
+    CHECK_EQ_EPS(SS.MW.PlotTimeAcross(1000, column, b.right + 100), 5);
+    CHECK_EQ_EPS(SS.MW.PlotTimeAcross(1000, column, b.left - 100), 0);
+    CHECK_FALSE(SS.MW.PlotTimeAt(1000, 1, 1, &column, &t));
+}
+
+// Found from the walk, without solving again, what's free in a move follows
+// it closely, as solving at each time finds it: the joints of an arm moved by
+// its tip; and what drives it, exactly.
+TEST_CASE(curves_from_the_walk) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    DriveByTip(arm);
+    G()->poseTime[1] = 2;
+    G()->poseTime[2] = 3;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+
+    SolveSpaceUI::PoseTrajectory solved = SS.SamplePoseTrajectory(hg, 50);
+    CHECK_TRUE(solved.solved);
+    SolveSpaceUI::PoseTrajectory walked = SS.PoseCurves(hg, solved.time);
+    CHECK_TRUE(walked.solved);
+    CHECK_TRUE(walked.dims == solved.dims);
+    size_t shoulder = std::find(solved.dims.begin(), solved.dims.end(), arm.shoulderAngle) -
+                      solved.dims.begin(),
+           tipX = std::find(solved.dims.begin(), solved.dims.end(), arm.tipX) -
+                  solved.dims.begin();
+    double worstValue = 0, worstSpeed = 0, topSpeed = 0;
+    for(size_t i = 0; i < solved.time.size(); i++) {
+        if(solved.move[i] != 1) continue;
+        worstValue = std::max(worstValue,
+                              fabs(walked.value[shoulder][i] - solved.value[shoulder][i]));
+        worstSpeed = std::max(worstSpeed,
+                              fabs(walked.speed[shoulder][i] - solved.speed[shoulder][i]));
+        topSpeed = std::max(topSpeed, fabs(solved.speed[shoulder][i]));
+        CHECK_EQ_EPS(walked.value[tipX][i], solved.value[tipX][i]);
+        CHECK_EQ_EPS(walked.speed[tipX][i], solved.speed[tipX][i]);
+    }
+    CHECK_TRUE(topSpeed > 1);
+    CHECK_TRUE(worstValue < 0.1);
+    CHECK_TRUE(worstSpeed < 0.05 * topSpeed);
+}
+

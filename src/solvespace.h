@@ -428,6 +428,8 @@ class SolveSpaceUI {
 public:
     TextWindow                 *pTW;
     TextWindow                 &TW;
+    MotionWindow               *pMW;
+    MotionWindow               &MW;
     GraphicsWindow              GW;
 
     // The state for undo/redo
@@ -686,13 +688,17 @@ public:
         std::vector<double> peakAccel;
     };
     // Found with the walk: the moves' timing, and of the dimensions that drive
-    // any move, the fastest each changes, and speeds up or slows down, in any.
+    // any move, the fastest each changes, and speeds up or slows down, in any;
+    // and their values at each of the walk's steps, from the first pose to
+    // the last, from which they're plotted.
     struct {
-        hGroup                          group;
-        std::vector<PoseMoveTiming>     moves;
-        std::vector<hConstraint>        dims;
-        std::vector<double>             peakSpeed;
-        std::vector<double>             peakAccel;
+        hGroup                              group;
+        std::vector<PoseMoveTiming>         moves;
+        std::vector<hConstraint>            dims;
+        std::vector<double>                 peakSpeed;
+        std::vector<double>                 peakAccel;
+        int                                 steps;
+        std::vector<std::vector<double>>    values;
     } poseTiming;
     // What the dimensions that drive any move do through all of the moves,
     // sampled in time: their values, and how fast those change, and speed up.
@@ -714,8 +720,9 @@ public:
     bool PoseTimingReady(hGroup hg);
     double PoseTimelineLength(hGroup hg);
     double PoseSAtTime(hGroup hg, double t, double *sDot = NULL, double *sDotDot = NULL);
-    double PoseTimeAtS(hGroup hg, double s);
+    double PoseTimeAtS(hGroup hg, double s, bool walk = true);
     PoseTrajectory SamplePoseTrajectory(hGroup hg, double rate);
+    PoseTrajectory PoseCurves(hGroup hg, const std::vector<double> &times);
     bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg);
     // What walking the active group along its moves found: for each move,
     // its degrees of freedom, and whether it could be solved all the way; and
@@ -826,10 +833,12 @@ public:
 
     bool scheduledGenerateAll;
     bool scheduledShowTW;
+    bool scheduledShowMW;
     Platform::TimerRef refreshTimer;
     Platform::TimerRef autosaveTimer;
     void Refresh();
     void ScheduleShowTW();
+    void ScheduleShowMW();
     void ScheduleGenerateAll();
     void ScheduleAutosave();
 
@@ -842,10 +851,12 @@ public:
     // in release builds.
     SolveSpaceUI()
         : pTW(new TextWindow()), TW(*pTW),
+          pMW(new MotionWindow()), MW(*pMW),
           pSys(new System()), sys(*pSys) {}
 
     ~SolveSpaceUI() {
         delete pTW;
+        delete pMW;
         delete pSys;
     }
 };

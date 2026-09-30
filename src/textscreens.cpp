@@ -184,19 +184,6 @@ void TextWindow::ShowListOfGroups() {
 // on the group's own screen, and in one line on the home screen for the
 // active group, once it has a pose, so that playing a move is always to hand.
 //-----------------------------------------------------------------------------
-// The links for a pose carry the group and the index of the pose.
-static uint32_t PoseLink(hGroup hg, int index) { return (hg.v << 5) | (uint32_t)index; }
-static hGroup PoseLinkGroup(uint32_t v) { return hGroup{ v >> 5 }; }
-static int PoseLinkIndex(uint32_t v) { return (int)(v & 31); }
-
-// A rate of a dimension's units per second, or per second per second.
-static std::string RateString(const Constraint *c, double v, bool accel) {
-    if(v <= 0) return "none";
-    std::string per = accel ? "/s²" : "/s";
-    if(c->type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°" + per;
-    if(c->ValueIsDistance()) return SS.MmToString(v, true) + " " + SS.UnitName() + per;
-    return ssprintf("%.3g", v) + per;
-}
 
 void TextWindow::ScreenPoseMode(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
@@ -269,67 +256,14 @@ void TextWindow::ScreenPoseChangeSpeed(int link, uint32_t v) {
     SS.TW.ShowEditControl(3, ssprintf("%.6g", speed));
     SS.TW.edit.meaning = Edit::POSE_PLAY_SPEED;
 }
-// A dimension's limit on its speed, 's', or acceleration, 'a', in the moves.
-void TextWindow::ScreenChangeDimLimit(int link, uint32_t v) {
-    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
-    if(!c) return;
-    double now = (link == 's') ? c->maxSpeed : c->maxAccel;
-    if(c->ValueIsDistance()) now /= SS.MmPerUnit();
-    SS.TW.ShowEditControl(3, (now > 0) ? ssprintf("%.6g", now) : std::string("none"));
-    SS.TW.edit.meaning = (link == 's') ? Edit::DIM_MAX_SPEED : Edit::DIM_MAX_ACCEL;
-    SS.TW.edit.constraint = c->h;
-}
-// The top speed, 's', or the acceleration, 'a', of one that drives the move
-// that S is in, when the move's time is typed; set by how long the move
-// speeds up for, and slows down for, in that time.
-void TextWindow::ScreenChangePeak(int link, uint32_t v) {
-    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
-    if(!c) return;
-    Group *g = SK.GetGroup(c->group);
-    const auto &tm = SS.poseTiming;
-    int to = g->PoseDriversTo(g->poseS);
-    auto at = std::find(tm.dims.begin(), tm.dims.end(), c->h);
-    if(tm.group != g->h || to > (int)tm.moves.size() || at == tm.dims.end()) return;
-    if(!SS.PosePeakCanBeSet(g->h, to, c->h)) return;
-    const auto &m = tm.moves[to - 1];
-    size_t i = at - tm.dims.begin();
-    double now = (link == 's') ? m.peakSpeed[i] : m.peakAccel[i];
-    if(c->ValueIsDistance()) now /= SS.MmPerUnit();
-    SS.TW.ShowEditControl(3, ssprintf("%.6g", now));
-    SS.TW.edit.meaning = (link == 's') ? Edit::DIM_PEAK_SPEED : Edit::DIM_PEAK_ACCEL;
-    SS.TW.edit.constraint = c->h;
-    SS.TW.edit.group = g->h;
-    SS.TW.edit.i = to;
-}
-// Whether the peaks shown are those in the move that S is in, 'm', or the
-// most in any of the moves, 'a'.
-void TextWindow::ScreenPosePeaks(int link, uint32_t v) {
-    SS.TW.peaksInAllMoves = (link == 'a');
-}
-// From the home screen, to the moves in time, on the group's own page; which,
-// as the home screen is shown only with nothing selected, is only to go there.
-void TextWindow::ScreenShowTrajectory(int link, uint32_t v) {
-    SS.TW.GoToScreen(Screen::GROUP_INFO);
-    SS.TW.shown.group.v = v;
-    SS.TW.scrollToTrajectory = true;
-}
-// Export what the dimensions that drive any move do through all of them: a
-// table, and next to it, plots.
-void TextWindow::ScreenPoseExport(int link, uint32_t v) {
-    hGroup hg = { v };
-    Platform::SettingsRef settings = Platform::GetSettings();
-    Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
-    dialog->AddFilters(Platform::CsvFileFilters);
-    dialog->ThawChoices(settings, "PoseTrajectory");
-    if(!SS.saveFile.IsEmpty()) {
-        dialog->SuggestFilename(SS.saveFile.Parent().Join(SS.saveFile.FileStem() + "-trajectory"));
-    }
-    if(!dialog->RunModal()) return;
-    dialog->FreezeChoices(settings, "PoseTrajectory");
-    Platform::Path csv = dialog->GetFilename();
-    if(!SS.ExportPoseTrajectory(hg, csv, csv.WithExtension("svg"))) {
-        Error(_("Couldn't export the trajectory to '%s'."), csv.raw.c_str());
-    }
+// The motion window, for how the moves go in time: shown, or if it is, to the
+// front.
+void TextWindow::ScreenShowMotion(int link, uint32_t v) {
+    bool shown = SS.GW.showMotionWindow;
+    SS.GW.showMotionWindow = true;
+    SS.GW.EnsureValidActives();
+    SS.MW.Show();
+    if(shown && SS.MW.window) SS.MW.window->Focus();
 }
 
 // Step a dimension down or up, by its spinners.
@@ -521,19 +455,19 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     if(timed) {
         for(const auto &m : SS.poseTiming.moves) total += m.time;
     }
-    // Printf() has no %g, so the numbers here are formatted beforehand. From
-    // the home screen, how the moves go in time is on the group's page.
+    // Printf() has no %g, so the numbers here are formatted beforehand. How
+    // the moves go in time is in the motion window.
     double speed = (SS.posePlay.speed > 0) ? SS.posePlay.speed : 1;
     std::string speedText = ssprintf("%.3gx", speed),
                 totalText = timed ? ssprintf("%.3g s in all", total) : std::string();
     Printf(false, "%Ba   %Fl%L<%D%f[< step]%E  %Fl%Ly%D%f[%s]%E  %Fl%L>%D%f[step >]%E   "
                   "%Fl%Ll%D%f%s%E loop   speed %s %Fl%Ls%D%f[change]%E   %Fg%s%E  "
-                  "%Fl%Lj%D%f%s%E",
+                  "%Fl%Lj%D%f[motion]%E",
            hg.v, &ScreenPoseStep, hg.v, &ScreenPosePlay, playing ? "stop" : "play",
            hg.v, &ScreenPoseStep,
            hg.v, &ScreenPoseLoop, SS.posePlay.loop ? CHECK_TRUE : CHECK_FALSE,
            speedText.c_str(), hg.v, &ScreenPoseChangeSpeed, totalText.c_str(),
-           hg.v, &ScreenShowTrajectory, (onHome && timed) ? "[trajectory]" : "");
+           hg.v, &ScreenShowMotion);
     Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E in each move   %Fl%Ll%D%f%s%E "
                   "path preview",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
@@ -545,117 +479,6 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     if(editing >= 0) {
         Printf(false, "   %Fg(done, or moving S, stops editing, and the dimensions move with%E");
         Printf(false, "   %Fg S again)%E");
-    }
-    if(!onHome) ShowTrajectory(hg);
-}
-
-//-----------------------------------------------------------------------------
-// The moves in time: how long each takes, and why; and for the dimensions that
-// drive any move, their limits, and the fastest that each changes, and speeds
-// up or slows down, against those: in the move that S is in, where for one
-// driving it they can be set, if its time is typed, or the most in any move.
-// And the export of all of that.
-//-----------------------------------------------------------------------------
-void TextWindow::ShowTrajectory(hGroup hg) {
-    const int NAME_COLS = 26, LIMIT_COLS = 16, PEAK_COLS = 15;
-    Group *g = SK.GetGroup(hg);
-    int n = g->PoseCount();
-    const auto &tm = SS.poseTiming;
-    if(tm.group != hg || (int)tm.moves.size() != n - 1) return;
-    // The move that S is in, whose drivers are chosen, and whose peaks are
-    // shown, unless the most in any are.
-    int chosen = g->PoseDriversTo(g->poseS) - 1;
-    bool all = peaksInAllMoves;
-
-    double total = 0;
-    for(const auto &m : tm.moves) total += m.time;
-    std::string totalText = ssprintf("%.4g s in all", total);
-    Printf(true, "%Ft trajectory%E   %s   %Fl%Ll%D%f[export table and plots]%E",
-           totalText.c_str(), hg.v, &ScreenPoseExport);
-    // Come to from the home screen, scrolled to here.
-    if(scrollToTrajectory && rows > 0) scrollPos = max(0, top[rows - 1] - 1);
-    for(int k = 0; k + 1 < n; k++) {
-        const auto &m = tm.moves[k];
-        std::string why;
-        Constraint *by = SK.constraint.FindByIdNoOops(m.limitedBy);
-        switch(m.why) {
-            case SolveSpaceUI::MOVE_TIME_TYPED:   why = "as typed"; break;
-            case SolveSpaceUI::MOVE_TIME_DEFAULT: why = "no limits on it"; break;
-            case SolveSpaceUI::MOVE_TIME_SPEED:
-                why = "by the speed of " + (by ? by->DescriptionString() : std::string("?"));
-                break;
-            case SolveSpaceUI::MOVE_TIME_ACCEL:
-                why = "by the acceleration of " + (by ? by->DescriptionString() : std::string("?"));
-                break;
-        }
-        std::string time = ssprintf("%.4g s", m.time), accel = ssprintf("%.3g s", m.accel);
-        // Going to the pose that a move goes to chooses it.
-        Printf(false, "%Bp  %s%Fp%Lg%D%f%c to %c%E  %Fl%Lw%D%f%s%E, speeding up and slowing "
-                      "down for %s  %Fg%s%E",
-               (k & 1) ? 'd' : 'a', (k == chosen) ? ">" : " ", (k == chosen) ? 'i' : 'l',
-               PoseLink(hg, k + 1), &ScreenPoseGo, Group::PoseName(k), Group::PoseName(k + 1),
-               PoseLink(hg, k + 1), &ScreenPoseChangeTime, time.c_str(), accel.c_str(),
-               why.c_str());
-    }
-    if(tm.dims.empty()) {
-        Printf(false, "   %Fg(nothing drives any move)%E");
-        return;
-    }
-
-    Printf(false, "   %Ftpeaks%E  %Fl%Lm%D%f%s in %c to %c%E   %Fl%La%D%f%s in all the moves%E",
-           hg.v, &ScreenPosePeaks, all ? RADIO_FALSE : RADIO_TRUE,
-           Group::PoseName(chosen), Group::PoseName(chosen + 1),
-           hg.v, &ScreenPosePeaks, all ? RADIO_TRUE : RADIO_FALSE);
-    std::string header = "   " + PadToColumns("dimension", NAME_COLS) +
-                         PadToColumns("max speed", LIMIT_COLS) +
-                         PadToColumns("max accel", LIMIT_COLS) +
-                         PadToColumns("peak speed", PEAK_COLS) + "peak accel";
-    Printf(false, "%Ft%s", header.c_str());
-    const auto &move = tm.moves[chosen];
-    bool anySettable = false;
-    for(size_t i = 0; i < tm.dims.size(); i++) {
-        Constraint *c = SK.constraint.FindByIdNoOops(tm.dims[i]);
-        if(!c) continue;
-        double pv = all ? tm.peakSpeed[i] : move.peakSpeed[i],
-               pa = all ? tm.peakAccel[i] : move.peakAccel[i];
-        // In the move, if its time is typed, one driving it has its peaks set
-        // by clicking them.
-        bool settable = !all && SS.PosePeakCanBeSet(hg, chosen + 1, c->h);
-        anySettable = anySettable || settable;
-        std::string name = c->DescriptionString(),
-                    vmax = RateString(c, c->maxSpeed, false),
-                    amax = RateString(c, c->maxAccel, true),
-                    vpeak = (pv > 0) ? RateString(c, pv, false) : "0",
-                    apeak = (pa > 0) ? RateString(c, pa, true) : "0";
-        // Over its limit, which only a move with its time typed can be.
-        bool fastV = c->maxSpeed > 0 && pv > c->maxSpeed * (1 + 1e-6),
-             fastA = c->maxAccel > 0 && pa > c->maxAccel * (1 + 1e-6);
-        std::string namePad = PadToColumns(name, NAME_COLS).substr(name.size()),
-                    vmaxPad = PadToColumns(vmax, LIMIT_COLS).substr(vmax.size()),
-                    amaxPad = PadToColumns(amax, LIMIT_COLS).substr(amax.size()),
-                    vpeakPad = PadToColumns(vpeak, PEAK_COLS).substr(vpeak.size());
-        char peakColor = settable ? 'l' : 'd';
-        int speedLink = settable ? (int)'s' : (int)NOT_A_LINK,
-            accelLink = settable ? (int)'a' : (int)NOT_A_LINK;
-        Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E%s%Fl%Ls%D%f%h%s%E%s%Fl%La%D%f%h%s%E%s"
-                      "%Fp%Lp%D%f%h%s%E%s%Fp%Lp%D%f%h%s%E",
-               (i & 1) ? 'd' : 'a',
-               c->h.v, &ScreenSelectConstraint, &ScreenHoverConstraint, name.c_str(),
-               namePad.c_str(),
-               c->h.v, &ScreenChangeDimLimit, &ScreenHoverConstraint, vmax.c_str(),
-               vmaxPad.c_str(),
-               c->h.v, &ScreenChangeDimLimit, &ScreenHoverConstraint, amax.c_str(),
-               amaxPad.c_str(),
-               fastV ? 'x' : peakColor, speedLink, c->h.v, &ScreenChangePeak,
-               &ScreenHoverConstraint, vpeak.c_str(), vpeakPad.c_str(),
-               fastA ? 'x' : peakColor, accelLink, c->h.v, &ScreenChangePeak,
-               &ScreenHoverConstraint, apeak.c_str());
-    }
-    if(!all && anySettable) {
-        Printf(false, "   %Fg(click a peak of one driving the move to set it; the move keeps "
-                      "its time)%E");
-    } else if(!all && move.why != SolveSpaceUI::MOVE_TIME_TYPED) {
-        Printf(false, "   %Fg(to set the peaks in the move, type its time)%E");
     }
 }
 
@@ -705,7 +528,27 @@ void TextWindow::ScreenDeleteConstraint(int link, uint32_t v) {
 }
 // Pad a string with spaces to the given number of columns of the text window,
 // in which some characters are drawn wider than others.
-std::string TextWindow::PadToColumns(const std::string &str, int cols) {
+// The colour of a dimension's name, by its kind: distances, angles, joint
+// angles, diameters, and ratios.
+char TextWindow::KindColor(const Constraint *c) {
+    switch(c->type) {
+        case Constraint::Type::ANGLE:
+            return c->jointAngle ? 'j' : 'o';
+        case Constraint::Type::DIAMETER:
+            return 'n';
+        case Constraint::Type::LENGTH_RATIO:
+        case Constraint::Type::ARC_ARC_LEN_RATIO:
+        case Constraint::Type::ARC_LINE_LEN_RATIO:
+        case Constraint::Type::LENGTH_DIFFERENCE:
+        case Constraint::Type::ARC_ARC_DIFFERENCE:
+        case Constraint::Type::ARC_LINE_DIFFERENCE:
+            return 'v';
+        default:
+            return 'l';
+    }
+}
+
+std::string TextGridWindow::PadToColumns(const std::string &str, int cols) {
     // Like Printf(), there is nothing to lay out without a canvas.
     if(!canvas) return str;
 
@@ -849,25 +692,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             }
         }
         // The kind of dimension, by the colour of its name.
-        char kind = 'l';
-        switch(c.type) {
-            case Constraint::Type::ANGLE:
-                kind = c.jointAngle ? 'j' : 'o';
-                break;
-            case Constraint::Type::DIAMETER:
-                kind = 'n';
-                break;
-            case Constraint::Type::LENGTH_RATIO:
-            case Constraint::Type::ARC_ARC_LEN_RATIO:
-            case Constraint::Type::ARC_LINE_LEN_RATIO:
-            case Constraint::Type::LENGTH_DIFFERENCE:
-            case Constraint::Type::ARC_ARC_DIFFERENCE:
-            case Constraint::Type::ARC_LINE_DIFFERENCE:
-                kind = 'v';
-                break;
-            default:
-                break;
-        }
+        char kind = KindColor(&c);
         Printf(false, "%Bp   "
                       "%Fp%Ll%D%f%h%s%E%s"
                       "%Fl%L-%D%f%h%s%E%Fl%L+%D%f%h%s%E%s"
@@ -1759,110 +1584,13 @@ void TextWindow::EditControlDone(std::string s) {
             }
             break;
 
-        case Edit::POSE_TIME: {
-            // Seconds, or seconds and how long it speeds up for, or auto.
-            Group *g = SK.GetGroup(edit.group);
-            std::string t = s;
-            t.erase(0, t.find_first_not_of(" \t"));
-            t.erase(t.find_last_not_of(" \t") + 1);
-            double time = 0, accel = 0;
-            if(!t.empty() && t != "auto" && t != "AUTO" && t != "Auto") {
-                size_t comma = t.find(',');
-                Expr *e = Expr::From(t.substr(0, comma), /*popUpError=*/true);
-                if(!e) break;
-                time = e->Eval();
-                if(comma != std::string::npos) {
-                    Expr *ea = Expr::From(t.substr(comma + 1), /*popUpError=*/true);
-                    if(!ea) break;
-                    accel = ea->Eval();
-                }
-                if(time <= 0 || accel < 0 || accel > time / 2) {
-                    Error(_("A move's time must be more than zero seconds, and the time it "
-                            "speeds up for, and slows down for, at most half of that."));
-                    break;
-                }
-            }
-            SS.UndoRemember();
-            g->poseTime[edit.i] = time;
-            g->poseAccel[edit.i] = (time > 0) ? accel / time : 0;
-            SS.MarkGroupDirty(edit.group);
+        case Edit::POSE_TIME:
+            MotionWindow::EditMoveTime(edit.group, edit.i, s);
             break;
-        }
 
         case Edit::POSE_PLAY_SPEED:
-            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                if(e->Eval() <= 0) {
-                    Error(_("The speed to play at must be more than zero."));
-                } else {
-                    SS.posePlay.speed = e->Eval();
-                }
-            }
+            MotionWindow::EditPlaySpeed(s);
             break;
-
-        case Edit::DIM_MAX_SPEED:
-        case Edit::DIM_MAX_ACCEL: {
-            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
-            if(!c) break;
-            double v = 0;
-            if(s.find_first_not_of(" \t") != std::string::npos && s.find("none") == std::string::npos) {
-                Expr *e = Expr::From(s, /*popUpError=*/true);
-                if(!e) break;
-                v = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval();
-                if(v < 0) {
-                    Error(_("A limit must be zero, for none, or more."));
-                    break;
-                }
-            }
-            SS.UndoRemember();
-            if(edit.meaning == Edit::DIM_MAX_SPEED) {
-                c->maxSpeed = v;
-            } else {
-                c->maxAccel = v;
-            }
-            SS.MarkGroupDirty(c->group);
-            break;
-        }
-
-        case Edit::DIM_PEAK_SPEED:
-        case Edit::DIM_PEAK_ACCEL: {
-            // How long the move speeds up for, and slows down for, in its
-            // time, for the peak typed; or if it can't have that, what it can.
-            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
-            Group *g = SK.group.FindByIdNoOops(edit.group);
-            if(!c || !g) break;
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) break;
-            bool accel = (edit.meaning == Edit::DIM_PEAK_ACCEL);
-            int to = edit.i;
-            double want = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval(), lo, hi;
-            double ta = SS.PoseRampForPeak(g->h, to, c->h, accel, want, &lo, &hi);
-            if(ta < 0) {
-                if(lo <= 0) {
-                    Error(_("Only the peaks of a dimension that drives a move, and changes "
-                            "in it, can be set, in a move with its time typed."));
-                } else if(!accel) {
-                    Error(_("In the %s that %c to %c takes, as typed, the top speed of %s "
-                            "can be more than %s, and at most %s. For another, change the "
-                            "move's time."),
-                          ssprintf("%.4g s", g->poseTime[to]).c_str(),
-                          Group::PoseName(to - 1), Group::PoseName(to),
-                          c->DescriptionString().c_str(), RateString(c, lo, false).c_str(),
-                          RateString(c, hi, false).c_str());
-                } else {
-                    Error(_("In the %s that %c to %c takes, as typed, the acceleration of "
-                            "%s can be %s, or more. For a gentler one, make the move take "
-                            "longer."),
-                          ssprintf("%.4g s", g->poseTime[to]).c_str(),
-                          Group::PoseName(to - 1), Group::PoseName(to),
-                          c->DescriptionString().c_str(), RateString(c, lo, true).c_str());
-                }
-                break;
-            }
-            SS.UndoRemember();
-            g->poseAccel[to] = ta / g->poseTime[to];
-            SS.MarkGroupDirty(g->h);
-            break;
-        }
 
         case Edit::TANGENT_ARC_RADIUS:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {

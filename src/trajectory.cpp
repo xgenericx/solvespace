@@ -114,6 +114,8 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
     poseTiming.dims = PoseCapturedDimensions(hg);
     poseTiming.peakSpeed.assign(poseTiming.dims.size(), 0);
     poseTiming.peakAccel.assign(poseTiming.dims.size(), 0);
+    poseTiming.steps = steps;
+    poseTiming.values = values;
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount();
     const double h = 1.0 / steps;
@@ -332,9 +334,15 @@ double SolveSpaceUI::PoseSAtTime(hGroup hg, double t, double *sDot, double *sDot
 }
 
 // The time at which S is at s, from the first pose; beyond the poses, at
-// the first or the last.
-double SolveSpaceUI::PoseTimeAtS(hGroup hg, double s) {
-    if(!PoseTimingReady(hg)) return 0;
+// the first or the last. Unless walking the moves again, if they need it, as
+// they were timed when last walked.
+double SolveSpaceUI::PoseTimeAtS(hGroup hg, double s, bool walk) {
+    if(walk && !PoseTimingReady(hg)) return 0;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || poseTiming.group != hg || (int)poseTiming.moves.size() != g->PoseCount() - 1 ||
+       poseTiming.moves.empty()) {
+        return 0;
+    }
     int n = (int)poseTiming.moves.size();
     s = max(0.0, min((double)n, s));
     int k = min(n - 1, (int)floor(s));
@@ -433,6 +441,82 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
             size_t lo = (i > 0) ? i - 1 : i, hi = (i + 1 < count) ? i + 1 : i;
             double dt = tr.time[hi] - tr.time[lo];
             tr.accel[d][i] = (dt > 0) ? (tr.speed[d][hi] - tr.speed[d][lo]) / dt : 0;
+        }
+    }
+    return tr;
+}
+
+// What the dimensions that drive any move do at each of these times, from the
+// first pose, without solving again: from the walk, which has just been done.
+// Those driving the move that a time is in go in proportion to how far S is
+// along it, at the speed and acceleration of S there; the rest as their values
+// at the walk's steps take them, with their rates of change along S found at
+// each step from the steps either side, and in between from those.
+SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vector<double> &times) {
+    PoseTrajectory tr = {};
+    const auto &tm = poseTiming;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || g->PoseCount() < 2 || tm.group != hg ||
+       (int)tm.moves.size() != g->PoseCount() - 1 || tm.steps < 1) {
+        return tr;
+    }
+    tr.solved = true;
+    tr.dims = tm.dims;
+    size_t dims = tr.dims.size(), count = times.size();
+    tr.value.assign(dims, std::vector<double>(count, NAN));
+    tr.speed.assign(dims, std::vector<double>(count, NAN));
+    tr.accel.assign(dims, std::vector<double>(count, NAN));
+    int n = (int)tm.moves.size(), steps = tm.steps;
+    const double h = 1.0 / steps;
+    for(size_t i = 0; i < count; i++) {
+        int k = 0;
+        double t = max(0.0, times[i]);
+        while(k < n - 1 && t > tm.moves[k].time) {
+            t -= tm.moves[k].time;
+            k++;
+        }
+        Profile p = ProfileOf(tm.moves[k].time, tm.moves[k].accel);
+        double s, sd, sdd;
+        ProfileAt(p, t, &s, &sd, &sdd);
+        tr.time.push_back(times[i]);
+        tr.s.push_back(k + s);
+        tr.move.push_back(k);
+        int to = k + 1;
+        for(size_t d = 0; d < dims; d++) {
+            Constraint *c = SK.constraint.FindByIdNoOops(tr.dims[d]);
+            if(!c) continue;
+            if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) {
+                double from = c->poseValue[k], delta = c->poseValue[to] - from;
+                tr.value[d][i] = from + delta * s;
+                tr.speed[d][i] = delta * sd;
+                tr.accel[d][i] = delta * sdd;
+                continue;
+            }
+            if(d >= tm.values.size()) continue;
+            const std::vector<double> &y = tm.values[d];
+            // Its value at step j of the move, and how fast that changes along
+            // S there, and how fast that does.
+            auto at = [&](int j) {
+                int a = k * steps + j;
+                return (a >= 0 && a < (int)y.size()) ? y[a] : NAN;
+            };
+            auto d1 = [&](int j) {
+                int lo = max(0, j - 1), hi = min(steps, j + 1);
+                return (at(hi) - at(lo)) / ((hi - lo) * h);
+            };
+            auto d2 = [&](int j) {
+                if(steps < 2) return 0.0;
+                j = max(1, min(steps - 1, j));
+                return (at(j + 1) - 2 * at(j) + at(j - 1)) / (h * h);
+            };
+            double u = s * steps;
+            int j = max(0, min(steps - 1, (int)floor(u)));
+            double f = u - j,
+                   dy = d1(j) + f * (d1(j + 1) - d1(j)),
+                   ddy = d2(j) + f * (d2(j + 1) - d2(j));
+            tr.value[d][i] = at(j) + f * (at(j + 1) - at(j));
+            tr.speed[d][i] = dy * sd;
+            tr.accel[d][i] = ddy * sd * sd + dy * sdd;
         }
     }
     return tr;
