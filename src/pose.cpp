@@ -3,12 +3,12 @@
 // values of all of its dimensions. In pose mode, the group moves from each
 // pose to the next as S goes from 0 at A to 1 at B, 2 at C, and on. Each move
 // is made by the dimensions chosen to drive the move to its pose, each going
-// in proportion from its value in the pose before to that in the pose after,
-// while the others only measure: for joint angles, a move in joint space, or
-// for the position of a tool, a straight line. Dimensions with the same value
-// in every pose, like the lengths of links, hold the group together through
-// every move. S can be set, stepped, played, or dragged, and the paths that
-// some points take can be previewed.
+// in proportion from its value in the pose before to that in the pose after:
+// for joint angles, a move in joint space, or for the position of a tool, a
+// straight line. The others are held at their own values through the move,
+// like the lengths of links, or if they're references, only measure. S can
+// be set, stepped, played, or dragged, and the paths that some points take
+// can be previewed.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
 
@@ -42,9 +42,10 @@ static int InsertPoseBit(int bits, int i) {
 // Record the values of all of the group's dimensions in the pose at index,
 // which may be one past the last, for a new pose. A new pose is moved to by
 // the dimensions that drive the move to the pose driversOf, if any, since
-// they drive the group now, and so make a move that can be solved; or else
-// by those that drive now, not being references, while those that only
-// measure measure on the way. Returns whether that changed anything.
+// they drive the group now, and so make a move that can be solved; or else,
+// of those that aren't references, by the joint angles and whatever has
+// changed since the pose before, while the rest are held on the way, and
+// references only measure. Returns whether that changed anything.
 bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     Group *g = SK.GetGroup(hg);
     int bit = 1 << index;
@@ -53,12 +54,16 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
         if(c.group != hg || !c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
         double v = CurrentValue(c);
         if(!(c.poseTaught & bit)) {
-            bool measures = c.reference;
-            if(driversOf > 0 && (c.poseTaught & (1 << driversOf)) && !c.IsPoseStructure()) {
-                measures = (c.poseFree & (1 << driversOf)) != 0;
-                c.reference = measures;
+            bool drives;
+            if(driversOf > 0 && (c.poseTaught & (1 << driversOf))) {
+                drives = !(c.poseFree & (1 << driversOf));
+            } else {
+                int before = index - 1;
+                bool differs = before >= 0 && (c.poseTaught & (1 << before)) &&
+                    fabs(c.poseValue[before] - v) > 1e-9 * max(1.0, fabs(v));
+                drives = !c.reference && (c.IsJointAngle() || differs);
             }
-            if(measures) {
+            if(!drives) {
                 c.poseFree |= bit;
             } else {
                 c.poseFree &= ~bit;
@@ -72,6 +77,7 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
         c.poseFree |= 1;
     }
     g->posesTaught |= bit;
+    g->poseVersion = 1;
     return changed;
 }
 
@@ -125,8 +131,7 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         if(c.group != hg) continue;
         for(int i = n - 1; i >= at; i--) c.poseValue[i + 1] = c.poseValue[i];
         c.poseTaught = InsertPoseBit(c.poseTaught, at);
-        int chosen = c.poseFree & Constraint::POSE_CHOSEN;
-        c.poseFree   = InsertPoseBit(c.poseFree & ~chosen, at) | 1 | chosen;
+        c.poseFree   = InsertPoseBit(c.poseFree, at) | 1;
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
     TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
@@ -143,8 +148,7 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         for(int i = index; i < Group::MAX_POSES - 1; i++) c.poseValue[i] = c.poseValue[i + 1];
         c.poseValue[Group::MAX_POSES - 1] = 0;
         c.poseTaught = RemovePoseBit(c.poseTaught, index);
-        int chosen = c.poseFree & Constraint::POSE_CHOSEN;
-        c.poseFree   = RemovePoseBit(c.poseFree & ~chosen, index) | 1 | chosen;
+        c.poseFree   = RemovePoseBit(c.poseFree, index) | 1;
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
     int editing = g->poseEditing - 1;
@@ -166,7 +170,6 @@ static bool WillDriveAt(const Constraint &c, const Group *g, double s, double *v
     if(n < 2 || !c.CanBePosed() || (c.poseTaught & all) != all) return false;
     int k = g->PoseSegment(s);
     *value = c.poseValue[k] + (s - k) * (c.poseValue[k + 1] - c.poseValue[k]);
-    if(c.IsPoseStructure()) return !c.reference;
     return !(c.poseFree & (1 << (k + 1)));
 }
 
@@ -288,13 +291,10 @@ void SolveSpaceUI::StopPoseEdit(hGroup hg) {
 }
 
 // A dimension added to the active group after its poses were taught has no
-// value in them, so it would hold its own through every move, and could
-// neither be chosen to drive one, nor be moved by one. So it's measured in
-// each pose, with the group moved there as it is, and taught those values:
-// if they're all the same, like the length of a new link, it's a part of the
-// structure, driving or not as it was added; if not, like the position of a
-// tool, it measures in every move, as it did in all of them, and can then be
-// chosen to drive any. Returns whether there were any.
+// value in them, so couldn't be chosen to drive a move. So it's measured in
+// each pose, with the group moved there as it is, and taught those values,
+// driving no move: held through them all at its own value, as it was added,
+// or if it's a reference, free. Returns whether there were any.
 bool SolveSpaceUI::LearnNewPoseDimensions() {
     if(poseWalk.hold || GW.pending.operation != GraphicsWindow::Pending::NONE) return false;
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
@@ -359,20 +359,7 @@ bool SolveSpaceUI::LearnNewPoseDimensions() {
             if(!(c->poseTaught & (1 << k))) c->poseValue[k] = f.at[k];
         }
         c->poseTaught |= all;
-        bool same = true;
-        for(int k = 1; k < n; k++) {
-            if(fabs(c->poseValue[k] - c->poseValue[0]) > 1e-9 * max(1.0, fabs(c->poseValue[0]))) {
-                same = false;
-            }
-        }
-        if(same) {
-            // A joint angle is chosen move by move even so.
-            c->poseFree = (f.reference ? all : 0) | 1 |
-                          (c->IsJointAngle() ? Constraint::POSE_CHOSEN : 0);
-        } else {
-            c->poseFree = all | 1 | Constraint::POSE_CHOSEN;
-            c->reference = true;
-        }
+        c->poseFree |= all;
     }
     MarkGroupDirty(hg);
     return true;
@@ -509,7 +496,7 @@ void SolveSpaceUI::StopPosePlay() {
 }
 
 // Make a dimension drive the move that its group is in, or the move to the
-// pose being edited, or only measure during it.
+// pose being edited; or not, when it's held, or free if it's a reference.
 void SolveSpaceUI::TogglePoseDriver(hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanChoosePoseDriver()) return;
@@ -517,9 +504,7 @@ void SolveSpaceUI::TogglePoseDriver(hConstraint hc) {
     int to = c->PoseDriversTo();
     UndoRemember();
     c->poseFree ^= (1 << to);
-    c->poseFree |= 1 | Constraint::POSE_CHOSEN;
-    // And the same out of pose mode, and for the move to a pose taught next.
-    c->reference = (c->poseFree & (1 << to)) != 0;
+    c->poseFree |= 1;
     g->dofCheckOk = false;
     MarkGroupDirty(c->group);
     GenerateAll();
@@ -549,7 +534,7 @@ int SolveSpaceUI::PoseDrivers(hGroup hg, int to) {
     if(n < 2) return 0;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.CanBePosed() || (c.poseTaught & all) != all) continue;
-        if(!c.IsPoseStructure() && !(c.poseFree & (1 << to))) count++;
+        if(!(c.poseFree & (1 << to))) count++;
     }
     return count;
 }

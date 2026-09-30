@@ -43,22 +43,26 @@ Poses:
   Toggle Pose Mode, Ctrl+Shift+M) the group moves from each pose to the next
   as S goes from 0 at A to 1 at B, 2 at C, and beyond the first and last.
 * Each move is made by the dimensions chosen to drive the move to its pose,
-  each going in proportion from its value in the pose before to that in the
-  pose after, while the others only measure: by joint angles, a move in
-  joint space; by the position of a tool, a straight line. A new pose is
-  moved to by the dimensions that drive when it's taught; which drive can be
-  changed by their reference checkboxes, at the pose that the move goes to,
-  or with S in the move, leaving the other moves as they were. Dimensions
-  with the same value in every pose hold the group together through every
-  move, and their checkboxes are their own. A drag from a pose goes on into
-  whichever move it's dragged along. The list says whether the move is fully
-  driven, or how many degrees of freedom are left in it, with which the rest
-  of the group doesn't keep to the poses.
+  each set by S, going in proportion from its value in the pose before to
+  that in the pose after: by joint angles, a move in joint space; by the
+  position of a tool, a straight line. A dimension that doesn't drive a move
+  is held at its own value through it, like the length of a link, or a
+  joint locked for it; or if it's a reference, it's free, and only measures.
+  In pose mode the list of dimensions has a drives checkbox beside the
+  reference one, for the move that it names: the one that S is in, or at a
+  pose, the move to it, forward from the pose before, leaving the other
+  moves as they were. A new pose is moved to as the move that the group is
+  in when it's taught is, or from the second pose, by the joint angles and
+  whatever else has changed. A drag from a pose goes on into whichever move
+  it's dragged along. The list says whether the move is fully driven, or how
+  many degrees of freedom are left in it, or which of those driving or held
+  to let go, when there are too many.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping
   at the first and last pose. The dimensions driving the move that the group
-  is in are highlighted in the sketch, and everything else can be hidden.
+  is in are highlighted in the sketch and labelled DRIVES, and everything
+  else can be hidden.
   The group's page shows for each move how many dimensions drive it, and
   warns of any degrees of freedom left, of moves that can't be solved, and
   of poses that a move arrives at differently from how the next one leaves,
@@ -74,10 +78,10 @@ Poses:
 * Poses can be taught and changed by dragging. Edit beside a pose goes to
   it and holds the group there, its dimensions its own, to type or make
   reference or driving, as out of pose mode, and whatever is done is
-  recorded in the pose, until done, or S is moved. A drag then turns the
-  joints, and whatever else changes between the poses, while the structure
-  holds, instead of moving along the moves. Which dimensions drive the move
-  to the pose being edited can be chosen then too. In pose mode, a new pose
+  recorded in the pose, until done, or S is moved. A drag then moves what
+  drives the move to the pose, while what's held holds, instead of moving
+  along the moves; and which dimensions drive it can be chosen then too.
+  A value typed for one held in every move is its value in every pose. In pose mode, a new pose
   is edited as soon as it's taught, starting where the group is, and typing
   a dimension's value at a pose edits that pose. Pose mode can be turned on
   with fewer than two poses, which the poses then say; until there are two,

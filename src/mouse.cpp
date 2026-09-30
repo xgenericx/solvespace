@@ -1515,12 +1515,23 @@ void Constraint::SetValueFromExpr(Expr *e) {
 // "ratio" or "ratio, value at zero". Returns false, having changed nothing, if
 // it can't be parsed, or if it would ask a dimension that can't be negative,
 // like a length, to be.
+// In pose mode, one that's held in every move has the one value, in every
+// pose, so that's where a new one goes.
+static void HoldInEveryPose(hConstraint hc) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanChoosePoseDriver()) return;
+    int n = SK.GetGroup(c->group)->PoseCount(), all = (1 << n) - 1;
+    if((c->poseFree & all) != all) return;
+    for(int i = 0; i < n; i++) c->poseValue[i] = c->IsJointAngle() ? c->JointAngleValue() : c->valA;
+}
+
 bool Constraint::ApplyEditedValue(const std::string &s) {
-    // A dimension moving between its group's poses holds the value at S; to
-    // give it another at a pose, that pose is edited, so that the value is
-    // recorded in it. Between the poses, pose mode goes off instead, with
-    // every dimension where it is, and a pose can then be taught.
-    if(IsPosed()) {
+    // A dimension driving its group's move holds the value at S; to give it
+    // another at a pose, that pose is edited, so that the value is recorded
+    // in it. Between the poses, pose mode goes off instead, with every
+    // dimension where it is, and a pose can then be taught. One that's held
+    // just holds its new value.
+    if(IsPoseDriver()) {
         Group *g = SK.GetGroup(group);
         int nearest = (int)floor(g->poseS + 0.5);
         if(fabs(g->poseS - nearest) < 1e-6) SS.EditPose(group, nearest);
@@ -1583,6 +1594,7 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
 
     SS.UndoRemember();
     if(!isJoint) {
+        HoldInEveryPose(h);
         SS.MarkGroupDirty(group);
         return true;
     }
@@ -1611,6 +1623,7 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
         SS.MarkGroupDirty(hg);
         SS.GenerateAll();
     }
+    HoldInEveryPose(hc);
     return true;
 }
 

@@ -31,6 +31,9 @@ std::string Constraint::Label() const {
     }
     if(ActsAsReference() && !FreeWhileShaping()) {
         result += " REF";
+    } else if(DrivesChosenMove()) {
+        // In pose mode, set by S, in the move that the group is in.
+        result += " DRIVES";
     }
     // And what it follows, if it follows a joint angle.
     if(ConstraintBase *leader = JointLeader()) {

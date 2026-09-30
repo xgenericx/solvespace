@@ -138,6 +138,21 @@ static void AddTipCoordinates(Arm *arm) {
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
 }
 
+// Choose whether a dimension drives the move that its group's drivers are
+// chosen for, and whether it's a reference, as by its checkboxes.
+static void SetDrives(hConstraint hc, bool drives, bool reference) {
+    if(Get(hc)->DrivesChosenMove() != drives) TextWindow::ScreenPoseToggleDriver(0, hc.v);
+    if((Get(hc)->reference != 0) != reference) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
+}
+
+// Make that move by the tip's position: the joints free, the tip driving.
+static void DriveByTip(const Arm &arm) {
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) SetDrives(hc, false, true);
+    for(hConstraint hc : { arm.tipX, arm.tipY }) SetDrives(hc, true, true);
+}
+
 // Where the tip of the arm is for these joint angles and lengths.
 static Vector Reach(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     double a1 = shoulderDegrees * PI / 180, a2 = (shoulderDegrees + elbowDegrees) * PI / 180;
@@ -660,14 +675,13 @@ TEST_CASE(move_by_tool_position) {
 
     SS.SetPoseMode(hg, true);
     CHECK_TRUE(SS.MovePoseTo(hg, 1.05));
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        SS.TogglePoseDriver(hc);
-    }
+    DriveByTip(arm);
     CHECK_FALSE(Get(arm.shoulderAngle)->IsPoseDriver());
     CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
     CHECK_TRUE(Get(arm.tipX)->IsPoseDriver());
-    CHECK_TRUE(Get(arm.upperLength)->IsPoseStructure());
-    CHECK_TRUE(Get(arm.upperLength)->IsPoseDriver());
+    // The lengths of the links, the same in every pose, are held.
+    CHECK_FALSE(Get(arm.upperLength)->IsPoseDriver());
+    CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
     CHECK_TRUE(SS.PoseDrivers(hg, 2) == 2);
 
     Vector tipB = Reach(60, 60, 10, 8), tipC = Reach(100, 40, 10, 8);
@@ -718,9 +732,7 @@ TEST_CASE(arrives_differently) {
 
     SS.SetPoseMode(hg, true);
     CHECK_TRUE(SS.MovePoseTo(hg, 1.05));
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        SS.TogglePoseDriver(hc);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(SS.MovePoseTo(hg, 0));
     SS.poseWalk.dirty = true;
     SS.UpdatePoseWalk();
@@ -747,9 +759,7 @@ TEST_CASE(render_moves) {
     SS.TeachPose(hg, 2);
     SS.SetPoseMode(hg, true);
     CHECK_TRUE(SS.MovePoseTo(hg, 1.05));
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        SS.TogglePoseDriver(hc);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(SS.MovePoseTo(hg, 1.5));
     SS.GW.ClearSelection();
     SS.GW.MakeSelected(arm.tip);
@@ -1015,7 +1025,7 @@ TEST_CASE(edit_pose_by_dragging) {
         CHECK_EQ_EPS(Get(hc)->poseValue[0], Get(hc)->valA);
     }
     CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[0], 10);
-    CHECK_TRUE(Get(arm.upperLength)->IsPoseStructure());
+    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
 
     // B is as it was, and A is where it was left.
     SS.StopPoseEdit(hg);
@@ -1115,7 +1125,13 @@ TEST_CASE(walk_while_editing) {
     CHECK_TRUE(Near(PointAt(arm.tip), tipC));
     SS.TeachPose(hg, 2);
     CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
+    CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 2));
     CHECK_TRUE(Solved());
+    // The tip's position drives the move to C, but not to B, where as a
+    // reference it's free, not held.
+    for(hConstraint hc : { arm.tipX, arm.tipY }) {
+        TextWindow::ScreenToggleConstraintReference(0, hc.v);
+    }
 
     SS.SetPoseMode(hg, true);
     SS.EditPose(hg, 2);
@@ -1185,11 +1201,9 @@ TEST_CASE(choose_drivers_while_editing) {
     CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 2);
     CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
     CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
-    CHECK_FALSE(Get(arm.upperLength)->CanChoosePoseDriver());
+    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
 
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        TextWindow::ScreenPoseToggleDriver(0, hc.v);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(G()->PoseEditing() == 2);
     CHECK_FALSE(Get(arm.shoulderAngle)->DrivesChosenMove());
     CHECK_TRUE(Get(arm.tipX)->DrivesChosenMove());
@@ -1215,7 +1229,7 @@ TEST_CASE(choose_drivers_while_editing) {
     CHECK_TRUE(Get(arm.tipX)->IsPoseDriver());
 }
 
-// At a pose, the reference checkboxes choose the drivers of the move to it,
+// At a pose, the drives checkboxes choose the drivers of the move to it,
 // forward from the pose before, and leave the move from it as it was; at the
 // first pose, of the move from it. Being edited or not, the same.
 TEST_CASE(drivers_of_the_move_to_a_pose) {
@@ -1245,18 +1259,18 @@ TEST_CASE(drivers_of_the_move_to_a_pose) {
     CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 1);
 
     // At B, the move from A to B is made by the tip's position instead.
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
     CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
     CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 1));
     CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
     CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 2));
-    // Which is the same out of pose mode, and for a pose taught next.
+    // Which leaves the reference flags as they were set: the tip's still a
+    // reference, though it drives.
     CHECK_TRUE(Get(arm.shoulderAngle)->reference);
-    CHECK_FALSE(Get(arm.tipX)->reference);
+    CHECK_TRUE(Get(arm.tipX)->reference);
+    CHECK_FALSE(Get(arm.tipX)->ActsAsReference());
     CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(60, 60, 10, 8)));
 
@@ -1267,11 +1281,14 @@ TEST_CASE(drivers_of_the_move_to_a_pose) {
     CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 80);
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(80, 50, 10, 8)));
 
-    // The structure's checkbox is its own, and drives or measures in every move.
+    // A length that drives no move is held, or made a reference, free.
     CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
     TextWindow::ScreenToggleConstraintReference(0, arm.upperLength.v);
     CHECK_TRUE(Get(arm.upperLength)->reference);
     CHECK_TRUE(Get(arm.upperLength)->ActsAsReference());
+    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
     TextWindow::ScreenToggleConstraintReference(0, arm.upperLength.v);
     CHECK_FALSE(Get(arm.upperLength)->reference);
     CHECK_TRUE(Solved());
@@ -1320,9 +1337,7 @@ TEST_CASE(measured_joint_keeps_its_turns) {
     SS.TeachPose(hg, 1);
     SS.SetPoseMode(hg, true);
     // The move to B by the tip's position, the joints measuring.
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
     auto param = [&](hConstraint hc) { return SK.GetParam(Get(hc)->valP); };
 
@@ -1404,9 +1419,8 @@ TEST_CASE(joint_turns_typed_at_once) {
 
 // A pose just taught is the same as the one it was taught from, but what
 // drives the move to it can still be chosen, before it's dragged into shape:
-// the joint angles, and what only measures in the move, which once chosen to
-// drive it are highlighted, and aren't taken for the structure. The lengths
-// of the links are.
+// the joint angles drive it to begin with, and the lengths of the links,
+// which haven't changed, are held; what drives is what's highlighted.
 TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -1421,16 +1435,14 @@ TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
     CHECK_TRUE(Get(arm.tipX)->CanChoosePoseDriver());
     CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
-    CHECK_TRUE(Get(arm.upperLength)->IsPoseStructure());
+    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
 
     // The move to B by the tip's position instead.
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
     for(hConstraint hc : { arm.tipX, arm.tipY }) {
-        CHECK_FALSE(Get(hc)->IsPoseStructure());
         CHECK_TRUE(Get(hc)->DrivesChosenMove());
     }
     CHECK_FALSE(Get(arm.shoulderAngle)->DrivesChosenMove());
@@ -1449,17 +1461,19 @@ TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
     CHECK_TRUE(CloseTo(PointAt(arm.tip), tipA.Plus(tipB.Minus(tipA).ScaledBy(0.5))));
 
-    // A part of the structure made a reference measures in every move, and is
-    // then chosen move by move.
+    // A held length made a reference is free; ticked, it drives.
     TextWindow::ScreenToggleConstraintReference(0, arm.lowerLength.v);
     CHECK_TRUE(Get(arm.lowerLength)->reference);
-    CHECK_TRUE(Get(arm.lowerLength)->CanChoosePoseDriver());
+    CHECK_TRUE(Get(arm.lowerLength)->ActsAsReference());
     CHECK_FALSE(Get(arm.lowerLength)->DrivesChosenMove());
+    TextWindow::ScreenPoseToggleDriver(0, arm.lowerLength.v);
+    CHECK_TRUE(Get(arm.lowerLength)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.lowerLength)->ActsAsReference());
 }
 
 // In pose mode, a new pose is moved to by what drives the move that the group
-// is in when it's taught, which can be solved; not by what isn't a reference,
-// which may be too many, all driving at once. Inserted, the same.
+// is in when it's taught, which can be solved; not by what changed, or isn't a
+// reference, which may be too many. Inserted, the same.
 TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -1470,15 +1484,9 @@ TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
     SetValue(arm.shoulderAngle, 60);
     SS.TeachPose(hg, 1);
     SS.SetPoseMode(hg, true);
-    // The move to B by the tip's position; then every dimension not a
-    // reference, which out of pose mode would be too many.
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+    // The move to B by the tip's position.
+    DriveByTip(arm);
     CHECK_TRUE(Solved());
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        Get(hc)->reference = false;
-    }
 
     SS.TeachPose(hg, 2);
     CHECK_TRUE(G()->PoseEditing() == 2);
@@ -1491,9 +1499,6 @@ TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
 
     SS.StopPoseEdit(hg);
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        Get(hc)->reference = false;
-    }
     SS.InsertPose(hg, 0);
     CHECK_TRUE(G()->PoseCount() == 4);
     CHECK_TRUE(Solved());
@@ -1502,10 +1507,9 @@ TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
     CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 1));
 }
 
-// A dimension added after the poses were taught is measured in each of them:
-// the tip's position, which changes, then measures in every move, and can be
-// chosen to drive one; the length of a new link, which doesn't, is a part of
-// the structure, and drives as it was added.
+// A dimension added after the poses were taught is measured in each of them,
+// and drives no move: the tip's position, a reference, is free, and can then
+// be chosen to drive one; the length of a new link is held, as it was added.
 TEST_CASE(dimension_added_after_teaching) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -1539,18 +1543,96 @@ TEST_CASE(dimension_added_after_teaching) {
     CHECK_TRUE(Close(fabs(Get(arm.tipY)->poseValue[0]), fabs(tipA.y)));
     CHECK_TRUE(Get(arm.tipX)->CanChoosePoseDriver());
     CHECK_FALSE(Get(arm.tipX)->DrivesChosenMove());
-    CHECK_TRUE(Get(length)->IsPoseStructure());
+    CHECK_FALSE(Get(length)->DrivesChosenMove());
     CHECK_FALSE(Get(length)->ActsAsReference());
     CHECK_EQ_EPS(G()->poseS, 1);
     CHECK_TRUE(Near(PointAt(arm.tip), tipB));
 
     // Chosen to drive the move to B instead of the joints.
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle, arm.tipX, arm.tipY }) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+    DriveByTip(arm);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
     CHECK_TRUE(CloseTo(PointAt(arm.tip), tipA.Plus(tipB.Minus(tipA).ScaledBy(0.5))));
     CHECK_EQ_EPS(Get(length)->valA, 5);
+}
+
+// In a move, a dimension that doesn't drive it is held at its own value, or if
+// it's a reference, free: so a joint can be locked through a move, and be let
+// go again. One held in every move has one value, in every pose.
+TEST_CASE(held_or_free) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
+    CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
+
+    // Locked, the shoulder stays where it is, at B, through the move.
+    SetDrives(arm.shoulderAngle, false, false);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_FALSE(Get(arm.shoulderAngle)->ActsAsReference());
+    for(double s : { 0.5, 0.0, 0.25 }) {
+        CHECK_TRUE(SS.MovePoseTo(hg, s));
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 60);
+        CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 45 + s * 15);
+        CHECK_TRUE(Near(PointAt(arm.tip), Reach(60, 45 + s * 15, 10, 8)));
+    }
+    // Let go, it's free, and the arm has a degree of freedom.
+    SetDrives(arm.shoulderAngle, false, true);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 1);
+    CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
+    // And driving again, it's set by S, from its value in A to that in B.
+    SetDrives(arm.shoulderAngle, true, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 45);
+    CHECK_TRUE(G()->solved.dof == 0);
+
+    // The length of a link, held in every move, changed, is changed in every
+    // pose, and keeps its new value through the moves.
+    SetValue(arm.upperLength, 11);
+    for(int i = 0; i < 2; i++) CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[i], 11);
+    CHECK_TRUE(G()->poseMode);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    for(double s : { 0.0, 1.0 }) {
+        CHECK_TRUE(SS.MovePoseTo(hg, s));
+        CHECK_EQ_EPS(Get(arm.upperLength)->valA, 11);
+    }
+}
+
+// Files from before, in which a dimension with the same value in every pose,
+// driving every move, was the structure, have it held instead, which makes the
+// same moves; but not a joint angle, which drives.
+TEST_CASE(structure_held_from_files_before) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    for(hConstraint hc : { arm.upperLength, arm.shoulderAngle }) Get(hc)->poseFree = 1;
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "structure.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+
+    CHECK_TRUE(Get(arm.upperLength)->poseFree & (1 << 1));
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 10);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 52.5);
 }

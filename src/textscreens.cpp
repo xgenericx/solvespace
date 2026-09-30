@@ -240,6 +240,8 @@ void TextWindow::ScreenPosePreview(int link, uint32_t v) {
 }
 void TextWindow::ScreenPoseToggleDriver(int link, uint32_t v) {
     SS.TogglePoseDriver(hConstraint{ v });
+    // Solve now, since the screen is redrawn as soon as this returns.
+    SS.GenerateAll();
 }
 void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
@@ -393,7 +395,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // Which move's drivers the reference checkboxes choose is the one that S
     // is in, and at a pose, the move to it, which the pose has the drivers of.
     Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");
-    Printf(false, "   %Fg driving count, and tick ref below for what only measures in it)%E");
+    Printf(false, "   %Fg driving count, and tick drives below)%E");
     if(editing >= 0) {
         Printf(false, "   %Fg(done, or moving S, stops editing, and the dimensions move with%E");
         Printf(false, "   %Fg S again)%E");
@@ -420,15 +422,9 @@ void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c) return;
-    // In pose mode, what drives each move is chosen move by move.
-    if(c->CanChoosePoseDriver()) {
-        SS.TogglePoseDriver(hc);
-        return;
-    }
 
     SS.UndoRemember();
     c->reference = !c->reference;
-    c->MeasureInEveryMoveIfReference();
     SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
     // The screen is redrawn as soon as this returns, so solve now, or it
     // would show the degrees of freedom and values from before the change.
@@ -463,23 +459,24 @@ std::string TextWindow::PadToColumns(const std::string &str, int cols) {
     return str + std::string(max(0, cols - width), ' ');
 }
 void TextWindow::ShowGroupDimensions(hGroup hg) {
-    const int VALUE_COLS = 15, REF_COLS = 5, DEL_COLS = 5;
+    const int VALUE_COLS = 15, DRIVES_COLS = 8, REF_COLS = 5, DEL_COLS = 5;
 
-    // In pose mode, with a choice to show only what drives the move; and which
-    // move that is, whose drivers the reference checkboxes choose.
+    // In pose mode, which move is chosen, whose drivers are ticked, and
+    // whether they're enough to make it; and a choice to show only them.
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(g && g->PoseModeActive()) {
+    bool posing = g && g->PoseModeActive();
+    if(posing) {
         int to = g->PoseDriversTo(g->poseS);
-        Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E hide non-driving",
+        Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E show only what drives",
                (hg == SS.GW.activeGroup) ? "active" : "this",
                hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE);
-        Printf(false, "   %Fgref: only measures in the move%E %Fi%c to %c%E%Fg; the others drive it%E",
+        Printf(false, "   %Fgdrives: set by S, from its value in one pose to the next,%E");
+        Printf(false, "   %Fgin the move%E %Fi%c to %c%E%Fg; the others are held, or if ref, free%E",
                Group::PoseName(to - 1), Group::PoseName(to));
-        // And whether they're enough to make it, from what walking it found:
-        // with degrees of freedom left, the rest of the group goes wherever,
-        // and doesn't keep to the poses.
-        // Too many driving, as from ticking one before unticking another:
-        // which of those driving could be unticked instead.
+        // Too many driving or held, as from ticking one before unticking
+        // another: which of them could be let go instead. Or, from what
+        // walking the move found, whether there are enough: with degrees of
+        // freedom left, what's free goes where it will.
         bool redundant = g->solved.how == SolveResult::REDUNDANT_OKAY ||
                          g->solved.how == SolveResult::REDUNDANT_DIDNT_CONVERGE;
         const auto &walk = SS.poseWalk;
@@ -487,10 +484,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             std::string which;
             for(hConstraint hc : g->solved.remove) {
                 Constraint *c = SK.constraint.FindByIdNoOops(hc);
-                if(c && c->DrivesChosenMove()) which += ssprintf(" c%03x", hc.v);
+                if(c && c->HasLabel() && !c->ActsAsReference()) which += ssprintf(" c%03x", hc.v);
             }
-            Printf(false, "   %Fxtoo many driving it, to agree: untick one of%s%E",
-                   which.empty() ? " those driving" : which.c_str());
+            Printf(false, "   %Fxtoo many driving and held, to agree: untick drives on, or%E");
+            Printf(false, "   %Fxmake a reference, one of%s%E",
+                   which.empty() ? " them" : which.c_str());
         } else if(walk.group == hg && (int)walk.segmentDof.size() == g->PoseCount() - 1) {
             int dof = walk.segmentDof[to - 1];
             if(!walk.segmentSolved[to - 1]) {
@@ -507,6 +505,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
     }
     std::string header = "   " + PadToColumns("value", VALUE_COLS) +
+                         (posing ? PadToColumns("drives", DRIVES_COLS) : std::string()) +
                          PadToColumns("ref", REF_COLS) +
                          PadToColumns("del", DEL_COLS) + "constraint";
     Printf(false, "%Ft%s", header.c_str());
@@ -516,19 +515,23 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         if(c.group != hg) continue;
         if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
 
-        // Whether it is a reference is shown in its own column; whether it
-        // only measures during a move, by the colour of its value.
+        // Whether it's a reference, and whether it drives the move, are shown
+        // in their own columns; whether it only measures, by the colour of
+        // its value.
         std::string value = c.Label();
-        size_t ref = value.find(" REF");
-        if(ref != std::string::npos) value.erase(ref, strlen(" REF"));
+        for(const char *tag : { " REF", " DRIVES" }) {
+            size_t at = value.find(tag);
+            if(at != std::string::npos) value.erase(at, strlen(tag));
+        }
         bool measures = c.ActsAsReference();
 
-        // In pose mode, for one that changes between the poses, whether it
-        // only measures in the move that its drivers are chosen for.
-        bool isRef = c.CanChoosePoseDriver() ? !c.DrivesChosenMove() : c.reference;
-        const char *check = isRef ? CHECK_TRUE : CHECK_FALSE;
+        const char *check = c.reference ? CHECK_TRUE : CHECK_FALSE;
+        bool choose = posing && c.CanChoosePoseDriver();
+        const char *drives = choose ? (c.DrivesChosenMove() ? CHECK_TRUE : CHECK_FALSE) : "";
         // Always leave at least one space after a value, however long.
         std::string valuePad = PadToColumns(value + " ", VALUE_COLS).substr(value.size()),
+                    drivesPad = posing ? PadToColumns(drives, DRIVES_COLS).substr(strlen(drives))
+                                       : std::string(),
                     checkPad = PadToColumns(check, REF_COLS).substr(strlen(check));
 
         std::string desc = c.DescriptionString();
@@ -539,24 +542,32 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                                     : ssprintf("  follows c%03x", c.jointLeader.v);
         }
         // For one taking part in its group's moves between poses: from what to
-        // what in that move; or that it's the same in every pose.
+        // what in the move, if it drives it; or that it's held, or free.
         std::string posed;
-        if(g && g->PoseModeActive() && c.HasAllPoses()) {
+        if(choose) {
             auto show = [&](double v) {
                 if(c.type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
                 if(c.ValueIsDistance()) return SS.MmToString(v, true);
                 return ssprintf("%.3f", v);
             };
-            if(c.IsPoseStructure()) {
-                posed = "  structure";
+            int k = c.PoseDriversTo() - 1;
+            std::string from = ssprintf("%c ", Group::PoseName(k)) + show(c.poseValue[k]),
+                        to = ssprintf("%c ", Group::PoseName(k + 1)) + show(c.poseValue[k + 1]);
+            if(c.DrivesChosenMove()) {
+                posed = "  " + from + " to " + to;
+            } else if(measures) {
+                posed = "  free";
+            } else if(fabs(c.poseValue[k + 1] - c.poseValue[k]) >
+                      1e-9 * max(1.0, fabs(c.poseValue[k]))) {
+                // Then it arrives at the pose otherwise than as taught.
+                posed = "  held, though taught " + from + ", " + to;
             } else {
-                int k = c.PoseDriversTo() - 1;
-                posed = ssprintf("  %c ", Group::PoseName(k)) + show(c.poseValue[k]) +
-                        ssprintf(" to %c ", Group::PoseName(k + 1)) + show(c.poseValue[k + 1]);
+                posed = "  held";
             }
         }
         Printf(false, "%Bp   "
                       "%Fp%Ll%D%f%h%s%E%s"
+                      "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
                       "%Fl%Ll%D%f%h%s%E"
@@ -571,6 +582,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                         : (&TextWindow::ScreenEditConstraintValue),
                (&TextWindow::ScreenHoverConstraint),
                value.c_str(), valuePad.c_str(),
+               // In pose mode, drive the move, or not.
+               c.h.v,
+               (&TextWindow::ScreenPoseToggleDriver),
+               (&TextWindow::ScreenHoverConstraint),
+               drives, drivesPad.c_str(),
                // Toggle between driving and reference.
                c.h.v,
                (&TextWindow::ScreenToggleConstraintReference),

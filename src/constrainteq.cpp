@@ -321,29 +321,12 @@ bool ConstraintBase::IsPosed() const {
     return HasAllPoses();
 }
 
-// Whether it has the same value in every pose, like the length of a link; so
-// it isn't moved, but holds the group together through every move. Not a
-// joint angle, which is what moves, even while a new pose is still the same
-// as the one it was taught from; nor one that only measures in some move,
-// which is chosen move by move too.
-bool ConstraintBase::IsPoseStructure() const {
-    if(IsJointAngle() || (poseFree & POSE_CHOSEN)) return false;
-    int n = SK.GetGroup(group)->PoseCount();
-    int moves = ((1 << n) - 1) & ~1;
-    if(poseFree & moves) return false;
-    for(int i = 1; i < n; i++) {
-        if(fabs(poseValue[i] - poseValue[0]) > 1e-9 * max(1.0, fabs(poseValue[0]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Whether, taking part in the moves, it drives the one that S = s is in, or
-// only measures during it. A part of the structure drives them all, unless it
-// is itself only a measurement.
+// Whether, taking part in the moves, it drives the one that S = s is in: its
+// value is then set by S, going from its value in the pose that the move is
+// from to that in the one it goes to. Each pose has the choice for the move
+// to it. If not, it's held at its own value through the move, or if it's a
+// reference, it's free, and only measures.
 bool ConstraintBase::DrivesAtPose(double s) const {
-    if(IsPoseStructure()) return !reference;
     int to = SK.GetGroup(group)->PoseSegment(s) + 1;
     return !(poseFree & (1 << to));
 }
@@ -359,19 +342,10 @@ int ConstraintBase::PoseDriversTo() const {
     return SK.GetGroup(group)->PoseDriversTo(PoseSValue());
 }
 
-// Whether it can be chosen to drive that move or only measure during it: it
-// takes part in the moves, and isn't the structure, which drives them all.
-// In pose mode, that's what its reference checkbox chooses.
+// Whether it can be chosen to drive that move: it takes part in the moves.
 bool ConstraintBase::CanChoosePoseDriver() const {
     Group *g = SK.group.FindByIdNoOops(group);
-    return g && g->PoseModeActive() && HasAllPoses() && !IsPoseStructure();
-}
-
-// A part of the structure made a reference measures in every move, and then
-// what it does can be chosen move by move, like any other.
-void ConstraintBase::MeasureInEveryMoveIfReference() {
-    if(!reference || !HasAllPoses()) return;
-    poseFree |= ((1 << SK.GetGroup(group)->PoseCount()) - 1) | POSE_CHOSEN;
+    return g && g->PoseModeActive() && HasAllPoses();
 }
 
 // Whether it's chosen to drive that move.
@@ -379,13 +353,13 @@ bool ConstraintBase::DrivesChosenMove() const {
     return CanChoosePoseDriver() && !(poseFree & (1 << PoseDriversTo()));
 }
 
-// Whether it's what a pose is shaped by: a joint angle, or any dimension that
-// changes between the poses; not the structure, which holds the group
-// together in every pose.
+// Whether a drag that shapes its group into a pose leaves it free: what drives
+// the move to the pose; or before there are two poses, and so no moves, the
+// joint angles. What's held stays held.
 bool ConstraintBase::IsPoseEditable() const {
     if(!CanBePosed()) return false;
-    if(IsJointAngle()) return true;
-    return HasAllPoses() && !IsPoseStructure();
+    if(CanChoosePoseDriver()) return DrivesChosenMove();
+    return IsJointAngle() && !SK.GetGroup(group)->PoseModeActive();
 }
 
 // Whether it's left free by a drag that shapes its group into a pose, so
@@ -395,14 +369,13 @@ bool ConstraintBase::FreeWhileShaping() const {
     return g && g->poseEditDrag && IsPoseEditable();
 }
 
-// Whether it only measures, generating no equations: if it's a reference
-// dimension; or if a drag that shapes a pose leaves it free; or, taking part
-// in the moves between poses, if it doesn't drive the one that its group is
-// in, or while a pose is edited, the one to that pose.
+// Whether it only measures, generating no equations: if a drag that shapes a
+// pose leaves it free; or else, if it doesn't drive the move that its group
+// is in, or while a pose is edited, the move to that pose, which then holds
+// the pose, and it's a reference dimension.
 bool ConstraintBase::ActsAsReference() const {
     if(FreeWhileShaping()) return true;
-    if(IsPosed()) return !DrivesAtPose(PoseSValue());
-    if(CanChoosePoseDriver()) return !DrivesChosenMove();
+    if(DrivesChosenMove()) return false;
     return reference;
 }
 

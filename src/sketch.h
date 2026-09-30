@@ -207,8 +207,8 @@ public:
     // to the next as poseS goes from 0 at A to 1 at B, 2 at C, and on, and
     // beyond the first and last too. Each move is made by the dimensions that
     // were chosen to drive the move to its pose, going in proportion from
-    // their values in one pose to those in the next, while the others only
-    // measure. S is a parameter: fixed at poseS, except while the group is
+    // their values in one pose to those in the next, while the others are
+    // held at their own values, or if references, only measure. S is a parameter: fixed at poseS, except while the group is
     // dragged, when it is solved for, so that dragging moves along the moves.
     // These are ints, not bools, so that they aren't saved unless they're set.
     int         poseMode;
@@ -216,6 +216,9 @@ public:
     int         poseSteps;      // steps in each move, to play and preview it; 0 for the default
     int         posesTaught;    // a bit for each pose taught, from bit 0 for A
     int         poseHideOthers; // in pose mode, hide all but what drives the move
+    // 1 once a dimension that doesn't drive a move is held during it, unless
+    // it's a reference; before, it was free.
+    int         poseVersion;
     // Not saved: which move to solve for, plus one, if not the one that S is
     // in; to look at both sides of a pose between two moves.
     int         poseSegmentOverride;
@@ -801,16 +804,13 @@ public:
     int         jointPaused;
     // Its values in its group's taught poses, with a bit in poseTaught for
     // each one that it has a value in; and a bit in poseFree for each pose
-    // that it doesn't drive the move to, but only measures during. Bit 0 of
-    // poseFree, for pose A, which no move goes to, is always set, to tell
-    // these from files from before a move could be made by some dimensions
-    // and not others. And POSE_CHOSEN in it once what it does has been chosen
-    // move by move, so that it moves, and isn't taken for the structure for
-    // having the same value in every pose, as in one newly taught.
+    // that it doesn't drive the move to, being held or free during it, as it
+    // is a reference or not. Bit 0 of poseFree, for pose A, which no move goes
+    // to, is always set, to tell these from files from before a move could be
+    // made by some dimensions and not others.
     double      poseValue[Group::MAX_POSES];
     int         poseTaught;
     int         poseFree;
-    static const int POSE_CHOSEN = 1 << 30;
 
     bool Equals(const ConstraintBase &c) const {
         for(int i = 0; i < Group::MAX_POSES; i++) {
@@ -847,13 +847,11 @@ public:
     Expr *ValueExpr() const;
     bool CanBePosed() const;
     bool IsPosed() const;
-    bool IsPoseStructure() const;
     bool DrivesAtPose(double s) const;
     bool IsPoseDriver() const;
     bool HasAllPoses() const;
     int PoseDriversTo() const;
     bool CanChoosePoseDriver() const;
-    void MeasureInEveryMoveIfReference();
     bool DrivesChosenMove() const;
     bool IsPoseEditable() const;
     bool FreeWhileShaping() const;
