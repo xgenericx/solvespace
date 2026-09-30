@@ -654,18 +654,28 @@ public:
     void AddTip(int col0, int col1, const std::string &text);
     const Tip *TipAt(int row, int col);
 
-    // The plots: for each of the dimensions that drive any move, the row of
-    // text that its plots begin on; its value, speed and acceleration at each
-    // of the times, found from the walk; and the range of each to plot.
+    // The plots: a row of them for each of the dimensions that drive any move,
+    // then for each of the points that they place; each with its value, or
+    // for a point how far it has gone along its path, and its speed and its
+    // acceleration, at each of the times, found from the walk; the range of
+    // each to plot, and its limit, if any; its units and colour; and the row
+    // of text that it begins on.
     enum { PLOT_ROWS = 4, PLOT_NAME_COLS = 24 };
     enum { VALUE = 0, SPEED = 1, ACCEL = 2 };
+    enum { UNIT_NONE = 0, UNIT_ANGLE = 1, UNIT_DISTANCE = 2 };
+    struct PlotRow {
+        hConstraint         dim;
+        hEntity             point;
+        int                 unit;
+        char                color;
+        int                 row;
+        std::vector<double> curve[3];
+        double              low[3], high[3], limit[3];
+    };
     hGroup                              group;
     int                                 plotHeaderRow;
-    std::vector<hConstraint>            plotDims;
-    std::vector<int>                    plotRow;
+    std::vector<PlotRow>                plots;
     std::vector<double>                 curveTime;
-    std::vector<std::vector<double>>    curve[3];
-    std::vector<double>                 curveLow[3], curveHigh[3];
     std::vector<double>                 poseTimes;
     double                              totalTime;
     double                              nowTime;

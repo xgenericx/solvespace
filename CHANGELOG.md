@@ -89,11 +89,15 @@ Poses:
   acceleration of one that drives it can be set instead of how long the
   move speeds up for, which is then found for it, keeping the time; or what
   it could be in that time is said. What can be changed is in the colour of
-  a link, and hovering over anything in the tables says what it is. The
-  plots come from walking the moves, without solving again. It exports,
-  through all of the moves, a table of the time, S, and each one's value,
-  speed and acceleration, and plots of those against time, with the poses
-  and limits marked.
+  a link, and hovering over anything in the tables says what it is. A point
+  that two or more of those dimensions place, as x and y place the tip of a
+  tool, has a row of its own in both tables: how far it has gone along its
+  path, and how fast it goes, and speeds up, itself, in whatever direction;
+  for distances square to each other, the root of the sum of the squares of
+  theirs. The plots come from walking the moves, without solving again, and
+  follow S as the moves play. It exports, through all of the moves, a table
+  of the time, S, and each one's value, speed and acceleration, and plots of
+  those against time, with the poses and limits marked.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping

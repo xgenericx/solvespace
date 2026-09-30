@@ -687,11 +687,16 @@ public:
         hConstraint         limitedBy;
         std::vector<double> peakSpeed;
         std::vector<double> peakAccel;
+        std::vector<double> pointPeakSpeed;
+        std::vector<double> pointPeakAccel;
     };
     // Found with the walk: the moves' timing, and of the dimensions that drive
     // any move, the fastest each changes, and speeds up or slows down, in any;
     // and their values at each of the walk's steps, from the first pose to
-    // the last, from which they're plotted.
+    // the last, from which they're plotted. And likewise for the points that
+    // two or more of those dimensions place, as x and y place the tip of an
+    // arm, how fast each goes and speeds up, itself; with which place it, and
+    // where it is at each step.
     struct {
         hGroup                              group;
         std::vector<PoseMoveTiming>         moves;
@@ -700,6 +705,11 @@ public:
         std::vector<double>                 peakAccel;
         int                                 steps;
         std::vector<std::vector<double>>    values;
+        std::vector<hEntity>                points;
+        std::vector<std::vector<hConstraint>> pointDims;
+        std::vector<double>                 pointPeakSpeed;
+        std::vector<double>                 pointPeakAccel;
+        std::vector<std::vector<Vector>>    pointValues;
     } poseTiming;
     // What the dimensions that drive any move do through all of the moves,
     // sampled in time: their values, and how fast those change, and speed up.
@@ -711,10 +721,20 @@ public:
         std::vector<std::vector<double>>    value;
         std::vector<std::vector<double>>    speed;
         std::vector<std::vector<double>>    accel;
+        // And for the points, how far each has gone along its path, and how
+        // fast it goes, and speeds up, itself.
+        std::vector<hEntity>                points;
+        std::vector<std::vector<double>>    pointTravel;
+        std::vector<std::vector<double>>    pointSpeed;
+        std::vector<std::vector<double>>    pointAccel;
         bool                                solved;
     };
     std::vector<hConstraint> PoseCapturedDimensions(hGroup hg);
-    void UpdatePoseTiming(hGroup hg, int steps, const std::vector<std::vector<double>> &values);
+    std::vector<hEntity> PoseCapturedPoints(hGroup hg, const std::vector<hConstraint> &dims,
+                                            std::vector<std::vector<hConstraint>> *placedBy);
+    std::string PosePointName(const std::vector<hConstraint> &placedBy);
+    void UpdatePoseTiming(hGroup hg, int steps, const std::vector<std::vector<double>> &values,
+                          const std::vector<std::vector<Vector>> &pointValues);
     bool PosePeakCanBeSet(hGroup hg, int to, hConstraint hc);
     double PoseRampForPeak(hGroup hg, int to, hConstraint hc, bool accel, double want,
                            double *lo, double *hi);
@@ -840,9 +860,11 @@ public:
     bool scheduledGenerateAll;
     bool scheduledShowTW;
     bool scheduledShowMW;
+    bool refreshScheduled;
     Platform::TimerRef refreshTimer;
     Platform::TimerRef autosaveTimer;
     void Refresh();
+    void ScheduleRefresh();
     void ScheduleShowTW();
     void ScheduleShowMW();
     void ScheduleGenerateAll();

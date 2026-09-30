@@ -332,6 +332,7 @@ void SolveSpaceUI::Exit() {
 }
 
 void SolveSpaceUI::Refresh() {
+    refreshScheduled = false;
     // generateAll must happen bfore updating displays
     if(scheduledGenerateAll) {
 		// Clear the flag so that if the call to GenerateAll is blocked by a Message or Error, 
@@ -349,19 +350,28 @@ void SolveSpaceUI::Refresh() {
     }
 }
 
+// Refresh once events have been processed. Asked for again before then, it's
+// not put off, as setting the timer again would put it off; which asking at
+// every frame, as playing the moves does, would do for as long as it plays.
+void SolveSpaceUI::ScheduleRefresh() {
+    if(refreshScheduled) return;
+    refreshScheduled = true;
+    refreshTimer->RunAfterProcessingEvents();
+}
+
 void SolveSpaceUI::ScheduleGenerateAll() {
     scheduledGenerateAll = true;
-    refreshTimer->RunAfterProcessingEvents();
+    ScheduleRefresh();
 }
 
 void SolveSpaceUI::ScheduleShowTW() {
     scheduledShowTW = true;
-    refreshTimer->RunAfterProcessingEvents();
+    ScheduleRefresh();
 }
 
 void SolveSpaceUI::ScheduleShowMW() {
     scheduledShowMW = true;
-    refreshTimer->RunAfterProcessingEvents();
+    ScheduleRefresh();
 }
 
 void SolveSpaceUI::ScheduleAutosave() {

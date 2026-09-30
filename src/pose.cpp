@@ -763,6 +763,10 @@ void SolveSpaceUI::WalkPoseMoves() {
     std::vector<hConstraint> captured = PoseCapturedDimensions(hg);
     std::vector<std::vector<double>> capturedAt(captured.size(),
                                                 std::vector<double>(lastK + 1, NAN));
+    // And where each of the points that they place is.
+    std::vector<hEntity> capturedPoints = PoseCapturedPoints(hg, captured, NULL);
+    std::vector<std::vector<Vector>> capturedPointsAt(
+        capturedPoints.size(), std::vector<Vector>(lastK + 1, Vector::From(NAN, NAN, NAN)));
 
     std::vector<double> saved;
     for(const Param &p : SK.param) saved.push_back(p.val);
@@ -822,6 +826,9 @@ void SolveSpaceUI::WalkPoseMoves() {
             for(size_t i = 0; i < captured.size(); i++) {
                 capturedAt[i][k] = SK.GetConstraint(captured[i])->MeasuredValue();
             }
+            for(size_t i = 0; i < capturedPoints.size(); i++) {
+                capturedPointsAt[i][k] = SK.GetEntity(capturedPoints[i])->PointGetNum();
+            }
         }
     };
 
@@ -836,7 +843,7 @@ void SolveSpaceUI::WalkPoseMoves() {
     SK.GetGroup(hg)->poseEditing = editing;
     SolveGroup(hg, /*andFindFree=*/false);
     restore();
-    UpdatePoseTiming(hg, steps, capturedAt);
+    UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
     if(!previewing) {
         posePreview.paths.clear();
         posePreview.flags.clear();

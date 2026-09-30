@@ -103,12 +103,74 @@ std::vector<hConstraint> SolveSpaceUI::PoseCapturedDimensions(hGroup hg) {
     return dims;
 }
 
+// The points of the group that two or more of those dimensions place, as x
+// and y place the tip of an arm, each of which goes along a path of its own,
+// at a speed of its own; and which of them place each.
+std::vector<hEntity> SolveSpaceUI::PoseCapturedPoints(hGroup hg,
+                                                      const std::vector<hConstraint> &dims,
+                                                      std::vector<std::vector<hConstraint>> *placedBy) {
+    std::vector<hEntity> points;
+    std::vector<std::vector<hConstraint>> by;
+    for(hConstraint hc : dims) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        if(!c) continue;
+        std::vector<hEntity> of;
+        switch(c->type) {
+            case Constraint::Type::PT_PT_DISTANCE:
+            case Constraint::Type::PROJ_PT_DISTANCE:
+                of = { c->ptA, c->ptB };
+                break;
+            case Constraint::Type::PT_PLANE_DISTANCE:
+            case Constraint::Type::PT_LINE_DISTANCE:
+            case Constraint::Type::PT_FACE_DISTANCE:
+                of = { c->ptA };
+                break;
+            default:
+                break;
+        }
+        for(hEntity he : of) {
+            Entity *e = SK.entity.FindByIdNoOops(he);
+            if(!e || !e->IsPoint() || e->group != hg) continue;
+            auto at = std::find(points.begin(), points.end(), he);
+            if(at == points.end()) {
+                points.push_back(he);
+                by.push_back({ hc });
+            } else {
+                by[at - points.begin()].push_back(hc);
+            }
+        }
+    }
+    std::vector<hEntity> placed;
+    if(placedBy) placedBy->clear();
+    for(size_t i = 0; i < points.size(); i++) {
+        if(by[i].size() < 2) continue;
+        placed.push_back(points[i]);
+        if(placedBy) placedBy->push_back(by[i]);
+    }
+    return placed;
+}
+
+// Such a point, by the dimensions that place it.
+std::string SolveSpaceUI::PosePointName(const std::vector<hConstraint> &placedBy) {
+    std::string name = "point ";
+    for(size_t i = 0; i < placedBy.size(); i++) {
+        name += ssprintf("%sc%03x", (i > 0) ? "+" : "", placedBy[i].v);
+    }
+    return name;
+}
+
+static bool Finite(Vector v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
 // Time the moves, and find the peaks of the dimensions that drive any, from
 // their values at each of the steps of the walk along the moves, which has
 // just been done: the steps of each move, and each dimension's values at
-// each step from the first pose to the last.
+// each step from the first pose to the last; and of the points that they
+// place, from where each is at each step.
 void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
-                                    const std::vector<std::vector<double>> &values) {
+                                    const std::vector<std::vector<double>> &values,
+                                    const std::vector<std::vector<Vector>> &pointValues) {
     poseTiming.group = hg;
     poseTiming.moves.clear();
     poseTiming.dims = PoseCapturedDimensions(hg);
@@ -116,6 +178,10 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
     poseTiming.peakAccel.assign(poseTiming.dims.size(), 0);
     poseTiming.steps = steps;
     poseTiming.values = values;
+    poseTiming.points = PoseCapturedPoints(hg, poseTiming.dims, &poseTiming.pointDims);
+    poseTiming.pointPeakSpeed.assign(poseTiming.points.size(), 0);
+    poseTiming.pointPeakAccel.assign(poseTiming.points.size(), 0);
+    poseTiming.pointValues = pointValues;
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount();
     const double h = 1.0 / steps;
@@ -237,6 +303,33 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
             peaks(i, &m.peakSpeed[i], &m.peakAccel[i]);
             poseTiming.peakSpeed[i] = max(poseTiming.peakSpeed[i], m.peakSpeed[i]);
             poseTiming.peakAccel[i] = max(poseTiming.peakAccel[i], m.peakAccel[i]);
+        }
+        // And of the points, as for those free in it, but going in any
+        // direction: how fast each goes, and speeds up, is the size of how
+        // fast it changes where it is.
+        Profile p = ProfileOf(m.time, m.accel);
+        m.pointPeakSpeed.assign(poseTiming.points.size(), 0);
+        m.pointPeakAccel.assign(poseTiming.points.size(), 0);
+        for(size_t i = 0; i < poseTiming.points.size() && i < pointValues.size(); i++) {
+            const std::vector<Vector> &y = pointValues[i];
+            for(int j = 0; j <= steps; j++) {
+                int at = k * steps + j,
+                    lo = max(k * steps, at - 1), hi = min(to * steps, at + 1);
+                if(hi >= (int)y.size() || !Finite(y[lo]) || !Finite(y[at]) || !Finite(y[hi])) {
+                    continue;
+                }
+                Vector d1 = y[hi].Minus(y[lo]).ScaledBy(1.0 / ((hi - lo) * h)), d2 = {};
+                if(lo < at && at < hi) {
+                    d2 = y[hi].Minus(y[at].ScaledBy(2)).Plus(y[lo]).ScaledBy(1.0 / (h * h));
+                }
+                double sd, sdd;
+                ProfileAtS(p, j * h, &sd, &sdd);
+                m.pointPeakSpeed[i] = max(m.pointPeakSpeed[i], d1.ScaledBy(sd).Magnitude());
+                m.pointPeakAccel[i] = max(m.pointPeakAccel[i],
+                                          d2.ScaledBy(sd * sd).Plus(d1.ScaledBy(sdd)).Magnitude());
+            }
+            poseTiming.pointPeakSpeed[i] = max(poseTiming.pointPeakSpeed[i], m.pointPeakSpeed[i]);
+            poseTiming.pointPeakAccel[i] = max(poseTiming.pointPeakAccel[i], m.pointPeakAccel[i]);
         }
         poseTiming.moves.push_back(m);
     }
@@ -384,6 +477,9 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
     tr.value.assign(dims, std::vector<double>(count, 0));
     tr.speed.assign(dims, std::vector<double>(count, 0));
     tr.accel.assign(dims, std::vector<double>(count, 0));
+    tr.points = poseTiming.points;
+    size_t points = tr.points.size();
+    std::vector<std::vector<Vector>> where(points, std::vector<Vector>(count));
 
     Group *g = SK.GetGroup(hg);
     const double s0 = g->poseS;
@@ -401,6 +497,9 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
         if(!SK.GetGroup(hg)->IsSolvedOkay()) tr.solved = false;
         for(size_t d = 0; d < dims; d++) {
             tr.value[d][i] = SK.GetConstraint(tr.dims[d])->MeasuredValue();
+        }
+        for(size_t d = 0; d < points; d++) {
+            where[d][i] = SK.GetEntity(tr.points[d])->PointGetNum();
         }
     };
     size_t nearest = 0;
@@ -443,6 +542,32 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
             tr.accel[d][i] = (dt > 0) ? (tr.speed[d][hi] - tr.speed[d][lo]) / dt : 0;
         }
     }
+    // And the points: how far each has gone along its path, and how fast it
+    // goes, and speeds up, in whatever direction, from the samples either
+    // side.
+    tr.pointTravel.assign(points, std::vector<double>(count, 0));
+    tr.pointSpeed.assign(points, std::vector<double>(count, 0));
+    tr.pointAccel.assign(points, std::vector<double>(count, 0));
+    for(size_t d = 0; d < points; d++) {
+        std::vector<Vector> velocity(count);
+        for(size_t i = 0; i < count; i++) {
+            if(i > 0) {
+                tr.pointTravel[d][i] = tr.pointTravel[d][i - 1] +
+                                       where[d][i].Minus(where[d][i - 1]).Magnitude();
+            }
+            size_t lo = (i > 0) ? i - 1 : i, hi = (i + 1 < count) ? i + 1 : i;
+            double dt = tr.time[hi] - tr.time[lo];
+            velocity[i] = (dt > 0) ? where[d][hi].Minus(where[d][lo]).ScaledBy(1 / dt)
+                                   : Vector::From(0, 0, 0);
+            tr.pointSpeed[d][i] = velocity[i].Magnitude();
+        }
+        for(size_t i = 0; i < count; i++) {
+            size_t lo = (i > 0) ? i - 1 : i, hi = (i + 1 < count) ? i + 1 : i;
+            double dt = tr.time[hi] - tr.time[lo];
+            tr.pointAccel[d][i] =
+                (dt > 0) ? velocity[hi].Minus(velocity[lo]).ScaledBy(1 / dt).Magnitude() : 0;
+        }
+    }
     return tr;
 }
 
@@ -468,6 +593,23 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
     tr.accel.assign(dims, std::vector<double>(count, NAN));
     int n = (int)tm.moves.size(), steps = tm.steps;
     const double h = 1.0 / steps;
+    // And the points: how far each has gone at each step of the walk, along
+    // the path from one step to the next.
+    tr.points = tm.points;
+    size_t points = min(tr.points.size(), tm.pointValues.size());
+    tr.points.resize(points);
+    tr.pointTravel.assign(points, std::vector<double>(count, NAN));
+    tr.pointSpeed.assign(points, std::vector<double>(count, NAN));
+    tr.pointAccel.assign(points, std::vector<double>(count, NAN));
+    std::vector<std::vector<double>> gone(points);
+    for(size_t d = 0; d < points; d++) {
+        const std::vector<Vector> &y = tm.pointValues[d];
+        gone[d].assign(y.size(), 0);
+        for(size_t a = 1; a < y.size(); a++) {
+            double step = (Finite(y[a]) && Finite(y[a - 1])) ? y[a].Minus(y[a - 1]).Magnitude() : 0;
+            gone[d][a] = gone[d][a - 1] + step;
+        }
+    }
     for(size_t i = 0; i < count; i++) {
         int k = 0;
         double t = max(0.0, times[i]);
@@ -518,6 +660,36 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
             tr.speed[d][i] = dy * sd;
             tr.accel[d][i] = ddy * sd * sd + dy * sdd;
         }
+        // Likewise for the points, going in any direction.
+        for(size_t d = 0; d < points; d++) {
+            const std::vector<Vector> &y = tm.pointValues[d];
+            auto at = [&](int j) {
+                int a = k * steps + j;
+                return (a >= 0 && a < (int)y.size()) ? y[a] : Vector::From(NAN, NAN, NAN);
+            };
+            auto d1 = [&](int j) {
+                int lo = max(0, j - 1), hi = min(steps, j + 1);
+                return at(hi).Minus(at(lo)).ScaledBy(1.0 / ((hi - lo) * h));
+            };
+            auto d2 = [&](int j) {
+                if(steps < 2) return Vector::From(0, 0, 0);
+                j = max(1, min(steps - 1, j));
+                return at(j + 1).Minus(at(j).ScaledBy(2)).Plus(at(j - 1)).ScaledBy(1.0 / (h * h));
+            };
+            double u = s * steps;
+            int j = max(0, min(steps - 1, (int)floor(u)));
+            double f = u - j;
+            Vector dy = d1(j).Plus(d1(j + 1).Minus(d1(j)).ScaledBy(f)),
+                   ddy = d2(j).Plus(d2(j + 1).Minus(d2(j)).ScaledBy(f));
+            int a = k * steps + j;
+            if(a + 1 < (int)gone[d].size()) {
+                tr.pointTravel[d][i] = gone[d][a] + f * (gone[d][a + 1] - gone[d][a]);
+            }
+            if(Finite(dy) && Finite(ddy)) {
+                tr.pointSpeed[d][i] = dy.ScaledBy(sd).Magnitude();
+                tr.pointAccel[d][i] = ddy.ScaledBy(sd * sd).Plus(dy.ScaledBy(sdd)).Magnitude();
+            }
+        }
     }
     return tr;
 }
@@ -538,34 +710,72 @@ static std::string UnitOf(const Constraint &c, double *scale) {
 // Export what the dimensions that drive any move do through all of them: a
 // table, as comma separated values, of the time, S, the move, and each one's
 // value, speed and acceleration; and plots of those, as an SVG, each against
-// time, with the poses marked, and the limits.
+// time, with the poses marked, and the limits. And likewise of the points
+// that they place, how far each has gone along its path, and how fast it
+// goes, and speeds up.
 bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
                                         const Platform::Path &svg) {
     PoseTrajectory tr = SamplePoseTrajectory(hg, 100);
     if(tr.time.empty()) return false;
-    size_t count = tr.time.size(), dims = tr.dims.size();
+    size_t count = tr.time.size();
+
+    // Of each, its name and units, and three series.
+    struct Panel {
+        std::string                 name, unit;
+        double                      scale;
+        const std::vector<double>   *series[3];
+        const char                  *labels[3];
+        double                      limits[3];
+    };
+    std::vector<Panel> panels;
+    for(size_t d = 0; d < tr.dims.size(); d++) {
+        Constraint *c = SK.GetConstraint(tr.dims[d]);
+        Panel p = {};
+        p.unit = UnitOf(*c, &p.scale);
+        p.name = c->DescriptionString();
+        p.series[0] = &tr.value[d];
+        p.series[1] = &tr.speed[d];
+        p.series[2] = &tr.accel[d];
+        p.labels[0] = "value";
+        p.labels[1] = "speed";
+        p.labels[2] = "accel";
+        p.limits[1] = c->maxSpeed;
+        p.limits[2] = c->maxAccel;
+        panels.push_back(p);
+    }
+    for(size_t d = 0; d < tr.points.size() && d < poseTiming.pointDims.size(); d++) {
+        Panel p = {};
+        p.unit = SS.UnitName();
+        p.scale = 1 / SS.MmPerUnit();
+        p.name = PosePointName(poseTiming.pointDims[d]);
+        p.series[0] = &tr.pointTravel[d];
+        p.series[1] = &tr.pointSpeed[d];
+        p.series[2] = &tr.pointAccel[d];
+        p.labels[0] = "travelled";
+        p.labels[1] = "speed";
+        p.labels[2] = "accel";
+        panels.push_back(p);
+    }
+    size_t dims = panels.size();
 
     std::string out = "time (s),S,move";
-    std::vector<double> scale(dims);
-    std::vector<std::string> unit(dims), name(dims);
-    for(size_t d = 0; d < dims; d++) {
-        Constraint *c = SK.GetConstraint(tr.dims[d]);
-        unit[d] = UnitOf(*c, &scale[d]);
-        name[d] = c->DescriptionString();
-        std::string u = unit[d].empty() ? "" : " (" + unit[d] + ")",
-                    us = unit[d].empty() ? " (/s)" : " (" + unit[d] + "/s)",
-                    uss = unit[d].empty() ? " (/s^2)" : " (" + unit[d] + "/s^2)";
-        out += "," + name[d] + u + "," + name[d] + " speed" + us + "," + name[d] + " accel" + uss;
+    for(const Panel &p : panels) {
+        std::string u = p.unit.empty() ? "" : " (" + p.unit + ")",
+                    us = p.unit.empty() ? " (/s)" : " (" + p.unit + "/s)",
+                    uss = p.unit.empty() ? " (/s^2)" : " (" + p.unit + "/s^2)",
+                    first = (std::string(p.labels[0]) == "value") ? "" : std::string(" ") + p.labels[0];
+        out += "," + p.name + first + u + "," + p.name + " speed" + us + "," +
+               p.name + " accel" + uss;
     }
     out += "\n";
     for(size_t i = 0; i < count; i++) {
         int k = tr.move[i];
         out += ssprintf("%.6f,%.9g,%c-%c", tr.time[i], tr.s[i],
                         Group::PoseName(k), Group::PoseName(k + 1));
-        for(size_t d = 0; d < dims; d++) {
+        for(const Panel &p : panels) {
             // Adding zero makes any negative zero plain zero.
-            out += ssprintf(",%.9g,%.9g,%.9g", tr.value[d][i] * scale[d] + 0.0,
-                            tr.speed[d][i] * scale[d] + 0.0, tr.accel[d][i] * scale[d] + 0.0);
+            out += ssprintf(",%.9g,%.9g,%.9g", (*p.series[0])[i] * p.scale + 0.0,
+                            (*p.series[1])[i] * p.scale + 0.0, (*p.series[2])[i] * p.scale + 0.0);
         }
         out += "\n";
     }
@@ -585,23 +795,23 @@ bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
     }
     boundaries.push_back(total);
     for(size_t d = 0; d < dims; d++) {
-        Constraint *c = SK.GetConstraint(tr.dims[d]);
+        const Panel &panel = panels[d];
         double top = d * panelH + 10;
         s += ssprintf("<text x=\"10\" y=\"%.1f\" font-size=\"15\" font-weight=\"bold\">%s</text>\n",
-                      top + 18, name[d].c_str());
-        const std::vector<double> *series[3] = { &tr.value[d], &tr.speed[d], &tr.accel[d] };
-        const char *labels[3] = { "value", "speed", "accel" };
-        double limits[3] = { 0, c->maxSpeed, c->maxAccel };
+                      top + 18, panel.name.c_str());
+        const std::vector<double> *const *series = panel.series;
+        const char *const *labels = panel.labels;
+        const double *limits = panel.limits;
         for(int q = 0; q < 3; q++) {
             double y0 = top + titleH + q * (plotH + gap);
             double lo = INFINITY, hi = -INFINITY;
             for(double v : *series[q]) {
-                lo = min(lo, v * scale[d]);
-                hi = max(hi, v * scale[d]);
+                lo = min(lo, v * panel.scale);
+                hi = max(hi, v * panel.scale);
             }
             if(limits[q] > 0) {
-                lo = min(lo, -limits[q] * scale[d]);
-                hi = max(hi, limits[q] * scale[d]);
+                lo = min(lo, -limits[q] * panel.scale);
+                hi = max(hi, limits[q] * panel.scale);
             }
             if(!(hi > lo)) {
                 lo -= 1;
@@ -609,7 +819,7 @@ bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
             }
             auto X = [&](double t) { return left + plotW * t / max(total, 1e-9); };
             auto Y = [&](double v) { return y0 + plotH * (hi - v) / (hi - lo); };
-            std::string u = unit[d] + (q == 1 ? "/s" : q == 2 ? "/s^2" : "");
+            std::string u = panel.unit + (q == 1 ? "/s" : q == 2 ? "/s^2" : "");
             s += ssprintf("<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" "
                           "fill=\"none\" stroke=\"#999\"/>\n", left, y0, plotW, plotH);
             s += ssprintf("<text x=\"10\" y=\"%.1f\">%s</text>\n", y0 + plotH / 2, labels[q]);
@@ -636,7 +846,7 @@ bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
             }
             if(limits[q] > 0) {
                 for(double sign : { 1.0, -1.0 }) {
-                    double v = sign * limits[q] * scale[d];
+                    double v = sign * limits[q] * panel.scale;
                     s += ssprintf("<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" "
                                   "stroke=\"#d33\" stroke-dasharray=\"6 3\"/>\n",
                                   left, Y(v), left + plotW, Y(v));
@@ -644,7 +854,7 @@ bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
             }
             std::string points;
             for(size_t i = 0; i < count; i++) {
-                points += ssprintf("%.2f,%.2f ", X(tr.time[i]), Y((*series[q])[i] * scale[d]));
+                points += ssprintf("%.2f,%.2f ", X(tr.time[i]), Y((*series[q])[i] * panel.scale));
             }
             s += "<polyline fill=\"none\" stroke=\"#1565c0\" stroke-width=\"1.5\" points=\"" +
                  points + "\"/>\n";

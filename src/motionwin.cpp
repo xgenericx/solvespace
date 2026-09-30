@@ -6,6 +6,9 @@
 // down, in the move that S is in and the most in any; and a table of plots, a
 // row for each of those dimensions, of its value, speed and acceleration
 // against time, which S can be moved along by clicking or dragging on them.
+// And in both, for each point that two or more of those dimensions place, as
+// x and y place the tip of an arm, how fast the point itself goes, and speeds
+// up, in whatever direction, and how far it has gone along its path.
 // What can be changed is in the colour of a link, and hovering over anything
 // in the tables says what it is, and how it can be changed, if it can.
 //-----------------------------------------------------------------------------
@@ -19,20 +22,30 @@ static const int NAME_COLS = 23, RATE_COLS = 12;
 // How many times through all of the moves the plots are found at.
 static const int CURVE_SAMPLES = 600;
 
-// A dimension's value, or how fast that changes a second, or a second per
-// second, in its units.
-static std::string InUnits(const Constraint *c, double v, int per) {
+// A dimension's units: degrees for angles, the sketch's for distances, and
+// none for ratios. A point's are the sketch's.
+static int UnitOf(const Constraint *c) {
+    if(c->type == Constraint::Type::ANGLE) return MotionWindow::UNIT_ANGLE;
+    if(c->ValueIsDistance()) return MotionWindow::UNIT_DISTANCE;
+    return MotionWindow::UNIT_NONE;
+}
+// A value, or how fast that changes a second, or a second per second, in
+// those units.
+static std::string InUnits(int unit, double v, int per) {
     std::string after = (per == 0) ? "" : (per == 1) ? "/s" : "/s²";
-    if(c->type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°" + after;
-    if(c->ValueIsDistance()) {
+    if(unit == MotionWindow::UNIT_ANGLE) return SS.DegreeToString(v) + "°" + after;
+    if(unit == MotionWindow::UNIT_DISTANCE) {
         return SS.MmToString(v, /*editable=*/true) + " " + SS.UnitName() + after;
     }
     return ssprintf("%.3g", v) + after;
 }
 // A limit, or a peak, of how fast it changes; a limit of zero is none.
-static std::string RateString(const Constraint *c, double v, bool accel) {
+static std::string RateString(int unit, double v, bool accel) {
     if(v <= 0) return "none";
-    return InUnits(c, v, accel ? 2 : 1);
+    return InUnits(unit, v, accel ? 2 : 1);
+}
+static std::string RateString(const Constraint *c, double v, bool accel) {
+    return RateString(UnitOf(c), v, accel);
 }
 
 // Padding, after what's in a column, to the next one: at least a space.
@@ -121,15 +134,9 @@ void MotionWindow::Show() {
 
     ClearScreen();
     tips.clear();
-    plotDims.clear();
-    plotRow.clear();
+    plots.clear();
     plotHeaderRow = -1;
     curveTime.clear();
-    for(int q = 0; q < 3; q++) {
-        curve[q].clear();
-        curveLow[q].clear();
-        curveHigh[q].clear();
-    }
     poseTimes.clear();
     totalTime = 0;
     nowTime = 0;
@@ -354,6 +361,47 @@ void MotionWindow::ShowMotion() {
         AddTip(col, MAX_COLS, "worked out: the most in any of the moves; red, where a move "
                               "with its time typed goes past a limit");
     }
+    // And the points that two or more of them place: how fast each goes, and
+    // speeds up, itself, in whatever direction; which has no limits.
+    std::string inMove = ssprintf("%c to %c", Group::PoseName(chosen), Group::PoseName(chosen + 1));
+    for(size_t i = 0; i < tm.points.size() && i < tm.pointDims.size(); i++) {
+        Entity *e = SK.entity.FindByIdNoOops(tm.points[i]);
+        if(!e || i >= move.pointPeakSpeed.size()) continue;
+        double pv = move.pointPeakSpeed[i], pa = move.pointPeakAccel[i],
+               av = tm.pointPeakSpeed[i], aa = tm.pointPeakAccel[i];
+        std::string name = SS.PosePointName(tm.pointDims[i]),
+                    vin = (pv > 0) ? RateString(UNIT_DISTANCE, pv, false) : "0",
+                    ain = (pa > 0) ? RateString(UNIT_DISTANCE, pa, true) : "0",
+                    vany = (av > 0) ? RateString(UNIT_DISTANCE, av, false) : "0",
+                    aany = (aa > 0) ? RateString(UNIT_DISTANCE, aa, true) : "0";
+        Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E%s%Fg%s%E%s%Fg%s%E%s"
+                      "%Fd%s%E%s%Fd%s%E%s%Fd%s%E%s%Fd%s%E",
+               ((tm.dims.size() + i) & 1) ? 'd' : 'a',
+               e->h.v, &TextWindow::ScreenSelectEntity, &TextWindow::ScreenHoverEntity,
+               name.c_str(), Pad(name, NAME_COLS).c_str(),
+               "-", Pad("-", RATE_COLS).c_str(), "-", Pad("-", RATE_COLS).c_str(),
+               vin.c_str(), Pad(vin, RATE_COLS).c_str(), ain.c_str(), Pad(ain, RATE_COLS).c_str(),
+               vany.c_str(), Pad(vany, RATE_COLS).c_str(), aany.c_str());
+        std::string placedBy;
+        for(size_t j = 0; j < tm.pointDims[i].size(); j++) {
+            placedBy += ssprintf("%s%sc%03x", (j == 0) ? "" : ", ",
+                                 (j > 0 && j + 1 == tm.pointDims[i].size()) ? "and " : "",
+                                 tm.pointDims[i][j].v);
+        }
+        int col = 3;
+        AddTip(col, col + NAME_COLS, "the point of " + e->DescriptionString() + " that " +
+                                     placedBy + " place: click to select it in the sketch");
+        col += NAME_COLS;
+        AddTip(col, col + 2 * RATE_COLS, "a point has no limits of its own; the dimensions that "
+                                         "place it do");
+        col += 2 * RATE_COLS;
+        AddTip(col, col + 2 * RATE_COLS, "how fast the point itself goes, and speeds up, in " +
+                                         inMove + ", in whatever direction: for distances square "
+                                         "to each other, like x and y, the root of the sum of the "
+                                         "squares of theirs");
+        col += 2 * RATE_COLS;
+        AddTip(col, MAX_COLS, "worked out: the most in any of the moves");
+    }
 
     // And the plots: at times through all of the moves, with each end of
     // each stretch of speeding up, going steadily, and slowing down, found
@@ -382,22 +430,18 @@ void MotionWindow::ShowMotion() {
     Printf(false, "   %Ftdimension%E");
     plotHeaderRow = rows - 1;
     Printf(false, "");
-    for(size_t i = 0; i < tr.dims.size(); i++) {
-        Constraint *c = SK.constraint.FindByIdNoOops(tr.dims[i]);
-        if(!c) continue;
-        plotDims.push_back(c->h);
-        const std::vector<double> *series[3] = { &tr.value[i], &tr.speed[i], &tr.accel[i] };
+    // The range to plot each over: speeds and accelerations from zero, and to
+    // the limits, on whichever side they go.
+    auto range = [&](PlotRow *p) {
         for(int q = 0; q < 3; q++) {
             double lo = INFINITY, hi = -INFINITY;
-            for(double v : *series[q]) {
+            for(double v : p->curve[q]) {
                 if(!std::isfinite(v)) continue;
                 lo = min(lo, v);
                 hi = max(hi, v);
             }
-            // Speeds and accelerations from zero, and to the limits, on
-            // whichever side they go.
             if(q != VALUE && std::isfinite(lo)) {
-                double limit = (q == SPEED) ? c->maxSpeed : c->maxAccel;
+                double limit = p->limit[q];
                 lo = min(lo, 0.0);
                 hi = max(hi, 0.0);
                 if(limit > 0 && hi > 0) hi = max(hi, limit);
@@ -410,26 +454,66 @@ void MotionWindow::ShowMotion() {
                 lo -= 1;
                 hi += 1;
             }
-            curve[q].push_back(*series[q]);
-            curveLow[q].push_back(lo);
-            curveHigh[q].push_back(hi);
+            p->low[q] = lo;
+            p->high[q] = hi;
         }
-        // Its name, and where it is now, and how fast it goes and speeds up
-        // there; the plots are drawn beside those.
-        std::string name = c->DescriptionString(),
-                    value = "at " + InUnits(c, now.value[i][0], 0),
-                    speed = "going " + InUnits(c, now.speed[i][0], 1),
-                    accel = "speeding up " + InUnits(c, now.accel[i][0], 2);
-        Printf(true, "   %Fp%Ll%D%f%h%s%E", TextWindow::KindColor(c), c->h.v,
-               &TextWindow::ScreenSelectConstraint, &TextWindow::ScreenHoverConstraint,
-               name.c_str());
-        plotRow.push_back(rows - 1);
-        AddTip(3, 3 + PLOT_NAME_COLS, "click to select it in the sketch");
-        for(const std::string &line : { value, speed, accel }) {
+    };
+    // Its name, and beside the plots, where it is at the time S is at, and
+    // how fast it goes, and speeds up, there.
+    auto showName = [&](PlotRow *p, const std::string &text, uint32_t data, LinkFunction *select,
+                    LinkFunction *hover, const std::string &tip,
+                        const std::vector<std::string> &lines) {
+        Printf(true, "   %Fp%Ll%D%f%h%s%E", p->color, data, select, hover, text.c_str());
+        p->row = rows - 1;
+        AddTip(3, 3 + PLOT_NAME_COLS, tip);
+        for(const std::string &line : lines) {
             Printf(false, "   %Fg%s%E", line.c_str());
-            AddTip(3, 3 + PLOT_NAME_COLS, "where it is at the time that S is at, and how fast "
+            AddTip(3, 3 + PLOT_NAME_COLS, "at the time that S is at: where it is, and how fast "
                                           "it goes, and speeds up, there");
         }
+    };
+    for(size_t i = 0; i < tr.dims.size(); i++) {
+        Constraint *c = SK.constraint.FindByIdNoOops(tr.dims[i]);
+        if(!c) continue;
+        PlotRow p = {};
+        p.dim = c->h;
+        p.unit = UnitOf(c);
+        p.color = TextWindow::KindColor(c);
+        p.curve[VALUE] = tr.value[i];
+        p.curve[SPEED] = tr.speed[i];
+        p.curve[ACCEL] = tr.accel[i];
+        p.limit[SPEED] = c->maxSpeed;
+        p.limit[ACCEL] = c->maxAccel;
+        range(&p);
+        showName(&p, c->DescriptionString(), c->h.v, &TextWindow::ScreenSelectConstraint,
+             &TextWindow::ScreenHoverConstraint, "click to select it in the sketch",
+             { "at " + InUnits(p.unit, now.value[i][0], 0),
+               "going " + InUnits(p.unit, now.speed[i][0], 1),
+               "speeding up " + InUnits(p.unit, now.accel[i][0], 2) });
+        plots.push_back(p);
+    }
+    // And for the points, how far each has gone along its path, and how fast
+    // it goes, and speeds up, itself; which with limits of its own it has
+    // none of.
+    for(size_t i = 0; i < tr.points.size() && i < tm.pointDims.size(); i++) {
+        Entity *e = SK.entity.FindByIdNoOops(tr.points[i]);
+        if(!e) continue;
+        PlotRow p = {};
+        p.point = e->h;
+        p.unit = UNIT_DISTANCE;
+        p.color = 'd';
+        p.curve[VALUE] = tr.pointTravel[i];
+        p.curve[SPEED] = tr.pointSpeed[i];
+        p.curve[ACCEL] = tr.pointAccel[i];
+        range(&p);
+        showName(&p, SS.PosePointName(tm.pointDims[i]), e->h.v, &TextWindow::ScreenSelectEntity,
+             &TextWindow::ScreenHoverEntity,
+             "the point that its dimensions place, itself: how far it has gone along its path, "
+             "and how fast it goes, and speeds up, in whatever direction",
+             { "travelled " + InUnits(p.unit, now.pointTravel[i][0], 0),
+               "going " + InUnits(p.unit, now.pointSpeed[i][0], 1),
+               "acceleration " + InUnits(p.unit, now.pointAccel[i][0], 2) });
+        plots.push_back(p);
     }
 }
 
@@ -440,8 +524,8 @@ std::vector<MotionWindow::PlotBox> MotionWindow::PlotBoxes(double width) {
     double left = LEFT_MARGIN + (3 + PLOT_NAME_COLS) * CHAR_WIDTH_, right = width - 12,
            gap = 14, w = (right - left - 2 * gap) / 3;
     if(w < 40) return boxes;
-    for(size_t i = 0; i < plotRow.size(); i++) {
-        int r = plotRow[i];
+    for(size_t i = 0; i < plots.size(); i++) {
+        int r = plots[i].row;
         if(r < 0 || r >= rows) continue;
         double y0 = (top[r] - scrollPos) * (LINE_HEIGHT / 2) + 3,
                y1 = y0 + PLOT_ROWS * LINE_HEIGHT - 5;
@@ -500,7 +584,7 @@ static void DashedLine(UiCanvas *uiCanvas, double x0, double y0, double x1, doub
 }
 
 void MotionWindow::PaintPlots(UiCanvas *uiCanvas, double width) {
-    if(plotRow.empty() || totalTime <= 0 || plotHeaderRow < 0) return;
+    if(plots.empty() || totalTime <= 0 || plotHeaderRow < 0) return;
     std::vector<PlotBox> boxes = PlotBoxes(width);
     if(boxes.empty()) return;
 
@@ -529,10 +613,8 @@ void MotionWindow::PaintPlots(UiCanvas *uiCanvas, double width) {
 
     for(const PlotBox &b : boxes) {
         int q = b.quantity;
-        size_t i = b.dim;
-        Constraint *c = SK.constraint.FindByIdNoOops(plotDims[i]);
-        if(!c) continue;
-        double lo = curveLow[q][i], hi = curveHigh[q][i];
+        const PlotRow &p = plots[b.dim];
+        double lo = p.low[q], hi = p.high[q];
         auto Y = [&](double v) { return b.bottom - (b.bottom - b.top) * (v - lo) / (hi - lo); };
         int l = (int)b.left, r = (int)b.right, t = (int)b.top, bt = (int)b.bottom;
         uiCanvas->DrawRect(l, r, t, bt, inside, frame, /*zIndex=*/1);
@@ -540,16 +622,14 @@ void MotionWindow::PaintPlots(UiCanvas *uiCanvas, double width) {
         for(size_t k = 1; k + 1 < poseTimes.size(); k++) {
             DashedLine(uiCanvas, X(b, poseTimes[k]), b.top, X(b, poseTimes[k]), b.bottom, poses, 2);
         }
-        if(q != VALUE) {
-            double limit = (q == SPEED) ? c->maxSpeed : c->maxAccel;
-            for(double v : { limit, -limit }) {
-                if(limit > 0 && v >= lo && v <= hi) {
-                    DashedLine(uiCanvas, b.left, Y(v), b.right, Y(v), limits, 3);
-                }
+        double limit = p.limit[q];
+        for(double v : { limit, -limit }) {
+            if(limit > 0 && v >= lo && v <= hi) {
+                DashedLine(uiCanvas, b.left, Y(v), b.right, Y(v), limits, 3);
             }
         }
-        const std::vector<double> &y = curve[q][i];
-        RgbaColor color = TableColor(fgColorTable, TextWindow::KindColor(c));
+        const std::vector<double> &y = p.curve[q];
+        RgbaColor color = TableColor(fgColorTable, p.color);
         for(size_t j = 1; j < y.size() && j < curveTime.size(); j++) {
             if(!std::isfinite(y[j - 1]) || !std::isfinite(y[j])) continue;
             uiCanvas->DrawLine((int)X(b, curveTime[j - 1]), (int)Y(y[j - 1]),
@@ -559,8 +639,8 @@ void MotionWindow::PaintPlots(UiCanvas *uiCanvas, double width) {
         uiCanvas->DrawLine(x, t, x, bt, now, 1, 5);
         // The range plotted, inside the top and bottom, under everything
         // plotted, so as to hide none of it.
-        uiCanvas->DrawBitmapText(InUnits(c, hi, q), l + 3, t + CHAR_HEIGHT + 1, label, 2);
-        uiCanvas->DrawBitmapText(InUnits(c, lo, q), l + 3, bt - 2, label, 2);
+        uiCanvas->DrawBitmapText(InUnits(p.unit, hi, q), l + 3, t + CHAR_HEIGHT + 1, label, 2);
+        uiCanvas->DrawBitmapText(InUnits(p.unit, lo, q), l + 3, bt - 2, label, 2);
     }
 }
 

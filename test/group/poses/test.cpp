@@ -1908,13 +1908,19 @@ TEST_CASE(trajectory_sampled_and_exported) {
     CHECK_TRUE(ReadFile(svg, &plots));
     RemoveFile(csv);
     RemoveFile(svg);
-    // Exported at a hundred samples a second.
+    // Exported at a hundred samples a second; and the tip, which its x and y
+    // place, as a point, how far it has gone, and how fast it goes itself.
     CHECK_TRUE(std::count(table.begin(), table.end(), '\n') == (long)(1 + 1 + 200 + 300));
     CHECK_TRUE(table.find(Get(arm.tipX)->DescriptionString() + " speed") != std::string::npos);
+    CHECK_TRUE(SS.poseTiming.points.size() == 1);
+    std::string tip = SS.PosePointName(SS.poseTiming.pointDims[0]);
+    CHECK_TRUE(table.find(tip + " travelled") != std::string::npos);
+    CHECK_TRUE(table.find(tip + " speed") != std::string::npos);
+    CHECK_TRUE(table.find(tip + " accel") != std::string::npos);
     size_t polylines = 0;
     for(size_t at = plots.find("<polyline"); at != std::string::npos;
         at = plots.find("<polyline", at + 1)) polylines++;
-    CHECK_TRUE(polylines == 12);
+    CHECK_TRUE(polylines == 15);
     CHECK_TRUE(plots.find("</svg>") != std::string::npos);
 }
 
@@ -2240,27 +2246,30 @@ TEST_CASE(motion_window_plots) {
     WindowsShown shown;
     SS.MW.Show();
     const MotionWindow &mw = SS.MW;
-    CHECK_TRUE(mw.plotDims.size() == SS.poseTiming.dims.size());
+    // A row for each of the joints, which place no point between them.
+    CHECK_TRUE(mw.plots.size() == SS.poseTiming.dims.size());
+    CHECK_TRUE(SS.poseTiming.points.empty());
     CHECK_EQ_EPS(mw.totalTime, 5);
-    size_t shoulder = std::find(mw.plotDims.begin(), mw.plotDims.end(), arm.shoulderAngle) -
-                      mw.plotDims.begin();
-    CHECK_TRUE(shoulder < mw.plotDims.size());
+    size_t shoulder = 0;
+    while(shoulder < mw.plots.size() && mw.plots[shoulder].dim != arm.shoulderAngle) shoulder++;
+    CHECK_TRUE(shoulder < mw.plots.size());
     // Driving both moves, the shoulder goes in proportion to S along each, as
     // the profile takes S: exactly.
     CHECK_TRUE(mw.curveTime.size() > 100);
+    const MotionWindow::PlotRow &p = mw.plots[shoulder];
     for(size_t j = 0; j < mw.curveTime.size(); j += 37) {
         double sd, sdd, s = SS.PoseSAtTime(hg, mw.curveTime[j], &sd, &sdd);
         int k = std::min(1, (int)floor(s));
         double from = Get(arm.shoulderAngle)->poseValue[k],
                d = Get(arm.shoulderAngle)->poseValue[k + 1] - from;
-        CHECK_EQ_EPS(mw.curve[MotionWindow::VALUE][shoulder][j], from + d * (s - k));
-        CHECK_EQ_EPS(mw.curve[MotionWindow::SPEED][shoulder][j], d * sd);
-        CHECK_EQ_EPS(mw.curve[MotionWindow::ACCEL][shoulder][j], d * sdd);
+        CHECK_EQ_EPS(p.curve[MotionWindow::VALUE][j], from + d * (s - k));
+        CHECK_EQ_EPS(p.curve[MotionWindow::SPEED][j], d * sd);
+        CHECK_EQ_EPS(p.curve[MotionWindow::ACCEL][j], d * sdd);
     }
 
     // Three plots for each, across a window 1000 wide.
     std::vector<MotionWindow::PlotBox> boxes = SS.MW.PlotBoxes(1000);
-    CHECK_TRUE(boxes.size() == 3 * mw.plotDims.size());
+    CHECK_TRUE(boxes.size() == 3 * mw.plots.size());
     const MotionWindow::PlotBox b = boxes[3 * shoulder + MotionWindow::SPEED];
     CHECK_TRUE(b.dim == shoulder && b.quantity == MotionWindow::SPEED);
     // Half way across one is half way through the time; clicking there moves
@@ -2328,6 +2337,94 @@ TEST_CASE(curves_from_the_walk) {
     CHECK_TRUE(topSpeed > 1);
     CHECK_TRUE(worstValue < 0.1);
     CHECK_TRUE(worstSpeed < 0.05 * topSpeed);
+}
+
+// A point that two or more of the dimensions driving any move place, as x
+// and y place the tip of an arm, goes at a speed of its own, and speeds up:
+// for distances square to each other, as these are, the root of the sum of
+// the squares of theirs. It has a row of its own in the motion window, with
+// no limits of its own, and plots of how far it has gone, and of those.
+TEST_CASE(point_speed_from_its_dimensions) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    DriveByTip(arm);
+    G()->poseTime[1] = 2;
+    G()->poseTime[2] = 3;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    CHECK_TRUE(tm.points.size() == 1);
+    CHECK_TRUE(tm.points[0] == arm.tip);
+    CHECK_TRUE(tm.pointDims[0].size() == 2);
+    for(hConstraint hc : { arm.tipX, arm.tipY }) {
+        CHECK_TRUE(std::find(tm.pointDims[0].begin(), tm.pointDims[0].end(), hc) !=
+                   tm.pointDims[0].end());
+    }
+
+    // Through both moves, by the joints to B, where the tip is free, and by
+    // the tip to C, in a straight line.
+    std::vector<double> times;
+    for(int i = 1; i < 100; i++) times.push_back(5.0 * i / 100);
+    SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, times);
+    CHECK_TRUE(tr.points.size() == 1);
+    size_t x = std::find(tr.dims.begin(), tr.dims.end(), arm.tipX) - tr.dims.begin(),
+           y = std::find(tr.dims.begin(), tr.dims.end(), arm.tipY) - tr.dims.begin();
+    double most = 0;
+    for(size_t i = 0; i < times.size(); i++) {
+        double speed = sqrt(tr.speed[x][i] * tr.speed[x][i] + tr.speed[y][i] * tr.speed[y][i]),
+               accel = sqrt(tr.accel[x][i] * tr.accel[x][i] + tr.accel[y][i] * tr.accel[y][i]);
+        CHECK_TRUE(fabs(tr.pointSpeed[0][i] - speed) < 1e-6 * std::max(1.0, speed));
+        CHECK_TRUE(fabs(tr.pointAccel[0][i] - accel) < 1e-6 * std::max(1.0, accel));
+        most = std::max(most, speed);
+    }
+    CHECK_TRUE(most > 1);
+    // How far it's gone, from nothing, only ever more.
+    for(size_t i = 1; i < times.size(); i++) {
+        CHECK_TRUE(tr.pointTravel[0][i] >= tr.pointTravel[0][i - 1]);
+    }
+    CHECK_TRUE(tr.pointTravel[0][0] >= 0 && tr.pointTravel[0].back() > 1);
+    // Its fastest in each move is at least either of theirs.
+    for(size_t k = 0; k < tm.moves.size(); k++) {
+        size_t tx = TimedIndex(arm.tipX), ty = TimedIndex(arm.tipY);
+        CHECK_TRUE(tm.moves[k].pointPeakSpeed[0] >=
+                   std::max(tm.moves[k].peakSpeed[tx], tm.moves[k].peakSpeed[ty]) * (1 - 1e-9));
+    }
+
+    // In the motion window, a row of its own in each table.
+    WindowsShown shown;
+    TextGridWindow *mw = &SS.MW;
+    SS.MW.Show();
+    std::string name = SS.PosePointName(tm.pointDims[0]);
+    int dims = FindRow(mw, "max speed"), row = FindRow(mw, name, dims);
+    CHECK_TRUE(dims >= 0 && row > dims);
+    int limitAt = (int)RowText(mw, dims).find("max speed");
+    CHECK_TRUE(RowText(mw, row).substr(limitAt, 1) == "-");
+    CHECK_TRUE(SS.MW.meta[row][limitAt].fg == 'g');
+    const MotionWindow::Tip *tip = SS.MW.TipAt(row, limitAt);
+    CHECK_TRUE(tip && tip->text.find("no limits of its own") != std::string::npos);
+    CHECK_TRUE(ClickAt(mw, row, 3));
+    CHECK_TRUE(SS.GW.IsSelected(arm.tip));
+    SS.GW.ClearSelection();
+    SS.MW.Show();
+    const MotionWindow::PlotRow &p = SS.MW.plots.back();
+    CHECK_TRUE(p.point == arm.tip);
+    CHECK_TRUE(p.unit == MotionWindow::UNIT_DISTANCE);
+    CHECK_TRUE(p.curve[MotionWindow::SPEED].size() == SS.MW.curveTime.size());
+    for(double v : p.curve[MotionWindow::SPEED]) CHECK_TRUE(v >= 0);
+    CHECK_TRUE(FindRow(mw, "travelled", FindRow(mw, name, row + 1)) >= 0);
+    CHECK_TRUE(SS.MW.PlotBoxes(1000).size() == 3 * SS.MW.plots.size());
 }
 
 // Shaping a pose by dragging walks all of the moves again as it's done, so
