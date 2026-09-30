@@ -138,19 +138,18 @@ static void AddTipCoordinates(Arm *arm) {
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
 }
 
-// Choose whether a dimension drives the move that its group's drivers are
-// chosen for, and whether it's a reference, as by its checkboxes.
-static void SetDrives(hConstraint hc, bool drives, bool reference) {
-    if(Get(hc)->DrivesChosenMove() != drives) TextWindow::ScreenPoseToggleDriver(0, hc.v);
-    if((Get(hc)->reference != 0) != reference) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+// Choose what a dimension does in the move that its group's drivers are
+// chosen for, as by its buttons: drives, held, or free.
+static const int DRIVES = Constraint::POSE_DRIVES, HELD = Constraint::POSE_HELD,
+                 FREE = Constraint::POSE_FREE;
+static void SetState(hConstraint hc, int state) {
+    TextWindow::ScreenPoseState((state == DRIVES) ? 'd' : (state == HELD) ? 'h' : 'f', hc.v);
 }
 
 // Make that move by the tip's position: the joints free, the tip driving.
 static void DriveByTip(const Arm &arm) {
-    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) SetDrives(hc, false, true);
-    for(hConstraint hc : { arm.tipX, arm.tipY }) SetDrives(hc, true, true);
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) SetState(hc, FREE);
+    for(hConstraint hc : { arm.tipX, arm.tipY }) SetState(hc, DRIVES);
 }
 
 // Where the tip of the arm is for these joint angles and lengths.
@@ -1127,11 +1126,9 @@ TEST_CASE(walk_while_editing) {
     CHECK_TRUE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
     CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 2));
     CHECK_TRUE(Solved());
-    // The tip's position drives the move to C, but not to B, where as a
-    // reference it's free, not held.
-    for(hConstraint hc : { arm.tipX, arm.tipY }) {
-        TextWindow::ScreenToggleConstraintReference(0, hc.v);
-    }
+    // The tip's position drives the move to C, but is free in the move to B,
+    // having been a reference when B was taught.
+    CHECK_TRUE(Get(arm.tipX)->PoseStateIn(1) == FREE);
 
     SS.SetPoseMode(hg, true);
     SS.EditPose(hg, 2);
@@ -1266,10 +1263,13 @@ TEST_CASE(drivers_of_the_move_to_a_pose) {
     CHECK_FALSE(Get(arm.tipX)->poseFree & (1 << 1));
     CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 2));
     CHECK_TRUE(Get(arm.tipX)->poseFree & (1 << 2));
-    // Which leaves the reference flags as they were set: the tip's still a
-    // reference, though it drives.
-    CHECK_TRUE(Get(arm.shoulderAngle)->reference);
+    // Which leaves the reference flags as they were: the tip's still a
+    // reference, though it drives, and the joints aren't, though free.
+    CHECK_FALSE(Get(arm.shoulderAngle)->reference);
     CHECK_TRUE(Get(arm.tipX)->reference);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseStateIn(1) == FREE);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseStateIn(2) == DRIVES);
+    CHECK_TRUE(Get(arm.tipX)->PoseStateIn(2) == FREE);
     CHECK_FALSE(Get(arm.tipX)->ActsAsReference());
     CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(60, 60, 10, 8)));
@@ -1281,16 +1281,17 @@ TEST_CASE(drivers_of_the_move_to_a_pose) {
     CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 80);
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(80, 50, 10, 8)));
 
-    // A length that drives no move is held, or made a reference, free.
+    // A length that drives no move is held; made free in one, it's free in
+    // that one only.
     CHECK_TRUE(SS.MovePoseTo(hg, 1));
-    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.upperLength)->PoseStateInChosenMove() == HELD);
     CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
-    TextWindow::ScreenToggleConstraintReference(0, arm.upperLength.v);
-    CHECK_TRUE(Get(arm.upperLength)->reference);
+    SetState(arm.upperLength, FREE);
     CHECK_TRUE(Get(arm.upperLength)->ActsAsReference());
-    CHECK_FALSE(Get(arm.upperLength)->DrivesChosenMove());
-    TextWindow::ScreenToggleConstraintReference(0, arm.upperLength.v);
+    CHECK_TRUE(Get(arm.upperLength)->PoseStateIn(2) == HELD);
     CHECK_FALSE(Get(arm.upperLength)->reference);
+    SetState(arm.upperLength, HELD);
+    CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
     CHECK_TRUE(Solved());
 }
 
@@ -1461,14 +1462,23 @@ TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
     CHECK_TRUE(CloseTo(PointAt(arm.tip), tipA.Plus(tipB.Minus(tipA).ScaledBy(0.5))));
 
-    // A held length made a reference is free; ticked, it drives.
-    TextWindow::ScreenToggleConstraintReference(0, arm.lowerLength.v);
-    CHECK_TRUE(Get(arm.lowerLength)->reference);
+    // A held length made free is free; made to drive, it drives. And Shift+R
+    // on one in the moves goes between held and free.
+    CHECK_TRUE(Get(arm.lowerLength)->PoseStateInChosenMove() == HELD);
+    SetState(arm.lowerLength, FREE);
     CHECK_TRUE(Get(arm.lowerLength)->ActsAsReference());
     CHECK_FALSE(Get(arm.lowerLength)->DrivesChosenMove());
-    TextWindow::ScreenPoseToggleDriver(0, arm.lowerLength.v);
+    SetState(arm.lowerLength, DRIVES);
     CHECK_TRUE(Get(arm.lowerLength)->DrivesChosenMove());
     CHECK_FALSE(Get(arm.lowerLength)->ActsAsReference());
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.lowerLength);
+    Constraint::MenuConstrain(Command::REFERENCE);
+    CHECK_TRUE(Get(arm.lowerLength)->PoseStateInChosenMove() == FREE);
+    SS.GW.MakeSelected(arm.lowerLength);
+    Constraint::MenuConstrain(Command::REFERENCE);
+    CHECK_TRUE(Get(arm.lowerLength)->PoseStateInChosenMove() == HELD);
+    CHECK_FALSE(Get(arm.lowerLength)->reference);
 }
 
 // In pose mode, a new pose is moved to by what drives the move that the group
@@ -1557,9 +1567,9 @@ TEST_CASE(dimension_added_after_teaching) {
     CHECK_EQ_EPS(Get(length)->valA, 5);
 }
 
-// In a move, a dimension that doesn't drive it is held at its own value, or if
-// it's a reference, free: so a joint can be locked through a move, and be let
-// go again. One held in every move has one value, in every pose.
+// In a move, a dimension that doesn't drive it is held at its own value, or
+// free, as chosen for the move: so a joint can be locked through a move, and
+// be let go again. One held in every move has one value, in every pose.
 TEST_CASE(held_or_free) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -1575,7 +1585,7 @@ TEST_CASE(held_or_free) {
     CHECK_FALSE(Get(arm.upperLength)->ActsAsReference());
 
     // Locked, the shoulder stays where it is, at B, through the move.
-    SetDrives(arm.shoulderAngle, false, false);
+    SetState(arm.shoulderAngle, HELD);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
     CHECK_FALSE(Get(arm.shoulderAngle)->ActsAsReference());
@@ -1587,12 +1597,12 @@ TEST_CASE(held_or_free) {
         CHECK_TRUE(Near(PointAt(arm.tip), Reach(60, 45 + s * 15, 10, 8)));
     }
     // Let go, it's free, and the arm has a degree of freedom.
-    SetDrives(arm.shoulderAngle, false, true);
+    SetState(arm.shoulderAngle, FREE);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 1);
     CHECK_TRUE(Get(arm.shoulderAngle)->ActsAsReference());
     // And driving again, it's set by S, from its value in A to that in B.
-    SetDrives(arm.shoulderAngle, true, true);
+    SetState(arm.shoulderAngle, DRIVES);
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
     CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 45);
     CHECK_TRUE(G()->solved.dof == 0);
@@ -1620,16 +1630,24 @@ TEST_CASE(structure_held_from_files_before) {
     SS.TeachPose(hg, 0);
     SetValue(arm.elbowAngle, 60);
     SS.TeachPose(hg, 1);
-    for(hConstraint hc : { arm.upperLength, arm.shoulderAngle }) Get(hc)->poseFree = 1;
-
     Platform::Path path = helper->GetAssetPath(__FILE__, "structure.slvs", "out");
-    CHECK_TRUE(SS.SaveToFile(path));
-    CHECK_TRUE(SS.LoadFromFile(path));
-    SS.AfterNewFile();
-    RemoveFile(path);
+    // Saved first when what didn't drive a move was free during it, then
+    // when it was held, unless a reference.
+    for(int version : { 0, 1 }) {
+        for(hConstraint hc : { arm.upperLength, arm.shoulderAngle }) Get(hc)->poseFree = 1;
+        Get(arm.lowerLength)->poseFree = 3;
+        for(const Constraint &c : SK.constraint) SK.GetConstraint(c.h)->poseHeld = 0;
+        G()->poseVersion = version;
+        CHECK_TRUE(SS.SaveToFile(path));
+        CHECK_TRUE(SS.LoadFromFile(path));
+        SS.AfterNewFile();
+        RemoveFile(path);
 
-    CHECK_TRUE(Get(arm.upperLength)->poseFree & (1 << 1));
-    CHECK_FALSE(Get(arm.shoulderAngle)->poseFree & (1 << 1));
+        CHECK_TRUE(G()->poseVersion == 2);
+        CHECK_TRUE(Get(arm.upperLength)->PoseStateIn(1) == HELD);
+        CHECK_TRUE(Get(arm.shoulderAngle)->PoseStateIn(1) == DRIVES);
+        CHECK_TRUE(Get(arm.lowerLength)->PoseStateIn(1) == (version == 0 ? FREE : HELD));
+    }
     SS.SetPoseMode(hg, true);
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
     CHECK_TRUE(Solved());

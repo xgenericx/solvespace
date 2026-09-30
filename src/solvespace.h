@@ -647,7 +647,7 @@ public:
     void StepPose(hGroup hg, int direction);
     void TogglePosePlay(hGroup hg);
     void StopPosePlay();
-    void TogglePoseDriver(hConstraint hc);
+    void SetPoseState(hConstraint hc, int state);
     void TogglePosePreview(hGroup hg);
     void UpdatePoseWalk();
     void ClearPosePreview();

@@ -313,12 +313,9 @@ TEST_CASE(straight_move_in_3d) {
 
     SS.SetPoseMode(hg, true);
     CHECK_TRUE(SS.MovePoseTo(hg, 0.05));
-    // The legs neither drive nor are held, being references; the position drives.
-    for(int i = 0; i < 3; i++) {
-        SS.TogglePoseDriver(t.lengths[i]);
-        TextWindow::ScreenToggleConstraintReference(0, t.lengths[i].v);
-    }
-    for(int i = 0; i < 3; i++) SS.TogglePoseDriver(position[i]);
+    // The legs free; the position drives.
+    for(int i = 0; i < 3; i++) SS.SetPoseState(t.lengths[i], Constraint::POSE_FREE);
+    for(int i = 0; i < 3; i++) SS.SetPoseState(position[i], Constraint::POSE_DRIVES);
     for(int i = 0; i < 3; i++) {
         CHECK_TRUE(Get(position[i])->IsPoseDriver());
         CHECK_TRUE(Get(t.lengths[i])->ActsAsReference());

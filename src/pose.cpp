@@ -40,12 +40,12 @@ static int InsertPoseBit(int bits, int i) {
 }
 
 // Record the values of all of the group's dimensions in the pose at index,
-// which may be one past the last, for a new pose. A new pose is moved to by
-// the dimensions that drive the move to the pose driversOf, if any, since
-// they drive the group now, and so make a move that can be solved; or else,
-// of those that aren't references, by the joint angles and whatever has
-// changed since the pose before, while the rest are held on the way, and
-// references only measure. Returns whether that changed anything.
+// which may be one past the last, for a new pose. A new pose is moved to as
+// the move to the pose driversOf, if any, is, since that's how the group
+// moves now, and so makes a move that can be solved; or else, of those that
+// aren't references, by the joint angles and whatever has changed since the
+// pose before, while the rest are held on the way, and references are free.
+// Returns whether that changed anything.
 bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     Group *g = SK.GetGroup(hg);
     int bit = 1 << index;
@@ -54,20 +54,21 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
         if(c.group != hg || !c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
         double v = CurrentValue(c);
         if(!(c.poseTaught & bit)) {
-            bool drives;
+            int state;
             if(driversOf > 0 && (c.poseTaught & (1 << driversOf))) {
-                drives = !(c.poseFree & (1 << driversOf));
+                state = c.PoseStateIn(driversOf);
             } else {
                 int before = index - 1;
                 bool differs = before >= 0 && (c.poseTaught & (1 << before)) &&
                     fabs(c.poseValue[before] - v) > 1e-9 * max(1.0, fabs(v));
-                drives = !c.reference && (c.IsJointAngle() || differs);
+                state = c.reference ? Constraint::POSE_FREE :
+                        (c.IsJointAngle() || differs) ? Constraint::POSE_DRIVES :
+                                                        Constraint::POSE_HELD;
             }
-            if(!drives) {
-                c.poseFree |= bit;
-            } else {
-                c.poseFree &= ~bit;
-            }
+            c.poseFree &= ~bit;
+            c.poseHeld &= ~bit;
+            if(state != Constraint::POSE_DRIVES) c.poseFree |= bit;
+            if(state == Constraint::POSE_HELD) c.poseHeld |= bit;
             changed = true;
         } else if(fabs(c.poseValue[index] - v) > 1e-9 * max(1.0, fabs(v))) {
             changed = true;
@@ -77,7 +78,7 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
         c.poseFree |= 1;
     }
     g->posesTaught |= bit;
-    g->poseVersion = 1;
+    g->poseVersion = 2;
     return changed;
 }
 
@@ -132,6 +133,7 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         for(int i = n - 1; i >= at; i--) c.poseValue[i + 1] = c.poseValue[i];
         c.poseTaught = InsertPoseBit(c.poseTaught, at);
         c.poseFree   = InsertPoseBit(c.poseFree, at) | 1;
+        c.poseHeld   = InsertPoseBit(c.poseHeld, at);
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
     TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
@@ -149,6 +151,7 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseValue[Group::MAX_POSES - 1] = 0;
         c.poseTaught = RemovePoseBit(c.poseTaught, index);
         c.poseFree   = RemovePoseBit(c.poseFree, index) | 1;
+        c.poseHeld   = RemovePoseBit(c.poseHeld, index);
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
     int editing = g->poseEditing - 1;
@@ -360,6 +363,7 @@ bool SolveSpaceUI::LearnNewPoseDimensions() {
         }
         c->poseTaught |= all;
         c->poseFree |= all;
+        c->poseHeld = f.reference ? 0 : (all & ~1);
     }
     MarkGroupDirty(hg);
     return true;
@@ -495,15 +499,18 @@ void SolveSpaceUI::StopPosePlay() {
     ScheduleShowTW();
 }
 
-// Make a dimension drive the move that its group is in, or the move to the
-// pose being edited; or not, when it's held, or free if it's a reference.
-void SolveSpaceUI::TogglePoseDriver(hConstraint hc) {
+// Choose what a dimension does in the move that its group is in, or the move
+// to the pose being edited: drive it, be held through it, or be free.
+void SolveSpaceUI::SetPoseState(hConstraint hc, int state) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || !c->CanChoosePoseDriver()) return;
+    if(!c || !c->CanChoosePoseDriver() || c->PoseStateInChosenMove() == state) return;
     Group *g = SK.GetGroup(c->group);
-    int to = c->PoseDriversTo();
+    int bit = 1 << c->PoseDriversTo();
     UndoRemember();
-    c->poseFree ^= (1 << to);
+    c->poseFree &= ~bit;
+    c->poseHeld &= ~bit;
+    if(state != Constraint::POSE_DRIVES) c->poseFree |= bit;
+    if(state == Constraint::POSE_HELD) c->poseHeld |= bit;
     c->poseFree |= 1;
     g->dofCheckOk = false;
     MarkGroupDirty(c->group);

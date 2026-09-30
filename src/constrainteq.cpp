@@ -324,8 +324,8 @@ bool ConstraintBase::IsPosed() const {
 // Whether, taking part in the moves, it drives the one that S = s is in: its
 // value is then set by S, going from its value in the pose that the move is
 // from to that in the one it goes to. Each pose has the choice for the move
-// to it. If not, it's held at its own value through the move, or if it's a
-// reference, it's free, and only measures.
+// to it. If not, it's held at its own value through the move, or free, only
+// measuring, as chosen for the move.
 bool ConstraintBase::DrivesAtPose(double s) const {
     int to = SK.GetGroup(group)->PoseSegment(s) + 1;
     return !(poseFree & (1 << to));
@@ -353,6 +353,19 @@ bool ConstraintBase::DrivesChosenMove() const {
     return CanChoosePoseDriver() && !(poseFree & (1 << PoseDriversTo()));
 }
 
+// What it does in the move to the pose at index: drives it, set by S; or is
+// held at its own value through it; or is free, only measuring.
+int ConstraintBase::PoseStateIn(int to) const {
+    int bit = 1 << to;
+    if(!(poseFree & bit)) return POSE_DRIVES;
+    return (poseHeld & bit) ? POSE_HELD : POSE_FREE;
+}
+
+// And in the move that its drivers are chosen for now.
+int ConstraintBase::PoseStateInChosenMove() const {
+    return PoseStateIn(PoseDriversTo());
+}
+
 // Whether a drag that shapes its group into a pose leaves it free: what drives
 // the move to the pose; or before there are two poses, and so no moves, the
 // joint angles. What's held stays held.
@@ -370,12 +383,12 @@ bool ConstraintBase::FreeWhileShaping() const {
 }
 
 // Whether it only measures, generating no equations: if a drag that shapes a
-// pose leaves it free; or else, if it doesn't drive the move that its group
-// is in, or while a pose is edited, the move to that pose, which then holds
-// the pose, and it's a reference dimension.
+// pose leaves it free; or, taking part in the moves between poses, if it's
+// free in the move that its group is in, or while a pose is edited, the move
+// to that pose; or else if it's a reference dimension.
 bool ConstraintBase::ActsAsReference() const {
     if(FreeWhileShaping()) return true;
-    if(DrivesChosenMove()) return false;
+    if(CanChoosePoseDriver()) return PoseStateInChosenMove() == POSE_FREE;
     return reference;
 }
 

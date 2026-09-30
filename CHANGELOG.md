@@ -47,16 +47,16 @@ Poses:
   that in the pose after: by joint angles, a move in joint space; by the
   position of a tool, a straight line. A dimension that doesn't drive a move
   is held at its own value through it, like the length of a link, or a
-  joint locked for it; or if it's a reference, it's free, and only measures.
-  In pose mode the list of dimensions has a drives checkbox beside the
-  reference one, for the move that it names: the one that S is in, or at a
-  pose, the move to it, forward from the pose before, leaving the other
-  moves as they were. A new pose is moved to as the move that the group is
-  in when it's taught is, or from the second pose, by the joint angles and
-  whatever else has changed. A drag from a pose goes on into whichever move
-  it's dragged along. The list says whether the move is fully driven, or how
-  many degrees of freedom are left in it, or which of those driving or held
-  to let go, when there are too many.
+  joint locked for it; or it's free, and only measures. In pose mode the
+  list of dimensions chooses which, drives, held or free, for each
+  dimension, for the move that it names: the one that S is in, or at a pose,
+  the move to it, forward from the pose before, leaving the other moves as
+  they were. A new pose is moved to as the move that the group is in when
+  it's taught is, or from the second pose, by the joint angles and whatever
+  else has changed, the rest held, and references free. A drag from a pose
+  goes on into whichever move it's dragged along. The list says whether the
+  move is fully driven, or how many degrees of freedom are left in it, or
+  which of those driving or held to make free, when there are too many.
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping

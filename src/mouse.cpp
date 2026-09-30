@@ -1520,8 +1520,10 @@ void Constraint::SetValueFromExpr(Expr *e) {
 static void HoldInEveryPose(hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanChoosePoseDriver()) return;
-    int n = SK.GetGroup(c->group)->PoseCount(), all = (1 << n) - 1;
-    if((c->poseFree & all) != all) return;
+    int n = SK.GetGroup(c->group)->PoseCount();
+    for(int to = 1; to < n; to++) {
+        if(c->PoseStateIn(to) != Constraint::POSE_HELD) return;
+    }
     for(int i = 0; i < n; i++) c->poseValue[i] = c->IsJointAngle() ? c->JointAngleValue() : c->valA;
 }
 

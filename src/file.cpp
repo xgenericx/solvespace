@@ -220,6 +220,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.poseT",         'f',    &(SS.sv.c.poseValue[19])      },
     { 'c',  "Constraint.poseTaught",    'd',    &(SS.sv.c.poseTaught)         },
     { 'c',  "Constraint.poseFree",      'd',    &(SS.sv.c.poseFree)           },
+    { 'c',  "Constraint.poseHeld",      'd',    &(SS.sv.c.poseHeld)           },
     { 'c',  "Constraint.comment",       'S',    &(SS.sv.c.comment)            },
     { 'c',  "Constraint.disp.offset.x", 'f',    &(SS.sv.c.disp.offset.x)      },
     { 'c',  "Constraint.disp.offset.y", 'f',    &(SS.sv.c.disp.offset.y)      },
@@ -566,26 +567,32 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
             if(sv.c.poseTaught != 0 && !(sv.c.poseFree & 1)) {
                 sv.c.poseFree = (sv.c.reference ? (1 << Group::MAX_POSES) - 1 : 0) | 1;
             }
-            // And from before one that didn't drive a move was held during it,
-            // one that doesn't drive some move was free during it, as it is
-            // now as a reference. And one driving every move with the same
-            // value in every pose, like the length of a link, which was the
-            // structure, is held instead, which makes the same moves; but not
-            // a joint angle.
+            // And from before whether one that doesn't drive a move is held
+            // or free during it could be chosen for each move: it was free,
+            // or later, free if it was a reference, and held if not. And, from
+            // before either, one driving every move with the same value in
+            // every pose, like the length of a link, which was the structure,
+            // is held instead, which makes the same moves; but not a joint.
             if(sv.c.poseTaught != 0) {
-                sv.c.poseFree &= (1 << Group::MAX_POSES) - 1;
+                const int mask = (1 << Group::MAX_POSES) - 1;
+                sv.c.poseFree &= mask;
                 Group *g = SK.group.FindByIdNoOops(sv.c.group);
-                int n = g ? g->PoseCount() : 0, all = (1 << n) - 1;
-                if(g && g->poseVersion < 1 && (sv.c.poseFree & all & ~1)) sv.c.reference = true;
+                int n = g ? g->PoseCount() : 0, all = (1 << n) - 1,
+                    version = g ? g->poseVersion : 2;
+                if(version < 1) sv.c.poseHeld = 0;
+                if(version == 1) sv.c.poseHeld = sv.c.reference ? 0 : (sv.c.poseFree & mask & ~1);
                 bool joint = sv.c.type == Constraint::Type::ANGLE && sv.c.jointAngle != 0;
-                if(n >= 2 && (sv.c.poseTaught & all) == all && !joint &&
+                if(version < 2 && n >= 2 && (sv.c.poseTaught & all) == all && !joint &&
                    !(sv.c.poseFree & all & ~1)) {
                     bool same = true;
                     for(int i = 1; i < n; i++) {
                         if(fabs(sv.c.poseValue[i] - sv.c.poseValue[0]) >
                            1e-9 * max(1.0, fabs(sv.c.poseValue[0]))) same = false;
                     }
-                    if(same) sv.c.poseFree |= all;
+                    if(same) {
+                        sv.c.poseFree |= all;
+                        sv.c.poseHeld |= all & ~1;
+                    }
                 }
             }
             SK.constraint.Add(&(sv.c));
@@ -633,7 +640,7 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
     UpgradeLegacyData();
     // Whose poses are now as above.
     for(Group &g : SK.group) {
-        if(g.posesTaught) g.poseVersion = 1;
+        if(g.posesTaught) g.poseVersion = 2;
     }
 
     return true;
