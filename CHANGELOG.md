@@ -123,7 +123,10 @@ Poses:
   sketch can't be solved or would jump. Shaping a pose by dragging walks all
   of the moves again as it goes, as often as leaves the drag time to follow
   the mouse, so that the paths, the moves' timing, and the motion window's
-  tables and plots show what it does to all of them. Joint angles keep
+  tables and plots show what it does to all of them; and so does dragging
+  anything else that changes the moves, as a point that what's followed is
+  measured from, which is told by the group no longer being where the walk
+  found it at S. Moving along the moves by dragging doesn't. Joint angles keep
   counting turns through the moves, and one that only measures keeps its
   count, one solve to the next, even where the geometry is nearly singular,
   and at a pose is counted from where it was taught. Plain angles don't

@@ -636,17 +636,70 @@ static bool Dragging() {
     }
 }
 
+// Whether the group, where it is now, isn't as walking the moves found it at
+// this S: any of its points, or the dimensions whose motion is followed. As
+// when something is dragged that moves more than S does, like a point that
+// only a free line is measured from, which changes the moves, and not only
+// where the group is along them. Between the walk's steps, where it's found
+// as along a line between them, by as much as it bends there, or more.
+bool SolveSpaceUI::PoseWalkOutOfDate() {
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    const auto &tm = poseTiming;
+    if(!g || !g->PoseModeActive() || tm.group != g->h || tm.steps < 1) return false;
+    int n = g->PoseCount(), steps = tm.steps, last = (n - 1) * steps;
+    double u = g->poseS * steps;
+    if(u < 0 || u > last) return false;
+    int a = max(0, min(last - 1, (int)floor(u)));
+    double f = u - a;
+    auto differs = [&](double now, const std::vector<double> &y, int at) {
+        if(at < 0 || at + 1 >= (int)y.size() || !std::isfinite(y[at]) ||
+           !std::isfinite(y[at + 1])) {
+            return false;
+        }
+        double bend = 0;
+        if(at >= 1 && std::isfinite(y[at - 1])) bend = fabs(y[at + 1] - 2 * y[at] + y[at - 1]);
+        if(at + 2 < (int)y.size() && std::isfinite(y[at + 2])) {
+            bend = max(bend, fabs(y[at + 2] - 2 * y[at + 1] + y[at]));
+        }
+        double expect = y[at] + f * (y[at + 1] - y[at]);
+        return fabs(now - expect) > bend + 1e-6 * (1 + fabs(expect));
+    };
+    auto moved = [&](Vector now, const std::vector<Vector> &y, int at) {
+        for(int axis = 0; axis < 3; axis++) {
+            std::vector<double> c;
+            for(int j = at - 1; j <= at + 2; j++) {
+                c.push_back((j >= 0 && j < (int)y.size()) ? y[j].Element(axis) : NAN);
+            }
+            // Just the four around it, from the one before.
+            if(differs(now.Element(axis), c, 1)) return true;
+        }
+        return false;
+    };
+    for(size_t i = 0; i < tm.dims.size() && i < tm.values.size(); i++) {
+        Constraint *c = SK.constraint.FindByIdNoOops(tm.dims[i]);
+        if(c && differs(c->MeasuredValue(), tm.values[i], a)) return true;
+    }
+    if(poseWalk.group != g->h) return false;
+    for(size_t i = 0; i < poseWalk.points.size() && i < poseWalk.pointsAt.size(); i++) {
+        Entity *e = SK.entity.FindByIdNoOops(poseWalk.points[i]);
+        if(e && moved(e->PointGetNum(), poseWalk.pointsAt[i], a)) return true;
+    }
+    return false;
+}
+
 // Walk the active group along its moves again, if anything but S has changed
 // them. While dragging, only if the poses have, as in shaping one by dragging
-// it, since moving along the moves doesn't change them; then all of the moves,
-// so that what that does to all of them shows as it's done, but no more often
-// than leaves the drag as much time again, with where it stops walked after.
-// And without what's dragged pulling at the group at each step of the walk,
-// with the drag as it was after. Then show what it found.
+// it, or anything else has changed the moves, as when dragging a point that
+// what's followed is measured from; not when just moving along the moves,
+// which doesn't change them. Then all of the moves, so that what that does to
+// all of them shows as it's done, but no more often than leaves the drag as
+// much time again, with where it stops walked after. And without what's
+// dragged pulling at the group at each step of the walk, with the drag as it
+// was after. Then show what it found.
 void SolveSpaceUI::UpdatePoseWalk() {
     if(!poseWalk.dirty || poseWalk.hold) return;
     if(Dragging()) {
-        if(!poseWalk.posesChanged) return;
+        if(!poseWalk.posesChanged && !PoseWalkOutOfDate()) return;
         int64_t now = GetMilliseconds();
         if(now < poseWalk.nextWalk) {
             if(!poseWalk.timer) {
@@ -758,6 +811,11 @@ void SolveSpaceUI::WalkPoseMoves() {
     poseWalk.segmentDof.assign(n - 1, -1);
     poseWalk.segmentSolved.assign(n - 1, 1);
     poseWalk.mismatch.assign(n, 0);
+    // Where each of the group's points is at each step, from the first pose to
+    // the last, to tell if a drag has changed that.
+    poseWalk.points = groupPoints;
+    poseWalk.pointsAt.assign(groupPoints.size(),
+                             std::vector<Vector>(lastK + 1, Vector::From(NAN, NAN, NAN)));
     // And the values of the dimensions that drive any move, at each step from
     // the first pose to the last, to time the moves by.
     std::vector<hConstraint> captured = PoseCapturedDimensions(hg);
@@ -828,6 +886,9 @@ void SolveSpaceUI::WalkPoseMoves() {
             }
             for(size_t i = 0; i < capturedPoints.size(); i++) {
                 capturedPointsAt[i][k] = SK.GetEntity(capturedPoints[i])->PointGetNum();
+            }
+            for(size_t i = 0; i < groupPoints.size(); i++) {
+                poseWalk.pointsAt[i][k] = SK.GetEntity(groupPoints[i])->PointGetNum();
             }
         }
     };

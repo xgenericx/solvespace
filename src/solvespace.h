@@ -765,6 +765,8 @@ public:
         bool                walking;
         int64_t             nextWalk;
         Platform::TimerRef  timer;
+        std::vector<hEntity>                points;
+        std::vector<std::vector<Vector>>    pointsAt;
     } poseWalk;
     // The paths of some points as their group goes along its moves, a sample
     // at each step, each one OK, EXTRAPOLATED beyond the poses, FAILED to
@@ -783,6 +785,7 @@ public:
         std::vector<int>                                    flags;
         std::vector<std::vector<std::pair<Vector, Vector>>> frames;
     } posePreview;
+    bool PoseWalkOutOfDate();
     SEdgeList nakedEdges;
     struct {
         bool        draw;

@@ -2501,6 +2501,71 @@ TEST_CASE(walk_while_dragging) {
     SS.GW.pending.point = {};
 }
 
+// Dragging something that changes the moves, not only where the group is
+// along them, walks them again as it's done too, though no pose changes: as
+// dragging the base of an arm, which nothing holds, swings its whole path.
+// Moving along the moves by dragging doesn't, as they stay as they were.
+TEST_CASE(walk_while_dragging_what_changes_the_moves) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.MovePoseTo(hg, 1.5));
+    Retime();
+    CHECK_FALSE(SS.PoseWalkOutOfDate());
+
+    // Dragging the tip, which only moves S along the moves.
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    Vector from = PointAt(arm.tip);
+    for(int i = 1; i <= 5; i++) {
+        SK.GetEntity(arm.tip)->PointForceTo(from.Plus(Vector::From(0.1 * i, 0.1 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_FALSE(SS.PoseWalkOutOfDate());
+        CHECK_TRUE(SS.poseWalk.dirty);
+    }
+    CHECK_TRUE(fabs(G()->poseS - 1.5) > 1e-4);
+    // And somewhere the walk didn't find it.
+    SK.GetEntity(arm.tip)->PointForceTo(PointAt(arm.tip).Plus(Vector::From(1, 0, 0)));
+    CHECK_TRUE(SS.PoseWalkOutOfDate());
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+
+    // With the base let go, where the base line starts swings the arm about
+    // the shoulder, and so its whole path; which dragging it walks again.
+    hEntity start = arm.baseLine.request().entity(1);
+    std::vector<hConstraint> dragged;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.type == Constraint::Type::WHERE_DRAGGED &&
+           c.ptA.request() == arm.baseLine.request()) {
+            dragged.push_back(c.h);
+        }
+    }
+    CHECK_TRUE(dragged.size() == 2);
+    for(hConstraint hc : dragged) SK.constraint.RemoveById(hc);
+    Retime();
+    CHECK_FALSE(SS.PoseWalkOutOfDate());
+    size_t tip = std::find(SS.poseWalk.points.begin(), SS.poseWalk.points.end(), arm.tip) -
+                 SS.poseWalk.points.begin();
+    CHECK_TRUE(tip < SS.poseWalk.points.size());
+    Vector tipAtA = SS.poseWalk.pointsAt[tip][0];
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = start;
+    from = PointAt(start);
+    for(int i = 1; i <= 5; i++) {
+        SK.GetEntity(start)->PointForceTo(from.Plus(Vector::From(0, -0.5 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_FALSE(SS.poseWalk.dirty);
+        CHECK_FALSE(SS.PoseWalkOutOfDate());
+    }
+    CHECK_TRUE(SS.poseWalk.pointsAt[tip][0].Minus(tipAtA).Magnitude() > 0.1);
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+}
+
 // The arm moved by its joints to B, its tip going along a path that bends, and
 // by its tip to C, along a straight line; its tip placed by its x and y. Both
 // moves timed auto.
