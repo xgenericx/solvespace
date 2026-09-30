@@ -424,7 +424,11 @@ public:
         DIM_PEAK_SPEED        = 909,
         DIM_PEAK_ACCEL        = 910,
         POSE_RAMP             = 911,
-        POSE_AT_TIME          = 912
+        POSE_AT_TIME          = 912,
+        POINT_MAX_SPEED       = 913,
+        POINT_MAX_ACCEL       = 914,
+        POINT_PEAK_SPEED      = 915,
+        POINT_PEAK_ACCEL      = 916
     };
     struct {
         bool        showAgain;
@@ -565,6 +569,7 @@ public:
     static void ScreenPoseChangeTime(int link, uint32_t v);
     static void ScreenPoseChangeSpeed(int link, uint32_t v);
     static void ScreenShowMotion(int link, uint32_t v);
+    static void ScreenFollowPoint(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 
     // These ones do stuff with the edit control
@@ -641,6 +646,7 @@ public:
         hGroup              group;
         int                 i;
         hConstraint         constraint;
+        hEntity             point;
     } edit;
 
     // What the cells of the tables are, from one column to another of a row
@@ -706,6 +712,8 @@ public:
     static void ScreenChangeRamp(int link, uint32_t v);
     static void ScreenChangeLimit(int link, uint32_t v);
     static void ScreenChangePeak(int link, uint32_t v);
+    static void ScreenChangePointLimit(int link, uint32_t v);
+    static void ScreenChangePointPeak(int link, uint32_t v);
     static void ScreenExport(int link, uint32_t v);
 };
 

@@ -94,7 +94,17 @@ Poses:
   tool, has a row of its own in both tables: how far it has gone along its
   path, and how fast it goes, and speeds up, itself, in whatever direction;
   for distances square to each other, the root of the sum of the squares of
-  theirs. The plots come from walking the moves, without solving again, and
+  theirs. Any point of the group can be followed there too, as the tip of an
+  arm moved only by its joints: select it, and in the property browser,
+  follow its motion. How fast a point itself goes, and speeds up, can be
+  limited, which moves timed auto keep to: along a straight line, as quick as
+  a trapezoid can go within both; along a path that bends, scaled so that
+  where it's nearest either, it meets it. And in a move with its time typed,
+  its top speed or acceleration can be set, as for a dimension, how long the
+  move speeds up for found by trying, which solves nothing again. Moves timed
+  auto are as quick as all of their limits allow, of dimensions free in them
+  too, whether that's quicker or slower than their drivers alone would have
+  them. The plots come from walking the moves, without solving again, and
   follow S as the moves play. It exports, through all of the moves, a table
   of the time, S, and each one's value, speed and acceleration, and plots of
   those against time, with the poses and limits marked.

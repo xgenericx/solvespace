@@ -256,6 +256,28 @@ void TextWindow::ScreenPoseChangeSpeed(int link, uint32_t v) {
     SS.TW.ShowEditControl(3, ssprintf("%.6g", speed));
     SS.TW.edit.meaning = Edit::POSE_PLAY_SPEED;
 }
+// Follow a point's motion in the motion window, showing it there; or stop,
+// and with that, any limits set on it there.
+void TextWindow::ScreenFollowPoint(int link, uint32_t v) {
+    Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(!g) return;
+    SS.UndoRemember();
+    g = SK.GetGroup(SS.GW.activeGroup);
+    Group::PointMotion *pm = g->AddPointMotion(hEntity{ v });
+    if(!pm) {
+        Error(_("A group can follow, and limit, at most %d points."),
+              (int)Group::MAX_POINT_MOTIONS);
+        return;
+    }
+    bool follow = !pm->follow;
+    if(follow) {
+        pm->follow = 1;
+    } else {
+        *pm = {};
+    }
+    SS.MarkGroupDirty(g->h);
+    if(follow) ScreenShowMotion(link, v);
+}
 // The motion window, for how the moves go in time: shown, or if it is, to the
 // front.
 void TextWindow::ScreenShowMotion(int link, uint32_t v) {

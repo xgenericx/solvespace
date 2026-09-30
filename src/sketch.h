@@ -241,6 +241,21 @@ public:
     // the default. Each move starts and ends at rest.
     double      poseTime[MAX_POSES];
     double      poseAccel[MAX_POSES];
+    // Points whose motion is followed in the motion window, besides those
+    // that two or more of the dimensions driving any move place; and limits
+    // on how fast any of them goes itself, and speeds up, or 0 for none. A
+    // point's slot is empty when it's none of those.
+    enum { MAX_POINT_MOTIONS = 8 };
+    struct PointMotion {
+        hEntity     point;
+        int         follow;
+        double      maxSpeed;
+        double      maxAccel;
+    };
+    PointMotion pointMotion[MAX_POINT_MOTIONS];
+    const PointMotion *PointMotionOf(hEntity he) const;
+    PointMotion *AddPointMotion(hEntity he);
+    void TidyPointMotions();
 
     bool        clean;
     bool        dofCheckOk;

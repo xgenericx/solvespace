@@ -147,11 +147,29 @@ std::vector<hEntity> SolveSpaceUI::PoseCapturedPoints(hGroup hg,
         placed.push_back(points[i]);
         if(placedBy) placedBy->push_back(by[i]);
     }
+    // And those of the group followed by choice, which nothing may place.
+    Group *g = SK.group.FindByIdNoOops(hg);
+    for(int i = 0; g && i < Group::MAX_POINT_MOTIONS; i++) {
+        const Group::PointMotion &pm = g->pointMotion[i];
+        if(!pm.point.v || !pm.follow) continue;
+        Entity *e = SK.entity.FindByIdNoOops(pm.point);
+        if(!e || !e->IsPoint() || e->group != hg) continue;
+        if(std::find(placed.begin(), placed.end(), pm.point) != placed.end()) continue;
+        placed.push_back(pm.point);
+        if(placedBy) placedBy->push_back({});
+    }
     return placed;
 }
 
-// Such a point, by the dimensions that place it.
-std::string SolveSpaceUI::PosePointName(const std::vector<hConstraint> &placedBy) {
+// Such a point, by the dimensions that place it, if any; or else by which of
+// the points of its request, or group, it is.
+std::string SolveSpaceUI::PosePointName(hEntity he, const std::vector<hConstraint> &placedBy) {
+    if(placedBy.empty()) {
+        if(he.isFromRequest()) {
+            return ssprintf("point %d of r%03x", (int)(he.v & 0xffff), he.request().v);
+        }
+        return ssprintf("point %d of g%03x", (int)(he.v & 0xffff), he.group().v);
+    }
     std::string name = "point ";
     for(size_t i = 0; i < placedBy.size(); i++) {
         name += ssprintf("%sc%03x", (i > 0) ? "+" : "", placedBy[i].v);
@@ -159,8 +177,78 @@ std::string SolveSpaceUI::PosePointName(const std::vector<hConstraint> &placedBy
     return name;
 }
 
+// A point's slot, for following it, and for limits on it.
+const Group::PointMotion *Group::PointMotionOf(hEntity he) const {
+    for(const PointMotion &pm : pointMotion) {
+        if(he.v && pm.point == he) return &pm;
+    }
+    return NULL;
+}
+Group::PointMotion *Group::AddPointMotion(hEntity he) {
+    for(PointMotion &pm : pointMotion) {
+        if(pm.point == he) return &pm;
+    }
+    for(PointMotion &pm : pointMotion) {
+        if(pm.point.v) continue;
+        pm = {};
+        pm.point = he;
+        return &pm;
+    }
+    return NULL;
+}
+// Emptying those neither followed nor limited.
+void Group::TidyPointMotions() {
+    for(PointMotion &pm : pointMotion) {
+        if(pm.point.v && !pm.follow && pm.maxSpeed <= 0 && pm.maxAccel <= 0) pm = {};
+    }
+}
+
 static bool Finite(Vector v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+// How fast a point goes along S, and how fast that changes, at each step of
+// move k, from where it is at the steps either side, as for a dimension free
+// in the move; not finite where it couldn't be solved.
+struct PointRates {
+    std::vector<Vector> d1, d2;
+};
+static PointRates RatesAlong(const std::vector<Vector> &y, int k, int steps) {
+    PointRates r;
+    const double h = 1.0 / steps;
+    r.d1.assign(steps + 1, Vector::From(NAN, NAN, NAN));
+    r.d2.assign(steps + 1, Vector::From(NAN, NAN, NAN));
+    for(int j = 0; j <= steps; j++) {
+        int at = k * steps + j,
+            lo = max(k * steps, at - 1), hi = min((k + 1) * steps, at + 1);
+        if(hi >= (int)y.size() || !Finite(y[lo]) || !Finite(y[at]) || !Finite(y[hi])) continue;
+        r.d1[j] = y[hi].Minus(y[lo]).ScaledBy(1.0 / ((hi - lo) * h));
+        r.d2[j] = (lo < at && at < hi)
+                      ? y[hi].Minus(y[at].ScaledBy(2)).Plus(y[lo]).ScaledBy(1.0 / (h * h))
+                      : Vector::From(0, 0, 0);
+    }
+    return r;
+}
+// The most that it goes, and speeds up, in whatever direction, over the move
+// with that profile.
+static void PointPeaks(const PointRates &r, const Profile &p, double *pv, double *pa) {
+    *pv = *pa = 0;
+    int steps = (int)r.d1.size() - 1;
+    for(int j = 0; j <= steps; j++) {
+        if(!Finite(r.d1[j])) continue;
+        double sd, sdd;
+        ProfileAtS(p, (double)j / steps, &sd, &sdd);
+        *pv = max(*pv, r.d1[j].ScaledBy(sd).Magnitude());
+        *pa = max(*pa, r.d2[j].ScaledBy(sd * sd).Plus(r.d1[j].ScaledBy(sdd)).Magnitude());
+    }
+}
+// And the most it goes along S; for a straight line, how far it goes.
+static double MostAlong(const PointRates &r) {
+    double most = 0;
+    for(const Vector &v : r.d1) {
+        if(Finite(v)) most = max(most, v.Magnitude());
+    }
+    return most;
 }
 
 // Time the moves, and find the peaks of the dimensions that drive any, from
@@ -185,15 +273,25 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount();
     const double h = 1.0 / steps;
+    size_t points = min(poseTiming.points.size(), pointValues.size());
 
     for(int k = 0; k + 1 < n; k++) {
         int to = k + 1;
         PoseMoveTiming m = {};
+        // How the points go along it, and the limits on them, if any.
+        std::vector<PointRates> rates(points);
+        std::vector<const Group::PointMotion *> motion(points, NULL);
+        for(size_t i = 0; i < points; i++) {
+            rates[i] = RatesAlong(pointValues[i], k, steps);
+            motion[i] = g->PointMotionOf(poseTiming.points[i]);
+        }
         // Those driving it limit it in proportion to how far each goes: as a
         // fraction of the move, to V of it per second, and A per second per
-        // second.
+        // second. And the points with limits, as if each drove it as far as it
+        // goes along it at the most; which, in a straight line, it does.
         double V = INFINITY, A = INFINITY;
         hConstraint byV = {}, byA = {};
+        hEntity byVPoint = {}, byAPoint = {};
         for(hConstraint hc : poseTiming.dims) {
             Constraint *c = SK.GetConstraint(hc);
             if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
@@ -206,6 +304,21 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
             if(c->maxAccel > 0 && c->maxAccel / d < A) {
                 A = c->maxAccel / d;
                 byA = hc;
+            }
+        }
+        for(size_t i = 0; i < points; i++) {
+            const Group::PointMotion *pm = motion[i];
+            double d = MostAlong(rates[i]);
+            if(!pm || d < 1e-12) continue;
+            if(pm->maxSpeed > 0 && pm->maxSpeed / d < V) {
+                V = pm->maxSpeed / d;
+                byV = {};
+                byVPoint = poseTiming.points[i];
+            }
+            if(pm->maxAccel > 0 && pm->maxAccel / d < A) {
+                A = pm->maxAccel / d;
+                byA = {};
+                byAPoint = poseTiming.points[i];
             }
         }
         bool typed = (g->poseTime[to] > 0);
@@ -222,22 +335,26 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
                 m.time = 2 * m.accel;
                 m.why = MOVE_TIME_ACCEL;
                 m.limitedBy = byA;
+                m.limitedByPoint = byAPoint;
             } else {
                 m.accel = V / A;
                 m.time = 1 / V + V / A;
                 m.why = MOVE_TIME_SPEED;
                 m.limitedBy = byV;
+                m.limitedByPoint = byVPoint;
             }
         } else if(std::isfinite(V)) {
             m.time = 1 / (V * (1 - DEFAULT_ACCEL));
             m.accel = DEFAULT_ACCEL * m.time;
             m.why = MOVE_TIME_SPEED;
             m.limitedBy = byV;
+            m.limitedByPoint = byVPoint;
         } else if(std::isfinite(A)) {
             m.accel = 1 / sqrt(A);
             m.time = 2 * m.accel;
             m.why = MOVE_TIME_ACCEL;
             m.limitedBy = byA;
+            m.limitedByPoint = byAPoint;
         } else {
             m.time = 1;
             m.accel = DEFAULT_ACCEL;
@@ -273,29 +390,53 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
                 *pa = max(*pa, fabs(d2 * sd * sd + d1 * sdd));
             }
         };
-        // And unless typed, it takes longer if those free in it would go
-        // too fast; with the same shape, speeds go as 1 / time, and
-        // accelerations as 1 / time squared.
+        // And unless typed, as quick as all of the limits allow, of those
+        // free in it, and of the points, whose paths may bend, as well as of
+        // those driving it: with the profile's shape as it is, speeds go as
+        // 1 / time, and accelerations as 1 / time squared; so its time is
+        // scaled by as much as the one furthest from its limit, either way, is
+        // from it, which then meets it, and none go past. Unless that's as the
+        // time already is, as those driving it set it.
         if(!typed) {
-            double stretch = 1;
+            double scale = 0;
+            int why = m.why;
+            hConstraint by = {};
+            hEntity byPoint = {};
+            auto against = [&](double pv, double pa, double maxSpeed, double maxAccel,
+                               hConstraint hc, hEntity he) {
+                if(maxSpeed > 0 && pv / maxSpeed > scale) {
+                    scale = pv / maxSpeed;
+                    why = MOVE_TIME_SPEED;
+                    by = hc;
+                    byPoint = he;
+                }
+                if(maxAccel > 0 && sqrt(pa / maxAccel) > scale) {
+                    scale = sqrt(pa / maxAccel);
+                    why = MOVE_TIME_ACCEL;
+                    by = hc;
+                    byPoint = he;
+                }
+            };
             for(size_t i = 0; i < poseTiming.dims.size(); i++) {
                 Constraint *c = SK.GetConstraint(poseTiming.dims[i]);
-                if(c->PoseStateIn(to) != Constraint::POSE_FREE) continue;
                 double pv, pa;
                 peaks(i, &pv, &pa);
-                if(c->maxSpeed > 0 && pv / c->maxSpeed > stretch) {
-                    stretch = pv / c->maxSpeed;
-                    m.why = MOVE_TIME_SPEED;
-                    m.limitedBy = c->h;
-                }
-                if(c->maxAccel > 0 && sqrt(pa / c->maxAccel) > stretch) {
-                    stretch = sqrt(pa / c->maxAccel);
-                    m.why = MOVE_TIME_ACCEL;
-                    m.limitedBy = c->h;
-                }
+                against(pv, pa, c->maxSpeed, c->maxAccel, c->h, {});
             }
-            m.time *= stretch;
-            m.accel *= stretch;
+            Profile p = ProfileOf(m.time, m.accel);
+            for(size_t i = 0; i < points; i++) {
+                if(!motion[i]) continue;
+                double pv, pa;
+                PointPeaks(rates[i], p, &pv, &pa);
+                against(pv, pa, motion[i]->maxSpeed, motion[i]->maxAccel, {}, poseTiming.points[i]);
+            }
+            if(scale > 0 && fabs(scale - 1) > 1e-9) {
+                m.time *= scale;
+                m.accel *= scale;
+                m.why = why;
+                m.limitedBy = by;
+                m.limitedByPoint = byPoint;
+            }
         }
         m.peakSpeed.assign(poseTiming.dims.size(), 0);
         m.peakAccel.assign(poseTiming.dims.size(), 0);
@@ -310,29 +451,111 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
         Profile p = ProfileOf(m.time, m.accel);
         m.pointPeakSpeed.assign(poseTiming.points.size(), 0);
         m.pointPeakAccel.assign(poseTiming.points.size(), 0);
-        for(size_t i = 0; i < poseTiming.points.size() && i < pointValues.size(); i++) {
-            const std::vector<Vector> &y = pointValues[i];
-            for(int j = 0; j <= steps; j++) {
-                int at = k * steps + j,
-                    lo = max(k * steps, at - 1), hi = min(to * steps, at + 1);
-                if(hi >= (int)y.size() || !Finite(y[lo]) || !Finite(y[at]) || !Finite(y[hi])) {
-                    continue;
-                }
-                Vector d1 = y[hi].Minus(y[lo]).ScaledBy(1.0 / ((hi - lo) * h)), d2 = {};
-                if(lo < at && at < hi) {
-                    d2 = y[hi].Minus(y[at].ScaledBy(2)).Plus(y[lo]).ScaledBy(1.0 / (h * h));
-                }
-                double sd, sdd;
-                ProfileAtS(p, j * h, &sd, &sdd);
-                m.pointPeakSpeed[i] = max(m.pointPeakSpeed[i], d1.ScaledBy(sd).Magnitude());
-                m.pointPeakAccel[i] = max(m.pointPeakAccel[i],
-                                          d2.ScaledBy(sd * sd).Plus(d1.ScaledBy(sdd)).Magnitude());
-            }
+        for(size_t i = 0; i < points; i++) {
+            PointPeaks(rates[i], p, &m.pointPeakSpeed[i], &m.pointPeakAccel[i]);
             poseTiming.pointPeakSpeed[i] = max(poseTiming.pointPeakSpeed[i], m.pointPeakSpeed[i]);
             poseTiming.pointPeakAccel[i] = max(poseTiming.pointPeakAccel[i], m.pointPeakAccel[i]);
         }
         poseTiming.moves.push_back(m);
     }
+}
+
+// Whether the top speed and acceleration of a point in a move can be set: if
+// the move's time is typed, and the point goes anywhere in it.
+bool SolveSpaceUI::PosePointPeakCanBeSet(hGroup hg, int to, hEntity point) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    const auto &tm = poseTiming;
+    if(!g || tm.group != hg || to < 1 || to >= g->PoseCount() || g->poseTime[to] <= 0) {
+        return false;
+    }
+    auto at = std::find(tm.points.begin(), tm.points.end(), point);
+    size_t i = at - tm.points.begin();
+    if(at == tm.points.end() || i >= tm.pointValues.size()) return false;
+    return MostAlong(RatesAlong(tm.pointValues[i], to - 1, tm.steps)) > 1e-9;
+}
+
+// How long a move with its time typed must speed up for, and slow down for,
+// for a point to go at this top speed, or to speed up at this most, in
+// whatever direction; or -1 if it can't in that time, with the least and the
+// most that it could, from lo to hi. Unless the point goes in a straight line
+// that doesn't follow from a formula, so it's found by trying: first over all
+// that the move could speed up for, from very nearly none to half its time,
+// spread evenly by ratio, then halving the way between the two either side of
+// what's wanted that are nearest to how long it speeds up for now. Each try is
+// only the profile at the steps of the walk along the move, with how the point
+// goes there; nothing is solved.
+double SolveSpaceUI::PoseRampForPointPeak(hGroup hg, int to, hEntity point, bool accel,
+                                          double want, double *lo, double *hi) {
+    *lo = *hi = 0;
+    if(!PosePointPeakCanBeSet(hg, to, point)) return -1;
+    Group *g = SK.GetGroup(hg);
+    const auto &tm = poseTiming;
+    size_t i = std::find(tm.points.begin(), tm.points.end(), point) - tm.points.begin();
+    PointRates r = RatesAlong(tm.pointValues[i], to - 1, tm.steps);
+    const double T = g->poseTime[to];
+    auto peak = [&](double ta) {
+        double pv, pa;
+        PointPeaks(r, ProfileOf(T, ta), &pv, &pa);
+        return accel ? pa : pv;
+    };
+
+    const int TRIES = 64;
+    const double least = 1e-4 * T, most = T / 2;
+    std::vector<double> tas(TRIES), peaks(TRIES);
+    *lo = INFINITY;
+    for(int t = 0; t < TRIES; t++) {
+        tas[t] = least * pow(most / least, (double)t / (TRIES - 1));
+        peaks[t] = peak(tas[t]);
+        *lo = min(*lo, peaks[t]);
+        *hi = max(*hi, peaks[t]);
+    }
+    // What's typed may be a value as shown, rounded, so just past what can be
+    // had is taken as that. Harder than it can go even speeding up in the
+    // least that's tried, sooner still, as in no time it would go without
+    // limit, and it goes nearly as one over how long.
+    const double ROUNDED = 1e-3;
+    if(want < *lo) {
+        if(want < *lo * (1 - ROUNDED)) return -1;
+        want = *lo;
+    }
+    if(want > *hi) {
+        if(accel) {
+            if(peaks[0] >= *hi * (1 - ROUNDED)) {
+                *hi = INFINITY;
+                return max(1e-9 * T, least * peaks[0] / want);
+            }
+            return -1;
+        }
+        if(want > *hi * (1 + ROUNDED)) return -1;
+        want = *hi;
+    }
+    if(accel && peaks[0] >= *hi * (1 - ROUNDED)) *hi = INFINITY;
+
+    // Of the tries either side of it, the two nearest how long it speeds up
+    // for now.
+    double now = T * ((g->poseAccel[to] > 0) ? min(0.5, g->poseAccel[to]) : DEFAULT_ACCEL);
+    int best = -1;
+    for(int t = 0; t + 1 < TRIES; t++) {
+        double a = peaks[t] - want, b = peaks[t + 1] - want;
+        if((a > 0 && b > 0) || (a < 0 && b < 0)) continue;
+        if(best < 0 || fabs(log(sqrt(tas[t] * tas[t + 1]) / now)) <
+                       fabs(log(sqrt(tas[best] * tas[best + 1]) / now))) {
+            best = t;
+        }
+    }
+    if(best < 0) return -1;
+    double a = tas[best], b = tas[best + 1], va = peaks[best] - want;
+    if(fabs(va) <= 1e-12 * max(1.0, want)) return a;
+    for(int it = 0; it < 60 && b - a > 1e-12 * T; it++) {
+        double mid = sqrt(a * b), vm = peak(mid) - want;
+        if((vm > 0) == (va > 0)) {
+            a = mid;
+            va = vm;
+        } else {
+            b = mid;
+        }
+    }
+    return sqrt(a * b);
 }
 
 // Whether the top speed and acceleration of a dimension in a move can be set:
@@ -747,7 +970,11 @@ bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
         Panel p = {};
         p.unit = SS.UnitName();
         p.scale = 1 / SS.MmPerUnit();
-        p.name = PosePointName(poseTiming.pointDims[d]);
+        p.name = PosePointName(tr.points[d], poseTiming.pointDims[d]);
+        if(const Group::PointMotion *pm = SK.GetGroup(hg)->PointMotionOf(tr.points[d])) {
+            p.limits[1] = pm->maxSpeed;
+            p.limits[2] = pm->maxAccel;
+        }
         p.series[0] = &tr.pointTravel[d];
         p.series[1] = &tr.pointSpeed[d];
         p.series[2] = &tr.pointAccel[d];

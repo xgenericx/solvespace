@@ -591,6 +591,23 @@ void TextWindow::DescribeSelection() {
             Printf(true, "%Fl%D%f%Ll(preview their paths between the poses)%E",
                    active->h.v, &TextWindow::ScreenPosePreview);
         }
+        // And a point of it can be followed in the motion window, to see how
+        // fast it goes itself, and to limit that; unless its dimensions put
+        // it there already.
+        if(gs.points == 1 && gs.n == 1) {
+            Entity *pt = SK.GetEntity(gs.point[0]);
+            const auto &tm = SS.poseTiming;
+            auto at = std::find(tm.points.begin(), tm.points.end(), pt->h);
+            size_t i = at - tm.points.begin();
+            bool placed = at != tm.points.end() && i < tm.pointDims.size() &&
+                          !tm.pointDims[i].empty();
+            const Group::PointMotion *pm = active->PointMotionOf(pt->h);
+            if(pt->group == active->h && !placed) {
+                Printf(true, "%Fl%D%f%Ll%s%E", pt->h.v, &TextWindow::ScreenFollowPoint,
+                       (pm && pm->follow) ? "(stop following its motion)"
+                                          : "(follow its motion, in the motion window)");
+            }
+        }
     }
 
     Printf(true, "%Fl%f%Ll(unselect all)%E", &TextWindow::ScreenUnselectAll);

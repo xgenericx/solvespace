@@ -57,6 +57,15 @@ static RgbaColor TableColor(const float *table, char c) {
     return RgbaColor::FromFloat(table[c*3+0], table[c*3+1], table[c*3+2]);
 }
 
+// A point whose motion is followed, by the dimensions that place it, if any.
+static std::string PointName(hEntity he) {
+    const auto &tm = SS.poseTiming;
+    auto at = std::find(tm.points.begin(), tm.points.end(), he);
+    size_t i = at - tm.points.begin();
+    if(at == tm.points.end() || i >= tm.pointDims.size()) return SS.PosePointName(he, {});
+    return SS.PosePointName(he, tm.pointDims[i]);
+}
+
 void MotionWindow::Init() {
     if(!window) {
         window = Platform::CreateWindow(Platform::Window::Kind::TOOL, SS.GW.window);
@@ -211,6 +220,7 @@ void MotionWindow::ShowMotion() {
         bool typed = (m.why == SolveSpaceUI::MOVE_TIME_TYPED);
         Constraint *by = SK.constraint.FindByIdNoOops(m.limitedBy);
         std::string byName = by ? by->DescriptionString() : std::string("?");
+        if(m.limitedByPoint.v) byName = PointName(m.limitedByPoint);
         std::string move = ssprintf("%c to %c", Group::PoseName(k), Group::PoseName(to)),
                     time = ssprintf("%.4g s", m.time), ramp = ssprintf("%.3g s", m.accel),
                     why, freedom;
@@ -361,46 +371,86 @@ void MotionWindow::ShowMotion() {
         AddTip(col, MAX_COLS, "worked out: the most in any of the moves; red, where a move "
                               "with its time typed goes past a limit");
     }
-    // And the points that two or more of them place: how fast each goes, and
-    // speeds up, itself, in whatever direction; which has no limits.
+    // And the points that two or more of them place, or that are followed:
+    // how fast each goes, and speeds up, itself, in whatever direction; with
+    // limits of their own, if set, which moves timed auto keep to, along a
+    // path that bends too; and in a move with its time typed, its peaks set
+    // by clicking them, as for a dimension that drives it.
     std::string inMove = ssprintf("%c to %c", Group::PoseName(chosen), Group::PoseName(chosen + 1));
     for(size_t i = 0; i < tm.points.size() && i < tm.pointDims.size(); i++) {
         Entity *e = SK.entity.FindByIdNoOops(tm.points[i]);
         if(!e || i >= move.pointPeakSpeed.size()) continue;
+        const Group::PointMotion *pm = g->PointMotionOf(e->h);
+        double maxSpeed = pm ? pm->maxSpeed : 0, maxAccel = pm ? pm->maxAccel : 0;
+        bool settable = SS.PosePointPeakCanBeSet(hg, chosen + 1, e->h);
         double pv = move.pointPeakSpeed[i], pa = move.pointPeakAccel[i],
                av = tm.pointPeakSpeed[i], aa = tm.pointPeakAccel[i];
-        std::string name = SS.PosePointName(tm.pointDims[i]),
+        auto over = [&](double v, double limit) { return limit > 0 && v > limit * (1 + 1e-6); };
+        auto peakColor = [&](double v, double limit) {
+            if(over(v, limit)) return 'x';
+            return settable ? 'l' : 'd';
+        };
+        std::string name = PointName(e->h),
+                    vmax = RateString(UNIT_DISTANCE, maxSpeed, false),
+                    amax = RateString(UNIT_DISTANCE, maxAccel, true),
                     vin = (pv > 0) ? RateString(UNIT_DISTANCE, pv, false) : "0",
                     ain = (pa > 0) ? RateString(UNIT_DISTANCE, pa, true) : "0",
                     vany = (av > 0) ? RateString(UNIT_DISTANCE, av, false) : "0",
                     aany = (aa > 0) ? RateString(UNIT_DISTANCE, aa, true) : "0";
-        Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E%s%Fg%s%E%s%Fg%s%E%s"
-                      "%Fd%s%E%s%Fd%s%E%s%Fd%s%E%s%Fd%s%E",
+        Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E%s"
+                      "%Fl%Ls%D%f%h%s%E%s%Fl%La%D%f%h%s%E%s"
+                      "%Fp%Lp%D%f%h%s%E%s%Fp%Lp%D%f%h%s%E%s"
+                      "%Fp%s%E%s%Fp%s%E",
                ((tm.dims.size() + i) & 1) ? 'd' : 'a',
                e->h.v, &TextWindow::ScreenSelectEntity, &TextWindow::ScreenHoverEntity,
                name.c_str(), Pad(name, NAME_COLS).c_str(),
-               "-", Pad("-", RATE_COLS).c_str(), "-", Pad("-", RATE_COLS).c_str(),
-               vin.c_str(), Pad(vin, RATE_COLS).c_str(), ain.c_str(), Pad(ain, RATE_COLS).c_str(),
-               vany.c_str(), Pad(vany, RATE_COLS).c_str(), aany.c_str());
+               e->h.v, &ScreenChangePointLimit, &TextWindow::ScreenHoverEntity, vmax.c_str(),
+               Pad(vmax, RATE_COLS).c_str(),
+               e->h.v, &ScreenChangePointLimit, &TextWindow::ScreenHoverEntity, amax.c_str(),
+               Pad(amax, RATE_COLS).c_str(),
+               peakColor(pv, maxSpeed), settable ? (int)'s' : (int)NOT_A_LINK, e->h.v,
+               &ScreenChangePointPeak, &TextWindow::ScreenHoverEntity, vin.c_str(),
+               Pad(vin, RATE_COLS).c_str(),
+               peakColor(pa, maxAccel), settable ? (int)'a' : (int)NOT_A_LINK, e->h.v,
+               &ScreenChangePointPeak, &TextWindow::ScreenHoverEntity, ain.c_str(),
+               Pad(ain, RATE_COLS).c_str(),
+               over(av, maxSpeed) ? 'x' : 'd', vany.c_str(), Pad(vany, RATE_COLS).c_str(),
+               over(aa, maxAccel) ? 'x' : 'd', aany.c_str());
+
         std::string placedBy;
         for(size_t j = 0; j < tm.pointDims[i].size(); j++) {
             placedBy += ssprintf("%s%sc%03x", (j == 0) ? "" : ", ",
                                  (j > 0 && j + 1 == tm.pointDims[i].size()) ? "and " : "",
                                  tm.pointDims[i][j].v);
         }
+        std::string peakTip;
+        if(settable) {
+            peakTip = "in " + inMove + ", whose time is typed: click to set it; the move keeps "
+                      "its time, and speeds up for as long as that takes";
+        } else if(move.why != SolveSpaceUI::MOVE_TIME_TYPED) {
+            peakTip = "worked out, as " + inMove + " is as quick as the limits allow: type "
+                      "its time to set this";
+        } else {
+            peakTip = "it doesn't move in " + inMove;
+        }
         int col = 3;
-        AddTip(col, col + NAME_COLS, "the point of " + e->DescriptionString() + " that " +
-                                     placedBy + " place: click to select it in the sketch");
+        AddTip(col, col + NAME_COLS, "the point of " + e->DescriptionString() +
+                                     (placedBy.empty() ? std::string(", followed")
+                                                       : " that " + placedBy + " place") +
+                                     ": click to select it in the sketch");
         col += NAME_COLS;
-        AddTip(col, col + 2 * RATE_COLS, "a point has no limits of its own; the dimensions that "
-                                         "place it do");
+        AddTip(col, col + RATE_COLS, "the fastest the point itself may go, in whatever "
+                                     "direction: click to change it, or to none; moves timed "
+                                     "auto keep to it, along curves too");
+        col += RATE_COLS;
+        AddTip(col, col + RATE_COLS, "the most it may speed up, or slow down, or turn, a second "
+                                     "per second: click to change it, or to none");
+        col += RATE_COLS;
+        AddTip(col, col + 2 * RATE_COLS, peakTip + "; for distances square to each other, like "
+                                         "x and y, the root of the sum of the squares of theirs");
         col += 2 * RATE_COLS;
-        AddTip(col, col + 2 * RATE_COLS, "how fast the point itself goes, and speeds up, in " +
-                                         inMove + ", in whatever direction: for distances square "
-                                         "to each other, like x and y, the root of the sum of the "
-                                         "squares of theirs");
-        col += 2 * RATE_COLS;
-        AddTip(col, MAX_COLS, "worked out: the most in any of the moves");
+        AddTip(col, MAX_COLS, "worked out: the most in any of the moves; red, where a move "
+                              "with its time typed goes past a limit");
     }
 
     // And the plots: at times through all of the moves, with each end of
@@ -461,7 +511,7 @@ void MotionWindow::ShowMotion() {
     // Its name, and beside the plots, where it is at the time S is at, and
     // how fast it goes, and speeds up, there.
     auto showName = [&](PlotRow *p, const std::string &text, uint32_t data, LinkFunction *select,
-                    LinkFunction *hover, const std::string &tip,
+                        LinkFunction *hover, const std::string &tip,
                         const std::vector<std::string> &lines) {
         Printf(true, "   %Fp%Ll%D%f%h%s%E", p->color, data, select, hover, text.c_str());
         p->row = rows - 1;
@@ -486,10 +536,10 @@ void MotionWindow::ShowMotion() {
         p.limit[ACCEL] = c->maxAccel;
         range(&p);
         showName(&p, c->DescriptionString(), c->h.v, &TextWindow::ScreenSelectConstraint,
-             &TextWindow::ScreenHoverConstraint, "click to select it in the sketch",
-             { "at " + InUnits(p.unit, now.value[i][0], 0),
-               "going " + InUnits(p.unit, now.speed[i][0], 1),
-               "speeding up " + InUnits(p.unit, now.accel[i][0], 2) });
+                 &TextWindow::ScreenHoverConstraint, "click to select it in the sketch",
+                 { "at " + InUnits(p.unit, now.value[i][0], 0),
+                   "going " + InUnits(p.unit, now.speed[i][0], 1),
+                   "speeding up " + InUnits(p.unit, now.accel[i][0], 2) });
         plots.push_back(p);
     }
     // And for the points, how far each has gone along its path, and how fast
@@ -505,14 +555,18 @@ void MotionWindow::ShowMotion() {
         p.curve[VALUE] = tr.pointTravel[i];
         p.curve[SPEED] = tr.pointSpeed[i];
         p.curve[ACCEL] = tr.pointAccel[i];
+        if(const Group::PointMotion *pm = g->PointMotionOf(e->h)) {
+            p.limit[SPEED] = pm->maxSpeed;
+            p.limit[ACCEL] = pm->maxAccel;
+        }
         range(&p);
-        showName(&p, SS.PosePointName(tm.pointDims[i]), e->h.v, &TextWindow::ScreenSelectEntity,
-             &TextWindow::ScreenHoverEntity,
-             "the point that its dimensions place, itself: how far it has gone along its path, "
-             "and how fast it goes, and speeds up, in whatever direction",
-             { "travelled " + InUnits(p.unit, now.pointTravel[i][0], 0),
-               "going " + InUnits(p.unit, now.pointSpeed[i][0], 1),
-               "acceleration " + InUnits(p.unit, now.pointAccel[i][0], 2) });
+        showName(&p, PointName(e->h), e->h.v, &TextWindow::ScreenSelectEntity,
+                 &TextWindow::ScreenHoverEntity,
+                 "the point itself: how far it has gone along its path, and how fast it goes, "
+                 "and speeds up, in whatever direction; click to select it in the sketch",
+                 { "travelled " + InUnits(p.unit, now.pointTravel[i][0], 0),
+                   "going " + InUnits(p.unit, now.pointSpeed[i][0], 1),
+                   "acceleration " + InUnits(p.unit, now.pointAccel[i][0], 2) });
         plots.push_back(p);
     }
 }
@@ -828,6 +882,44 @@ void MotionWindow::ScreenChangePeak(int link, uint32_t v) {
     SS.MW.edit.group = g->h;
     SS.MW.edit.i = to;
 }
+// A limit on how fast a point itself goes, 's', or speeds up, 'a', in any
+// direction.
+void MotionWindow::ScreenChangePointLimit(int link, uint32_t v) {
+    Group *g = SK.group.FindByIdNoOops(SS.MW.group);
+    if(!g) return;
+    hEntity he = { v };
+    const Group::PointMotion *pm = g->PointMotionOf(he);
+    double now = pm ? ((link == 's') ? pm->maxSpeed : pm->maxAccel) : 0;
+    now /= SS.MmPerUnit();
+    SS.MW.EditAt(3 + NAME_COLS + ((link == 's') ? 0 : RATE_COLS),
+                 (now > 0) ? ssprintf("%.6g", now) : std::string("none"));
+    SS.MW.edit.meaning = (link == 's') ? TextWindow::Edit::POINT_MAX_SPEED
+                                       : TextWindow::Edit::POINT_MAX_ACCEL;
+    SS.MW.edit.group = g->h;
+    SS.MW.edit.point = he;
+}
+// The top speed, 's', or acceleration, 'a', of a point in the move that S is
+// in, when the move's time is typed; set by how long it speeds up for.
+void MotionWindow::ScreenChangePointPeak(int link, uint32_t v) {
+    Group *g = SK.group.FindByIdNoOops(SS.MW.group);
+    if(!g) return;
+    hEntity he = { v };
+    int to = g->PoseDriversTo(g->poseS);
+    if(!SS.PosePointPeakCanBeSet(g->h, to, he)) return;
+    const auto &tm = SS.poseTiming;
+    size_t i = std::find(tm.points.begin(), tm.points.end(), he) - tm.points.begin();
+    const auto &m = tm.moves[to - 1];
+    if(i >= m.pointPeakSpeed.size()) return;
+    double now = ((link == 's') ? m.pointPeakSpeed[i] : m.pointPeakAccel[i]) / SS.MmPerUnit();
+    SS.MW.EditAt(3 + NAME_COLS + 2 * RATE_COLS + ((link == 's') ? 0 : RATE_COLS),
+                 ssprintf("%.6g", now));
+    SS.MW.edit.meaning = (link == 's') ? TextWindow::Edit::POINT_PEAK_SPEED
+                                       : TextWindow::Edit::POINT_PEAK_ACCEL;
+    SS.MW.edit.group = g->h;
+    SS.MW.edit.point = he;
+    SS.MW.edit.i = to;
+}
+
 // Export what the dimensions that drive any move do through all of them: a
 // table, and next to it, plots.
 void MotionWindow::ScreenExport(int link, uint32_t v) {
@@ -989,6 +1081,77 @@ void MotionWindow::EditControlDone(std::string s) {
                           ssprintf("%.4g s", g->poseTime[to]).c_str(),
                           Group::PoseName(to - 1), Group::PoseName(to),
                           c->DescriptionString().c_str(), RateString(c, lo, true).c_str());
+                }
+                break;
+            }
+            SS.UndoRemember();
+            g->poseAccel[to] = ta / g->poseTime[to];
+            SS.MarkGroupDirty(g->h);
+            break;
+        }
+
+        case Edit::POINT_MAX_SPEED:
+        case Edit::POINT_MAX_ACCEL: {
+            Group *g = SK.group.FindByIdNoOops(edit.group);
+            if(!g) break;
+            double v = 0;
+            if(s.find_first_not_of(" \t") != std::string::npos &&
+               s.find("none") == std::string::npos) {
+                Expr *e = Expr::From(s, /*popUpError=*/true);
+                if(!e) break;
+                v = SS.ExprToMm(e);
+                if(v < 0) {
+                    Error(_("A limit must be zero, for none, or more."));
+                    break;
+                }
+            }
+            SS.UndoRemember();
+            Group::PointMotion *pm = g->AddPointMotion(edit.point);
+            if(!pm) {
+                Error(_("A group can follow, and limit, at most %d points."),
+                      (int)Group::MAX_POINT_MOTIONS);
+                break;
+            }
+            if(edit.meaning == Edit::POINT_MAX_SPEED) {
+                pm->maxSpeed = v;
+            } else {
+                pm->maxAccel = v;
+            }
+            g->TidyPointMotions();
+            SS.MarkGroupDirty(g->h);
+            break;
+        }
+
+        case Edit::POINT_PEAK_SPEED:
+        case Edit::POINT_PEAK_ACCEL: {
+            // As for a dimension, but found by trying, as the point's path may
+            // bend.
+            Group *g = SK.group.FindByIdNoOops(edit.group);
+            if(!g) break;
+            Expr *e = Expr::From(s, /*popUpError=*/true);
+            if(!e) break;
+            bool accel = (edit.meaning == Edit::POINT_PEAK_ACCEL);
+            int to = edit.i;
+            double want = SS.ExprToMm(e), lo, hi;
+            double ta = SS.PoseRampForPointPeak(g->h, to, edit.point, accel, want, &lo, &hi);
+            if(ta < 0) {
+                std::string name = PointName(edit.point),
+                            time = ssprintf("%.4g s", g->poseTime[to]);
+                if(lo <= 0 && hi <= 0) {
+                    Error(_("Only the peaks of a point that moves in a move, with its time "
+                            "typed, can be set."));
+                } else if(!accel) {
+                    Error(_("In the %s that %c to %c takes, as typed, the top speed of %s can "
+                            "be from %s to %s. For another, change the move's time."),
+                          time.c_str(), Group::PoseName(to - 1), Group::PoseName(to),
+                          name.c_str(), RateString(UNIT_DISTANCE, lo, false).c_str(),
+                          RateString(UNIT_DISTANCE, hi, false).c_str());
+                } else {
+                    Error(_("In the %s that %c to %c takes, as typed, the acceleration of %s "
+                            "can be %s, or more. For a gentler one, make the move take "
+                            "longer."),
+                          time.c_str(), Group::PoseName(to - 1), Group::PoseName(to),
+                          name.c_str(), RateString(UNIT_DISTANCE, lo, true).c_str());
                 }
                 break;
             }

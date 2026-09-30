@@ -1913,7 +1913,7 @@ TEST_CASE(trajectory_sampled_and_exported) {
     CHECK_TRUE(std::count(table.begin(), table.end(), '\n') == (long)(1 + 1 + 200 + 300));
     CHECK_TRUE(table.find(Get(arm.tipX)->DescriptionString() + " speed") != std::string::npos);
     CHECK_TRUE(SS.poseTiming.points.size() == 1);
-    std::string tip = SS.PosePointName(SS.poseTiming.pointDims[0]);
+    std::string tip = SS.PosePointName(SS.poseTiming.points[0], SS.poseTiming.pointDims[0]);
     CHECK_TRUE(table.find(tip + " travelled") != std::string::npos);
     CHECK_TRUE(table.find(tip + " speed") != std::string::npos);
     CHECK_TRUE(table.find(tip + " accel") != std::string::npos);
@@ -2343,7 +2343,7 @@ TEST_CASE(curves_from_the_walk) {
 // and y place the tip of an arm, goes at a speed of its own, and speeds up:
 // for distances square to each other, as these are, the root of the sum of
 // the squares of theirs. It has a row of its own in the motion window, with
-// no limits of its own, and plots of how far it has gone, and of those.
+// limits of its own, if set, and plots of how far it has gone, and of those.
 TEST_CASE(point_speed_from_its_dimensions) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -2406,14 +2406,14 @@ TEST_CASE(point_speed_from_its_dimensions) {
     WindowsShown shown;
     TextGridWindow *mw = &SS.MW;
     SS.MW.Show();
-    std::string name = SS.PosePointName(tm.pointDims[0]);
+    std::string name = SS.PosePointName(tm.points[0], tm.pointDims[0]);
     int dims = FindRow(mw, "max speed"), row = FindRow(mw, name, dims);
     CHECK_TRUE(dims >= 0 && row > dims);
     int limitAt = (int)RowText(mw, dims).find("max speed");
-    CHECK_TRUE(RowText(mw, row).substr(limitAt, 1) == "-");
-    CHECK_TRUE(SS.MW.meta[row][limitAt].fg == 'g');
+    CHECK_TRUE(RowText(mw, row).substr(limitAt, 4) == "none");
+    CHECK_TRUE(SS.MW.meta[row][limitAt].fg == 'l');
     const MotionWindow::Tip *tip = SS.MW.TipAt(row, limitAt);
-    CHECK_TRUE(tip && tip->text.find("no limits of its own") != std::string::npos);
+    CHECK_TRUE(tip && tip->text.find("the fastest the point itself may go") != std::string::npos);
     CHECK_TRUE(ClickAt(mw, row, 3));
     CHECK_TRUE(SS.GW.IsSelected(arm.tip));
     SS.GW.ClearSelection();
@@ -2499,5 +2499,184 @@ TEST_CASE(walk_while_dragging) {
     CHECK_FALSE(SS.poseWalk.dirty);
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     SS.GW.pending.point = {};
+}
+
+// The arm moved by its joints to B, its tip going along a path that bends, and
+// by its tip to C, along a straight line; its tip placed by its x and y. Both
+// moves timed auto.
+static Arm ArmByJointsThenTip() {
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 2);
+    DriveByTip(arm);
+    Retime();
+    return arm;
+}
+
+// Limits on how fast a point itself goes, and speeds up, time the moves that
+// aren't typed: along a straight line, as quick as a trapezoid can go within
+// both; along a path that bends, scaled so that where it's nearest either, it
+// meets it. A move with its time typed keeps it, going past them.
+TEST_CASE(point_limits_time_the_moves) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmByJointsThenTip();
+    const auto &tm = SS.poseTiming;
+    CHECK_TRUE(tm.points.size() == 1 && tm.points[0] == arm.tip);
+    double d = Reach(100, 40, 10, 8).Minus(Reach(60, 60, 10, 8)).Magnitude();
+
+    // At most 5 mm a second: to C, in a straight line, speeding up for a
+    // quarter of the time, at 5 mm/s at the top.
+    Group::PointMotion *pm = G()->AddPointMotion(arm.tip);
+    CHECK_TRUE(pm != NULL);
+    pm->maxSpeed = 5;
+    Retime();
+    CHECK_EQ_EPS(tm.moves[1].time, d / (5 * 0.75));
+    CHECK_TRUE(tm.moves[1].why == SolveSpaceUI::MOVE_TIME_SPEED);
+    CHECK_TRUE(tm.moves[1].limitedByPoint == arm.tip);
+    CHECK_TRUE(Close(tm.moves[1].pointPeakSpeed[0], 5));
+    // To B, by the joints, at 5 mm/s where it's fastest.
+    CHECK_TRUE(Close(tm.moves[0].pointPeakSpeed[0], 5));
+    CHECK_TRUE(tm.moves[0].limitedByPoint == arm.tip);
+
+    // And speeding up at most 20 mm/s^2: to C, for 5 / 20 s, then at 5 mm/s.
+    G()->AddPointMotion(arm.tip)->maxAccel = 20;
+    Retime();
+    CHECK_EQ_EPS(tm.moves[1].accel, 0.25);
+    CHECK_EQ_EPS(tm.moves[1].time, d / 5 + 0.25);
+    // To B, within both, and meeting one.
+    double v = tm.moves[0].pointPeakSpeed[0], a = tm.moves[0].pointPeakAccel[0];
+    CHECK_TRUE(v <= 5 * (1 + 1e-6) && a <= 20 * (1 + 1e-6));
+    CHECK_TRUE(Close(std::max(v / 5, sqrt(a / 20)), 1));
+
+    // Typed, as typed: to C in a second, faster than it may.
+    G()->poseTime[2] = 1;
+    Retime();
+    CHECK_EQ_EPS(tm.moves[1].time, 1);
+    CHECK_TRUE(tm.moves[1].pointPeakSpeed[0] > 5);
+}
+
+// In a move with its time typed, the top speed or the acceleration wanted of
+// a point sets how long the move speeds up for: along a straight line, as for
+// a dimension driving it; along a path that bends, as found by trying.
+TEST_CASE(point_peak_found_by_trying) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmByJointsThenTip();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseTime[1] = 3;
+    G()->poseTime[2] = 2;
+    Retime();
+    const auto &tm = SS.poseTiming;
+    double d = Reach(100, 40, 10, 8).Minus(Reach(60, 60, 10, 8)).Magnitude(), lo, hi;
+
+    // To C, going d in 2 s: at a top speed of 0.8 d a second, speeding up for
+    // 2 - 1 / 0.8 s; which could be from d / 2 to d.
+    CHECK_TRUE(SS.PosePointPeakCanBeSet(hg, 2, arm.tip));
+    double ta = SS.PoseRampForPointPeak(hg, 2, arm.tip, /*accel=*/false, 0.8 * d, &lo, &hi);
+    CHECK_TRUE(fabs(ta - 0.75) < 1e-6);
+    CHECK_TRUE(Close(lo, d / 2) && Close(hi, d));
+
+    // To B, by the joints: half way between the least and the most it could go
+    // at the top, and then that's its top speed.
+    CHECK_TRUE(SS.PoseRampForPointPeak(hg, 1, arm.tip, false, 1e9, &lo, &hi) < 0);
+    CHECK_TRUE(lo > 0 && hi > lo);
+    double want = (lo + hi) / 2;
+    ta = SS.PoseRampForPointPeak(hg, 1, arm.tip, false, want, &lo, &hi);
+    CHECK_TRUE(ta > 0 && ta <= 1.5);
+    G()->poseAccel[1] = ta / 3;
+    Retime();
+    CHECK_EQ_EPS(tm.moves[0].time, 3);
+    CHECK_TRUE(fabs(tm.moves[0].pointPeakSpeed[0] - want) < 1e-6 * want);
+    // And twice the gentlest acceleration it could have.
+    CHECK_TRUE(SS.PoseRampForPointPeak(hg, 1, arm.tip, true, 0, &lo, &hi) < 0);
+    CHECK_TRUE(lo > 0);
+    want = 2 * lo;
+    ta = SS.PoseRampForPointPeak(hg, 1, arm.tip, true, want, &lo, &hi);
+    CHECK_TRUE(ta > 0);
+    G()->poseAccel[1] = ta / 3;
+    Retime();
+    CHECK_TRUE(fabs(tm.moves[0].pointPeakAccel[0] - want) < 1e-3 * want);
+
+    // From the motion window, clicking the tip's top speed in the move to C.
+    WindowsShown shown;
+    TextGridWindow *mw = &SS.MW;
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    SS.MW.Show();
+    int dims = FindRow(mw, "max speed"),
+        row = FindRow(mw, SS.PosePointName(arm.tip, tm.pointDims[0]), dims);
+    CHECK_TRUE(row > dims);
+    int peakAt = (int)RowText(mw, dims).find("speed", RowText(mw, dims).find("max accel"));
+    CHECK_TRUE(ClickAt(mw, row, peakAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::POINT_PEAK_SPEED);
+    SS.MW.EditControlDone(ssprintf("%.12g", 0.8 * d));
+    CHECK_TRUE(fabs(G()->poseAccel[2] * 2 - 0.75) < 1e-6);
+
+    // Not in a move timed auto.
+    G()->poseTime[1] = 0;
+    Retime();
+    CHECK_FALSE(SS.PosePointPeakCanBeSet(hg, 1, arm.tip));
+}
+
+// Any point of the group can be followed in the motion window, as the tip of
+// an arm moved only by its joints: from the property browser, with it
+// selected. Limited there, the moves keep to it, bending as its path does;
+// that's saved; and stopping following it forgets that.
+TEST_CASE(follow_any_point) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    G()->poseTime[1] = 0;
+    G()->poseTime[2] = 0;
+    Retime();
+    CHECK_TRUE(SS.poseTiming.points.empty());
+    WindowsShown shown;
+    TextGridWindow *tw = &SS.TW, *mw = &SS.MW;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TW.Show();
+    CHECK_TRUE(Click(tw, FindRow(tw, "(follow its motion"), "(follow its motion"));
+    CHECK_TRUE(SS.GW.showMotionWindow);
+    SS.GW.ClearSelection();
+    Retime();
+    CHECK_TRUE(SS.poseTiming.points.size() == 1 && SS.poseTiming.points[0] == arm.tip);
+    CHECK_TRUE(SS.poseTiming.pointDims[0].empty());
+
+    // Limited to 5 mm a second, which both moves then meet.
+    SS.MW.Show();
+    std::string name = SS.PosePointName(arm.tip, {});
+    int dims = FindRow(mw, "max speed"), row = FindRow(mw, name, dims);
+    CHECK_TRUE(row > dims);
+    int limitAt = (int)RowText(mw, dims).find("max speed");
+    CHECK_TRUE(ClickAt(mw, row, limitAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::POINT_MAX_SPEED);
+    SS.MW.EditControlDone("5");
+    Retime();
+    CHECK_TRUE(Close(SS.poseTiming.moves[0].pointPeakSpeed[0], 5));
+    CHECK_TRUE(Close(SS.poseTiming.moves[1].pointPeakSpeed[0], 5));
+
+    // Saved, and back.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "follow.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    const Group::PointMotion *pm = G()->PointMotionOf(arm.tip);
+    CHECK_TRUE(pm && pm->follow && Close(pm->maxSpeed, 5));
+
+    // Stopped following, and with that, its limit.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TW.Show();
+    CHECK_TRUE(Click(tw, FindRow(tw, "(stop following"), "(stop following"));
+    CHECK_TRUE(G()->PointMotionOf(arm.tip) == NULL);
+    SS.GW.ClearSelection();
 }
 

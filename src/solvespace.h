@@ -685,6 +685,7 @@ public:
         double              accel;
         int                 why;
         hConstraint         limitedBy;
+        hEntity             limitedByPoint;
         std::vector<double> peakSpeed;
         std::vector<double> peakAccel;
         std::vector<double> pointPeakSpeed;
@@ -732,12 +733,15 @@ public:
     std::vector<hConstraint> PoseCapturedDimensions(hGroup hg);
     std::vector<hEntity> PoseCapturedPoints(hGroup hg, const std::vector<hConstraint> &dims,
                                             std::vector<std::vector<hConstraint>> *placedBy);
-    std::string PosePointName(const std::vector<hConstraint> &placedBy);
+    std::string PosePointName(hEntity he, const std::vector<hConstraint> &placedBy);
     void UpdatePoseTiming(hGroup hg, int steps, const std::vector<std::vector<double>> &values,
                           const std::vector<std::vector<Vector>> &pointValues);
     bool PosePeakCanBeSet(hGroup hg, int to, hConstraint hc);
     double PoseRampForPeak(hGroup hg, int to, hConstraint hc, bool accel, double want,
                            double *lo, double *hi);
+    bool PosePointPeakCanBeSet(hGroup hg, int to, hEntity point);
+    double PoseRampForPointPeak(hGroup hg, int to, hEntity point, bool accel, double want,
+                                double *lo, double *hi);
     bool PoseTimingReady(hGroup hg);
     double PoseTimelineLength(hGroup hg);
     double PoseSAtTime(hGroup hg, double t, double *sDot = NULL, double *sDotDot = NULL);
