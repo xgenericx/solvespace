@@ -988,23 +988,51 @@ void Constraint::MenuConstrain(Command id) {
             return;
 
         case Command::JOINT_ANGLE:
-            if(gs.constraints == 1 && gs.n == 0) {
+            if(gs.constraints == 1 && (gs.n == 0 || gs.n == 1)) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);
                 if(c->type == Type::ANGLE) {
-                    if(c->workplane == Entity::FREE_IN_3D) {
-                        Error(_("A joint angle is measured about the normal of "
-                                "its workplane, so it must be drawn in a "
-                                "workplane."));
+                    // A joint angle turns about an axis: in a workplane, its
+                    // normal; in 3d, a line segment or a normal, or the normal
+                    // of a workplane, selected with the angle.
+                    hEntity axis = {};
+                    if(gs.n == 1 && gs.vectors == 1) {
+                        axis = gs.vector[0];
+                    } else if(gs.n == 1 && gs.workplanes == 1) {
+                        axis = SK.GetEntity(gs.entity[0])->normal;
+                    } else if(gs.n == 1) {
+                        Error(_("A joint angle turns about a line segment, a normal, "
+                                "or the normal of a workplane."));
+                        return;
+                    }
+                    if(c->workplane != Entity::FREE_IN_3D && axis.v != 0) {
+                        Error(_("A joint angle in a workplane turns about the "
+                                "workplane's normal; select just the angle."));
+                        return;
+                    }
+                    if(axis == c->entityA || axis == c->entityB) {
+                        Error(_("A joint angle can't turn about one of its own "
+                                "lines; select another as its axis."));
+                        return;
+                    }
+                    if(c->workplane == Entity::FREE_IN_3D && axis.v == 0 &&
+                       c->jointAngle == 0 && c->entityC.v == 0) {
+                        Error(_("In 3d, a joint angle turns about an axis: select "
+                                "the angle and the line segment, normal or "
+                                "workplane that it turns about, then choose "
+                                "Joint Angle."));
                         return;
                     }
                     // Either way, the value is chosen to match the sketch as
                     // it is, so that nothing moves; and it is measured
                     // between the same two directions as it was, so that it
                     // reads the same, just signed: an acute angle stays acute.
+                    // In 3d, with a new axis it's a joint angle about that,
+                    // or without, it's toggled, keeping the one it had.
                     SS.UndoRemember();
-                    if(c->jointAngle != 0) {
+                    if(c->jointAngle != 0 && axis.v == 0) {
                         c->jointAngle = 0;
                     } else {
+                        if(axis.v != 0) c->entityC = axis;
                         c->jointAngle = 1;
                         // Within a turn of zero, not of whatever it was
                         // the last time it was a joint angle.

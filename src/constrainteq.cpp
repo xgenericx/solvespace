@@ -196,20 +196,33 @@ ExprVector ConstraintBase::PointInThreeSpace(hEntity workplane,
 }
 
 // The signed angle, in degrees within (-180, 180], from the vector of entityA
-// (reversed if other) to the vector of entityB, about the joint axis.
+// (reversed if other) to the vector of entityB, about the joint axis: in a
+// workplane, its normal; in 3d, the vector of entityC. By the right hand rule,
+// of what's perpendicular to the axis: a x b along the axis for the sine,
+// and the dot product of what's left of each, off the axis, for the cosine.
 double ConstraintBase::JointAngleMeasured() const {
     Vector a = SK.GetEntity(entityA)->VectorGetNum();
     Vector b = SK.GetEntity(entityB)->VectorGetNum();
     if(other) a = a.ScaledBy(-1);
-    EntityBase *w = SK.GetEntity(workplane)->Normal();
-    Vector u = w->NormalU(), v = w->NormalV();
-    double ua = u.Dot(a), va = v.Dot(a), ub = u.Dot(b), vb = v.Dot(b);
-    double phi = atan2(ua*vb - va*ub, ua*ub + va*vb)*180/PI;
+    double phi;
+    if(workplane == EntityBase::FREE_IN_3D) {
+        Vector n = SK.GetEntity(entityC)->VectorGetNum().WithMagnitude(1);
+        double sine = n.Dot(a.Cross(b)), cosine = a.Dot(b) - a.Dot(n) * b.Dot(n);
+        phi = atan2(sine, cosine)*180/PI;
+    } else {
+        EntityBase *w = SK.GetEntity(workplane)->Normal();
+        Vector u = w->NormalU(), v = w->NormalV();
+        double ua = u.Dot(a), va = v.Dot(a), ub = u.Dot(b), vb = v.Dot(b);
+        phi = atan2(ua*vb - va*ub, ua*ub + va*vb)*180/PI;
+    }
     return (jointAngle < 0) ? -phi : phi;
 }
 
+// A joint angle turns about an axis: in a workplane, its normal; in 3d, an axis
+// chosen for it, in entityC.
 bool ConstraintBase::IsJointAngle() const {
-    return type == Type::ANGLE && jointAngle != 0 && workplane != EntityBase::FREE_IN_3D;
+    return type == Type::ANGLE && jointAngle != 0 &&
+           (workplane != EntityBase::FREE_IN_3D || entityC.v != 0);
 }
 
 // Whether the joint angle is solved for, as a parameter. A reference joint
@@ -430,16 +443,29 @@ void ConstraintBase::GenerateJointAngleEquation(IdList<Equation,hEquation> *l) c
                be = SK.GetEntity(entityB)->VectorGetExprs();
     if(other) ae = ae.ScaledBy(Expr::From(-1));
 
-    EntityBase *w = SK.GetEntity(workplane);
-    ExprVector u = w->Normal()->NormalExprsU();
-    ExprVector v = w->Normal()->NormalExprsV();
-    Expr *ua = u.Dot(ae), *va = v.Dot(ae),
-         *ub = u.Dot(be), *vb = v.Dot(be);
-    Expr *cross = (ua->Times(vb))->Minus(va->Times(ub)),
-         *dot   = (ua->Times(ub))->Plus(va->Times(vb));
+    Expr *cross, *dot, *mags;
+    if(workplane == EntityBase::FREE_IN_3D) {
+        // About the axis, n: what's left of each off it, a - n(a.n), gives
+        // n.(a x b) for the cross, a.b - (a.n)(b.n) for the dot, and the
+        // square roots of |a|^2 - (a.n)^2 for the magnitudes.
+        ExprVector n = SK.GetEntity(entityC)->VectorGetExprs().WithMagnitude(Expr::From(1.0));
+        Expr *an = ae.Dot(n), *bn = be.Dot(n);
+        cross = n.Dot(ae.Cross(be));
+        dot   = (ae.Dot(be))->Minus(an->Times(bn));
+        mags  = ((ae.Dot(ae))->Minus(an->Square()))->Sqrt()->Times(
+                ((be.Dot(be))->Minus(bn->Square()))->Sqrt());
+    } else {
+        EntityBase *w = SK.GetEntity(workplane);
+        ExprVector u = w->Normal()->NormalExprsU();
+        ExprVector v = w->Normal()->NormalExprsV();
+        Expr *ua = u.Dot(ae), *va = v.Dot(ae),
+             *ub = u.Dot(be), *vb = v.Dot(be);
+        cross = (ua->Times(vb))->Minus(va->Times(ub));
+        dot   = (ua->Times(ub))->Plus(va->Times(vb));
+        mags  = (ua->Square()->Plus(va->Square()))->Sqrt()->Times(
+                (ub->Square()->Plus(vb->Square()))->Sqrt());
+    }
     if(jointAngle < 0) cross = cross->Negate();
-    Expr *mags = (ua->Square()->Plus(va->Square()))->Sqrt()->Times(
-                 (ub->Square()->Plus(vb->Square()))->Sqrt());
     Expr *theta = Expr::From(valP)->Times(Expr::From(PI/180));
     Expr *ct = theta->Cos(), *st = theta->Sin();
     Expr *sinDiff = (cross->Times(ct))->Minus(dot->Times(st)),

@@ -437,7 +437,7 @@ static double AngleAbout(const Joint &j, Vector n) {
 
 // A joint angle in a workplane of a sketch in 3d works as in a sketch in that
 // workplane, about its normal, even with the links out of it; one that isn't
-// in a workplane can't be.
+// in a workplane can't be, without an axis to turn about.
 TEST_CASE(joint_in_a_plane_of_a_3d_group) {
     CHECK_LOAD("workplane.slvs");
     Sketch3d();
@@ -460,6 +460,234 @@ TEST_CASE(joint_in_a_plane_of_a_3d_group) {
                            Vector::From(15, 25, 6), Entity::FREE_IN_3D);
     RunCommand({ free.angle }, {}, Command::JOINT_ANGLE);
     CHECK_FALSE(Get(free.angle)->IsJointAngle());
+}
+
+// In 3d, not in a workplane, a joint angle turns about an axis chosen for it,
+// a line segment, however it's tilted; and by the right hand rule about the
+// line's direction, counting turns, as in a workplane.
+TEST_CASE(joint_about_an_axis_in_3d) {
+    CHECK_LOAD("workplane.slvs");
+    Sketch3d();
+    Joint j = MakeJoint(Vector::From(0, 20, 0), Vector::From(10, 20, 3),
+                        Vector::From(15, 25, 6), Entity::FREE_IN_3D);
+    Vector along = Vector::From(1, 2, 4).WithMagnitude(1);
+    hRequest axis = AddLine(PointAt(j.joint), PointAt(j.joint).Plus(along.ScaledBy(5)));
+    Lock(axis.entity(1));
+    Lock(axis.entity(2));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    // A line's direction is from its second point to its first.
+    Vector n = SK.GetEntity(axis.entity(0))->VectorGetNum().WithMagnitude(1);
+    CHECK_TRUE(n.Equals(along.ScaledBy(-1)));
+
+    RunCommand({ j.angle }, { axis.entity(0) }, Command::JOINT_ANGLE);
+    CHECK_TRUE(Get(j.angle)->IsJointAngle());
+    CHECK_TRUE(Get(j.angle)->entityC == axis.entity(0));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(j.angle)->valA, AngleAbout(j, n));
+    for(double degrees : { 450.0, -30.0, 170.0 }) {
+        SetValue(j.angle, degrees);
+        CHECK_TRUE(Solved());
+        CHECK_EQ_EPS(Get(j.angle)->valA, degrees);
+        double at = AngleAbout(j, n), d = fmod(fabs(at - degrees), 360);
+        CHECK_TRUE(std::min(d, 360 - d) < 1e-6);
+    }
+
+    // Toggled, it's the plain angle again, and back, about the same axis.
+    RunCommand({ j.angle }, {}, Command::JOINT_ANGLE);
+    CHECK_FALSE(Get(j.angle)->IsJointAngle());
+    RunCommand({ j.angle }, {}, Command::JOINT_ANGLE);
+    CHECK_TRUE(Get(j.angle)->IsJointAngle());
+    CHECK_TRUE(Get(j.angle)->entityC == axis.entity(0));
+
+    // Not about one of its own lines.
+    Joint k = MakeJoint(Vector::From(0, -20, 0), Vector::From(10, -20, 3),
+                        Vector::From(15, -15, 6), Entity::FREE_IN_3D);
+    RunCommand({ k.angle }, { k.linkA }, Command::JOINT_ANGLE);
+    CHECK_FALSE(Get(k.angle)->IsJointAngle());
+    // And in a workplane, only about its normal.
+    hEntity xy = ReferencePlane(Vector::From(0, 0, 1));
+    Joint w = MakeJoint(Vector::From(30, 0, 0), Vector::From(40, 0, 3),
+                        Vector::From(45, 5, 6), xy);
+    RunCommand({ w.angle }, { axis.entity(0) }, Command::JOINT_ANGLE);
+    CHECK_FALSE(Get(w.angle)->IsJointAngle());
+}
+
+// An arm in 3d: a turret turning about a fixed upright axis, and on it a
+// shoulder, turning about a pin across the turret, which turns with it.
+struct Arm3d {
+    hEntity upright, across, turret, pin, link;
+    hEntity elbow;
+    hConstraint base, shoulder;
+};
+static const Vector SHOULDER = Vector::From(0, 0, 0);
+
+// Where the elbow is for these joint angles: the turret at the base angle
+// round from x, and the link raised by minus the shoulder angle from it.
+static Vector ElbowAt(double baseDegrees, double shoulderDegrees) {
+    double a = baseDegrees * PI / 180, e = -shoulderDegrees * PI / 180;
+    Vector h = Vector::From(cos(a), sin(a), 0);
+    return SHOULDER.Plus(h.ScaledBy(10 * cos(e))).Plus(Vector::From(0, 0, 10 * sin(e)));
+}
+
+static Arm3d MakeArm3d(double baseDegrees, double shoulderDegrees) {
+    Arm3d arm = {};
+    double a = baseDegrees * PI / 180;
+    Vector h = Vector::From(cos(a), sin(a), 0), p = Vector::From(-sin(a), cos(a), 0);
+    // Fixed: the upright, pointing up, and the line along x that the turret
+    // turns from.
+    hRequest upright = AddLine(SHOULDER, SHOULDER.Minus(Vector::From(0, 0, 10))),
+             across = AddLine(SHOULDER.Plus(Vector::From(10, 0, 0)), SHOULDER);
+    for(hRequest r : { upright, across }) {
+        Lock(r.entity(1));
+        Lock(r.entity(2));
+    }
+    // Each from its far end to the shoulder, so pointing out from it.
+    hRequest turret = AddLine(SHOULDER.Plus(h.ScaledBy(5)), SHOULDER),
+             pin = AddLine(SHOULDER.Plus(p.ScaledBy(3)), SHOULDER),
+             link = AddLine(ElbowAt(baseDegrees, shoulderDegrees), SHOULDER);
+    for(hRequest r : { turret, pin, link }) {
+        Constraint::ConstrainCoincident(r.entity(2), upright.entity(1));
+    }
+    arm.upright = upright.entity(0);
+    arm.across = across.entity(0);
+    arm.turret = turret.entity(0);
+    arm.pin = pin.entity(0);
+    arm.link = link.entity(0);
+    arm.elbow = link.entity(1);
+    auto perpendicular = [](hEntity a, hEntity b) {
+        Constraint::Constrain(Constraint::Type::PERPENDICULAR, Entity::NO_ENTITY,
+                              Entity::NO_ENTITY, a, b);
+    };
+    perpendicular(arm.turret, arm.upright);
+    perpendicular(arm.pin, arm.upright);
+    perpendicular(arm.pin, arm.turret);
+    perpendicular(arm.link, arm.pin);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, turret.entity(1), turret.entity(2), {}, {}, 5);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, pin.entity(1), pin.entity(2), {}, {}, 3);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link.entity(1), link.entity(2), {}, {}, 10);
+
+    arm.base = AddConstraint(Constraint::Type::ANGLE, {}, {}, arm.across, arm.turret, 0);
+    arm.shoulder = AddConstraint(Constraint::Type::ANGLE, {}, {}, arm.turret, arm.link, 0);
+    for(hConstraint hc : { arm.base, arm.shoulder }) Get(hc)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    RunCommand({ arm.base }, { arm.upright }, Command::JOINT_ANGLE);
+    RunCommand({ arm.shoulder }, { arm.pin }, Command::JOINT_ANGLE);
+    return arm;
+}
+
+// The arm's joints read the angles that it was drawn at, and set, put it
+// where those angles do, the shoulder's axis turning with the turret.
+TEST_CASE(arm_in_3d) {
+    CHECK_LOAD("workplane.slvs");
+    Sketch3d();
+    Arm3d arm = MakeArm3d(20, -45);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_EQ_EPS(Get(arm.base)->valA, 20);
+    CHECK_EQ_EPS(Get(arm.shoulder)->valA, -45);
+
+    for(auto angles : std::vector<std::pair<double, double>>{
+            { 30, -45 }, { 30, -60 }, { 120, 30 }, { 450, -10 }, { -90, 0 } }) {
+        SetValue(arm.base, angles.first);
+        SetValue(arm.shoulder, angles.second);
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(G()->solved.dof == 0);
+        CHECK_EQ_EPS(Get(arm.base)->valA, angles.first);
+        CHECK_EQ_EPS(Get(arm.shoulder)->valA, angles.second);
+        CHECK_TRUE(Near(PointAt(arm.elbow), ElbowAt(angles.first, angles.second)));
+        // The pin is across the turret, however it's turned.
+        double a = angles.first * PI / 180;
+        Vector pin = SK.GetEntity(arm.pin)->VectorGetNum().WithMagnitude(1);
+        CHECK_TRUE(pin.Equals(Vector::From(-sin(a), cos(a), 0)));
+    }
+
+    // Measured the other way round, with U, the arm doesn't move.
+    Vector elbow = PointAt(arm.elbow);
+    RunCommand({ arm.shoulder }, {}, Command::OTHER_ANGLE);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(arm.elbow), elbow));
+    CHECK_EQ_EPS(Get(arm.shoulder)->valA, 180);
+    RunCommand({ arm.shoulder }, {}, Command::OTHER_ANGLE);
+    RunCommand({ arm.shoulder }, {}, Command::OTHER_ANGLE);
+    RunCommand({ arm.shoulder }, {}, Command::OTHER_ANGLE);
+    CHECK_EQ_EPS(Get(arm.shoulder)->valA, 0);
+    CHECK_TRUE(Near(PointAt(arm.elbow), elbow));
+}
+
+// Poses of the arm in 3d move it in joint space: each joint in proportion.
+TEST_CASE(arm_poses_in_3d) {
+    CHECK_LOAD("workplane.slvs");
+    Sketch3d();
+    Arm3d arm = MakeArm3d(0, -45);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.base, 90);
+    SetValue(arm.shoulder, -20);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(Get(arm.base)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.shoulder)->DrivesChosenMove());
+    for(double s : { 0.5, 0.0, 0.25, 1.0 }) {
+        CHECK_TRUE(SS.MovePoseTo(hg, s));
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(G()->solved.dof == 0);
+        CHECK_TRUE(Near(PointAt(arm.elbow), ElbowAt(90 * s, -45 + 25 * s)));
+    }
+}
+
+// Saved and loaded, a joint angle in 3d keeps its axis; and a version that
+// doesn't know about joint angles opens it as the plain angle between its
+// lines, which, for links square to the axis, is the same.
+TEST_CASE(arm_in_3d_saved) {
+    CHECK_LOAD("workplane.slvs");
+    Sketch3d();
+    Arm3d arm = MakeArm3d(30, -60);
+    hGroup hg = SS.GW.activeGroup;
+    Vector elbow = PointAt(arm.elbow);
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "arm3d.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    SS.GW.activeGroup = hg;
+    SK.GetGroup(hg)->Activate();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Get(arm.shoulder)->IsJointAngle());
+    CHECK_TRUE(Get(arm.shoulder)->entityC == arm.pin);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(arm.elbow), elbow));
+
+    std::string data, old;
+    CHECK_TRUE(ReadFile(path, &data));
+    size_t start = 0;
+    while(start < data.size()) {
+        size_t end = data.find('\n', start);
+        if(end == std::string::npos) end = data.size() - 1;
+        std::string line = data.substr(start, end + 1 - start);
+        if(line.find("jointAngle") == std::string::npos) old += line;
+        start = end + 1;
+    }
+    CHECK_TRUE(WriteFile(path, old));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    SS.GW.activeGroup = hg;
+    SK.GetGroup(hg)->Activate();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_FALSE(Get(arm.shoulder)->IsJointAngle());
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(arm.elbow), elbow));
+}
+
+// The arm in 3d, seen from an angle, with its joint angles drawn about their
+// axes.
+TEST_CASE(render_arm_in_3d) {
+    CHECK_LOAD("workplane.slvs");
+    Sketch3d();
+    Arm3d arm = MakeArm3d(30, -45);
+    CHECK_TRUE(Solved());
+    SS.GW.scale = 45;
+    CHECK_RENDER_ISO("render_arm.png");
 }
 
 // A length in 3d can follow a joint angle, in proportion.

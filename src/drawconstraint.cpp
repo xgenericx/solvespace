@@ -233,12 +233,23 @@ void Constraint::DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref) 
 
     Entity *ea = SK.GetEntity(entityA), *eb = SK.GetEntity(entityB);
     Vector explode = ea->ExplodeOffset();
-    Vector a0 = ea->VectorGetStartPoint().ProjectInto(workplane).Plus(explode),
-           b0 = eb->VectorGetStartPoint().ProjectInto(workplane).Plus(explode);
-    Vector da = ea->VectorGetNum().ProjectVectorInto(workplane),
-           db = eb->VectorGetNum().ProjectVectorInto(workplane);
+    // Drawn in the plane perpendicular to the axis: in a workplane, the
+    // workplane; in 3d, the one through the joint, found below.
+    bool in3d = (workplane == Entity::FREE_IN_3D);
+    Vector normal = in3d ? SK.GetEntity(entityC)->VectorGetNum().WithMagnitude(1)
+                         : SK.GetEntity(workplane)->Normal()->NormalN();
+    auto projectPoint = [&](Vector p) {
+        return (in3d ? p : p.ProjectInto(workplane)).Plus(explode);
+    };
+    auto projectVector = [&](Vector d) {
+        return in3d ? d.Minus(normal.ScaledBy(normal.Dot(d))) : d.ProjectVectorInto(workplane);
+    };
+    Vector a0 = projectPoint(ea->VectorGetStartPoint()),
+           b0 = projectPoint(eb->VectorGetStartPoint());
+    Vector da = projectVector(ea->VectorGetNum()),
+           db = projectVector(eb->VectorGetNum());
     if(other) da = da.ScaledBy(-1);
-    Vector axis = SK.GetEntity(workplane)->Normal()->NormalN().ScaledBy(jointAngle);
+    Vector axis = normal.ScaledBy(jointAngle);
 
     // The joint: where the lines meet, which for two lines straight on from
     // each other has to be the end point that they share.
@@ -249,7 +260,7 @@ void Constraint::DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref) 
             for(int j = 0; j < 2 && !found; j++) {
                 Vector pa = SK.GetEntity(ea->point[i])->PointGetNum();
                 if(pa.Equals(SK.GetEntity(eb->point[j])->PointGetNum())) {
-                    joint = pa.ProjectInto(workplane).Plus(explode);
+                    joint = projectPoint(pa);
                     found = true;
                 }
             }
@@ -266,14 +277,16 @@ void Constraint::DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref) 
     // from the joint.
     Vector bp0, bp1;
     if(eb->type == Entity::Type::LINE_SEGMENT) {
-        bp0 = SK.GetEntity(eb->point[0])->PointGetNum().ProjectInto(workplane).Plus(explode);
-        bp1 = SK.GetEntity(eb->point[1])->PointGetNum().ProjectInto(workplane).Plus(explode);
+        bp0 = projectPoint(SK.GetEntity(eb->point[0])->PointGetNum());
+        bp1 = projectPoint(SK.GetEntity(eb->point[1])->PointGetNum());
         Vector mid = bp0.Plus(bp1).ScaledBy(0.5);
         if(db.Dot(mid.Minus(joint)) < 0) {
             da = da.ScaledBy(-1);
             db = db.ScaledBy(-1);
         }
     }
+    // A line along the axis has no direction about it; draw from any.
+    if(da.Magnitude() < LENGTH_EPS) da = normal.Normal(0);
     Vector u = da.WithMagnitude(1), v = axis.Cross(u).WithMagnitude(1);
     double measured = atan2(v.Dot(db), u.Dot(db));
 
@@ -1039,7 +1052,7 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
         }
 
         case Type::ANGLE: {
-            if(jointAngle != 0 && workplane != Entity::FREE_IN_3D) {
+            if(IsJointAngle()) {
                 Vector ref;
                 DoJointAngle(canvas, hcs, &ref);
                 DoLabel(canvas, hcs, ref, labelPos, gr, gu);

@@ -20,7 +20,13 @@ Constraints:
 * Joint angles (Constrain -> Toggle Joint Angle, Shift+U): a signed angle
   between two lines in a workplane, positive counter-clockwise about the
   workplane normal, of any number of turns, for modelling rotating joints.
-  Older versions open these as plain angles, with the same geometry.
+  In 3d, out of any workplane, a joint angle turns about an axis chosen for
+  it: select the angle and a line segment, a normal, or a workplane, whose
+  normal it is, and choose Toggle Joint Angle; by the right hand rule about
+  it, measured square to it, so that the axis can itself turn, as a joint's
+  pin does with the link that carries it. Older versions open these as plain
+  angles, with the same geometry, in 3d where the lines are square to the
+  axis.
 * Dimensions can follow a joint angle: select the joint angle, then other
   dimensions or line segments, and use Length / Arc Ratio (Z) to keep them
   in proportion to it, like gears or a rack and pinion, or for other joint
