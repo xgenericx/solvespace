@@ -550,9 +550,11 @@ int ConstraintBase::ParamCount() const {
         case Type::PT_ON_CUBIC:
             return 1;
 
-        // Where along the spline.
+        // Where along the spline; and in 3d, where along the line the
+        // spline's point there is, and its tangent there as so much of the
+        // line.
         case Type::CUBIC_LINE_TANGENT_AT:
-            return 1;
+            return (workplane == EntityBase::FREE_IN_3D) ? 3 : 1;
 
         // Where along the spline.
         case Type::CUBIC_LINE_NORMAL:
@@ -917,6 +919,86 @@ static void NearestTouch(const TouchingSpline &a, const TouchingSpline &b,
     if(b.periodic) *tb -= b.n * floor(*tb / b.n);
 }
 
+// For a line tangent to a cubic spline anywhere along it, the place along the
+// spline where the line through a and b most nearly touches it, as both are
+// seen in the workplane, if there is one. Of many places along each segment,
+// those that run more nearly along the line than those either side, each
+// then nearer still, by Newton's method on the spline's tangent across the
+// line; and of those, the one that the line would have to move least to
+// touch, and turn least to run along. So a line drawn across the spline near
+// where it's to touch it touches it there, between where it crosses it.
+static double CubicLineTangentT(const EntityBase *cubic, Vector a, Vector b,
+                                hEntity wrkpl) {
+    const int SAMPLES = 32;
+    bool inPlane = (wrkpl != EntityBase::FREE_IN_3D);
+    auto at = [&](double t, int derivative) {
+        Vector v = cubic->CubicAtNum(t, derivative);
+        if(!inPlane) return v;
+        return (derivative == 0) ? v.ProjectInto(wrkpl) : v.ProjectVectorInto(wrkpl);
+    };
+    if(inPlane) {
+        a = a.ProjectInto(wrkpl);
+        b = b.ProjectInto(wrkpl);
+    }
+    double length = b.Minus(a).Magnitude();
+    if(length < LENGTH_EPS) return cubic->CubicNearestT(a);
+    Vector dn = b.Minus(a).ScaledBy(1 / length);
+
+    // How far across the line the spline runs at t, as the sine of the angle
+    // between them.
+    auto across = [&](double t) {
+        Vector dp = at(t, 1);
+        double m = dp.Magnitude();
+        return (m < LENGTH_EPS) ? 1.0 : dp.Cross(dn).Magnitude() / m;
+    };
+    // How far the line would have to move to touch the spline at t, from the
+    // nearest place on it between its ends; and then to turn to run along the
+    // spline there, at its far end.
+    auto score = [&](double t) {
+        Vector p = at(t, 0);
+        double along = max(0.0, min(length, p.Minus(a).Dot(dn)));
+        return p.Minus(a.Plus(dn.ScaledBy(along))).Magnitude() + length * across(t);
+    };
+
+    bool periodic = (cubic->type == EntityBase::Type::CUBIC_PERIODIC);
+    int n = cubic->CubicSegments(), count = n * SAMPLES;
+    std::vector<double> sample(count + 1);
+    for(int i = 0; i <= count; i++) sample[i] = across((double)i / SAMPLES);
+
+    double best = 0, bestScore = VERY_POSITIVE;
+    // Round a closed spline, the last is the first again.
+    for(int i = 0; i < (periodic ? count : count + 1); i++) {
+        int prev = periodic ? WRAP(i - 1, count) : i - 1,
+            next = periodic ? WRAP(i + 1, count) : i + 1;
+        if(prev >= 0 && sample[prev] < sample[i]) continue;
+        if(next <= count && sample[next] < sample[i]) continue;
+        double t = (double)i / SAMPLES, s = sample[i],
+               lo = (double)(i - 1) / SAMPLES, hi = (double)(i + 1) / SAMPLES;
+        if(!periodic) {
+            lo = max(lo, 0.0);
+            hi = min(hi, (double)n);
+        }
+        // Nearer still, but not past those either side, and only while it
+        // runs more nearly along the line.
+        for(int it = 0; it < 20; it++) {
+            Vector f = at(t, 1).Cross(dn), df = at(t, 2).Cross(dn);
+            double dd = df.Dot(df);
+            if(dd < LENGTH_EPS*LENGTH_EPS) break;
+            double tn = max(lo, min(hi, t - f.Dot(df) / dd)), sn = across(tn);
+            if(sn >= s) break;
+            t = tn;
+            s = sn;
+        }
+        double sc = score(t);
+        if(sc < bestScore) {
+            bestScore = sc;
+            best = t;
+        }
+    }
+    if(periodic) best -= n * floor(best / n);
+    return best;
+}
+
 // The first values of its own parameters, when they're new, from where
 // everything else is: for a place on a spline, where the spline is nearest
 // whatever's to be on it there, which the solver goes on from, and so can't
@@ -933,8 +1015,28 @@ void ConstraintBase::SeedParams() {
             return;
         }
 
-        case Type::CUBIC_LINE_TANGENT_AT:
+        case Type::CUBIC_LINE_TANGENT_AT: {
+            EntityBase *cubic = SK.GetEntity(entityA);
+            EntityBase *line  = SK.GetEntity(entityB);
+            Vector a = SK.GetEntity(line->point[0])->PointGetNum(),
+                   b = SK.GetEntity(line->point[1])->PointGetNum();
+            double t = CubicLineTangentT(cubic, a, b, workplane);
+            SK.GetParam(ParamAt(0))->val = t;
+            if(workplane == EntityBase::FREE_IN_3D) {
+                // And where along the line, from its start, the spline's
+                // point there is, and how much of the line its tangent there
+                // is, as near as can be; if the line has any length.
+                Vector d = b.Minus(a);
+                double dd = d.Dot(d), s = 0, r = 0;
+                if(dd > LENGTH_EPS*LENGTH_EPS) {
+                    s = cubic->CubicAtNum(t).Minus(a).Dot(d) / dd;
+                    r = cubic->CubicAtNum(t, 1).Dot(d) / dd;
+                }
+                SK.GetParam(ParamAt(1))->val = s;
+                SK.GetParam(ParamAt(2))->val = r;
+            }
             return;
+        }
 
         case Type::CUBIC_LINE_NORMAL:
             return;
@@ -1819,8 +1921,38 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             return;
         }
 
-        case Type::CUBIC_LINE_TANGENT_AT:
+        case Type::CUBIC_LINE_TANGENT_AT: {
+            // The line touches the spline at t, which the solver finds: the
+            // spline's point there is on the line, which goes on past its
+            // ends, and its tangent there runs along it. As the segment that
+            // t was in before it solves, as for a point on the spline.
+            EntityBase *cubic = SK.GetEntity(entityA);
+            EntityBase *line  = SK.GetEntity(entityB);
+            hParam t = ParamAt(0);
+            int k = cubic->CubicSegmentAt(ParamValueNow(t, 0));
+            ExprVector on      = cubic->CubicAtExprs(Expr::From(t), k, 0, workplane),
+                       tangent = cubic->CubicAtExprs(Expr::From(t), k, 1, workplane);
+            ExprVector a = SK.GetEntity(line->point[0])->PointGetExprsInWorkplane(workplane),
+                       b = SK.GetEntity(line->point[1])->PointGetExprsInWorkplane(workplane),
+                       d = b.Minus(a);
+
+            if(workplane == EntityBase::FREE_IN_3D) {
+                // On the line where its own parameter says, as a point on a
+                // line is; and parallel to it, as two lines are.
+                ExprVector onLine = a.Plus(d.ScaledBy(Expr::From(ParamAt(1))));
+                AddEq(l, on.Minus(onLine), 0);
+                AddEq(l, VectorsParallel3d(tangent, d, ParamAt(2)), 3);
+            } else {
+                // In the workplane's coordinates, both by the pseudo-scalar
+                // product, as for parallel lines: from the line's start to
+                // the spline's point, and the spline's tangent, each with the
+                // line.
+                ExprVector off = on.Minus(a);
+                AddEq(l, (off.x->Times(d.y))->Minus(off.y->Times(d.x)), 0);
+                AddEq(l, (tangent.x->Times(d.y))->Minus(tangent.y->Times(d.x)), 1);
+            }
             return;
+        }
 
         case Type::CUBIC_LINE_NORMAL:
             return;
