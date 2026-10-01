@@ -715,7 +715,9 @@ void TextWindow::ShowImageFit() {
         Printf(false, "%Ba   %Ftscale%E          %s %s per pixel",
                SS.MmToString(r.place.Scale()).c_str(), unit);
         double turned = atan2(r.place.b, r.place.a)*180/PI;
-        Printf(false, "%Bd   %Ftturned%E         %.2f°", (fabs(turned) < 0.005) ? 0.0 : turned);
+        // The text window's Printf takes no precision, so it's put as a string.
+        Printf(false, "%Bd   %Ftturned%E         %s°",
+               ssprintf("%.2f", (fabs(turned) < 0.005) ? 0.0 : turned).c_str());
         if(r.unsure) {
             Printf(true, "%FxNot sure of %s:%E", r.unsureOf.c_str());
             Printf(false, "%Fxthe features matched don't spread far%E");
@@ -743,7 +745,7 @@ void TextWindow::ShowImageFit() {
                 how = "not found";
                 break;
             case ImageFitFeatureResult::Found::OFF:
-                how = ssprintf("off by %s", SS.MmToString(f.miss).c_str());
+                how = ssprintf("off by %s %s", SS.MmToString(f.miss).c_str(), unit);
                 break;
         }
         if(!r.ok) continue;

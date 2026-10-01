@@ -298,6 +298,18 @@ public:
     handle_map<hStroke, SEdgeList>   edges;
     handle_map<hStroke, SBezierList> beziers;
     SMesh       mesh = {};
+    // Pixmaps, each with where its corner and its two sides go on the
+    // screen, and which part of it is drawn there.
+    struct PixmapQuad {
+        std::shared_ptr<const Pixmap> pixmap;
+        Vector      o, u, v;
+        Point2d     ta, tb;
+        hFill       fill;
+    };
+    std::vector<PixmapQuad> pixmaps;
+    // Whether lines behind what's filled in are left out; not for what's
+    // drawn flat, as the text window is, all in one plane.
+    bool        cullOccluded = true;
     // State.
     BBox        bbox = {};
 
@@ -345,6 +357,9 @@ public:
     virtual void OutputBezier(const SBezier &b, hStroke hcs) = 0;
     virtual void OutputTriangle(const STriangle &tr) = 0;
     virtual void OutputEnd() = 0;
+    // A renderer that can draw pixmaps draws them over the filled triangles
+    // and under the lines and curves; others leave them out.
+    virtual void OutputPixmap(const PixmapQuad &pq) {}
 
     void OutputBezierAsNonrationalCubic(const SBezier &b, hStroke hcs);
 };
@@ -362,8 +377,12 @@ public:
     struct {
         hStroke     hcs;
     } current = {};
+    // Each pixmap drawn, as a Cairo surface, made once a frame.
+    std::map<const Pixmap *, cairo_surface_t *> surfaces;
 
     void Clear() override;
+    cairo_surface_t *SurfaceOf(const Pixmap &pm);
+    void ForgetSurfaces();
 
     void StartFrame() override {}
     void FlushFrame() override;
@@ -382,6 +401,7 @@ public:
     void OutputStart() override;
     void OutputBezier(const SBezier &b, hStroke hcs) override;
     void OutputTriangle(const STriangle &tr) override;
+    void OutputPixmap(const PixmapQuad &pq) override;
     void OutputEnd() override;
 };
 

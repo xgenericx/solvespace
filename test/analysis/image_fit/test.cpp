@@ -711,7 +711,12 @@ TEST_CASE(sketch_fit_shown) {
     SS.TW.Show();
     CHECK_TRUE(FindRow("FIT IMAGE TO SKETCH") >= 0);
     CHECK_TRUE(FindRow("fitted to 13 of 14 lines, circles and arcs") >= 0);
-    CHECK_TRUE(FindRow("circle 6.00 across  off by 1.50") >= 0);
+    CHECK_TRUE(FindRow("circle 6.00 across  off by 1.50 mm") >= 0);
+    // The drawing is turned 0.4 degrees.
+    double turned = 0;
+    CHECK_TRUE(FindRow("turned") >= 0);
+    CHECK_TRUE(sscanf(RowText(FindRow("turned")).c_str(), " turned %lf", &turned) == 1);
+    CHECK_TRUE(fabs(turned - 0.4) < 0.02);
     DrawItAll();
 
     CHECK_TRUE(Click("[lock the image where it is]"));
@@ -1127,4 +1132,133 @@ TEST_CASE(snap_timing) {
     t = now();
     SS.UpdatePoseWalk();
     fprintf(stderr, "walking the poses: %.0f ms\n", ms(t));
+}
+
+// The pictures of fitting and snapping for the document of what's new, when
+// asked to, by FEATURE_DOCS naming a directory.
+static void DocsView(double cx, double cy, double scale) {
+    SS.GW.offset    = In3d(Point2d::From(cx, cy)).ScaledBy(-1);
+    SS.GW.projRight = Vector::From(1, 0, 0);
+    SS.GW.projUp    = Vector::From(0, 1, 0);
+    SS.GW.scale     = scale;
+}
+
+static void DocsShot(const char *name, int w, int h) {
+    Test::WritePicture(Test::RenderGraphics(w, h), getenv("FEATURE_DOCS"), name);
+}
+
+// The plate sketched, with one hole a millimetre and a half from where its
+// drawing has it, the drawing placed over it by eye.
+static PlateSketch DocsPlate() {
+    PlateSketch ps;
+    StubUndoMenus();
+    for(Request &r : SK.request) {
+        if(r.type == Request::Type::LINE_SEGMENT) r.construction = true;
+    }
+    std::vector<ImageFitFeature> plate = Plate();
+    plate[5] = Moved(plate[5], -1.5, 0);
+    for(const ImageFitFeature &f : plate) ps.features.push_back(Draft(f));
+    ps.drawing.width  = 900;
+    ps.drawing.height = 700;
+    ps.drawing.place  = PlaceOf(0.1, 0, -12, 54);
+    ps.drawing.stroke = 2;
+    ps.file = Platform::Path::From("C:/image_fit_docs/plate_drawing.png");
+    SS.images[ps.file] = Draw(ps.drawing, CadDrawing());
+    hRequest hr = SS.GW.AddRequest(Request::Type::IMAGE, /*rememberForUndo=*/false);
+    SK.GetRequest(hr)->file = ps.file;
+    SK.GetRequest(hr)->construction = true;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    ps.image = hr.entity(0);
+    Point2d mid = Point2d::From(ps.drawing.width/2.0, ps.drawing.height/2.0);
+    PlaceImage(SK.GetEntity(ps.image), Nudged(ps.drawing.place, mid, 14, -9, 1.03, 0.6));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return ps;
+}
+
+TEST_CASE(docs_fit_image) {
+    const char *dir = getenv("FEATURE_DOCS");
+    if(!dir) return;
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = DocsPlate();
+    TextWindowShown shown;
+    DocsView(33, 19, 8);
+    DocsShot("fit_before.png", 760, 600);
+
+    CHECK_TRUE(SS.FitImageToSketch(ps.image, {}));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    DocsShot("fit_after.png", 760, 600);
+    // Close up, the hole that isn't where the drawing has it.
+    DocsView(50, 8, 40);
+    DocsShot("fit_off.png", 440, 300);
+    std::shared_ptr<Pixmap> tw = Test::RenderTextGrid(&SS.TW, 560);
+    int r0 = FindRow("FIT IMAGE TO SKETCH");
+    CHECK_TRUE(r0 >= 0);
+    int y0 = std::max(0, Test::RowTop(&SS.TW, r0) - 4);
+    Test::WritePicture(Test::Crop(tw, 0, y0, 560, (int)tw->height - y0), dir, "fit_results.png");
+
+    // Placed by two points: picked on the sketch, then on the image.
+    PlaceImage(SK.GetEntity(ps.image),
+               Nudged(ps.drawing.place, Point2d::From(450, 350), 120, 80, 0.85, 6));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.StartImageFitPicking();
+    ImagePlace now = ImageNow(ps);
+    auto onImage = [&](Point2d p) {
+        return FromImagePlane(SK.GetEntity(ps.image), now.At(ps.drawing.place.PixelOf(p)));
+    };
+    SS.PickImageFitPoint(In3d(Point2d::From(8, 8)), ps.features[4]);
+    SS.PickImageFitPoint(onImage(Point2d::From(8, 8)), {});
+    SS.PickImageFitPoint(In3d(Point2d::From(52, 32)), ps.features[6]);
+    // The last, as it's about to be clicked; clicking it would place the
+    // image, and fit it.
+    SS.imageFit.picked.push_back(InImagePlane(SK.GetEntity(ps.image),
+                                              onImage(Point2d::From(52, 32))));
+    DocsView(30, 18, 7);
+    DocsShot("fit_two_points.png", 760, 560);
+    SS.GW.ClearPending();
+    SS.images.erase(ps.file);
+    SS.imageFit = {};
+}
+
+TEST_CASE(docs_snap_to_image) {
+    const char *dir = getenv("FEATURE_DOCS");
+    if(!dir) return;
+    CHECK_LOAD("workplane.slvs");
+    Drawing dr = PlateDrawing();
+    PlateSketch ps = MakeSnapSketch();
+    (void)dr;
+    // A hole drawn by eye, its radius being dragged: where it'll snap to, in
+    // cyan.
+    hRequest hr = DrawCircle(Point2d::From(52.6, 31.4), 3.5);
+    SS.GW.AddToPending(hr);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_NEW_RADIUS;
+    SS.GW.pending.circle = hr.entity(0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    DocsView(52, 32, 40);
+    DocsShot("snap_ghost.png", 440, 340);
+    std::vector<hRequest> drawn = SS.BeingDrawn();
+    SS.GW.ClearPending();
+    SS.SnapDrawnToImage(drawn);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    DocsShot("snap_done.png", 440, 340);
+
+    // A line round a corner, as it's drawn: the segment being drawn, and
+    // where it'll go.
+    DocsView(5, 36, 32);
+    SS.StartImageSnap();
+    hRequest first = DrawLine(Point2d::From(0.25, 28), Point2d::From(0.2, 39.6));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ first });
+    hRequest second = DrawLine(Where(first.entity(2)), Point2d::From(14, 40.3));
+    Constraint::ConstrainCoincident(first.entity(2), second.entity(1));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.AddToPending(second);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT;
+    SS.GW.pending.request = second;
+    SS.GW.pending.point = second.entity(2);
+    DocsShot("snap_corner.png", 560, 360);
+    SS.GW.ClearPending();
+    SS.SnapDrawnToImage({ second });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    DocsShot("snap_corner_done.png", 560, 360);
+    ForgetPlateSketch(ps);
 }

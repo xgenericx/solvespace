@@ -3271,7 +3271,8 @@ TEST_CASE(motion_window_rates_short) {
     TextGridWindow *mw = &SS.MW;
     std::string name = Get(arm.shoulderAngle)->DescriptionString();
     for(auto c : std::vector<std::pair<double, std::string>>{
-            { 12.345, " 12.3" }, { 0.034, " 0.03" }, { 0.0042, " 4.2e-3" } }) {
+            { 12.345, " 12.3" }, { 0.034, " 0.03" }, { 0.0042, " 4.2e-3" },
+            { 7.2e-37, " 0?/s" } }) {
         Get(arm.shoulderAngle)->maxSpeed = c.first;
         SS.MW.Show();
         int row = FindRow(mw, name);

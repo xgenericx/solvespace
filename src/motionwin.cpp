@@ -34,7 +34,9 @@ static int UnitOf(const Constraint *c) {
 // below a tenth, to a hundredth; or below that, in powers of ten.
 static std::string RateNumber(double v) {
     double a = fabs(v);
-    if(a == 0) return "0";
+    // Found by differences, a rate that's really nothing comes out as a
+    // little more, like 7e-37, from rounding.
+    if(a < 1e-9) return "0";
     if(a >= 0.095) return ssprintf("%.1f", v);
     if(a >= 0.00995) return ssprintf("%.2f", v);
     std::string s = ssprintf("%.1e", v);

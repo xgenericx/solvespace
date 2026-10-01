@@ -330,6 +330,102 @@ bool Test::Helper::CheckRenderIso(const char *file, int line, const char *fixtur
     return CheckRender(file, line, fixture);
 }
 
+// The frame that a Cairo canvas has drawn, with its top row first.
+static std::shared_ptr<Pixmap> TopFirst(const std::shared_ptr<Pixmap> &frame) {
+    std::shared_ptr<Pixmap> pm = frame->Copy();
+    for(size_t y = 0; y < pm->height; y++) {
+        memcpy(&pm->data[y*pm->stride], &frame->data[(frame->height - 1 - y)*frame->stride],
+               pm->stride);
+    }
+    return pm;
+}
+
+std::shared_ptr<Pixmap> Test::RenderGraphics(int width, int height) {
+    Camera camera = {};
+    camera.pixelRatio = 1;
+    camera.gridFit    = true;
+    camera.width      = width;
+    camera.height     = height;
+    camera.offset     = SS.GW.offset;
+    camera.projUp     = SS.GW.projUp;
+    camera.projRight  = SS.GW.projRight;
+    camera.scale      = SS.GW.scale;
+
+    CairoPixmapRenderer canvas;
+    canvas.antialias = true;
+    canvas.SetLighting(SS.GW.GetLighting());
+    canvas.SetCamera(camera);
+    canvas.Init();
+    canvas.StartFrame();
+    SS.GW.Draw(&canvas);
+    canvas.FlushFrame();
+    canvas.FinishFrame();
+    std::shared_ptr<Pixmap> frame = canvas.ReadFrame();
+    canvas.Clear();
+    return TopFirst(frame);
+}
+
+int Test::RowTop(TextGridWindow *w, int row) {
+    return (w->top[row] - w->scrollPos)*(TextGridWindow::LINE_HEIGHT/2);
+}
+
+std::shared_ptr<Pixmap> Test::RenderTextGrid(TextGridWindow *w, int width) {
+    auto canvas = std::make_shared<CairoPixmapRenderer>();
+    canvas->cullOccluded = false;
+    std::shared_ptr<ViewportCanvas> was = w->canvas;
+    w->canvas = canvas;
+    w->scrollPos = 0;
+    if(w == &SS.MW) SS.MW.Show(); else SS.TW.Show();
+    int height = RowTop(w, std::max(0, w->rows - 1)) + TextGridWindow::LINE_HEIGHT + 8;
+    w->halfRows = height/(TextGridWindow::LINE_HEIGHT/2);
+
+    Camera camera = {};
+    camera.width      = width;
+    camera.height     = height;
+    camera.pixelRatio = 1;
+    camera.gridFit    = true;
+    camera.LoadIdentity();
+    camera.offset.x   = -camera.width  / 2.0;
+    camera.offset.y   = -camera.height / 2.0;
+    Lighting lighting = {};
+    lighting.backgroundColor = RGBi(0, 0, 0);
+    canvas->SetLighting(lighting);
+    canvas->SetCamera(camera);
+    canvas->Init();
+    canvas->StartFrame();
+    UiCanvas ui = {};
+    ui.canvas = canvas;
+    ui.flip = true;
+    w->PaintText(&ui, width);
+    // The text window's header icons need a window to be drawn in, so
+    // aren't.
+    if(w == &SS.MW) SS.MW.PaintPlots(&ui, width);
+    canvas->FlushFrame();
+    canvas->FinishFrame();
+    std::shared_ptr<Pixmap> frame = canvas->ReadFrame();
+    canvas->Clear();
+    w->canvas = was;
+    return TopFirst(frame);
+}
+
+std::shared_ptr<Pixmap> Test::Crop(const std::shared_ptr<Pixmap> &pm, int x, int y, int w, int h) {
+    x = std::max(0, std::min((int)pm->width - 1, x));
+    y = std::max(0, std::min((int)pm->height - 1, y));
+    w = std::max(1, std::min((int)pm->width - x, w));
+    h = std::max(1, std::min((int)pm->height - y, h));
+    std::shared_ptr<Pixmap> out = Pixmap::Create(pm->format, w, h);
+    size_t bpp = pm->GetBytesPerPixel();
+    for(int j = 0; j < h; j++) {
+        memcpy(&out->data[j*out->stride], &pm->data[(y + j)*pm->stride + x*bpp], w*bpp);
+    }
+    return out;
+}
+
+bool Test::WritePicture(const std::shared_ptr<Pixmap> &pm, const std::string &dir,
+                        const std::string &name) {
+    return pm->WritePng(Platform::Path::From(dir).Join(name));
+}
+
 // Avoid global constructors; using a global static vector instead of a local one
 // breaks MinGW for some obscure reason.
 static std::vector<Test::Case> *testCasesPtr;

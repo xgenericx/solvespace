@@ -17,6 +17,7 @@ set(testsuite_SOURCES
     harness.cpp
     analysis/contour_area/test.cpp
     analysis/image_fit/test.cpp
+    analysis/feature_docs/test.cpp
     core/expr/test.cpp
     core/locale/test.cpp
     core/path/test.cpp

@@ -10,6 +10,7 @@ namespace SolveSpace {
 
 void CairoRenderer::Clear() {
     SurfaceRenderer::Clear();
+    ForgetSurfaces();
 
     if(context != NULL) cairo_destroy(context);
     context = NULL;
@@ -54,6 +55,99 @@ void CairoRenderer::OutputStart() {
 void CairoRenderer::OutputEnd() {
     FinishPath();
 
+    cairo_restore(context);
+    ForgetSurfaces();
+}
+
+void CairoRenderer::ForgetSurfaces() {
+    for(auto &it : surfaces) cairo_surface_destroy(it.second);
+    surfaces.clear();
+}
+
+// A pixmap as a Cairo surface: one of only alpha, to paint a colour through,
+// or one of colour, its alpha premultiplied, as Cairo has it.
+cairo_surface_t *CairoRenderer::SurfaceOf(const Pixmap &pm) {
+    auto it = surfaces.find(&pm);
+    if(it != surfaces.end()) return it->second;
+
+    bool alpha = (pm.format == Pixmap::Format::A);
+    cairo_format_t format = alpha ? CAIRO_FORMAT_A8 : CAIRO_FORMAT_ARGB32;
+    cairo_surface_t *s = cairo_image_surface_create(format, (int)pm.width, (int)pm.height);
+    cairo_surface_flush(s);
+    uint8_t *data = cairo_image_surface_get_data(s);
+    int stride = cairo_image_surface_get_stride(s);
+    size_t bpp = pm.GetBytesPerPixel();
+    for(size_t y = 0; y < pm.height; y++) {
+        const uint8_t *in = &pm.data[y*pm.stride];
+        uint8_t *out = data + y*stride;
+        for(size_t x = 0; x < pm.width; x++, in += bpp) {
+            if(alpha) {
+                out[x] = in[0];
+                continue;
+            }
+            uint8_t r = 0, g = 0, b = 0, a = 255;
+            switch(pm.format) {
+                case Pixmap::Format::RGBA: a = in[3]; // fall through
+                case Pixmap::Format::RGB:  r = in[0]; g = in[1]; b = in[2]; break;
+                case Pixmap::Format::BGRA: a = in[3]; // fall through
+                case Pixmap::Format::BGR:  r = in[2]; g = in[1]; b = in[0]; break;
+                case Pixmap::Format::A:    break;
+            }
+            // Little-endian 0xAARRGGBB.
+            out[4*x + 0] = (uint8_t)(b*a/255);
+            out[4*x + 1] = (uint8_t)(g*a/255);
+            out[4*x + 2] = (uint8_t)(r*a/255);
+            out[4*x + 3] = a;
+        }
+    }
+    cairo_surface_mark_dirty(s);
+    surfaces[&pm] = s;
+    return s;
+}
+
+void CairoRenderer::OutputPixmap(const PixmapQuad &pq) {
+    FinishPath();
+    current.hcs = {};
+    const Pixmap &pm = *pq.pixmap;
+    if(pm.width == 0 || pm.height == 0) return;
+    double w = (double)pm.width, h = (double)pm.height;
+    double du = pq.tb.x - pq.ta.x, dv = pq.tb.y - pq.ta.y;
+    if(fabs(du) < 1e-12 || fabs(dv) < 1e-12) return;
+
+    // From the pixmap's pixels to the screen: texture coordinate ta at the
+    // corner, tb across both sides.
+    cairo_matrix_t m;
+    cairo_matrix_init(&m,
+        pq.u.x/(w*du), pq.u.y/(w*du),
+        pq.v.x/(h*dv), pq.v.y/(h*dv),
+        pq.o.x - pq.ta.x/du*pq.u.x - pq.ta.y/dv*pq.v.x,
+        pq.o.y - pq.ta.x/du*pq.u.y - pq.ta.y/dv*pq.v.y);
+
+    cairo_save(context);
+    cairo_transform(context, &m);
+    cairo_rectangle(context, std::min(pq.ta.x, pq.tb.x)*w, std::min(pq.ta.y, pq.tb.y)*h,
+                    fabs(du)*w, fabs(dv)*h);
+    cairo_clip(context);
+    cairo_set_antialias(context, CAIRO_ANTIALIAS_NONE);
+
+    Fill *fill = fills.FindByIdNoOops(pq.fill);
+    RgbaColor color = fill ? fill->color : RgbaColor::From(255, 255, 255);
+    cairo_surface_t *s = SurfaceOf(pm);
+    cairo_pattern_t *pattern = cairo_pattern_create_for_surface(s);
+    // Glyphs and icons, drawn a pixel for a pixel, as they are; images
+    // scaled, smoothly.
+    double perPixel = hypot(pq.u.x, pq.u.y)/(w*fabs(du));
+    bool asIs = (pm.format == Pixmap::Format::A) || fabs(perPixel - 1) < 0.05;
+    cairo_pattern_set_filter(pattern, asIs ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+    if(pm.format == Pixmap::Format::A) {
+        cairo_set_source_rgba(context, color.redF(), color.greenF(), color.blueF(),
+                              color.alphaF());
+        cairo_mask(context, pattern);
+    } else {
+        cairo_set_source(context, pattern);
+        cairo_paint_with_alpha(context, color.alphaF());
+    }
+    cairo_pattern_destroy(pattern);
     cairo_restore(context);
 }
 

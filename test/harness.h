@@ -4,6 +4,7 @@
 // Copyright 2016 whitequark
 //-----------------------------------------------------------------------------
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "platform/platform.h"
@@ -13,6 +14,9 @@
 #undef CHECK_FALSE
 
 namespace SolveSpace {
+class Pixmap;
+class TextGridWindow;
+
 namespace Test {
 
 class Helper {
@@ -37,6 +41,20 @@ public:
     bool CheckRenderXY(const char *file, int line, const char *fixture);
     bool CheckRenderIso(const char *file, int line, const char *fixture);
 };
+
+// Pictures of the windows as they are now, for documents: each a pixmap
+// with its top row first.
+// The graphics window, as its camera is, so many pixels wide and high.
+std::shared_ptr<Pixmap> RenderGraphics(int width, int height);
+// The text window, or the motion window with its plots, shown and then
+// painted, so many pixels wide, and as high as its rows.
+std::shared_ptr<Pixmap> RenderTextGrid(TextGridWindow *w, int width);
+// Where a row of one of those starts, in pixels from its top.
+int RowTop(TextGridWindow *w, int row);
+// A part of a pixmap; and writing one, as it is.
+std::shared_ptr<Pixmap> Crop(const std::shared_ptr<Pixmap> &pm, int x, int y, int w, int h);
+bool WritePicture(const std::shared_ptr<Pixmap> &pm, const std::string &dir,
+                  const std::string &name);
 
 class Case {
 public:

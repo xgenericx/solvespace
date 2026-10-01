@@ -190,7 +190,16 @@ void SurfaceRenderer::DrawFaces(const SMesh &m, const std::vector<uint32_t> &fac
 void SurfaceRenderer::DrawPixmap(std::shared_ptr<const Pixmap> pm,
                     const Vector &o, const Vector &u, const Vector &v,
                     const Point2d &ta, const Point2d &tb, hFill hcf) {
-    dbp("Not implemented");
+    if(!pm) return;
+    PixmapQuad pq;
+    pq.pixmap = pm;
+    pq.o      = ProjectPoint3RH(camera, o);
+    pq.u      = ProjectPoint3RH(camera, o.Plus(u)).Minus(pq.o);
+    pq.v      = ProjectPoint3RH(camera, o.Plus(v)).Minus(pq.o);
+    pq.ta     = ta;
+    pq.tb     = tb;
+    pq.fill   = hcf;
+    pixmaps.push_back(pq);
 }
 
 void SurfaceRenderer::InvalidatePixmap(std::shared_ptr<const Pixmap> pm) {
@@ -255,7 +264,7 @@ void SurfaceRenderer::ConvertBeziersToEdges() {
 
 void SurfaceRenderer::CullOccludedStrokes() {
     // Perform occlusion testing, if necessary.
-    if(mesh.l.IsEmpty())
+    if(mesh.l.IsEmpty() || !cullOccluded)
         return;
 
     // We can't perform hidden line removal on exact curves.
@@ -352,6 +361,8 @@ void SurfaceRenderer::OutputInPaintOrder() {
             }
 
             mp.Clear();
+
+            for(const PixmapQuad &pq : pixmaps) OutputPixmap(pq);
         }
 
         for(const auto &eit : edges) {
@@ -397,6 +408,7 @@ void SurfaceRenderer::Clear() {
     beziers.clear();
 
     mesh.Clear();
+    pixmaps.clear();
 }
 
 void SurfaceRenderer::OutputBezierAsNonrationalCubic(const SBezier &b, hStroke hcs) {
