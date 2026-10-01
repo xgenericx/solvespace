@@ -904,6 +904,18 @@ public:
     };
     std::vector<CurveParam> CurveParams() const;
     double ParamValueNow(hParam hp, double otherwise) const;
+    // The places on splines of a group's constraints, each with the segment
+    // that its equations are written for, before a solve; and after it,
+    // whether any went out of theirs, and so must be solved for again, as
+    // they're moved on, or started again.
+    struct OnCurve {
+        hConstraint constraint;
+        hParam      param;
+        hEntity     curve;
+        int         segment;
+    };
+    static std::vector<OnCurve> PlacesOnCurves(hGroup hg);
+    static bool PlacesWentOff(const std::vector<OnCurve> &along, ParamSet *hopped);
     // Some helpers when generating symbolic constraint equations
     void ModifyToSatisfy();
     double JointAngleMeasured() const;
