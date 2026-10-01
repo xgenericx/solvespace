@@ -469,6 +469,11 @@ TEST_CASE(rolls_along_in_one_step) {
     }
     CHECK_EQ_EPS(T(jumps.tangent), T(rolls.tangent));
     CHECK_TRUE(Near(Center(jumps.tangent), Center(rolls.tangent)));
+
+    // And back again, in one step, it rolls back over on the same side.
+    MoveTo(jumps, 5);
+    CHECK_TRUE(RollingAt(jumps, 5));
+    CHECK_TRUE(T(jumps.tangent) < 1);
 }
 
 // Inside a closed spline, of a fixed size, with its center held to a line

@@ -645,7 +645,7 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
                                        /*andFindBad=*/!g->allowRedundant,
                                        /*andFindFree=*/andFindFree,
                                        /*forceDofCheck=*/!g->dofCheckOk);
-        if(how == SolveResult::OKAY && !sys.reachedSegmentEnd) {
+        if(how == SolveResult::OKAY && !sys.leftSegment) {
             g->dofCheckOk = true;
         }
         g->solved.how = how;
@@ -688,7 +688,7 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         }
         // And a place on a spline that went out of the segment it was solved
         // for as is solved for again.
-        bool off = ConstraintBase::PlacesWentOff(along) || sys.reachedSegmentEnd;
+        bool off = ConstraintBase::PlacesWentOff(along) || sys.leftSegment;
         if(off && pass == passes - 1) {
             // No solve put each place where its equations say.
             restart();

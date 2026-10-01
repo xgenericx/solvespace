@@ -91,11 +91,11 @@ public:
     ParamSet                        dragged;
 
     // The places on splines being solved for, each with the range of the
-    // segment that its equations are written for: a solve goes no farther
-    // than just past the end of that, and stops there, so that they can be
-    // written again for the next. And whether it did.
+    // segment that its equations are written for: a solve stops when a step
+    // takes one out of that, so that they can be written again for the one
+    // that it's in. And whether it did.
     std::vector<ConstraintBase::OnCurve> segments;
-    bool                            reachedSegmentEnd;
+    bool                            leftSegment;
 
     enum {
         // In general, the tag indicates the subsys that a variable/equation

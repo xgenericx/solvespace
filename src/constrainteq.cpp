@@ -628,15 +628,14 @@ std::vector<ConstraintBase::OnCurve> ConstraintBase::PlacesOnCurves(hGroup hg) {
     return along;
 }
 
-// A solve that takes a place on a spline to the end of the segment that its
-// equations are written for stops just past it, since past there they say
+// A solve stops as soon as a step takes a place on a spline out of the
+// segment that its equations are written for, since out there they say
 // nothing about the spline, only where that segment would go if it carried
-// on; so solve again, as the next. If one somehow went far past, it's started
-// again from where the spline is nearest, as when it's made. And round a
-// closed spline, it's counted from the start again.
+// on; so it's solved again from there, as the segment that it's in now, and
+// goes along the spline as it would on any other curve. And round a closed
+// spline, it's counted from the start again.
 bool ConstraintBase::PlacesWentOff(const std::vector<OnCurve> &along) {
     bool off = false;
-    std::vector<hConstraint> reseed;
     for(const OnCurve &a : along) {
         Param *p = SK.param.FindByIdNoOops(a.param);
         EntityBase *e = SK.entity.FindByIdNoOops(a.curve);
@@ -646,12 +645,8 @@ bool ConstraintBase::PlacesWentOff(const std::vector<OnCurve> &along) {
             int n = e->CubicSegments();
             p->val -= n * floor(p->val / n);
         }
-        if(t >= a.from - NEAR_SEGMENT_END && t <= a.to + NEAR_SEGMENT_END) continue;
-        off = true;
-        double past = (t < a.from) ? a.from - t : t - a.to;
-        if(past > 0.5) reseed.push_back(a.constraint);
+        if(t < a.from - NEAR_SEGMENT_END || t > a.to + NEAR_SEGMENT_END) off = true;
     }
-    for(hConstraint hc : reseed) SK.GetConstraint(hc)->SeedParams();
     return off;
 }
 

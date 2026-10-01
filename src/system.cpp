@@ -390,21 +390,16 @@ bool System::NewtonSolve() {
 
         if(!SolveLeastSquares()) break;
 
-        // Not past the end of the segment that a place on a spline has its
-        // equations written for, which say nothing about the spline past
-        // there; so only as far as just past it, and then stop.
+        // A step that would take a place on a spline far along it is taken
+        // only part of the way, again and again as it needs: so the solve goes
+        // along the spline as it goes, and doesn't guess where the spline
+        // will be from too far away, which can find it touching the wrong way.
+        const double MOST_ALONG = 0.25;
         double part = 1;
-        const double beyond = 2 * ConstraintBase::NEAR_SEGMENT_END;
         for(const auto &c : along) {
-            double at = param.FindById(mat.param[c.first])->val,
-                   to = at - mat.X[c.first];
-            if(to > c.second->to + ConstraintBase::NEAR_SEGMENT_END) {
-                part = min(part, (c.second->to + beyond - at) / (to - at));
-            } else if(to < c.second->from - ConstraintBase::NEAR_SEGMENT_END) {
-                part = min(part, (c.second->from - beyond - at) / (to - at));
-            }
+            double step = fabs(mat.X[c.first]);
+            if(step > MOST_ALONG) part = min(part, MOST_ALONG / step);
         }
-        part = max(0.0, part);
 
         // Take the Newton step;
         //      J(x_n) (x_{n+1} - x_n) = 0 - F(x_n)
@@ -416,9 +411,18 @@ bool System::NewtonSolve() {
                 return false;
             }
         }
-        if(part < 1) {
-            reachedSegmentEnd = true;
-            return false;
+
+        // A place on a spline that the step took out of the segment that its
+        // equations are written for is somewhere that they say nothing about
+        // the spline; so stop there, to go on with them written for the
+        // segment that it's in now.
+        for(const auto &c : along) {
+            double t = param.FindById(mat.param[c.first])->val;
+            if(t < c.second->from - ConstraintBase::NEAR_SEGMENT_END ||
+               t > c.second->to + ConstraintBase::NEAR_SEGMENT_END) {
+                leftSegment = true;
+                return false;
+            }
         }
 
         // Re-evalute the functions, since the params have just changed.
@@ -561,7 +565,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
 {
     WriteEquationsExceptFor(Constraint::NO_CONSTRAINT, g);
     segments = ConstraintBase::PlacesOnCurves(g->h);
-    reachedSegmentEnd = false;
+    leftSegment = false;
 
     bool rankOk;
 
@@ -607,7 +611,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
         p->tag = alone;
         WriteJacobian(alone);
         if(!NewtonSolve()) {
-            if(reachedSegmentEnd) goto reached_segment_end;
+            if(leftSegment) goto left_segment;
             // We don't do the rank test, so let's arbitrarily return
             // the DIDNT_CONVERGE result here.
             rankOk = true;
@@ -629,7 +633,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
 
     // And do the leftovers as one big system
     if(!NewtonSolve()) {
-        if(reachedSegmentEnd) goto reached_segment_end;
+        if(leftSegment) goto left_segment;
         goto didnt_converge;
     }
 
@@ -653,7 +657,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     }
     return rankOk ? SolveResult::OKAY : SolveResult::REDUNDANT_OKAY;
 
-reached_segment_end:
+left_segment:
     // Not solved yet, but where it got to, to go on from with the equations
     // written again for the segments that the places on splines are in now.
     for(auto &p : param) {
