@@ -854,6 +854,7 @@ public:
         DRAGGING_NORMAL             = 9,
         DRAGGING_NEW_RADIUS         = 10,
         DRAGGING_MARQUEE            = 11,
+        DRAGGING_ALONG_PATH         = 12,
     };
 
     struct {
@@ -873,8 +874,14 @@ public:
 
         bool                 hasSuggestion;
         Constraint::Type     suggestion;
+
+        // Dragging along the path that what's dragged takes between the
+        // poses: where it is at each of the walk's steps along the moves.
+        std::vector<Vector>  path;
     } pending;
     void ClearPending(bool scheduleShowTW = true);
+    bool StartDraggingAlongPath(hEntity he);
+    double SAlongPath(Point2d mp, double sNow);
     bool IsFromPending(hRequest r);
     void AddToPending(hRequest r);
     void ReplacePending(hRequest before, hRequest after);

@@ -939,4 +939,121 @@ void SolveSpaceUI::WalkPoseMoves() {
     }
 }
 
+static bool Finite(Vector v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+// In pose mode, moving between the poses, what's dragged goes along the path
+// that it takes: S moves to where that path comes nearest the mouse, and the
+// group is solved there, with nothing pulled toward the mouse, so the rest
+// can't wander and nothing free moves. The path is as walking the moves found
+// it, walked again first if that's out of date: for a point, its own; for a
+// line segment, that of the place on it where it was grabbed, as far from
+// one end as it was; and for an arc, a circle or a cubic, that of whichever
+// of its points was nearest. False if it has none that moves with S, which is
+// then dragged as anything is.
+bool GraphicsWindow::StartDraggingAlongPath(hEntity he) {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || !g->PosesMove()) return false;
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    if(!e || e->group != g->h || e->IsNormal() || e->IsWorkplane() || e->IsFace()) return false;
+    if(SS.poseWalk.group != g->h || SS.poseWalk.dirty) {
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+    }
+    const auto &walk = SS.poseWalk;
+    if(walk.group != g->h) return false;
+    auto pathOf = [&](hEntity pt) -> const std::vector<Vector> * {
+        for(size_t i = 0; i < walk.points.size() && i < walk.pointsAt.size(); i++) {
+            if(walk.points[i] == pt) return &walk.pointsAt[i];
+        }
+        return NULL;
+    };
+    Point2d at = orig.mouseOnButtonDown;
+    std::vector<Vector> path;
+    if(e->IsPoint()) {
+        const std::vector<Vector> *p = pathOf(he);
+        if(!p) return false;
+        path = *p;
+    } else if(e->type == Entity::Type::LINE_SEGMENT) {
+        const std::vector<Vector> *pa = pathOf(e->point[0]), *pb = pathOf(e->point[1]);
+        if(!pa || !pb || pa->size() != pb->size()) return false;
+        Point2d a = ProjectPoint(SK.GetEntity(e->point[0])->PointGetNum()),
+                b = ProjectPoint(SK.GetEntity(e->point[1])->PointGetNum()),
+                ab = b.Minus(a);
+        double len2 = ab.Dot(ab),
+               f = (len2 > 1e-12) ? max(0.0, min(1.0, at.Minus(a).Dot(ab) / len2)) : 0.5;
+        for(size_t k = 0; k < pa->size(); k++) {
+            path.push_back((*pa)[k].Plus((*pb)[k].Minus((*pa)[k]).ScaledBy(f)));
+        }
+    } else {
+        const std::vector<Vector> *best = NULL;
+        double nearest = VERY_POSITIVE;
+        for(int i = 0; i < MAX_POINTS_IN_ENTITY; i++) {
+            Entity *pt = SK.entity.FindByIdNoOops(e->point[i]);
+            const std::vector<Vector> *p = pt ? pathOf(pt->h) : NULL;
+            if(!p) continue;
+            double d = ProjectPoint(pt->PointGetNum()).DistanceTo(at);
+            if(d < nearest) {
+                nearest = d;
+                best = p;
+            }
+        }
+        if(!best) return false;
+        path = *best;
+    }
+    // Whether it moves with S at all, as the screen shows it.
+    double spread = 0;
+    for(const Vector &v : path) {
+        if(!Finite(v) || !Finite(path[0])) continue;
+        spread = max(spread, ProjectPoint(v).DistanceTo(ProjectPoint(path[0])));
+    }
+    if(spread < 2 || path.size() < 2) return false;
+
+    pending.path = path;
+    pending.operation = Pending::DRAGGING_ALONG_PATH;
+    return true;
+}
+
+// Where along the path being dragged along the mouse is nearest, as S. From
+// where S is now, going whichever way gets nearer, for as long as it does;
+// unless somewhere else on it, as where it doubles back or crosses itself, is
+// nearer by far. Between the walk's steps, where on the line between them.
+double GraphicsWindow::SAlongPath(Point2d mp, double sNow) {
+    const std::vector<Vector> &path = pending.path;
+    Group *g = SK.GetGroup(activeGroup);
+    int n = g->PoseCount(), pieces = (int)path.size() - 1;
+    if(n < 2 || pieces < 1) return sNow;
+    double steps = (double)pieces / (n - 1);
+    // How near the mouse each piece between steps comes, and where on it.
+    std::vector<double> dist(pieces, VERY_POSITIVE), along(pieces, 0);
+    for(int k = 0; k < pieces; k++) {
+        if(!Finite(path[k]) || !Finite(path[k + 1])) continue;
+        Point2d a = ProjectPoint(path[k]), ab = ProjectPoint(path[k + 1]).Minus(a);
+        double len2 = ab.Dot(ab),
+               f = (len2 > 1e-12) ? max(0.0, min(1.0, mp.Minus(a).Dot(ab) / len2)) : 0;
+        dist[k] = mp.DistanceTo(a.Plus(ab.ScaledBy(f)));
+        along[k] = f;
+    }
+    int from = max(0, min(pieces - 1, (int)floor(sNow * steps)));
+    int local = from;
+    for(int dir : { -1, 1 }) {
+        for(int k = from + dir; k >= 0 && k < pieces; k += dir) {
+            // A little further is still on the way, as along a line the
+            // nearest place moves from one piece to the next.
+            if(dist[k] > dist[k - dir] + 1) break;
+            if(dist[k] < dist[local]) local = k;
+        }
+    }
+    // Somewhere else, only if nearer by far.
+    const double JUMP = 30;
+    int best = local;
+    for(int k = 0; k < pieces; k++) {
+        if(dist[k] < dist[best]) best = k;
+    }
+    int k = (dist[best] < dist[local] - JUMP) ? best : local;
+    if(dist[k] >= VERY_POSITIVE) return sNow;
+    return max(0.0, min((double)(n - 1), (k + along[k]) / steps));
+}
+
 } // namespace SolveSpace

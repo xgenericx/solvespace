@@ -111,7 +111,13 @@ Poses:
 * S can be set, stepped and played from the group's page, or from the home
   screen, which shows the poses above the dimensions they're taught from;
   dragging the sketch moves along the moves, from one to the next, stopping
-  at the first and last pose. The dimensions driving the move that the group
+  at the first and last pose: what's dragged goes along the path it takes,
+  S moving to where that comes nearest the mouse, searched for from where S
+  is, so a path that crosses itself doesn't jump, and the group solved there
+  with nothing pulled toward the mouse; a line segment by the place on it
+  that was grabbed, a curve by its nearest point. What doesn't move with S,
+  or anything while a pose is edited, is dragged as before. The dimensions
+  driving the move that the group
   is in are highlighted in the sketch and labelled DRIVES, and everything
   else can be hidden.
   The group's page shows for each move how many dimensions drive it, and
