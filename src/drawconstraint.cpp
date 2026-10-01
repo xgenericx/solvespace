@@ -1551,9 +1551,33 @@ s:
             DoLetterAtCubic(canvas, hcs, "N", entityA, ParamAt(0), refs);
             return;
 
-        case Type::CUBIC_CIRCLE_TANGENT:
-            DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
+        case Type::CUBIC_CIRCLE_TANGENT: {
+            // Out from the circle, in its plane, where it touches the spline,
+            // as for an arc tangent to a line; or if the spline is at its
+            // center there, beside the spline.
+            Entity *cubic = SK.GetEntity(entityA), *circle = SK.GetEntity(entityB);
+            Vector n = SK.GetEntity(circle->normal)->NormalN();
+            Vector p = cubic->CubicAtNum(ParamValueNow(ParamAt(0), 0));
+            Vector out = p.Minus(SK.GetEntity(circle->point[0])->PointGetNum());
+            out = out.Minus(n.ScaledBy(out.Dot(n)));
+            if(out.Magnitude() < LENGTH_EPS) {
+                DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
+                return;
+            }
+            Vector u = gr, v = gu;
+            if(workplane != Entity::FREE_IN_3D) {
+                EntityBase *wn = SK.GetEntity(workplane)->Normal();
+                u = wn->NormalU();
+                v = wn->NormalV();
+            }
+            Vector textAt = p.Plus(cubic->ExplodeOffset()).Plus(
+                            out.WithMagnitude(14/camera.scale));
+            Vector ex = VectorFont::Builtin()->GetExtents(textHeight, "T");
+            canvas->DrawVectorText("T", textHeight, textAt.Minus(ex.ScaledBy(0.5)),
+                                   u.WithMagnitude(1), v.WithMagnitude(1), hcs);
+            if(refs) refs->push_back(textAt);
             return;
+        }
 
         case Type::CUBIC_CUBIC_TANGENT:
             DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);

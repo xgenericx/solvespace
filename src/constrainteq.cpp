@@ -655,6 +655,62 @@ bool ConstraintBase::PlacesWentOff(const std::vector<OnCurve> &along) {
     return off;
 }
 
+// For a circle tangent to a cubic spline, where along the spline they touch,
+// or would: of many places along each segment, where the spline is nearest
+// the circle, in a workplane by how far it is from the cylinder through the
+// circle, as for a point on a circle, and in 3d from the circle itself; then
+// on to where the spline goes square to the radius, as it does where they
+// touch. For a spline that passes near the circle, that's nearly the same
+// place; for one that crosses it, it's on from there to where it's farthest
+// from the circle before it crosses back, which the solver then moves to
+// touch it.
+static double CubicCircleTangentT(const EntityBase *cubic, const EntityBase *circle,
+                                  bool in3d) {
+    Vector c = SK.GetEntity(circle->point[0])->PointGetNum();
+    const EntityBase *normal = SK.GetEntity(circle->normal);
+    Vector u = normal->NormalU(), v = normal->NormalV(), n = normal->NormalN();
+    double r = circle->CircleGetRadiusNum();
+    int segments = cubic->CubicSegments();
+    bool periodic = (cubic->type == EntityBase::Type::CUBIC_PERIODIC);
+
+    // To the end of a spline that isn't closed; round one that is, only to
+    // just before its start again.
+    const int SAMPLES = 32;
+    double best = 0, bestDistance = VERY_POSITIVE;
+    for(int i = 0; i <= segments*SAMPLES - (periodic ? 1 : 0); i++) {
+        double t = (double)i / SAMPLES;
+        Vector d = cubic->CubicAtNum(t).Minus(c).DotInToCsys(u, v, n);
+        double out = sqrt(d.x*d.x + d.y*d.y) - r, off = in3d ? d.z : 0,
+               distance = sqrt(out*out + off*off);
+        if(distance < bestDistance) {
+            bestDistance = distance;
+            best = t;
+        }
+    }
+
+    // In the plane, the spline goes square to the radius where its distance
+    // from the center stops changing, so where the rate of change of half its
+    // square is zero; found by Newton's method. Not more than a segment from
+    // where it started, or it's gone off to some other place; and not past an
+    // end of a spline that isn't closed, where it stops.
+    double t = best;
+    for(int i = 0; i < 20; i++) {
+        Vector d  = cubic->CubicAtNum(t).Minus(c).DotInToCsys(u, v, n),
+               d1 = cubic->CubicAtNum(t, 1).DotInToCsys(u, v, n),
+               d2 = cubic->CubicAtNum(t, 2).DotInToCsys(u, v, n);
+        double f  = d1.x*d.x + d1.y*d.y,
+               df = d1.x*d1.x + d1.y*d1.y + d2.x*d.x + d2.y*d.y;
+        if(EXACT(df == 0)) break;
+        double next = t - max(-0.5, min(0.5, f / df));
+        if(!periodic) next = max(0.0, min((double)segments, next));
+        if(fabs(next - best) > 1) break;
+        bool done = fabs(next - t) < 1e-12;
+        t = next;
+        if(done) return periodic ? t - segments*floor(t / segments) : t;
+    }
+    return best;
+}
+
 // The first values of its own parameters, when they're new, from where
 // everything else is: for a place on a spline, where the spline is nearest
 // whatever's to be on it there, which the solver goes on from, and so can't
@@ -677,8 +733,12 @@ void ConstraintBase::SeedParams() {
         case Type::CUBIC_LINE_NORMAL:
             return;
 
-        case Type::CUBIC_CIRCLE_TANGENT:
+        case Type::CUBIC_CIRCLE_TANGENT: {
+            EntityBase *cubic = SK.GetEntity(entityA), *circle = SK.GetEntity(entityB);
+            SK.GetParam(ParamAt(0))->val = CubicCircleTangentT(cubic, circle,
+                                               workplane == EntityBase::FREE_IN_3D);
             return;
+        }
 
         case Type::CUBIC_CUBIC_TANGENT:
             return;
@@ -1544,8 +1604,35 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
         case Type::CUBIC_LINE_NORMAL:
             return;
 
-        case Type::CUBIC_CIRCLE_TANGENT:
+        case Type::CUBIC_CIRCLE_TANGENT: {
+            // The circle touches the spline at t, as written for the segment
+            // that t was in before it solves: in the circle's plane, the
+            // spline is as far from the center as the radius there, which in
+            // a workplane holds it to the cylinder through the circle, as for
+            // a point on a circle; and it goes square to the radius. In 3d,
+            // it's also in that plane there, and goes along it.
+            EntityBase *cubic  = SK.GetEntity(entityA),
+                       *circle = SK.GetEntity(entityB);
+            hParam t = ParamAt(0);
+            int k = cubic->CubicSegmentAt(ParamValueNow(t, 0));
+            ExprVector on    = cubic->CubicAtExprs(Expr::From(t), k, 0),
+                       along = cubic->CubicAtExprs(Expr::From(t), k, 1);
+            ExprVector out = on.Minus(SK.GetEntity(circle->point[0])->PointGetExprs());
+            EntityBase *normal = SK.GetEntity(circle->normal);
+            ExprVector u = normal->NormalExprsU(),
+                       v = normal->NormalExprsV();
+
+            Expr *du = out.Dot(u), *dv = out.Dot(v);
+            Expr *r = circle->CircleGetRadiusExpr();
+            AddEq(l, du->Square()->Plus(dv->Square())->Sqrt()->Minus(r), 0);
+            AddEq(l, (along.Dot(u))->Times(du)->Plus((along.Dot(v))->Times(dv)), 1);
+            if(workplane == EntityBase::FREE_IN_3D) {
+                ExprVector n = normal->NormalExprsN();
+                AddEq(l, out.Dot(n), 2);
+                AddEq(l, along.Dot(n), 3);
+            }
             return;
+        }
 
         case Type::CUBIC_CUBIC_TANGENT:
             return;
