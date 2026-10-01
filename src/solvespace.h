@@ -700,6 +700,22 @@ public:
         std::vector<double> pointPeakSpeed;
         std::vector<double> pointPeakAccel;
     };
+    // Where two moves are blended at a pose, as solved for: the joints along
+    // each of the two moves through where they overlap, at even steps of S,
+    // from one place along the move to another, to blend; and through the
+    // blend itself, at even steps in time from t0, every h, each of the
+    // dimensions that drive any move, and each of the points followed; and the
+    // most that each goes, and speeds up, in the blend.
+    struct PoseBlendWindow {
+        bool                                solved;
+        double                              t0, h;
+        double                              beforeFrom, beforeTo, afterFrom, afterTo;
+        std::vector<std::vector<double>>    before, after;
+        std::vector<std::vector<double>>    value;
+        std::vector<std::vector<Vector>>    where;
+        std::vector<double>                 peakSpeed, peakAccel;
+        std::vector<double>                 pointPeakSpeed, pointPeakAccel;
+    };
     // Found with the walk: the moves' timing, and of the dimensions that drive
     // any move, the fastest each changes, and speeds up or slows down, in any;
     // and their values at each of the walk's steps, from the first pose to
@@ -727,6 +743,7 @@ public:
         std::vector<double>                 start;
         std::vector<double>                 blend;
         std::vector<std::vector<double>>    blendMiss;
+        std::vector<PoseBlendWindow>        blendWindows;
     } poseTiming;
     // Where the moves are at a time: in one, or where two overlap, blended,
     // the one before, and the one after, how far into each, and how far the
@@ -741,6 +758,8 @@ public:
         double  s;
     };
     void TimePoseBlends(Group *g);
+    double PoseSAlong(int move, double local);
+    void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed);
     PoseWhen PoseWhenAt(hGroup hg, double t);
     bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                            std::vector<std::pair<hConstraint, double>> *joints);

@@ -3103,3 +3103,79 @@ TEST_CASE(blend_demo) {
     }
     CHECK_TRUE(SS.MW.curveTime.back() <= 6 + 1e-6);
 }
+
+// The plots through a blend are as the motion is: the acceleration plotted of
+// each dimension and point is as solving the sketch at many times through the
+// blend, and finding it from those, gives, within a hundredth or two of the
+// most there.
+TEST_CASE(blend_plots_as_solved) {
+    CHECK_LOAD("blend_demo.slvs");
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(SS.poseTiming.blendWindows[1].solved);
+    std::vector<double> times;
+    for(int k = 0; k <= 100; k++) times.push_back(1.505 + 0.49 * k / 100);
+    SolveSpaceUI::PoseTrajectory plotted = SS.PoseCurves(hg, times),
+                                 solved = SS.SamplePoseTrajectory(hg, 4000);
+    size_t dims = plotted.dims.size(), points = plotted.points.size();
+    std::vector<double> worst(dims + points, 0), most(dims + points, 0);
+    for(size_t i = 0; i < times.size(); i++) {
+        size_t at = 1;
+        while(at + 2 < solved.time.size() && solved.time[at] < times[i]) at++;
+        double h1 = solved.time[at] - solved.time[at - 1],
+               h2 = solved.time[at + 1] - solved.time[at];
+        for(size_t d = 0; d < dims; d++) {
+            const std::vector<double> &y = solved.value[d];
+            double a = ((y[at + 1] - y[at]) / h2 - (y[at] - y[at - 1]) / h1) / ((h1 + h2) / 2);
+            worst[d] = max(worst[d], fabs(a - plotted.accel[d][i]));
+            most[d] = max(most[d], fabs(a));
+        }
+        for(size_t d = 0; d < points; d++) {
+            double a = solved.pointAccel[d][at];
+            worst[dims + d] = max(worst[dims + d], fabs(a - plotted.pointAccel[d][i]));
+            most[dims + d] = max(most[dims + d], fabs(a));
+        }
+    }
+    for(size_t d = 0; d < worst.size(); d++) {
+        CHECK_TRUE(worst[d] < 0.02 * max(1.0, most[d]));
+    }
+}
+
+// A blend goes faster, and speeds up and slows down harder, than either move
+// does alone: so it's held to the limits too, and shown over them, in red.
+// The longer it overlaps, the gentler; more than all that either move speeds
+// up or slows down for, up to half of either move.
+TEST_CASE(blend_within_limits) {
+    CHECK_LOAD("blend_demo.slvs");
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    hConstraint shoulder = SS.poseTiming.joints[0];
+    size_t i = TimedIndex(shoulder);
+    // Speeding up or slowing down at 40 degrees a second squared at most in
+    // the moves either side of B themselves, and half again as hard in the
+    // blend between them.
+    const auto &moves = SS.poseTiming.moves;
+    double inMoves = max(moves[0].peakAccel[i], moves[1].peakAccel[i]);
+    double inBlend = SS.poseTiming.blendWindows[1].peakAccel[i];
+    CHECK_TRUE(inBlend > 1.4 * inMoves);
+    CHECK_EQ_EPS(SS.poseTiming.peakAccel[i], max(inBlend, SS.poseTiming.blendWindows[2].peakAccel[i]));
+
+    // Over its limit, in the blend, which says so, in red.
+    Get(shoulder)->maxAccel = (inMoves + inBlend) / 2;
+    Retime();
+    WindowsShown shown;
+    TextGridWindow *mw = &SS.MW;
+    SS.MW.Show();
+    int atB = FindRow(mw, "   at B");
+    CHECK_TRUE(atB >= 0);
+    CHECK_TRUE(RowText(mw, atB).find("over its") == std::string::npos);
+    CHECK_TRUE(RowText(mw, atB + 1).find("over its") != std::string::npos);
+
+    // Longer, gentler: twice the shorter of the ramps.
+    G()->poseBlend[1] = 2;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_EQ_EPS(SS.poseTiming.blend[1], 1);
+    CHECK_TRUE(SS.poseTiming.blendWindows[1].solved);
+    CHECK_TRUE(SS.poseTiming.blendWindows[1].peakAccel[i] < inBlend);
+}

@@ -292,7 +292,8 @@ void MotionWindow::ShowMotion() {
         if(to + 1 >= n) continue;
         double f = g->poseBlend[to], overlap = tm.blend[to];
         std::string how = (f > 0) ? ssprintf("%.3g", f) : std::string("stop"),
-                    what;
+                    what, past;
+        bool overLimit = (f > 0 && tm.joints.empty());
         if(f > 0 && tm.joints.empty()) {
             what = "nothing to blend in: no joints drive any move";
         } else if(f > 0) {
@@ -311,19 +312,57 @@ void MotionWindow::ShowMotion() {
                         ssprintf("%c", Group::PoseName(to)) + " by " +
                         SS.MmToString(most, /*editable=*/true) + " " + SS.UnitName();
             }
+            // And whatever goes furthest past its limit in the blend, if any.
+            const auto &bw = tm.blendWindows[to];
+            double furthest = 1 + 1e-6;
+            auto against = [&](double v, double limit, int unit, bool accel,
+                               const std::string &name) {
+                if(limit <= 0 || v / limit <= furthest) return;
+                furthest = v / limit;
+                past = name + (accel ? " speeds up at " : " goes at ") +
+                       RateString(unit, v, accel) + ", over its " +
+                       RateString(unit, limit, accel);
+            };
+            for(size_t i = 0; bw.solved && i < tm.dims.size() && i < bw.peakSpeed.size(); i++) {
+                Constraint *c = SK.constraint.FindByIdNoOops(tm.dims[i]);
+                if(!c) continue;
+                against(bw.peakSpeed[i], c->maxSpeed, UnitOf(c), false, c->DescriptionString());
+                against(bw.peakAccel[i], c->maxAccel, UnitOf(c), true, c->DescriptionString());
+            }
+            for(size_t i = 0; bw.solved && i < tm.points.size() && i < bw.pointPeakSpeed.size();
+                i++) {
+                const Group::PointMotion *pm = g->PointMotionOf(tm.points[i]);
+                if(!pm) continue;
+                against(bw.pointPeakSpeed[i], pm->maxSpeed, UNIT_DISTANCE, false,
+                        PointName(tm.points[i]));
+                against(bw.pointPeakAccel[i], pm->maxAccel, UNIT_DISTANCE, true,
+                        PointName(tm.points[i]));
+            }
         }
         std::string label = ssprintf("   at %c", Group::PoseName(to));
         Printf(false, "%Bp  %s%s%Fl%Lb%D%f%s%E%s%Fp%s%E",
                (k & 1) ? 'd' : 'a', label.c_str(), Pad(label, MOVE_COLS - 1).c_str(),
                link, &ScreenChangeBlend, how.c_str(), Pad(how, TIME_COLS).c_str(),
-               (f > 0 && tm.joints.empty()) ? 'x' : 's', what.c_str());
+               overLimit ? 'x' : 's', what.c_str());
         AddTip(3 + MOVE_COLS, 3 + MOVE_COLS + TIME_COLS,
                "blend: start the next move while this one slows down, as a fraction, from 0 "
-               "to stop here to 1, of the shorter of the time this one slows down for and "
-               "the next speeds up for, as made by the joints: click to change it");
+               "to stop here, of the shorter of the time this one slows down for and the "
+               "next speeds up for, as made by the joints; more than 1 overlaps for longer, "
+               "up to half of either move, which needs less acceleration to blend: click to "
+               "change it");
         AddTip(3 + MOVE_COLS + TIME_COLS, MAX_COLS,
-               "how long the moves overlap, blended in the joints, the same both ways; and "
-               "the most that any point followed misses the pose by, found by solving");
+               "how long the moves overlap, blended in the joints, the same both ways; the "
+               "most that any point followed misses the pose by; and in red, anything that "
+               "goes past its limit in the blend: all found by solving through it");
+        // Below, in red, whatever goes furthest past its limit in the blend.
+        if(!past.empty()) {
+            Printf(false, "%Bp  %s%Fx%s%E", (k & 1) ? 'd' : 'a',
+                   std::string(MOVE_COLS - 1 + TIME_COLS, ' ').c_str(), past.c_str());
+            AddTip(3 + MOVE_COLS + TIME_COLS, MAX_COLS,
+                   "the most past its limit of anything in the blend, as found by solving "
+                   "through it: overlap the moves for longer, blending more gently, or slow "
+                   "them down");
+        }
     }
     if(tm.dims.empty()) {
         Printf(true, "   %Fg(nothing drives any move)%E");
@@ -351,7 +390,8 @@ void MotionWindow::ShowMotion() {
         bool settable = SS.PosePeakCanBeSet(hg, to, c->h);
         double pv = move.peakSpeed[i], pa = move.peakAccel[i],
                av = tm.peakSpeed[i], aa = tm.peakAccel[i];
-        // Over its limit, which only a move with its time typed can be.
+        // Over its limit, which only a move with its time typed can be, or a
+        // blend.
         auto over = [&](double v, double limit) { return limit > 0 && v > limit * (1 + 1e-6); };
         // In the move: a link, if it can be set; nothing, if it's held there.
         auto peakColor = [&](double v, double limit) {
@@ -414,8 +454,9 @@ void MotionWindow::ShowMotion() {
         col += RATE_COLS;
         AddTip(col, col + 2 * RATE_COLS, peakTip);
         col += 2 * RATE_COLS;
-        AddTip(col, MAX_COLS, "worked out: the most in any of the moves; red, where a move "
-                              "with its time typed goes past a limit");
+        AddTip(col, MAX_COLS, "worked out: the most in any of the moves, and of the blends "
+                              "between them, solved for; red, where a move with its time "
+                              "typed, or a blend, goes past a limit");
     }
     // And the points that two or more of them place, or that are followed:
     // how fast each goes, and speeds up, itself, in whatever direction; with
@@ -495,8 +536,9 @@ void MotionWindow::ShowMotion() {
         AddTip(col, col + 2 * RATE_COLS, peakTip + "; for distances square to each other, like "
                                          "x and y, the root of the sum of the squares of theirs");
         col += 2 * RATE_COLS;
-        AddTip(col, MAX_COLS, "worked out: the most in any of the moves; red, where a move "
-                              "with its time typed goes past a limit");
+        AddTip(col, MAX_COLS, "worked out: the most in any of the moves, and of the blends "
+                              "between them, solved for; red, where a move with its time "
+                              "typed, or a blend, goes past a limit");
     }
 
     // And the plots: at times through all of the moves, in order, with each
@@ -1044,7 +1086,7 @@ bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
 }
 
 // How much the moves either side of a pose are blended: from 0, or stop, to
-// stop there, to 1.
+// stop there, up.
 bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || at < 1 || at + 1 >= g->PoseCount()) return false;
@@ -1056,10 +1098,10 @@ bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
         Expr *e = Expr::From(t, /*popUpError=*/true);
         if(!e) return false;
         f = e->Eval();
-        if(f < 0 || f > 1) {
-            Error(_("A blend is from 0, to stop at the pose, to 1, overlapping the moves "
-                    "for all of the shorter of the time one slows down for and the other "
-                    "speeds up for."));
+        if(f < 0) {
+            Error(_("A blend is from 0, to stop at the pose, up: 1 overlaps the moves for "
+                    "all of the shorter of the time one slows down for and the other speeds "
+                    "up for, and more for longer, up to half of either move."));
             return false;
         }
     }

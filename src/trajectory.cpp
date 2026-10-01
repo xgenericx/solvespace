@@ -513,7 +513,9 @@ static double JointRampOf(const Group *g, int to) {
 // those that drive the moves made by the joints, or if none are, the
 // dimensions that don't place points. How long they overlap is a fraction of
 // the shorter of the time the one slows down for and the other speeds up for,
-// at most half of either move; and of a move along a line, the time that it
+// or more, into where they go steadily, but at most half of either move, so
+// that neither is blended at both ends at once; and of a move along a line,
+// the time that it
 // would speed up for, made by the joints instead. So it's the same whichever
 // way the moves go, from first to last or back, and the path is the same.
 void SolveSpaceUI::TimePoseBlends(Group *g) {
@@ -536,8 +538,9 @@ void SolveSpaceUI::TimePoseBlends(Group *g) {
     }
     tm.blend.assign(n, 0);
     tm.blendMiss.assign(n, std::vector<double>());
+    tm.blendWindows.assign(n, PoseBlendWindow{});
     for(int at = 1; at + 1 < n && (int)tm.moves.size() == n - 1; at++) {
-        double f = max(0.0, min(1.0, g->poseBlend[at]));
+        double f = max(0.0, g->poseBlend[at]);
         if(f <= 0 || tm.joints.empty()) continue;
         double into = IsJointMove(at) ? tm.moves[at - 1].accel : JointRampOf(g, at),
                from = IsJointMove(at + 1) ? tm.moves[at].accel : JointRampOf(g, at + 1);
@@ -804,22 +807,335 @@ static double ValueAlong(size_t i, int k, double s) {
     return y[a] + (u - j) * (y[a + 1] - y[a]);
 }
 
+// S along move k at time tau into it, as it's timed.
+double SolveSpaceUI::PoseSAlong(int k, double tau) {
+    const auto &m = poseTiming.moves[k];
+    double s, sd, sdd;
+    ProfileAt(ProfileOf(m.time, m.accel), tau, &s, &sd, &sdd);
+    return k + s;
+}
+
+// At u, in steps, from samples at each whole step: a cubic spline through
+// them, so that how fast it changes, and how fast that does, go on without a
+// jump, bending at its ends as the nearest samples there do. Its value, and
+// how fast it changes per step, and how fast that does.
+static void Smoothly(const std::vector<double> &y, double u,
+                     double *value, double *d1 = NULL, double *d2 = NULL) {
+    int n = (int)y.size();
+    double v = NAN, a = 0, b = 0;
+    if(n == 1) v = y[0];
+    if(n == 2 || n == 3) {
+        u = max(0.0, min((double)(n - 1), u));
+        int j = min(n - 2, (int)floor(u));
+        v = y[j] + (u - j) * (y[j + 1] - y[j]);
+        a = y[j + 1] - y[j];
+    }
+    if(n >= 4) {
+        // How it bends at each sample: at the ends, as the four nearest have
+        // it; in between, as makes it go on smoothly, found by going along
+        // the samples and back.
+        std::vector<double> m(n), c(n), r(n);
+        m[0] = 2 * y[0] - 5 * y[1] + 4 * y[2] - y[3];
+        m[n - 1] = 2 * y[n - 1] - 5 * y[n - 2] + 4 * y[n - 3] - y[n - 4];
+        for(int i = 1; i < n - 1; i++) {
+            double rhs = 6 * (y[i + 1] - 2 * y[i] + y[i - 1]);
+            if(i == 1) rhs -= m[0];
+            if(i == n - 2) rhs -= m[n - 1];
+            double diag = 4 - ((i > 1) ? c[i - 1] : 0);
+            c[i] = 1 / diag;
+            r[i] = (rhs - ((i > 1) ? r[i - 1] : 0)) / diag;
+        }
+        for(int i = n - 2; i >= 1; i--) m[i] = r[i] - ((i < n - 2) ? c[i] * m[i + 1] : 0);
+        u = max(0.0, min((double)(n - 1), u));
+        int j = min(n - 2, (int)floor(u));
+        double f = u - j, g = 1 - f;
+        v = g * y[j] + f * y[j + 1] + ((g * g * g - g) * m[j] + (f * f * f - f) * m[j + 1]) / 6;
+        a = y[j + 1] - y[j] - (3 * g * g - 1) * m[j] / 6 + (3 * f * f - 1) * m[j + 1] / 6;
+        b = g * m[j] + f * m[j + 1];
+    }
+    *value = v;
+    if(d1) *d1 = a;
+    if(d2) *d2 = b;
+}
+static double Smoothly(const std::vector<double> &y, double u) {
+    double v;
+    Smoothly(y, u, &v);
+    return v;
+}
+
+// How fast samples at even steps of h change at sample i, and how fast that
+// does: from those either side, or at the ends, from the nearest few, as many
+// as keep it as near, which the ends need, where a blend changes fastest.
+static void RatesOf(const std::vector<double> &y, int i, double h, double *v, double *a) {
+    int n = (int)y.size();
+    *v = *a = 0;
+    if(n < 3) {
+        if(n == 2) *v = (y[1] - y[0]) / h;
+        return;
+    }
+    if(n >= 4 && (i <= 0 || i >= n - 1)) {
+        double s = (i <= 0) ? 1 : -1;
+        int o = (i <= 0) ? 0 : n - 1;
+        auto at = [&](int k) { return y[o + (int)s * k]; };
+        *v = s * (-11 * at(0) + 18 * at(1) - 9 * at(2) + 2 * at(3)) / (6 * h);
+        *a = (2 * at(0) - 5 * at(1) + 4 * at(2) - at(3)) / (h * h);
+    } else if(i <= 0) {
+        *v = (-3 * y[0] + 4 * y[1] - y[2]) / (2 * h);
+        *a = (y[0] - 2 * y[1] + y[2]) / (h * h);
+    } else if(i >= n - 1) {
+        *v = (3 * y[n - 1] - 4 * y[n - 2] + y[n - 3]) / (2 * h);
+        *a = (y[n - 1] - 2 * y[n - 2] + y[n - 3]) / (h * h);
+    } else {
+        *v = (y[i + 1] - y[i - 1]) / (2 * h);
+        *a = (y[i + 1] - 2 * y[i] + y[i - 1]) / (h * h);
+    }
+}
+static bool BlendedJoints(const SolveSpaceUI::PoseWhen &w, std::vector<double> *value,
+                          std::vector<double> *speed, std::vector<double> *accel);
+
+// Likewise for a point, each of x, y and z.
+static void PointRatesOf(const std::vector<Vector> &y, int i, double h, Vector *v, Vector *a) {
+    double cv[3], ca[3];
+    for(int axis = 0; axis < 3; axis++) {
+        std::vector<double> c;
+        for(const Vector &p : y) c.push_back(p.Element(axis));
+        RatesOf(c, i, h, &cv[axis], &ca[axis]);
+    }
+    *v = Vector::From(cv[0], cv[1], cv[2]);
+    *a = Vector::From(ca[0], ca[1], ca[2]);
+}
+
+// Solve through each blend: first along each of the two moves, at even steps
+// in time through where they overlap, for the joints, each step from the last,
+// from the pose outward; then the blend itself, held by those joints blended,
+// for everything, from where it starts. Then everything as it was. From these
+// the blend is made, and plotted, and the most that each dimension and point
+// goes, and speeds up, in it found, and how far each point misses the pose,
+// and the paths of those previewed through it.
+void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed) {
+    auto &tm = poseTiming;
+    Group *g = SK.GetGroup(hg);
+    int n = g->PoseCount(), steps = tm.steps;
+    // Steps along each move through the overlap, and through the blend.
+    const int STEPS = 32, WINDOW = 64;
+    std::vector<double> saved;
+    for(const Param &p : SK.param) saved.push_back(p.val);
+    auto restore = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = saved[i++];
+    };
+    size_t dims = tm.dims.size(), points = tm.points.size();
+    for(int at = 1; at + 1 < n && at < (int)tm.blend.size(); at++) {
+        if(tm.blend[at] <= 0 || at >= (int)tm.blendWindows.size()) continue;
+        PoseBlendWindow &bw = tm.blendWindows[at];
+        double T = tm.blend[at];
+        bw.t0 = tm.start[at];
+        bw.h = T / WINDOW;
+        bw.solved = true;
+        // Along move k, from S of k + from at sample 0 to k + to at the last,
+        // solved from the end of it nearest the pose.
+        auto along = [&](int k, double from, double to, bool fromEnd,
+                         std::vector<std::vector<double>> *y) {
+            y->assign(tm.joints.size(), std::vector<double>(STEPS + 1, NAN));
+            for(int j = 0; j <= STEPS; j++) {
+                int i = fromEnd ? STEPS - j : j;
+                Group *gg = SK.GetGroup(hg);
+                gg->poseBlendAt = 0;
+                gg->poseS = k + from + (to - from) * i / STEPS;
+                gg->poseSegmentOverride = k + 1;
+                SolveGroup(hg, /*andFindFree=*/false);
+                gg = SK.GetGroup(hg);
+                gg->poseSegmentOverride = 0;
+                if(!gg->IsSolvedOkay()) {
+                    bw.solved = false;
+                    continue;
+                }
+                for(size_t ji = 0; ji < tm.joints.size(); ji++) {
+                    (*y)[ji][i] = SK.GetConstraint(tm.joints[ji])->MeasuredValue();
+                }
+            }
+        };
+        // Where along each move it is, by S, through the overlap.
+        bw.beforeFrom = PoseSAlong(at - 1, tm.moves[at - 1].time - T) - (at - 1);
+        bw.beforeTo = 1;
+        bw.afterFrom = 0;
+        bw.afterTo = PoseSAlong(at, T) - at;
+        restore();
+        along(at, bw.afterFrom, bw.afterTo, /*fromEnd=*/false, &bw.after);
+        restore();
+        along(at - 1, bw.beforeFrom, bw.beforeTo, /*fromEnd=*/true, &bw.before);
+        if(!bw.solved) continue;
+
+        // Then the blend, from where it starts, where the move to the pose
+        // just solved for left everything.
+        bw.value.assign(dims, std::vector<double>(WINDOW + 1, NAN));
+        bw.where.assign(points, std::vector<Vector>(WINDOW + 1, Vector::From(NAN, NAN, NAN)));
+        size_t firstPath = posePreview.blendPaths.size();
+        posePreview.blendPaths.resize(firstPath + previewed.size());
+        for(int j = 0; j <= WINDOW && bw.solved; j++) {
+            double t = bw.t0 + j * bw.h;
+            PoseWhen w = PoseWhenAt(hg, t);
+            std::vector<std::pair<hConstraint, double>> joints;
+            if(w.next < 0 || !PoseBlendedJoints(hg, w, &joints)) {
+                bw.solved = false;
+                break;
+            }
+            HoldPoseBlended(hg, w, t, joints);
+            SolveGroup(hg, /*andFindFree=*/false);
+            if(!SK.GetGroup(hg)->IsSolvedOkay()) {
+                bw.solved = false;
+                break;
+            }
+            for(size_t d = 0; d < dims; d++) {
+                bw.value[d][j] = SK.GetConstraint(tm.dims[d])->MeasuredValue();
+            }
+            for(size_t d = 0; d < points; d++) {
+                bw.where[d][j] = SK.GetEntity(tm.points[d])->PointGetNum();
+            }
+            for(size_t d = 0; d < previewed.size(); d++) {
+                posePreview.blendPaths[firstPath + d].push_back(
+                    SK.GetEntity(previewed[d])->PointGetNum());
+            }
+        }
+        SK.GetGroup(hg)->poseBlendAt = 0;
+        if(!bw.solved) continue;
+
+        // The most each goes, and speeds up, in the blend; and how far each
+        // point misses the pose.
+        bw.peakSpeed.assign(dims, 0);
+        bw.peakAccel.assign(dims, 0);
+        // Of the joints, just as they're blended, at finer steps still.
+        std::vector<size_t> jointOf(dims, (size_t)-1);
+        for(size_t ji = 0; ji < tm.joints.size(); ji++) {
+            size_t d = std::find(tm.dims.begin(), tm.dims.end(), tm.joints[ji]) - tm.dims.begin();
+            if(d < dims) jointOf[d] = ji;
+        }
+        const int FINE = 4 * STEPS;
+        for(int j = 0; j <= FINE; j++) {
+            std::vector<double> jv, js, ja;
+            if(!BlendedJoints(WhenAt(bw.t0 + T * j / FINE), &jv, &js, &ja)) continue;
+            for(size_t d = 0; d < dims; d++) {
+                if(jointOf[d] == (size_t)-1) continue;
+                bw.peakSpeed[d] = max(bw.peakSpeed[d], fabs(js[jointOf[d]]));
+                bw.peakAccel[d] = max(bw.peakAccel[d], fabs(ja[jointOf[d]]));
+            }
+        }
+        for(size_t d = 0; d < dims; d++) {
+            for(int j = 0; j <= WINDOW && jointOf[d] == (size_t)-1; j++) {
+                double v, a;
+                RatesOf(bw.value[d], j, bw.h, &v, &a);
+                bw.peakSpeed[d] = max(bw.peakSpeed[d], fabs(v));
+                bw.peakAccel[d] = max(bw.peakAccel[d], fabs(a));
+            }
+            if(d < tm.peakSpeed.size()) {
+                tm.peakSpeed[d] = max(tm.peakSpeed[d], bw.peakSpeed[d]);
+                tm.peakAccel[d] = max(tm.peakAccel[d], bw.peakAccel[d]);
+            }
+        }
+        bw.pointPeakSpeed.assign(points, 0);
+        bw.pointPeakAccel.assign(points, 0);
+        tm.blendMiss[at].assign(points, 0);
+        for(size_t d = 0; d < points; d++) {
+            Vector pose = Vector::From(NAN, NAN, NAN);
+            if(d < tm.pointValues.size() && at * steps < (int)tm.pointValues[d].size()) {
+                pose = tm.pointValues[d][at * steps];
+            }
+            for(int j = 0; j <= WINDOW; j++) {
+                Vector v, a;
+                PointRatesOf(bw.where[d], j, bw.h, &v, &a);
+                bw.pointPeakSpeed[d] = max(bw.pointPeakSpeed[d], v.Magnitude());
+                bw.pointPeakAccel[d] = max(bw.pointPeakAccel[d], a.Magnitude());
+                if(Finite(pose)) {
+                    tm.blendMiss[at][d] = max(tm.blendMiss[at][d],
+                                              bw.where[d][j].Minus(pose).Magnitude());
+                }
+            }
+            if(d < tm.pointPeakSpeed.size()) {
+                tm.pointPeakSpeed[d] = max(tm.pointPeakSpeed[d], bw.pointPeakSpeed[d]);
+                tm.pointPeakAccel[d] = max(tm.pointPeakAccel[d], bw.pointPeakAccel[d]);
+            }
+        }
+    }
+    restore();
+    SK.GetGroup(hg)->poseBlendAt = 0;
+}
+
 // The joints where two moves are blended: each from where the one move would
 // have it to where the other would, each at its own time.
+// A joint, the one at ji of the joints, along move k at time tau into it: its
+// value, and how fast that changes, and how fast that does. In proportion to
+// how far S is along the move, if it drives the move; or else as solved for
+// along the move at even steps of S through the blend, from..to of the move,
+// smoothly between them, and as fast as S goes there; or without those, as the
+// walk found it.
+static void JointAlong(size_t ji, int k, double tau, const std::vector<double> *samples,
+                       double from, double to, double *v, double *v1, double *v2) {
+    const auto &tm = SS.poseTiming;
+    const auto &m = tm.moves[k];
+    double s, sd, sdd;
+    ProfileAt(ProfileOf(m.time, m.accel), tau, &s, &sd, &sdd);
+    hConstraint hc = tm.joints[ji];
+    Constraint *c = SK.GetConstraint(hc);
+    if(c->PoseStateIn(k + 1) == Constraint::POSE_DRIVES) {
+        double delta = c->poseValue[k + 1] - c->poseValue[k];
+        *v = c->poseValue[k] + delta * s;
+        *v1 = delta * sd;
+        *v2 = delta * sdd;
+        return;
+    }
+    if(samples && samples->size() >= 2 && to > from) {
+        // Per step, and so per unit of S.
+        double steps = (double)(samples->size() - 1), per = steps / (to - from), g1, g2;
+        Smoothly(*samples, (s - from) * per, v, &g1, &g2);
+        g1 *= per;
+        g2 *= per * per;
+        *v1 = g1 * sd;
+        *v2 = g2 * sd * sd + g1 * sdd;
+        return;
+    }
+    size_t i = std::find(tm.dims.begin(), tm.dims.end(), hc) - tm.dims.begin();
+    *v = ValueAlong(i, k, s);
+    *v1 = *v2 = NAN;
+}
+
+// The joints where two moves are blended: each from where the one move would
+// have it to where the other would, each at its own time; their values, and
+// how fast those change, and how fast that does, as the blend goes.
+static bool BlendedJoints(const SolveSpaceUI::PoseWhen &w, std::vector<double> *value,
+                          std::vector<double> *speed, std::vector<double> *accel) {
+    const auto &tm = SS.poseTiming;
+    size_t n = tm.joints.size();
+    value->assign(n, NAN);
+    speed->assign(n, NAN);
+    accel->assign(n, NAN);
+    if(w.next < 0) return false;
+    // As solved for along each move through the blend, if it has been.
+    const SolveSpaceUI::PoseBlendWindow *bw =
+        (w.next < (int)tm.blendWindows.size() && tm.blendWindows[w.next].solved)
+            ? &tm.blendWindows[w.next] : NULL;
+    for(size_t ji = 0; ji < n; ji++) {
+        double a, a1, a2, b, b1, b2;
+        JointAlong(ji, w.move, w.local, bw ? &bw->before[ji] : NULL,
+                   bw ? bw->beforeFrom : 0, bw ? bw->beforeTo : 0, &a, &a1, &a2);
+        JointAlong(ji, w.next, w.nextLocal, bw ? &bw->after[ji] : NULL,
+                   bw ? bw->afterFrom : 0, bw ? bw->afterTo : 0, &b, &b1, &b2);
+        if(!std::isfinite(a) || !std::isfinite(b)) return false;
+        double l = w.blend, dl = w.blendRate, ddl = w.blendAccel;
+        (*value)[ji] = a + l * (b - a);
+        (*speed)[ji] = a1 + l * (b1 - a1) + dl * (b - a);
+        (*accel)[ji] = a2 + l * (b2 - a2) + 2 * dl * (b1 - a1) + ddl * (b - a);
+    }
+    return true;
+}
+
 bool SolveSpaceUI::PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                                      std::vector<std::pair<hConstraint, double>> *joints) {
     joints->clear();
-    const auto &tm = poseTiming;
-    if(w.next < 0 || tm.group != hg) return false;
-    double sa, sb, sd, sdd;
-    ProfileAt(ProfileOf(tm.moves[w.move].time, tm.moves[w.move].accel), w.local, &sa, &sd, &sdd);
-    ProfileAt(ProfileOf(tm.moves[w.next].time, tm.moves[w.next].accel), w.nextLocal,
-              &sb, &sd, &sdd);
-    for(hConstraint hc : tm.joints) {
-        size_t i = std::find(tm.dims.begin(), tm.dims.end(), hc) - tm.dims.begin();
-        double a = ValueAlong(i, w.move, sa), b = ValueAlong(i, w.next, sb);
-        if(!std::isfinite(a) || !std::isfinite(b)) return false;
-        joints->push_back({ hc, a + w.blend * (b - a) });
+    if(w.next < 0 || poseTiming.group != hg) return false;
+    std::vector<double> value, speed, accel;
+    if(!BlendedJoints(w, &value, &speed, &accel)) return false;
+    for(size_t ji = 0; ji < value.size(); ji++) {
+        joints->push_back({ poseTiming.joints[ji], value[ji] });
     }
     return true;
 }
@@ -1131,10 +1447,58 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
         tr.s.push_back(w.s);
         tr.move.push_back((w.next >= 0 && w.blend >= 0.5) ? w.next : w.move);
         At at = evaluate(w.move, w.local);
-        // Where two moves are blended, from the one to the other: their
-        // values, and so how fast those change, and how fast that does, as
-        // the blend goes.
-        if(w.next >= 0) {
+        const PoseBlendWindow *bw = (w.next >= 0 && w.next < (int)tm.blendWindows.size() &&
+                                     tm.blendWindows[w.next].solved)
+                                        ? &tm.blendWindows[w.next] : NULL;
+        if(bw) {
+            // Where two moves are blended, as solved for through the blend:
+            // between the steps, smoothly, and how fast each changes, and how
+            // fast that does, from the steps either side.
+            double u = (times[i] - bw->t0) / bw->h;
+            int last = (int)bw->value[0].size() - 1;
+            if(dims == 0) last = (int)bw->where[0].size() - 1;
+            u = max(0.0, min((double)last, u));
+            int j = min(last - 1, (int)floor(u));
+            double f = u - j;
+            for(size_t d = 0; d < dims; d++) {
+                double v0, a0, v1, a1;
+                RatesOf(bw->value[d], j, bw->h, &v0, &a0);
+                RatesOf(bw->value[d], j + 1, bw->h, &v1, &a1);
+                at.value[d] = Smoothly(bw->value[d], u);
+                at.speed[d] = v0 + f * (v1 - v0);
+                at.accel[d] = a0 + f * (a1 - a0);
+            }
+            // But the joints just as they're blended, which is exactly.
+            std::vector<double> jv, js, ja;
+            if(BlendedJoints(w, &jv, &js, &ja)) {
+                for(size_t ji = 0; ji < tm.joints.size(); ji++) {
+                    size_t d = std::find(tr.dims.begin(), tr.dims.end(), tm.joints[ji]) -
+                               tr.dims.begin();
+                    if(d >= dims) continue;
+                    at.value[d] = jv[ji];
+                    at.speed[d] = js[ji];
+                    at.accel[d] = ja[ji];
+                }
+            }
+            // And how far each point has gone: to where the blend starts,
+            // along the move to the pose, then along the blend.
+            At from = evaluate(w.move, tm.moves[w.move].time - tm.blend[w.next]);
+            for(size_t d = 0; d < points; d++) {
+                const std::vector<Vector> &y = bw->where[d];
+                Vector v0, a0, v1, a1;
+                PointRatesOf(y, j, bw->h, &v0, &a0);
+                PointRatesOf(y, j + 1, bw->h, &v1, &a1);
+                at.velocity[d] = v0.Plus(v1.Minus(v0).ScaledBy(f));
+                at.acceleration[d] = a0.Plus(a1.Minus(a0).ScaledBy(f));
+                double gone = from.travel[d];
+                for(int k = 1; k <= j; k++) gone += y[k].Minus(y[k - 1]).Magnitude();
+                gone += f * y[j + 1].Minus(y[j]).Magnitude();
+                at.travel[d] = gone;
+            }
+        } else if(w.next >= 0) {
+            // Where two moves are blended, from the one to the other: their
+            // values, and so how fast those change, and how fast that does,
+            // as the blend goes.
             At b = evaluate(w.next, w.nextLocal);
             double l = w.blend, dl = w.blendRate, ddl = w.blendAccel;
             for(size_t d = 0; d < dims; d++) {

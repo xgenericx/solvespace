@@ -946,48 +946,9 @@ void SolveSpaceUI::WalkPoseMoves() {
     for(int k = kstart + 1; k <= kmax; k++) sample(k, /*forward=*/true);
     restore();
 
-    // Timed, and where moves are blended, how far each of the points followed
-    // misses the pose between them: the most, of many places in the blend,
-    // each solved for, from the one before.
+    // Timed, and solved for through the blends, which are made from that.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
-    {
-        auto &tm = poseTiming;
-        const int SAMPLES = 16;
-        for(int at = 1; at + 1 < n && at < (int)tm.blend.size(); at++) {
-            if(tm.blend[at] <= 0) continue;
-            tm.blendMiss[at].assign(tm.points.size(), 0);
-            // From the pose, as the moves come to it.
-            SK.GetGroup(hg)->poseBlendAt = 0;
-            SK.GetGroup(hg)->poseS = at;
-            SolveGroup(hg, /*andFindFree=*/false);
-            size_t firstPath = posePreview.blendPaths.size();
-            if(previewing) posePreview.blendPaths.resize(firstPath + points.size());
-            for(int j = 0; j <= SAMPLES; j++) {
-                double t = tm.start[at] + tm.blend[at] * j / SAMPLES;
-                PoseWhen w = PoseWhenAt(hg, t);
-                std::vector<std::pair<hConstraint, double>> joints;
-                if(w.next < 0 || !PoseBlendedJoints(hg, w, &joints)) continue;
-                HoldPoseBlended(hg, w, t, joints);
-                SolveGroup(hg, /*andFindFree=*/false);
-                if(!SK.GetGroup(hg)->IsSolvedOkay()) continue;
-                for(size_t i = 0; previewing && i < points.size(); i++) {
-                    posePreview.blendPaths[firstPath + i].push_back(
-                        SK.GetEntity(points[i])->PointGetNum());
-                }
-                for(size_t i = 0; i < tm.points.size() && i < tm.pointValues.size(); i++) {
-                    Vector pose = tm.pointValues[i][at * steps],
-                           now = SK.GetEntity(tm.points[i])->PointGetNum();
-                    if(!std::isfinite(pose.x) || !std::isfinite(pose.y) ||
-                       !std::isfinite(pose.z)) {
-                        continue;
-                    }
-                    tm.blendMiss[at][i] = max(tm.blendMiss[at][i], now.Minus(pose).Magnitude());
-                }
-            }
-            restore();
-        }
-        SK.GetGroup(hg)->poseBlendAt = 0;
-    }
+    SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>());
 
     // And the solver's results for the group as they were, from the same start.
     g = SK.GetGroup(hg);
