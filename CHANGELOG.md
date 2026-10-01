@@ -42,6 +42,18 @@ Constraints:
   they can be edited, made reference or driving, and deleted; and stepped
   down or up by spinners, the others staying as they are, by a step for
   angles and one for lengths, which can be changed there.
+* Constraints anywhere along a cubic spline, not only at its ends, in a
+  workplane or in 3d: a point on a spline (On Point / Curve / Plane, or by
+  placing a point on one); a line, a circle or arc, or another spline
+  tangent to it where they touch (Parallel / Tangent, for ones that don't
+  share an endpoint); and a line normal to it where it meets it
+  (Perpendicular). Where along the spline is solved for, starting from where
+  it's nearest, and goes on from segment to segment as things move, and
+  round a closed spline. A spline goes on past its ends as its end segments
+  carried on, as a line goes on past its points. These are in libslvs too,
+  as SLVS_C_PT_ON_CUBIC, SLVS_C_CUBIC_LINE_TANGENT_AT, SLVS_C_CUBIC_LINE_NORMAL,
+  SLVS_C_CUBIC_CIRCLE_TANGENT and SLVS_C_CUBIC_CUBIC_TANGENT, with
+  Slvs_TangentAnywhere. Files using them can't be opened by older versions.
 
 Poses:
 * A group can be taught a list of up to 20 poses, A, B, C and so on, each
