@@ -1066,3 +1066,65 @@ TEST_CASE(snap_shown_then_cancelled) {
     CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
     ForgetPlateSketch(ps);
 }
+
+// How long snapping a circle takes, in a sketch named by SNAP_TIMING_FILE,
+// over the circle of its image at pixel SNAP_TIMING_AT (x,y,r); when asked.
+TEST_CASE(snap_timing) {
+    const char *file = getenv("SNAP_TIMING_FILE"), *at = getenv("SNAP_TIMING_AT");
+    if(!file || !at) return;
+    double x, y, r;
+    CHECK_TRUE(sscanf(at, "%lf,%lf,%lf", &x, &y, &r) == 3);
+    StubUndoMenus();
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+    SS.AfterNewFile();
+    auto now = []() { return std::chrono::steady_clock::now(); };
+    auto ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    Entity *image = NULL;
+    for(Entity &e : SK.entity) if(e.type == Entity::Type::IMAGE) image = &e;
+    CHECK_TRUE(image != NULL);
+    hEntity himage = image->h;
+    SS.GW.activeGroup = image->group;
+    SS.snapToImage = true;
+    ImagePlace place = ImagePlaceOf(image);
+    double s = place.Scale();
+    Point2d c = place.At(Point2d::From(x + 5, y - 4));
+
+    auto t = now();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    fprintf(stderr, "generate all: %.0f ms\n", ms(t));
+
+    SS.StartImageSnap();
+    hRequest hr = SS.GW.AddRequest(Request::Type::CIRCLE);
+    SK.GetRequest(hr)->workplane = SK.GetEntity(himage)->workplane;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetEntity(hr.entity(1))->PointForceTo(FromImagePlane(SK.GetEntity(himage), c));
+    SK.GetEntity(hr.entity(64))->DistanceForceTo(1.06*r*s);
+    SS.MarkGroupDirty(SK.GetRequest(hr)->group);
+    t = now();
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    fprintf(stderr, "generate after drawing, as each drag does: %.0f ms\n", ms(t));
+
+    SolveSpaceUI::ImageSnapMove move;
+    t = now();
+    bool found = SS.ImageSnapFor({ hr }, &move);
+    fprintf(stderr, "finding the snap: %.1f ms (found %d)\n", ms(t), found);
+    t = now();
+    found = SS.ImageSnapFor({ hr }, &move);
+    fprintf(stderr, "finding it again: %.1f ms\n", ms(t));
+
+    t = now();
+    SS.UndoRemember();
+    fprintf(stderr, "remembering for undo: %.1f ms\n", ms(t));
+    t = now();
+    SS.SnapDrawnToImage({ hr });
+    fprintf(stderr, "snapping, all told: %.1f ms\n", ms(t));
+    t = now();
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    fprintf(stderr, "generate after the snap: %.0f ms\n", ms(t));
+    SS.poseWalk.dirty = true;
+    t = now();
+    SS.UpdatePoseWalk();
+    fprintf(stderr, "walking the poses: %.0f ms\n", ms(t));
+}

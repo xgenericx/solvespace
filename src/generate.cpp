@@ -425,7 +425,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // last time, if any of what it was found for has since been deleted.
     if(!genForBBox) {
         ForgetStalePoseTiming();
-        UpdatePoseWalk();
+        UpdatePoseWalkAfterDrawing();
     }
 
     Platform::FreeAllTemporary();

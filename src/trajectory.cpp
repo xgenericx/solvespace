@@ -795,6 +795,11 @@ bool SolveSpaceUI::PoseTimingReady(hGroup hg) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || !g->PoseModeActive()) return false;
     int n = g->PoseCount();
+    // While a walk is put off till the sketch is drawn, what the last one
+    // found does, if it's for these moves.
+    if(poseWalk.deferred && poseTiming.group == hg && (int)poseTiming.moves.size() == n - 1) {
+        return true;
+    }
     if(poseTiming.group != hg || (int)poseTiming.moves.size() != n - 1 || poseWalk.dirty) {
         if(hg != GW.activeGroup) return false;
         poseWalk.dirty = true;

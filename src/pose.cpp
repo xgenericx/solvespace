@@ -772,7 +772,33 @@ void SolveSpaceUI::UpdatePoseWalk() {
     }
     int64_t now = GetMilliseconds();
     poseWalk.nextWalk = now + (now - started);
+    poseWalk.took = now - started;
+    poseWalk.deferred = false;
     ScheduleShowTW();
+}
+
+// As UpdatePoseWalk, but a walk that takes long is put off until the sketch
+// has been drawn as it now is, so that what's changed, like a circle drawn
+// and snapped to an image, shows at once, and its paths after. Only with a
+// window to draw in; and not while dragging, which walks as it goes.
+void SolveSpaceUI::UpdatePoseWalkAfterDrawing() {
+    const int64_t LONG = 50;
+    if(!poseWalk.dirty || poseWalk.hold) return;
+    if(!GW.window || Dragging() || poseWalk.took < LONG) {
+        UpdatePoseWalk();
+        return;
+    }
+    if(!poseWalk.afterDrawing) {
+        poseWalk.afterDrawing = Platform::CreateTimer();
+        poseWalk.afterDrawing->onTimeout = [this] {
+            if(!poseWalk.deferred) return;
+            poseWalk.deferred = false;
+            UpdatePoseWalk();
+            GW.Invalidate();
+        };
+    }
+    poseWalk.deferred = true;
+    poseWalk.afterDrawing->RunAfterNextFrame();
 }
 
 // Walk the active group along all of its moves: solve it at each step of S

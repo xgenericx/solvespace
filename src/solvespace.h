@@ -665,6 +665,7 @@ public:
     void SetPoseState(hConstraint hc, int state);
     void TogglePosePreview(hGroup hg);
     void UpdatePoseWalk();
+    void UpdatePoseWalkAfterDrawing();
     void WalkPoseMoves();
     void ClearPosePreview();
     int PoseDimensionsThatDiffer(hGroup hg);
@@ -824,6 +825,11 @@ public:
         bool                walking;
         int64_t             nextWalk;
         Platform::TimerRef  timer;
+        // How long the last walk took; and, when that was long, whether the
+        // next is put off till the sketch has been drawn as it now is.
+        int64_t             took;
+        bool                deferred;
+        Platform::TimerRef  afterDrawing;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    pointsAt;
     } poseWalk;
