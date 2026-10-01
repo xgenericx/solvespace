@@ -1200,6 +1200,10 @@ void GraphicsWindow::MouseLeftDown(double mx, double my, bool shiftDown, bool ct
                     break;
                 }
 
+                case Command::IMAGE_FIT_PICK:
+                    SS.PickImageFitPoint(v, hover.entity);
+                    break;
+
                 case Command::COMMENT: {
                     ClearSuper();
                     Constraint c = {};

@@ -145,6 +145,8 @@ enum class Command : uint32_t {
     CUBIC,
     TTF_TEXT,
     IMAGE,
+    FIT_IMAGE,
+    IMAGE_FIT_PICK,
     SPLIT_CURVES,
     TANGENT_ARC,
     CONSTRUCTION,
@@ -332,7 +334,8 @@ public:
         STYLE_INFO          = 6,
         PASTE_TRANSFORMED   = 7,
         EDIT_VIEW           = 8,
-        TANGENT_ARC         = 9
+        TANGENT_ARC         = 9,
+        IMAGE_FIT           = 10
     };
     typedef struct {
         Screen  screen;
@@ -463,6 +466,7 @@ public:
     void ShowPasteTransformed();
     void ShowEditView();
     void ShowTangentArc();
+    void ShowImageFit();
     // Special screen, based on selection
     void DescribeSelection();
 
@@ -489,6 +493,7 @@ public:
 
     static void ScreenHoverGroupWorkplane(int link, uint32_t v);
     static void ScreenHoverRequest(int link, uint32_t v);
+    static void ScreenImageFit(int link, uint32_t v);
     static void ScreenHoverEntity(int link, uint32_t v);
     static void ScreenHoverConstraint(int link, uint32_t v);
     static void ScreenSelectRequest(int link, uint32_t v);
@@ -1054,6 +1059,7 @@ public:
     void DrawEntities(Canvas *canvas, bool persistent);
     void DrawPersistent(Canvas *canvas);
     void DrawPosePreview(Canvas *canvas, bool cached);
+    void DrawImageFit(Canvas *canvas);
     void Draw(Canvas *canvas);
     void Paint();
 

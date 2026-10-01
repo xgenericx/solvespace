@@ -144,6 +144,8 @@ if(ENABLE_GUI OR ENABLE_CLI)
         mouse.cpp
         polyline.cpp
         polygon.cpp
+        imagefit.cpp
+        imagefitui.cpp
         pose.cpp
         trajectory.cpp
         resource.cpp

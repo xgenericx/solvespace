@@ -140,6 +140,7 @@ const MenuEntry Menu[] = {
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Text in TrueType Font"),      Command::TTF_TEXT,         't',     KN, mReq   },
 { 1, N_("I&mage"),                      Command::IMAGE,            0,       KN, mReq   },
+{ 1, N_("&Fit Image to Sketch"),        Command::FIT_IMAGE,        0,       KN, mReq   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("To&ggle Construction"),        Command::CONSTRUCTION,     'g',     KN, mReq   },
 { 1, N_("Ta&ngent Arc at Point"),       Command::TANGENT_ARC,      S|'a',   KN, mReq   },
@@ -1396,6 +1397,38 @@ c:
             SS.ScheduleShowTW();
             SS.GW.Invalidate(); // repaint toolbar
             break;
+
+        case Command::FIT_IMAGE: {
+            // The image selected, or else the only one shown; and the
+            // features selected to fit it to, if any.
+            SS.GW.GroupSelection();
+            hEntity image = {};
+            std::vector<hEntity> chosen;
+            for(hEntity he : SS.GW.gs.entity) {
+                if(SK.GetEntity(he)->type == Entity::Type::IMAGE) {
+                    if(image.v != 0) image.v = (uint32_t)-1;
+                    else image = he;
+                } else {
+                    chosen.push_back(he);
+                }
+            }
+            if(image.v == 0 && chosen.empty()) {
+                Group *active = SK.GetGroup(SS.GW.activeGroup);
+                for(Entity &e : SK.entity) {
+                    if(e.type != Entity::Type::IMAGE || !e.IsVisible()) continue;
+                    if(SK.GetGroup(e.group)->order > active->order) continue;
+                    image = (image.v == 0) ? e.h : hEntity{ (uint32_t)-1 };
+                }
+            }
+            if(image.v == 0 || image.v == (uint32_t)-1) {
+                Error(_("Select the image to fit to the sketch, and, if not all of them, "
+                        "the lines, circles and arcs to fit it to."));
+                break;
+            }
+            SS.GW.ClearSelection();
+            SS.FitImageToSketch(image, chosen);
+            break;
+        }
 
         case Command::CONSTRUCTION: {
             // if we are drawing

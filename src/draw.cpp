@@ -889,6 +889,9 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     }
     DrawPosePreview(canvas, /*cached=*/false);
 
+    // How the last fit of an image to the sketch went.
+    DrawImageFit(canvas);
+
     Canvas::Stroke strokeError = Style::Stroke(Style::DRAW_ERROR);
     strokeError.layer = Canvas::Layer::FRONT;
     strokeError.width = 12;

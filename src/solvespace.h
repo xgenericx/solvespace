@@ -22,6 +22,7 @@
 #include "render/render.h"
 #include "expr.h"
 #include "sketch.h"
+#include "imagefit.h"
 #include "ttf.h"
 #include "ui.h"
 
@@ -847,6 +848,25 @@ public:
         std::vector<std::vector<Vector>>                    blendPaths;
     } posePreview;
     bool PoseWalkOutOfDate();
+    // The last fit of an image to the sketch over it, shown in the text
+    // window, and drawn over the sketch while it is.
+    struct {
+        hEntity                      image;
+        std::vector<hEntity>         chosen;    // the features asked for, if any
+        std::vector<ImageFitFeature> features;
+        ImageFitResult               result;
+        int                          freed;     // constraints taken off the image
+        bool                         byPoints;
+        // When placing the image by two pairs of points: a point of the
+        // sketch, then the same spot on the image, twice; on its workplane.
+        std::vector<Point2d>         picked;
+    } imageFit;
+    bool FitImageToSketch(hEntity image, const std::vector<hEntity> &chosen,
+                          const ImagePlace *start = NULL);
+    bool FittedImageLocked();
+    void LockFittedImage(bool lock);
+    void StartImageFitPicking();
+    void PickImageFitPoint(Vector v, hEntity hovered);
     SEdgeList nakedEdges;
     struct {
         bool        draw;

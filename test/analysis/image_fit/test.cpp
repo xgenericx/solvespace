@@ -1,0 +1,850 @@
+#include <chrono>
+
+#include "solvespace.h"
+
+#include "harness.h"
+
+using Kind = ImageFitFeature::Kind;
+using Found = ImageFitFeatureResult::Found;
+
+static ImageFitFeature Line(double ax, double ay, double bx, double by) {
+    ImageFitFeature f = {};
+    f.kind = Kind::LINE;
+    f.a = Point2d::From(ax, ay);
+    f.b = Point2d::From(bx, by);
+    return f;
+}
+
+static ImageFitFeature Circle(double cx, double cy, double r) {
+    ImageFitFeature f = {};
+    f.kind = Kind::CIRCLE;
+    f.center = Point2d::From(cx, cy);
+    f.radius = r;
+    return f;
+}
+
+static ImageFitFeature Arc(double cx, double cy, double r, double fromDeg, double sweepDeg) {
+    ImageFitFeature f = Circle(cx, cy, r);
+    f.kind  = Kind::ARC;
+    f.from  = fromDeg*PI/180;
+    f.sweep = sweepDeg*PI/180;
+    return f;
+}
+
+static ImageFitFeature Moved(ImageFitFeature f, double dx, double dy) {
+    Point2d d = Point2d::From(dx, dy);
+    f.a = f.a.Plus(d);
+    f.b = f.b.Plus(d);
+    f.center = f.center.Plus(d);
+    return f;
+}
+
+// How far point p, on the workplane, is from the feature drawn as f.
+static double DistanceTo(const ImageFitFeature &f, Point2d p) {
+    if(f.kind == Kind::LINE) {
+        return p.DistanceToLine(f.a, f.b.Minus(f.a), /*asSegment=*/true);
+    }
+    Point2d d = p.Minus(f.center);
+    if(f.kind == Kind::ARC) {
+        double th = atan2(d.y, d.x) - f.from;
+        while(th < 0) th += 2*PI;
+        while(th >= 2*PI) th -= 2*PI;
+        if(th > f.sweep) {
+            Point2d e0 = f.center.Plus(Point2d::FromPolar(f.radius, f.from)),
+                    e1 = f.center.Plus(Point2d::FromPolar(f.radius, f.from + f.sweep));
+            return std::min(p.DistanceTo(e0), p.DistanceTo(e1));
+        }
+    }
+    return fabs(d.Magnitude() - f.radius);
+}
+
+// A drawing: what is drawn on it, where it's placed, and how it's drawn.
+struct Drawing {
+    int         width = 800, height = 600;
+    ImagePlace  place;
+    double      stroke = 1.5;       // pixels wide
+    bool        lightOnDark = false;
+    double      noise = 0.03;
+};
+
+// Draws the features into an image, anti-aliased, each as a stroke so many
+// pixels wide, with a little noise over everything.
+static std::shared_ptr<Pixmap> Draw(const Drawing &dr, const std::vector<ImageFitFeature> &drawn) {
+    std::vector<float> ink((size_t)dr.width*dr.height, 0.0f);
+    double s = dr.place.Scale(), halfWidth = dr.stroke/2;
+    for(const ImageFitFeature &f : drawn) {
+        // Only the pixels near the feature.
+        double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+        auto grow = [&](Point2d p) {
+            Point2d px = dr.place.PixelOf(p);
+            x0 = std::min(x0, px.x); x1 = std::max(x1, px.x);
+            y0 = std::min(y0, px.y); y1 = std::max(y1, px.y);
+        };
+        if(f.kind == Kind::LINE) {
+            grow(f.a);
+            grow(f.b);
+        } else {
+            grow(f.center.Plus(Point2d::From(-f.radius, -f.radius)));
+            grow(f.center.Plus(Point2d::From( f.radius,  f.radius)));
+            grow(f.center.Plus(Point2d::From(-f.radius,  f.radius)));
+            grow(f.center.Plus(Point2d::From( f.radius, -f.radius)));
+        }
+        int i0 = std::max(0, (int)floor(x0 - dr.stroke - 2)), i1 = std::min(dr.width - 1, (int)ceil(x1 + dr.stroke + 2));
+        int j0 = std::max(0, (int)floor(y0 - dr.stroke - 2)), j1 = std::min(dr.height - 1, (int)ceil(y1 + dr.stroke + 2));
+        for(int j = j0; j <= j1; j++) {
+            for(int i = i0; i <= i1; i++) {
+                double d = DistanceTo(f, dr.place.At(Point2d::From(i + 0.5, j + 0.5)))/s;
+                float cover = (float)std::max(0.0, std::min(1.0, halfWidth + 0.5 - d));
+                float &k = ink[(size_t)j*dr.width + i];
+                k = std::max(k, cover);
+            }
+        }
+    }
+
+    std::shared_ptr<Pixmap> pm = Pixmap::Create(Pixmap::Format::RGB, dr.width, dr.height);
+    uint32_t seed = 12345;
+    for(int j = 0; j < dr.height; j++) {
+        for(int i = 0; i < dr.width; i++) {
+            seed = seed*1664525u + 1013904223u;
+            double n = dr.noise*(((seed >> 8) & 0xffff)/65535.0 - 0.5)*2;
+            double g = 0.95 - 0.85*ink[(size_t)j*dr.width + i] + n;
+            if(dr.lightOnDark) g = 1 - g;
+            uint8_t v = (uint8_t)std::max(0.0, std::min(255.0, g*255 + 0.5));
+            uint8_t *p = &pm->data[(size_t)j*pm->stride + 3*i];
+            p[0] = p[1] = p[2] = v;
+        }
+    }
+    return pm;
+}
+
+static ImagePlace PlaceOf(double mmPerPixel, double turnDeg, double tx, double ty) {
+    ImagePlace pl = {};
+    pl.a  = mmPerPixel*cos(turnDeg*PI/180);
+    pl.b  = mmPerPixel*sin(turnDeg*PI/180);
+    pl.tx = tx;
+    pl.ty = ty;
+    return pl;
+}
+
+// The same place, moved, turned and scaled about pixel center by a little.
+static ImagePlace Nudged(const ImagePlace &pl, Point2d center,
+                         double dxPx, double dyPx, double scale, double turnDeg) {
+    double c = cos(turnDeg*PI/180), s = sin(turnDeg*PI/180);
+    auto at = [&](Point2d px) {
+        Point2d r = px.Minus(center);
+        Point2d q = Point2d::From(center.x + scale*(c*r.x - s*r.y) + dxPx,
+                                  center.y + scale*(s*r.x + c*r.y) + dyPx);
+        return pl.At(q);
+    };
+    Point2d p1 = Point2d::From(0, 0), p2 = Point2d::From(1000, 0);
+    return ImagePlace::Through(p1, at(p1), p2, at(p2));
+}
+
+// The farthest, in pixels, that any corner of the image is from where it
+// should be.
+static double CornerError(const ImagePlace &got, const ImagePlace &want, int w, int h) {
+    double worst = 0;
+    Point2d corners[4] = { Point2d::From(0, 0), Point2d::From(w, 0),
+                           Point2d::From(0, h), Point2d::From(w, h) };
+    for(Point2d c : corners) {
+        worst = std::max(worst, got.At(c).DistanceTo(want.At(c))/want.Scale());
+    }
+    return worst;
+}
+
+// A plate: its outline, holes, a slot with rounded ends, and a big arc.
+static std::vector<ImageFitFeature> Plate() {
+    return {
+        Line(0, 0, 60, 0), Line(60, 0, 60, 40), Line(60, 40, 0, 40), Line(0, 40, 0, 0),
+        Circle(8, 8, 3), Circle(52, 8, 3), Circle(52, 32, 3), Circle(8, 32, 3),
+        Circle(30, 20, 6),
+        Line(20, 8, 40, 8), Line(20, 13, 40, 13),
+        Arc(40, 10.5, 2.5, -90, 180), Arc(20, 10.5, 2.5, 90, 180),
+        Arc(30, 20, 12, 30, 120),
+    };
+}
+
+// Lines that are in the drawing and not in the sketch: dimensions, a hatch,
+// a title block's text.
+static std::vector<ImageFitFeature> Clutter() {
+    std::vector<ImageFitFeature> c;
+    // Dimension lines below and beside the plate, with their extension lines.
+    c.push_back(Line(0, -6, 60, -6));
+    c.push_back(Line(0, -1.5, 0, -8));
+    c.push_back(Line(60, -1.5, 60, -8));
+    c.push_back(Line(66, 0, 66, 40));
+    // A hatch over part of the plate.
+    for(int i = 0; i < 6; i++) {
+        c.push_back(Line(42 + 2*i, 22, 46 + 2*i, 26));
+    }
+    // Something like lettering.
+    for(int i = 0; i < 8; i++) {
+        c.push_back(Line(5 + 3*i, 46, 6 + 3*i, 48.5));
+        c.push_back(Line(6 + 3*i, 48.5, 7 + 3*i, 46));
+    }
+    // Centerlines through the middle hole.
+    c.push_back(Line(30, 11, 30, 18));
+    c.push_back(Line(21, 20, 28, 20));
+    return c;
+}
+
+static Drawing PlateDrawing() {
+    Drawing dr;
+    dr.width = 900;
+    dr.height = 700;
+    // Ten pixels to the millimetre, a little turned, the plate about the
+    // middle.
+    dr.place = PlaceOf(0.1, 0.4, -12, 52);
+    return dr;
+}
+
+TEST_CASE(place_maps_both_ways) {
+    ImagePlace pl = PlaceOf(0.37, 23, 5, -7);
+    Point2d px = Point2d::From(123.5, 45.25);
+    CHECK_TRUE(pl.PixelOf(pl.At(px)).DistanceTo(px) < 1e-9);
+    // Down the image is the workplane's down, turned.
+    Point2d down = pl.At(Point2d::From(0, 1)).Minus(pl.At(Point2d::From(0, 0)));
+    CHECK_TRUE(fabs(down.x - 0.37*sin(23*PI/180)) < 1e-12);
+    CHECK_TRUE(fabs(down.y + 0.37*cos(23*PI/180)) < 1e-12);
+    ImagePlace through = ImagePlace::Through(Point2d::From(1, 2), pl.At(Point2d::From(1, 2)),
+                                             Point2d::From(70, -3), pl.At(Point2d::From(70, -3)));
+    CHECK_TRUE(fabs(through.a - pl.a) < 1e-12 && fabs(through.b - pl.b) < 1e-12);
+    CHECK_TRUE(fabs(through.tx - pl.tx) < 1e-9 && fabs(through.ty - pl.ty) < 1e-9);
+}
+
+TEST_CASE(fit_finds_the_place) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    std::vector<ImageFitFeature> sketch = Plate(), drawn = Plate();
+    for(const ImageFitFeature &c : Clutter()) drawn.push_back(c);
+    std::shared_ptr<Pixmap> pm = Draw(dr, drawn);
+
+    // Placed by eye: some pixels off, a couple of percent too big, and
+    // turned the other way.
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImagePlace start = Nudged(dr.place, mid, 9, -6, 1.025, -1.0);
+    CHECK_TRUE(CornerError(start, dr.place, dr.width, dr.height) > 15);
+
+    ImageFitResult r = FitImage(pm, sketch, start);
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.matched == (int)sketch.size());
+    CHECK_FALSE(r.unsure);
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.25);
+    CHECK_TRUE(r.worst < 0.03);
+    CHECK_TRUE(r.typical <= r.worst);
+}
+
+TEST_CASE(fit_reports_what_is_off) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    std::vector<ImageFitFeature> sketch = Plate(), drawn = Plate();
+    // In the drawing, one hole is 1.8 mm from where the sketch has it, and
+    // the middle hole isn't there at all.
+    drawn[5] = Moved(drawn[5], 1.8, 0);
+    drawn.erase(drawn.begin() + 8);
+    for(const ImageFitFeature &c : Clutter()) drawn.push_back(c);
+    std::shared_ptr<Pixmap> pm = Draw(dr, drawn);
+
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImagePlace start = Nudged(dr.place, mid, -7, 5, 0.985, 0.6);
+    ImageFitResult r = FitImage(pm, sketch, start);
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.features[5].found == Found::OFF);
+    CHECK_TRUE(fabs(r.features[5].centerMiss - 1.8) < 0.05);
+    CHECK_TRUE(r.features[5].radiusMiss < 0.05);
+    CHECK_TRUE(r.features[8].found == Found::NOT_FOUND);
+    CHECK_TRUE(r.matched == (int)sketch.size() - 2);
+    // And they don't drag the rest off.
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.25);
+}
+
+TEST_CASE(fit_finds_the_middle_of_thick_strokes) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    dr.stroke = 5;
+    std::vector<ImageFitFeature> sketch = Plate();
+    std::shared_ptr<Pixmap> pm = Draw(dr, sketch);
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImageFitResult r = FitImage(pm, sketch, Nudged(dr.place, mid, 4, 4, 1.01, 0.3));
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.matched == (int)sketch.size());
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.25);
+}
+
+TEST_CASE(fit_light_lines_on_dark) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    dr.lightOnDark = true;
+    std::vector<ImageFitFeature> sketch = Plate();
+    std::shared_ptr<Pixmap> pm = Draw(dr, sketch);
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImageFitResult r = FitImage(pm, sketch, Nudged(dr.place, mid, -5, 3, 0.99, 0.5));
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.matched == (int)sketch.size());
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.25);
+}
+
+TEST_CASE(fit_with_circles_and_lines_only) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    std::vector<ImageFitFeature> sketch = {
+        Line(0, 0, 60, 0), Line(0, 40, 0, 0), Circle(52, 32, 3), Circle(30, 20, 6),
+    };
+    std::shared_ptr<Pixmap> pm = Draw(dr, Plate());
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImageFitResult r = FitImage(pm, sketch, Nudged(dr.place, mid, 6, -8, 1.02, 0.0));
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.matched == 4);
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.3);
+}
+
+TEST_CASE(fit_with_arcs_only) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    std::vector<ImageFitFeature> sketch = {
+        Arc(40, 10.5, 2.5, -90, 180), Arc(20, 10.5, 2.5, 90, 180), Arc(30, 20, 12, 30, 120),
+    };
+    std::shared_ptr<Pixmap> pm = Draw(dr, Plate());
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImageFitResult r = FitImage(pm, sketch, Nudged(dr.place, mid, 3, 2, 1.01, 0.3));
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.matched == 3);
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.5);
+}
+
+TEST_CASE(fit_turned_rectangle) {
+    ForgetImageEdges();
+    // A rectangle that the drawing has turned by a few degrees.
+    Drawing dr;
+    dr.place = PlaceOf(0.05, 0, -10, 25);
+    double c = cos(4*PI/180), s = sin(4*PI/180);
+    auto at = [&](double x, double y) { return Point2d::From(5 + c*x - s*y, 3 + s*x + c*y); };
+    Point2d p[4] = { at(0, 0), at(25, 0), at(25, 15), at(0, 15) };
+    std::vector<ImageFitFeature> sketch;
+    for(int i = 0; i < 4; i++) {
+        sketch.push_back(Line(p[i].x, p[i].y, p[(i + 1)%4].x, p[(i + 1)%4].y));
+    }
+    std::shared_ptr<Pixmap> pm = Draw(dr, sketch);
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImageFitResult r = FitImage(pm, sketch, Nudged(dr.place, mid, -6, 7, 0.98, 1.5));
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.matched == 4);
+    CHECK_FALSE(r.unsure);
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.3);
+}
+
+TEST_CASE(fit_unsure_of_parallel_lines) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    // Lines that all run the same way can't say where along them it goes.
+    std::vector<ImageFitFeature> sketch = { Line(0, 0, 60, 0), Line(60, 40, 0, 40),
+                                            Line(20, 8, 40, 8) };
+    std::shared_ptr<Pixmap> pm = Draw(dr, Plate());
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImageFitResult r = FitImage(pm, sketch, Nudged(dr.place, mid, 0, 3, 1, 0));
+    CHECK_TRUE(r.ok);
+    CHECK_TRUE(r.unsure);
+    CHECK_EQ_STR(r.unsureOf, "its position");
+}
+
+TEST_CASE(fit_too_little_found) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    std::shared_ptr<Pixmap> pm = Draw(dr, Plate());
+    std::vector<ImageFitFeature> sketch = { Circle(-30, -30, 4), Line(100, 100, 120, 100) };
+    ImageFitResult r = FitImage(pm, sketch, dr.place);
+    CHECK_FALSE(r.ok);
+    CHECK_TRUE(r.place.a == dr.place.a && r.place.tx == dr.place.tx);
+}
+
+TEST_CASE(fit_is_quick) {
+    ForgetImageEdges();
+    // A big screenshot, of a big layout.
+    Drawing dr;
+    dr.width = 3200;
+    dr.height = 2200;
+    dr.place = PlaceOf(0.05, 0, -5, 105);
+    std::vector<ImageFitFeature> sketch;
+    for(int row = 0; row < 8; row++) {
+        for(int col = 0; col < 12; col++) {
+            double x = 8 + col*12.5, y = 8 + row*12.5;
+            sketch.push_back(Circle(x, y, 2 + 0.25*((row + col) % 4)));
+            sketch.push_back(Line(x - 5, y + 5, x + 5, y + 5));
+        }
+    }
+    sketch.push_back(Line(0, 0, 150, 0));
+    sketch.push_back(Line(150, 0, 150, 100));
+    std::shared_ptr<Pixmap> pm = Draw(dr, sketch);
+
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImagePlace start = Nudged(dr.place, mid, 10, -12, 1.01, 0.3);
+    ImageFitResult first = FitImage(pm, sketch, start);
+    ImageFitResult again = FitImage(pm, sketch, start);
+    CHECK_TRUE(first.ok);
+    CHECK_TRUE(first.matched == (int)sketch.size());
+    CHECK_TRUE(CornerError(first.place, dr.place, dr.width, dr.height) < 0.3);
+    CHECK_TRUE(first.milliseconds < 1500);
+    CHECK_TRUE(again.milliseconds < 500);
+}
+
+//-----------------------------------------------------------------------------
+// In the sketch: an image entity, over lines, circles and arcs drawn as
+// requests.
+//-----------------------------------------------------------------------------
+
+// The headless build has no menus, but the menu commands record undo state,
+// which updates the Undo and Redo menu items.
+class NullMenuItem : public Platform::MenuItem {
+public:
+    void SetAccelerator(Platform::KeyboardEvent accel) override {}
+    void SetIndicator(Indicator type) override {}
+    void SetEnabled(bool enabled) override {}
+    void SetActive(bool active) override {}
+};
+
+static void StubUndoMenus() {
+    if(!SS.GW.undoMenuItem) SS.GW.undoMenuItem = std::make_shared<NullMenuItem>();
+    if(!SS.GW.redoMenuItem) SS.GW.redoMenuItem = std::make_shared<NullMenuItem>();
+}
+
+static Vector In3d(Point2d p) {
+    Entity *wp = SK.GetEntity(SS.GW.ActiveWorkplane());
+    return wp->WorkplaneGetOffset().Plus(wp->Normal()->NormalU().ScaledBy(p.x))
+                                   .Plus(wp->Normal()->NormalV().ScaledBy(p.y));
+}
+
+static hEntity Draft(const ImageFitFeature &f) {
+    hRequest hr;
+    switch(f.kind) {
+        case Kind::LINE:
+            hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+            SK.GetEntity(hr.entity(1))->PointForceTo(In3d(f.a));
+            SK.GetEntity(hr.entity(2))->PointForceTo(In3d(f.b));
+            break;
+        case Kind::CIRCLE:
+            hr = SS.GW.AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
+            SK.GetEntity(hr.entity(1))->PointForceTo(In3d(f.center));
+            SK.GetEntity(hr.entity(64))->DistanceForceTo(f.radius);
+            break;
+        case Kind::ARC:
+            hr = SS.GW.AddRequest(Request::Type::ARC_OF_CIRCLE, /*rememberForUndo=*/false);
+            SK.GetEntity(hr.entity(1))->PointForceTo(In3d(f.center));
+            SK.GetEntity(hr.entity(2))->PointForceTo(
+                In3d(f.center.Plus(Point2d::FromPolar(f.radius, f.from))));
+            SK.GetEntity(hr.entity(3))->PointForceTo(
+                In3d(f.center.Plus(Point2d::FromPolar(f.radius, f.from + f.sweep))));
+            break;
+    }
+    return hr.entity(0);
+}
+
+// The fixture's workplane, with its two lines made construction, so that
+// they're not fitted to; then the plate, drawn; then its drawing, as an
+// image placed at start.
+struct PlateSketch {
+    std::vector<hEntity> features;
+    hEntity              image;
+    Platform::Path       file;
+    Drawing              drawing;
+};
+
+static PlateSketch MakePlateSketch(const ImagePlace *start = NULL) {
+    PlateSketch ps;
+    StubUndoMenus();
+    for(Request &r : SK.request) {
+        if(r.type == Request::Type::LINE_SEGMENT) r.construction = true;
+    }
+    for(const ImageFitFeature &f : Plate()) ps.features.push_back(Draft(f));
+
+    ps.drawing = PlateDrawing();
+    std::vector<ImageFitFeature> drawn = Plate();
+    for(const ImageFitFeature &c : Clutter()) drawn.push_back(c);
+    ps.file = Platform::Path::From("C:/image_fit_test/plate.png");
+    SS.images[ps.file] = Draw(ps.drawing, drawn);
+
+    hRequest hr = SS.GW.AddRequest(Request::Type::IMAGE, /*rememberForUndo=*/false);
+    Request *r = SK.GetRequest(hr);
+    r->file = ps.file;
+    r->construction = true;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    ps.image = hr.entity(0);
+
+    Point2d mid = Point2d::From(ps.drawing.width/2.0, ps.drawing.height/2.0);
+    ImagePlace at = start ? *start : Nudged(ps.drawing.place, mid, 9, -6, 1.02, -0.8);
+    PlaceImage(SK.GetEntity(ps.image), at);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return ps;
+}
+
+static void ForgetPlateSketch(const PlateSketch &ps) {
+    SS.images.erase(ps.file);
+    SS.imageFit = {};
+    ForgetImageEdges();
+}
+
+static ImagePlace ImageNow(const PlateSketch &ps) {
+    return ImagePlaceOf(SK.GetEntity(ps.image));
+}
+
+static int Locks(const PlateSketch &ps) {
+    int n = 0;
+    Entity *image = SK.GetEntity(ps.image);
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::WHERE_DRAGGED &&
+           (c.ptA == image->point[0] || c.ptA == image->point[1])) n++;
+    }
+    return n;
+}
+
+TEST_CASE(sketch_image_place_round_trip) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakePlateSketch();
+    // Where it was put is where it says it is; and its corners are where the
+    // image's own equations put them.
+    Point2d mid = Point2d::From(ps.drawing.width/2.0, ps.drawing.height/2.0);
+    ImagePlace want = Nudged(ps.drawing.place, mid, 9, -6, 1.02, -0.8);
+    CHECK_TRUE(CornerError(ImageNow(ps), want, ps.drawing.width, ps.drawing.height) < 1e-6);
+    Entity *image = SK.GetEntity(ps.image);
+    Point2d corners[4] = { Point2d::From(0, 0), Point2d::From(0, ps.drawing.height),
+                           Point2d::From(ps.drawing.width, ps.drawing.height),
+                           Point2d::From(ps.drawing.width, 0) };
+    for(int i = 0; i < 4; i++) {
+        Point2d at = InImagePlane(image, SK.GetEntity(image->point[i])->PointGetNum());
+        CHECK_TRUE(at.DistanceTo(want.At(corners[i])) < 1e-6);
+    }
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(sketch_fit_moves_and_locks_the_image) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakePlateSketch();
+    Entity *image = SK.GetEntity(ps.image);
+    // Something holding the image, which would pull it back.
+    Constraint c = {};
+    c.group = SS.GW.activeGroup;
+    c.workplane = SS.GW.ActiveWorkplane();
+    c.type = Constraint::Type::PT_PT_DISTANCE;
+    c.ptA = image->point[0];
+    c.ptB = image->point[1];
+    c.valA = SK.GetEntity(image->point[0])->PointGetNum().Minus(
+             SK.GetEntity(image->point[1])->PointGetNum()).Magnitude();
+    Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    ImagePlace before = ImageNow(ps);
+
+    // With nothing chosen, all of them; and the fixture's lines, which are
+    // construction, not.
+    CHECK_TRUE(SS.FitImageToSketch(ps.image, {}));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.imageFit.features.size() == ps.features.size());
+    CHECK_TRUE(SS.imageFit.result.matched == (int)ps.features.size());
+    CHECK_TRUE(SS.imageFit.freed == 1);
+    CHECK_TRUE(CornerError(ImageNow(ps), ps.drawing.place,
+                           ps.drawing.width, ps.drawing.height) < 0.3);
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+
+    // Locked, it stays wherever it's put; and fitted again, it's still
+    // locked.
+    SS.LockFittedImage(true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.FittedImageLocked());
+    CHECK_TRUE(Locks(ps) == 2);
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+    PlaceImage(SK.GetEntity(ps.image), before);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(CornerError(ImageNow(ps), before, ps.drawing.width, ps.drawing.height) < 1e-6);
+    CHECK_TRUE(SS.FitImageToSketch(ps.image, {}));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.imageFit.freed == 0);
+    CHECK_TRUE(Locks(ps) == 2);
+    CHECK_TRUE(CornerError(ImageNow(ps), ps.drawing.place,
+                           ps.drawing.width, ps.drawing.height) < 0.3);
+
+    // Undone, it's back where it was put.
+    SS.UndoUndo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(CornerError(ImageNow(ps), before, ps.drawing.width, ps.drawing.height) < 1e-6);
+
+    SS.LockFittedImage(false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Locks(ps) == 0);
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(sketch_fit_to_chosen_features) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakePlateSketch();
+    // Just the outline and the middle hole.
+    std::vector<hEntity> chosen = { ps.features[0], ps.features[1], ps.features[2],
+                                    ps.features[3], ps.features[8] };
+    CHECK_TRUE(SS.FitImageToSketch(ps.image, chosen));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.imageFit.features.size() == 5);
+    CHECK_TRUE(SS.imageFit.result.matched == 5);
+    CHECK_TRUE(CornerError(ImageNow(ps), ps.drawing.place,
+                           ps.drawing.width, ps.drawing.height) < 0.3);
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(sketch_fit_features_in_the_plane) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakePlateSketch();
+    std::vector<ImageFitFeature> got = ImageFitFeaturesFor(SK.GetEntity(ps.image), {});
+    std::vector<ImageFitFeature> want = Plate();
+    CHECK_TRUE(got.size() == want.size());
+    for(size_t k = 0; k < got.size(); k++) {
+        CHECK_TRUE(got[k].kind == want[k].kind);
+        CHECK_TRUE(got[k].a.DistanceTo(want[k].a) < 1e-9 && got[k].b.DistanceTo(want[k].b) < 1e-9);
+        CHECK_TRUE(got[k].center.DistanceTo(want[k].center) < 1e-9);
+        CHECK_TRUE(fabs(got[k].radius - want[k].radius) < 1e-9);
+        if(got[k].kind == Kind::ARC) {
+            double d = fmod(got[k].from - want[k].from + 4*PI, 2*PI);
+            CHECK_TRUE(d < 1e-9 || d > 2*PI - 1e-9);
+            CHECK_TRUE(fabs(got[k].sweep - want[k].sweep) < 1e-9);
+        }
+    }
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(sketch_place_by_two_points) {
+    CHECK_LOAD("workplane.slvs");
+    // So far off, and so wrongly scaled, that no rough search would find it.
+    Drawing dr = PlateDrawing();
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    ImagePlace far = Nudged(dr.place, mid, 260, 180, 0.7, 12);
+    PlateSketch ps = MakePlateSketch(&far);
+    SS.imageFit.image = ps.image;
+
+    // A hole's center, by hovering the hole; then where the image has it,
+    // clicked two pixels out. Then another, and the same.
+    Entity *image = SK.GetEntity(ps.image);
+    auto clickImage = [&](Point2d onSketch, Point2d slip) {
+        Point2d px = ps.drawing.place.PixelOf(onSketch).Plus(slip);
+        return FromImagePlane(image, ImageNow(ps).At(px));
+    };
+    SS.StartImageFitPicking();
+    CHECK_TRUE(SS.GW.pending.command == Command::IMAGE_FIT_PICK);
+    SS.PickImageFitPoint(In3d(Point2d::From(9, 9)), ps.features[4]);
+    SS.PickImageFitPoint(clickImage(Point2d::From(8, 8), Point2d::From(2, -1)), {});
+    SS.PickImageFitPoint(In3d(Point2d::From(52, 32)), {});
+    SS.PickImageFitPoint(clickImage(Point2d::From(52, 32), Point2d::From(-1, 2)), {});
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.imageFit.byPoints);
+    CHECK_TRUE(SS.imageFit.result.ok);
+    CHECK_TRUE(CornerError(ImageNow(ps), ps.drawing.place,
+                           ps.drawing.width, ps.drawing.height) < 0.3);
+    ForgetPlateSketch(ps);
+}
+
+// The text window lays out its rows only with a canvas, which the headless
+// build doesn't make; given one, they can be read, and clicked.
+class TextWindowShown {
+public:
+    TextWindowShown()  { SS.TW.canvas = std::make_shared<CairoPixmapRenderer>(); }
+    ~TextWindowShown() {
+        SS.TW.canvas = nullptr;
+        SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+        SS.TW.scrollPos = 0;
+    }
+};
+
+static std::string RowText(int r) {
+    std::string s;
+    for(int c = 0; c < TextGridWindow::MAX_COLS; c++) {
+        uint32_t ch = SS.TW.text[r][c];
+        s += (ch < 0x80) ? (char)ch : '?';
+    }
+    return s;
+}
+
+static int FindRow(const std::string &what) {
+    for(int r = 0; r < SS.TW.rows; r++) {
+        if(RowText(r).find(what) != std::string::npos) return r;
+    }
+    return -1;
+}
+
+static bool Click(const std::string &what) {
+    int r = FindRow(what);
+    if(r < 0) return false;
+    int c = (int)RowText(r).find(what);
+    auto item = SS.TW.meta[r][c];
+    if(item.link == TextGridWindow::NOT_A_LINK || !item.f) return false;
+    item.f(item.link, item.data);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.TW.Show();
+    return true;
+}
+
+// Draws the sketch, with the fit drawn over it.
+static void DrawItAll() {
+    Camera camera = {};
+    camera.pixelRatio = 1;
+    camera.width = 300;
+    camera.height = 300;
+    camera.projUp = SS.GW.projUp;
+    camera.projRight = SS.GW.projRight;
+    camera.scale = SS.GW.scale;
+    CairoPixmapRenderer canvas;
+    canvas.SetLighting(SS.GW.GetLighting());
+    canvas.SetCamera(camera);
+    canvas.Init();
+    canvas.StartFrame();
+    SS.GW.Draw(&canvas);
+    canvas.FlushFrame();
+    canvas.FinishFrame();
+    canvas.Clear();
+}
+
+TEST_CASE(sketch_fit_shown) {
+    CHECK_LOAD("workplane.slvs");
+    // One hole that isn't where the drawing has it.
+    PlateSketch ps = MakePlateSketch();
+    SK.GetEntity(ps.features[5].request().entity(1))->PointForceTo(In3d(Point2d::From(50.5, 8)));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    TextWindowShown shown;
+    CHECK_TRUE(SS.FitImageToSketch(ps.image, {}));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.TW.Show();
+    CHECK_TRUE(FindRow("FIT IMAGE TO SKETCH") >= 0);
+    CHECK_TRUE(FindRow("fitted to 13 of 14 lines, circles and arcs") >= 0);
+    CHECK_TRUE(FindRow("circle 6.00 across  off by 1.50") >= 0);
+    DrawItAll();
+
+    CHECK_TRUE(Click("[lock the image where it is]"));
+    CHECK_TRUE(Locks(ps) == 2);
+    CHECK_TRUE(FindRow("The image is locked where it is.") >= 0);
+    CHECK_TRUE(Click("[unlock]"));
+    CHECK_TRUE(Locks(ps) == 0);
+    CHECK_TRUE(Click("[fit again]"));
+    CHECK_TRUE(FindRow("fitted to 13 of 14") >= 0);
+    CHECK_TRUE(Click("[place by two points]"));
+    CHECK_TRUE(SS.GW.pending.command == Command::IMAGE_FIT_PICK);
+    SS.PickImageFitPoint(In3d(Point2d::From(8, 8)), {});
+    DrawItAll();
+    SS.GW.ClearPending();
+    DrawItAll();
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(sketch_fit_from_the_menu) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakePlateSketch();
+    // With nothing selected, the only image there is.
+    SS.GW.ClearSelection();
+    SS.GW.MenuRequest(Command::FIT_IMAGE);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.imageFit.image == ps.image);
+    CHECK_TRUE(SS.imageFit.result.ok);
+    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::IMAGE_FIT);
+    // With the image and two features selected, just those two.
+    SS.GW.MakeSelected(ps.image);
+    SS.GW.MakeSelected(ps.features[0]);
+    SS.GW.MakeSelected(ps.features[8]);
+    SS.GW.MenuRequest(Command::FIT_IMAGE);
+    CHECK_TRUE(SS.imageFit.features.size() == 2);
+    ForgetPlateSketch(ps);
+}
+
+// A drawing like one from a CAD program: the plate, with a border, its
+// dimensions with their arrows and figures, a hatch, and a title block.
+static std::vector<ImageFitFeature> CadDrawing() {
+    std::vector<ImageFitFeature> d = Plate();
+    for(const ImageFitFeature &c : Clutter()) d.push_back(c);
+    auto arrow = [&](double x, double y, double dx, double dy) {
+        d.push_back(Line(x, y, x - 1.2*dx + 0.4*dy, y - 1.2*dy + 0.4*dx));
+        d.push_back(Line(x, y, x - 1.2*dx - 0.4*dy, y - 1.2*dy - 0.4*dx));
+    };
+    arrow(0, -6, -1, 0);
+    arrow(60, -6, 1, 0);
+    arrow(66, 0, 0, -1);
+    d.push_back(Line(61.5, 0, 68, 0));
+    d.push_back(Line(61.5, 40, 68, 40));
+    arrow(66, 40, 0, 1);
+    // Figures, roughly.
+    for(int i = 0; i < 3; i++) {
+        d.push_back(Circle(27.5 + 2*i, -8.5, 0.8));
+        d.push_back(Circle(69.5, 18 + 2*i, 0.8));
+    }
+    // The border, and a title block in its corner.
+    d.push_back(Line(-10, -14, 76, -14));
+    d.push_back(Line(76, -14, 76, 52));
+    d.push_back(Line(76, 52, -10, 52));
+    d.push_back(Line(-10, 52, -10, -14));
+    d.push_back(Line(46, -14, 46, -10));
+    d.push_back(Line(46, -10, 76, -10));
+    return d;
+}
+
+// Writes a demo, when asked to by IMAGE_FIT_DEMO naming a directory: the
+// plate sketched, with one hole a millimetre and a half from where its
+// drawing has it, and the drawing as an image linked from a file, placed
+// over the sketch by eye.
+TEST_CASE(write_demo) {
+    const char *dir = getenv("IMAGE_FIT_DEMO");
+    if(!dir) return;
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    for(Request &r : SK.request) {
+        if(r.type == Request::Type::LINE_SEGMENT) r.construction = true;
+    }
+    std::vector<ImageFitFeature> plate = Plate();
+    plate[5] = Moved(plate[5], -1.5, 0);
+    for(const ImageFitFeature &f : plate) Draft(f);
+
+    Drawing dr;
+    dr.width  = 900;
+    dr.height = 700;
+    dr.place  = PlaceOf(0.1, 0, -12, 54);
+    dr.stroke = 2;
+    Platform::Path png = Platform::Path::From(dir).Join("plate_drawing.png");
+    std::shared_ptr<Pixmap> pm = Draw(dr, CadDrawing());
+    CHECK_TRUE(pm->WritePng(png));
+    SS.images[png] = pm;
+
+    hRequest hr = SS.GW.AddRequest(Request::Type::IMAGE, /*rememberForUndo=*/false);
+    Request *r = SK.GetRequest(hr);
+    r->file = png;
+    r->construction = true;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    PlaceImage(SK.GetEntity(hr.entity(0)), Nudged(dr.place, mid, 14, -9, 1.03, 0.6));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.SaveToFile(Platform::Path::From(dir).Join("image_fit_demo.slvs")));
+
+    // And how it looks, before the fit and after, with the fit drawn over it.
+    auto view = [&](const char *name) {
+        SS.GW.offset    = In3d(Point2d::From(33, 19)).ScaledBy(-1);
+        SS.GW.projRight = Vector::From(1, 0, 0);
+        SS.GW.projUp    = Vector::From(0, 1, 0);
+        SS.GW.scale     = 8;
+        Camera camera = {};
+        camera.pixelRatio = 1;
+        camera.width      = 800;
+        camera.height     = 600;
+        camera.offset     = SS.GW.offset;
+        camera.projUp     = SS.GW.projUp;
+        camera.projRight  = SS.GW.projRight;
+        camera.scale      = SS.GW.scale;
+        CairoPixmapRenderer canvas;
+        canvas.SetLighting(SS.GW.GetLighting());
+        canvas.SetCamera(camera);
+        canvas.Init();
+        canvas.StartFrame();
+        SS.GW.Draw(&canvas);
+        canvas.FlushFrame();
+        canvas.FinishFrame();
+        canvas.ReadFrame()->WritePng(Platform::Path::From(dir).Join(name), /*flip=*/true);
+        canvas.Clear();
+    };
+    view("view_before.png");
+    CHECK_TRUE(SS.FitImageToSketch(hr.entity(0), {}));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    view("view_after.png");
+    SS.images.erase(png);
+    SS.imageFit = {};
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+}
