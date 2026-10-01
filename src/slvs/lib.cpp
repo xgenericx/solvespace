@@ -940,43 +940,52 @@ static void Slvs_AddConstraintParams(ConstraintBase *c) {
     }
 }
 
-// Solves the group as SolveSpaceUI::SolveGroupOnce() does. A place on a cubic
-// that the solve took out of the segment its equations were written for has
-// been moved on, or started again, by PlacesWentOff(), and is solved for
-// again, from where the solve left everything; so many times at most, and if
-// it still goes out, everything is put back as it was, and the solve didn't
-// converge. A cubic here is a single segment, which goes on past its ends, so
-// a place on one never goes out of it; but it's solved the same way.
+// Solves the group as SolveSpaceUI::SolveGroupOnce() does. A solve that takes
+// a place on a cubic out of the segment its equations were written for stops
+// there, and is solved for again, from where it left everything, as the
+// segment it's in now; so many times at most. That's first going along the
+// cubic in parts, and if that fails, in steps as far as each says; and if
+// that fails too, everything is put back as it was. A cubic here is a single
+// segment, which goes on past its ends, so a place on one never goes out of
+// it; but it's solved the same way.
 static SolveResult Slvs_SolveGroup(Group *g, int *dof, List<hConstraint> *bad, bool andFindBad) {
     const int PASSES = 6;
     std::vector<double> start;
-    ParamSet hopped;
     auto restart = [&]() {
         size_t i = 0;
         for(Param &p : SK.param) p.val = start[i++];
     };
-    for(int pass = 0; pass < PASSES; pass++) {
-        std::vector<ConstraintBase::OnCurve> along = ConstraintBase::PlacesOnCurves(g->h);
-        if(pass == 0 && !along.empty()) {
-            for(const Param &p : SK.param) start.push_back(p.val);
-        } else if(pass > 0) {
-            // The equations are written again, so not twice; and each
-            // parameter starts from where the last solve left it, or the
-            // place it was moved on to.
-            SYS.eq.Clear();
-            for(Param &p : SYS.param) p.val = SK.GetParam(p.h)->val;
-            bad->Clear();
+    SolveResult how = SolveResult::DIDNT_CONVERGE;
+    for(int jump = 0; jump < 2; jump++) {
+        SYS.jumpAlongSplines = (jump == 1);
+        bool off = false;
+        for(int pass = 0; pass < PASSES; pass++) {
+            std::vector<ConstraintBase::OnCurve> along = ConstraintBase::PlacesOnCurves(g->h);
+            if(jump == 0 && pass == 0) {
+                if(!along.empty()) {
+                    for(const Param &p : SK.param) start.push_back(p.val);
+                }
+            } else {
+                // The equations are written again, so not twice; and each
+                // parameter starts from where the last solve left it.
+                SYS.eq.Clear();
+                for(Param &p : SYS.param) p.val = SK.GetParam(p.h)->val;
+                bad->Clear();
+            }
+            how = SYS.Solve(g, dof, bad, andFindBad, /*andFindFree=*/false);
+            if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) {
+                off = false;
+                break;
+            }
+            off = ConstraintBase::PlacesWentOff(along) || SYS.leftSegment;
+            if(!off) return how;
         }
-        SolveResult how = SYS.Solve(g, dof, bad, andFindBad, /*andFindFree=*/false);
-        if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) {
-            if(pass > 0 && !start.empty()) restart();
-            return how;
-        }
-        if(!ConstraintBase::PlacesWentOff(along, &hopped)) return how;
+        // Not solved, or no solve put each place where its equations say.
+        if(start.empty()) return how;
+        restart();
+        if(off) how = SolveResult::DIDNT_CONVERGE;
     }
-    // No solve put each place where its equations say.
-    restart();
-    return SolveResult::DIDNT_CONVERGE;
+    return how;
 }
 
 Slvs_SolveResult Slvs_SolveSketch(uint32_t shg, Slvs_hConstraint **bad = nullptr)
