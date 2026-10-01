@@ -30,10 +30,34 @@ static int UnitOf(const Constraint *c) {
     if(c->ValueIsDistance()) return MotionWindow::UNIT_DISTANCE;
     return MotionWindow::UNIT_NONE;
 }
+// A speed or acceleration, short, to keep the tables narrow: to a tenth; or
+// below a tenth, to a hundredth; or below that, in powers of ten.
+static std::string RateNumber(double v) {
+    double a = fabs(v);
+    if(a == 0) return "0";
+    if(a >= 0.095) return ssprintf("%.1f", v);
+    if(a >= 0.00995) return ssprintf("%.2f", v);
+    std::string s = ssprintf("%.1e", v);
+    // As 3.2e-3, not 3.2e-03.
+    size_t e = s.find('e');
+    if(e != std::string::npos) {
+        std::string sign = (s[e + 1] == '-') ? "-" : "";
+        size_t digits = s.find_first_not_of("+-0", e + 1);
+        s = s.substr(0, e + 1) + sign + ((digits == std::string::npos) ? "0" : s.substr(digits));
+    }
+    return s;
+}
 // A value, or how fast that changes a second, or a second per second, in
 // those units.
 static std::string InUnits(int unit, double v, int per) {
     std::string after = (per == 0) ? "" : (per == 1) ? "/s" : "/s²";
+    if(per > 0) {
+        if(unit == MotionWindow::UNIT_ANGLE) return RateNumber(v) + "°" + after;
+        if(unit == MotionWindow::UNIT_DISTANCE) {
+            return RateNumber(v / SS.MmPerUnit()) + " " + SS.UnitName() + after;
+        }
+        return RateNumber(v) + after;
+    }
     if(unit == MotionWindow::UNIT_ANGLE) return SS.DegreeToString(v) + "°" + after;
     if(unit == MotionWindow::UNIT_DISTANCE) {
         return SS.MmToString(v, /*editable=*/true) + " " + SS.UnitName() + after;

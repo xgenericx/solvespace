@@ -3260,3 +3260,22 @@ TEST_CASE(s_curve_within_limits) {
     Retime();
     CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[i], 30);
 }
+
+// Speeds and accelerations in the motion window are short, to keep its tables
+// narrow: to a tenth; below that, to a hundredth; and below that, in powers
+// of ten.
+TEST_CASE(motion_window_rates_short) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    WindowsShown shown;
+    TextGridWindow *mw = &SS.MW;
+    std::string name = Get(arm.shoulderAngle)->DescriptionString();
+    for(auto c : std::vector<std::pair<double, std::string>>{
+            { 12.345, " 12.3" }, { 0.034, " 0.03" }, { 0.0042, " 4.2e-3" } }) {
+        Get(arm.shoulderAngle)->maxSpeed = c.first;
+        SS.MW.Show();
+        int row = FindRow(mw, name);
+        CHECK_TRUE(row >= 0);
+        CHECK_TRUE(RowText(mw, row).find(c.second) != std::string::npos);
+    }
+}
