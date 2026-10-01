@@ -439,6 +439,65 @@ SLVS_C_CURVE_CURVE_TANGENT**
     For cubics, point[0] is the beginning, and point[3] is the end. For
     arcs, point[1] is the beginning, and point[2] is the end.
 
+SLVS_C_PT_ON_CUBIC*
+
+    The point ptA lies on the cubic entityA, anywhere along it. Where
+    along it is t in the cubic's equation (see SLVS_E_CUBIC), which the
+    solver finds, as a parameter of the constraint's own that isn't in
+    param[]. That starts from where the cubic is nearest the point, and
+    it may go past either end of the cubic, where the equation carries
+    on.
+
+    Slvs_Solve() starts it from there each time it's called. A sketch
+    kept by the library, solved by Slvs_SolveSketch(), starts it from
+    there when the constraint is first solved, and after that from where
+    it was last solved.
+
+    Note that this constraint removes one degree of freedom when projected
+    in to the plane, but two degrees of freedom in 3d.
+
+SLVS_C_CUBIC_LINE_TANGENT_AT*
+
+    The line entityB is tangent to the cubic entityA, anywhere along the
+    cubic: carried on past its endpoints, the line touches the cubic, and
+    goes the same way as the cubic does there. Where along the cubic is
+    found as for SLVS_C_PT_ON_CUBIC, starting from where the two are.
+    Unlike SLVS_C_CUBIC_LINE_TANGENT, the two need not share an endpoint.
+
+    This constraint removes one degree of freedom when projected in to
+    the plane, but three in 3d.
+
+SLVS_C_CUBIC_LINE_NORMAL*
+
+    The line entityB, carried on past its endpoints, passes through the
+    cubic entityA, and is perpendicular to it there, anywhere along the
+    cubic. Where along the cubic is found as for SLVS_C_PT_ON_CUBIC,
+    starting from where the two are.
+
+    This constraint removes one degree of freedom when projected in to
+    the plane, but two in 3d.
+
+SLVS_C_CUBIC_CIRCLE_TANGENT
+
+    The circle or arc entityB is tangent to the cubic entityA, anywhere
+    along the cubic. As for SLVS_C_PT_ON_CIRCLE, this applies to the
+    right cylinder obtained by extruding the circle normal to its plane,
+    and to the whole circle, even for an arc. Where along the cubic is
+    found as for SLVS_C_PT_ON_CUBIC, starting from where the two are.
+
+    This constraint removes one degree of freedom.
+
+SLVS_C_CUBIC_CUBIC_TANGENT*
+
+    The cubics entityA and entityB touch, and go the same way where they
+    do, anywhere along each. Where along each is found as for
+    SLVS_C_PT_ON_CUBIC, with a parameter for each, starting from where
+    the two are. Unlike SLVS_C_CURVE_CURVE_TANGENT, the two need not
+    share an endpoint.
+
+    This constraint removes one degree of freedom when projected in to
+    the plane, but three in 3d.
+
 SLVS_C_EQUAL_RADIUS
 
     The circles or arcs entityA and entityB have equal radius.

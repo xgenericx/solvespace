@@ -66,6 +66,11 @@ EMSCRIPTEN_BINDINGS(slvs) {
   emscripten::constant("C_ARC_LINE_LEN_RATIO",  SLVS_C_ARC_LINE_LEN_RATIO);
   emscripten::constant("C_ARC_ARC_DIFFERENCE",  SLVS_C_ARC_ARC_DIFFERENCE);
   emscripten::constant("C_ARC_LINE_DIFFERENCE", SLVS_C_ARC_LINE_DIFFERENCE);
+  emscripten::constant("C_PT_ON_CUBIC",         SLVS_C_PT_ON_CUBIC);
+  emscripten::constant("C_CUBIC_LINE_TANGENT_AT", SLVS_C_CUBIC_LINE_TANGENT_AT);
+  emscripten::constant("C_CUBIC_LINE_NORMAL",   SLVS_C_CUBIC_LINE_NORMAL);
+  emscripten::constant("C_CUBIC_CIRCLE_TANGENT", SLVS_C_CUBIC_CIRCLE_TANGENT);
+  emscripten::constant("C_CUBIC_CUBIC_TANGENT", SLVS_C_CUBIC_CUBIC_TANGENT);
 
   emscripten::constant("E_POINT_IN_3D",         SLVS_E_POINT_IN_3D);
   emscripten::constant("E_POINT_IN_2D",         SLVS_E_POINT_IN_2D);
@@ -198,6 +203,7 @@ EMSCRIPTEN_BINDINGS(slvs) {
   emscripten::function("perpendicular", &Slvs_Perpendicular);
   emscripten::function("parallel", &Slvs_Parallel);
   emscripten::function("tangent", &Slvs_Tangent);
+  emscripten::function("tangentAnywhere", &Slvs_TangentAnywhere);
   emscripten::function("distanceProj", &Slvs_DistanceProj);
   emscripten::function("lengthDiff", &Slvs_LengthDiff);
   emscripten::function("dragged", &Slvs_Dragged);
