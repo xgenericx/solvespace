@@ -3092,4 +3092,14 @@ TEST_CASE(blend_demo) {
         CHECK_TRUE(SS.MovePoseToTime(hg, t));
         CHECK_TRUE(Solved());
     }
+
+    // The motion window's plots go along the moves in time, through the
+    // blends once, not back over them.
+    WindowsShown shown;
+    SS.MW.Show();
+    CHECK_TRUE(SS.MW.curveTime.size() > 100);
+    for(size_t k = 1; k < SS.MW.curveTime.size(); k++) {
+        CHECK_TRUE(SS.MW.curveTime[k] >= SS.MW.curveTime[k - 1]);
+    }
+    CHECK_TRUE(SS.MW.curveTime.back() <= 6 + 1e-6);
 }

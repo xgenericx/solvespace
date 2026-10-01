@@ -499,22 +499,26 @@ void MotionWindow::ShowMotion() {
                               "with its time typed goes past a limit");
     }
 
-    // And the plots: at times through all of the moves, with each end of
-    // each stretch of speeding up, going steadily, and slowing down, found
-    // either side of it, where the acceleration jumps.
-    std::vector<double> times;
+    // And the plots: at times through all of the moves, in order, with each
+    // end of each stretch of speeding up, going steadily, and slowing down, of
+    // each move as it's timed, found either side of it, where the acceleration
+    // jumps; which includes where moves blended together start and stop
+    // overlapping.
+    std::vector<double> cuts, times;
     for(size_t k = 0; k < tm.moves.size(); k++) {
         const auto &m = tm.moves[k];
-        double ta = min(m.accel, m.time / 2), cut[4] = { 0, ta, m.time - ta, m.time },
-               eps = 1e-9 * max(1.0, m.time);
-        for(int p = 0; p < 3; p++) {
-            double a = cut[p], b = cut[p + 1];
-            if(b - a <= 2 * eps) continue;
-            int count = max(2, (int)ceil(CURVE_SAMPLES * (b - a) / totalTime));
-            for(int j = 0; j <= count; j++) {
-                double t = a + (b - a) * j / count;
-                times.push_back(poseTimes[k] + max(a + eps, min(b - eps, t)));
-            }
+        double ta = min(m.accel, m.time / 2);
+        for(double c : { 0.0, ta, m.time - ta, m.time }) cuts.push_back(tm.start[k] + c);
+    }
+    std::sort(cuts.begin(), cuts.end());
+    const double eps = 1e-9 * max(1.0, totalTime);
+    for(size_t p = 0; p + 1 < cuts.size(); p++) {
+        double a = cuts[p], b = cuts[p + 1];
+        if(b - a <= 2 * eps) continue;
+        int count = max(2, (int)ceil(CURVE_SAMPLES * (b - a) / totalTime));
+        for(int j = 0; j <= count; j++) {
+            double t = a + (b - a) * j / count;
+            times.push_back(max(a + eps, min(b - eps, t)));
         }
     }
     SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, times),
