@@ -3034,3 +3034,49 @@ TEST_CASE(blend_same_path_both_ways) {
         }
     }
 }
+
+// A demonstration of blending, kept as a file to open: the arm of
+// move_by_tool_position, from A to B by its joints, from B to C along a line
+// by its tip, and from C to D by its joints again, blended at B and at C by
+// all that they can be, in pose mode at A, with the motion window's times
+// typed. Opened, it's as it was made.
+TEST_CASE(blend_demo) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SetValue(arm.shoulderAngle, 150);
+    SetValue(arm.elbowAngle, 20);
+    SS.TeachPose(hg, 3);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 1.5);
+    DriveByTip(arm);
+    G()->poseTime[1] = 2;
+    G()->poseTime[2] = 3;
+    G()->poseTime[3] = 2;
+    G()->poseBlend[1] = 1;
+    G()->poseBlend[2] = 1;
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(SS.PoseTimelineLength(hg), 6);
+    CHECK_SAVE("blend_demo.slvs");
+
+    CHECK_LOAD("blend_demo.slvs");
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(G()->PoseModeActive());
+    CHECK_EQ_EPS(G()->poseBlend[1], 1);
+    CHECK_EQ_EPS(SS.PoseTimelineLength(hg), 6);
+    for(double t : { 1.75, 3.0, 4.75 }) {
+        CHECK_TRUE(SS.MovePoseToTime(hg, t));
+        CHECK_TRUE(Solved());
+    }
+}

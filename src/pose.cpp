@@ -617,6 +617,7 @@ void SolveSpaceUI::ClearPosePreview() {
     posePreview.paths.clear();
     posePreview.flags.clear();
     posePreview.frames.clear();
+    posePreview.blendPaths.clear();
     poseWalk.dirty = true;
 }
 
@@ -787,6 +788,7 @@ void SolveSpaceUI::WalkPoseMoves() {
     posePreview.paths.clear();
     posePreview.flags.clear();
     posePreview.frames.clear();
+    posePreview.blendPaths.clear();
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     if(!g || !g->PoseModeActive()) return;
 
@@ -958,6 +960,8 @@ void SolveSpaceUI::WalkPoseMoves() {
             SK.GetGroup(hg)->poseBlendAt = 0;
             SK.GetGroup(hg)->poseS = at;
             SolveGroup(hg, /*andFindFree=*/false);
+            size_t firstPath = posePreview.blendPaths.size();
+            if(previewing) posePreview.blendPaths.resize(firstPath + points.size());
             for(int j = 0; j <= SAMPLES; j++) {
                 double t = tm.start[at] + tm.blend[at] * j / SAMPLES;
                 PoseWhen w = PoseWhenAt(hg, t);
@@ -966,6 +970,10 @@ void SolveSpaceUI::WalkPoseMoves() {
                 HoldPoseBlended(hg, w, t, joints);
                 SolveGroup(hg, /*andFindFree=*/false);
                 if(!SK.GetGroup(hg)->IsSolvedOkay()) continue;
+                for(size_t i = 0; previewing && i < points.size(); i++) {
+                    posePreview.blendPaths[firstPath + i].push_back(
+                        SK.GetEntity(points[i])->PointGetNum());
+                }
                 for(size_t i = 0; i < tm.points.size() && i < tm.pointValues.size(); i++) {
                     Vector pose = tm.pointValues[i][at * steps],
                            now = SK.GetEntity(tm.points[i])->PointGetNum();
@@ -993,6 +1001,7 @@ void SolveSpaceUI::WalkPoseMoves() {
     if(!previewing) {
         posePreview.paths.clear();
         posePreview.flags.clear();
+        posePreview.blendPaths.clear();
         return;
     }
 

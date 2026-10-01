@@ -821,6 +821,9 @@ public:
         std::vector<std::vector<Vector>>                    paths;
         std::vector<int>                                    flags;
         std::vector<std::vector<std::pair<Vector, Vector>>> frames;
+        // And where moves are blended, the paths that the points take through
+        // the blend instead, each solved for: for each point, one for each.
+        std::vector<std::vector<Vector>>                    blendPaths;
     } posePreview;
     bool PoseWalkOutOfDate();
     SEdgeList nakedEdges;

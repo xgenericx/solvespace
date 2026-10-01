@@ -847,6 +847,16 @@ void GraphicsWindow::Draw(Canvas *canvas) {
                 canvas->DrawLine(path[j - 1], path[j], hcs);
             }
         }
+        // And where moves are blended, the path taken through the blend,
+        // cutting the corner, bolder, in another colour.
+        Canvas::Stroke strokeBlend = strokePath;
+        strokeBlend.width += 2;
+        strokeBlend.zIndex = 3;
+        strokeBlend.color = RgbaColor::FromFloat(0.1f, 0.85f, 0.35f);
+        Canvas::hStroke hcsBlend = canvas->GetStroke(strokeBlend);
+        for(const std::vector<Vector> &path : SS.posePreview.blendPaths) {
+            for(size_t j = 1; j < path.size(); j++) canvas->DrawLine(path[j - 1], path[j], hcsBlend);
+        }
     }
 
     Canvas::Stroke strokeError = Style::Stroke(Style::DRAW_ERROR);
