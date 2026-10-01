@@ -70,8 +70,9 @@ void PlaceImage(const Entity *image, const ImagePlace &pl) {
     }
 }
 
-std::vector<ImageFitFeature> ImageFitFeaturesFor(const Entity *image,
-                                                 const std::vector<hEntity> &chosen) {
+// A line, circle or arc of the sketch, as a feature in the image's plane;
+// false if it's something else, or not in that plane.
+static bool FeatureOf(const Entity *image, const Entity *e, ImageFitFeature *f) {
     Vector o, u, v;
     ImagePlane(image, &o, &u, &v);
     Vector n = u.Cross(v);
@@ -86,45 +87,50 @@ std::vector<ImageFitFeature> ImageFitFeaturesFor(const Entity *image,
         return InImagePlane(image, SK.GetEntity(point)->PointGetNum());
     };
 
+    *f = {};
+    f->entity = e->h;
+    switch(e->type) {
+        case Entity::Type::LINE_SEGMENT:
+            if(!inPlane(e->point[0]) || !inPlane(e->point[1])) return false;
+            f->kind = ImageFitFeature::Kind::LINE;
+            f->a = at(e->point[0]);
+            f->b = at(e->point[1]);
+            return true;
+
+        case Entity::Type::CIRCLE:
+        case Entity::Type::ARC_OF_CIRCLE: {
+            double along = e->Normal()->NormalN().Dot(n);
+            if(fabs(along) < 1 - 1e-6 || !inPlane(e->point[0])) return false;
+            f->center = at(e->point[0]);
+            if(e->type == Entity::Type::CIRCLE) {
+                f->kind   = ImageFitFeature::Kind::CIRCLE;
+                f->radius = e->CircleGetRadiusNum();
+            } else {
+                // Anticlockwise about its own normal; so, seen from the
+                // other side, from its end round to its start.
+                double ta, tb, dtheta;
+                e->ArcGetAngles(&ta, &tb, &dtheta);
+                hEntity from = (along > 0) ? e->point[1] : e->point[2];
+                Point2d d = at(from).Minus(f->center);
+                f->kind   = ImageFitFeature::Kind::ARC;
+                f->radius = d.Magnitude();
+                f->from   = atan2(d.y, d.x);
+                f->sweep  = dtheta;
+            }
+            return true;
+        }
+
+        default:
+            return false;
+    }
+}
+
+std::vector<ImageFitFeature> ImageFitFeaturesFor(const Entity *image,
+                                                 const std::vector<hEntity> &chosen) {
     std::vector<ImageFitFeature> features;
     auto consider = [&](const Entity *e) {
-        ImageFitFeature f = {};
-        f.entity = e->h;
-        switch(e->type) {
-            case Entity::Type::LINE_SEGMENT:
-                if(!inPlane(e->point[0]) || !inPlane(e->point[1])) return;
-                f.kind = ImageFitFeature::Kind::LINE;
-                f.a = at(e->point[0]);
-                f.b = at(e->point[1]);
-                break;
-
-            case Entity::Type::CIRCLE:
-            case Entity::Type::ARC_OF_CIRCLE: {
-                double along = e->Normal()->NormalN().Dot(n);
-                if(fabs(along) < 1 - 1e-6 || !inPlane(e->point[0])) return;
-                f.center = at(e->point[0]);
-                if(e->type == Entity::Type::CIRCLE) {
-                    f.kind   = ImageFitFeature::Kind::CIRCLE;
-                    f.radius = e->CircleGetRadiusNum();
-                } else {
-                    // Anticlockwise about its own normal; so, seen from the
-                    // other side, from its end round to its start.
-                    double ta, tb, dtheta;
-                    e->ArcGetAngles(&ta, &tb, &dtheta);
-                    hEntity from = (along > 0) ? e->point[1] : e->point[2];
-                    Point2d d = at(from).Minus(f.center);
-                    f.kind   = ImageFitFeature::Kind::ARC;
-                    f.radius = d.Magnitude();
-                    f.from   = atan2(d.y, d.x);
-                    f.sweep  = dtheta;
-                }
-                break;
-            }
-
-            default:
-                return;
-        }
-        features.push_back(f);
+        ImageFitFeature f;
+        if(FeatureOf(image, e, &f)) features.push_back(f);
     };
 
     if(!chosen.empty()) {
@@ -308,6 +314,271 @@ void SolveSpaceUI::PickImageFitPoint(Vector v, hEntity hovered) {
     GW.Invalidate();
 }
 
+//-----------------------------------------------------------------------------
+// Snapping what's drawn over an image onto the image's own lines, circles and
+// arcs, as each is drawn.
+//-----------------------------------------------------------------------------
+
+void SolveSpaceUI::StartImageSnap() {
+    imageSnap.before = 0;
+    for(const Request &r : SK.request) imageSnap.before = std::max(imageSnap.before, r.h.v);
+    imageSnap.lines.clear();
+}
+
+// The image that point p of the workplane is over: shown, in that workplane,
+// with its file loaded; the last such, which is drawn over the others.
+static Entity *ImageUnder(hEntity workplane, Vector p) {
+    Entity *found = NULL;
+    Group *active = SK.GetGroup(SS.GW.activeGroup);
+    for(Entity &e : SK.entity) {
+        if(e.type != Entity::Type::IMAGE || e.workplane != workplane || !e.IsVisible()) continue;
+        if(SK.GetGroup(e.group)->order > active->order) continue;
+        std::shared_ptr<Pixmap> pm = PixmapOf(&e);
+        if(!pm) continue;
+        Point2d px = ImagePlaceOf(&e).PixelOf(InImagePlane(&e, p));
+        if(px.x < 0 || px.y < 0 || px.x > pm->width || px.y > pm->height) continue;
+        found = &e;
+    }
+    return found;
+}
+
+// A point, and the points that it's coincident with.
+static std::vector<hEntity> CoincidentWith(hEntity pt) {
+    std::vector<hEntity> group = { pt };
+    for(size_t i = 0; i < group.size(); i++) {
+        for(const Constraint &c : SK.constraint) {
+            if(c.type != Constraint::Type::POINTS_COINCIDENT) continue;
+            hEntity other = (c.ptA == group[i]) ? c.ptB :
+                            (c.ptB == group[i]) ? c.ptA : Entity::NO_ENTITY;
+            if(other.v != 0 && std::find(group.begin(), group.end(), other) == group.end()) {
+                group.push_back(other);
+            }
+        }
+    }
+    return group;
+}
+
+// Whether drawing tied these points to something that was there before, by
+// putting one of them on a point or a curve; if so, they stay where they are.
+static bool Pinned(const std::vector<hEntity> &group) {
+    for(hEntity p : group) {
+        if(!p.isFromRequest() || p.request().v <= SS.imageSnap.before) return true;
+        for(const Constraint &c : SK.constraint) {
+            if(c.type == Constraint::Type::POINTS_COINCIDENT) continue;
+            if(c.ptA == p || c.ptB == p) return true;
+        }
+    }
+    return false;
+}
+
+static bool HeldStraight(hEntity line) {
+    for(const Constraint &c : SK.constraint) {
+        if((c.type == Constraint::Type::HORIZONTAL || c.type == Constraint::Type::VERTICAL) &&
+           c.entityA == line) return true;
+    }
+    return false;
+}
+
+// Where the line through a and b crosses the line through c and d, unless
+// they run within a few degrees of the same way.
+static bool Crossing(Point2d a, Point2d b, Point2d c, Point2d d, Point2d *at) {
+    Point2d u = b.Minus(a).WithMagnitude(1), v = d.Minus(c).WithMagnitude(1);
+    double cross = u.x*v.y - u.y*v.x;
+    if(fabs(cross) < sin(5*PI/180)) return false;
+    Point2d w = c.Minus(a);
+    *at = a.Plus(u.ScaledBy((w.x*v.y - w.y*v.x)/cross));
+    return true;
+}
+
+bool SolveSpaceUI::ImageSnapFor(const std::vector<hRequest> &drawn, ImageSnapMove *move) {
+    *move = {};
+    if(!snapToImage || drawn.empty()) return false;
+    std::vector<Entity *> es;
+    for(hRequest hr : drawn) {
+        Entity *e = SK.entity.FindByIdNoOops(hr.entity(0));
+        if(!e) return false;
+        es.push_back(e);
+    }
+    Request *r = SK.request.FindByIdNoOops(drawn[0]);
+    if(!r) return false;
+
+    // The image under the middle of what's drawn.
+    Vector middle = Vector::From(0, 0, 0);
+    for(Entity *e : es) {
+        middle = middle.Plus(SK.GetEntity(e->point[0])->PointGetNum().ScaledBy(1.0/es.size()));
+    }
+    if(es.size() == 1 && es[0]->type == Entity::Type::LINE_SEGMENT) {
+        middle = middle.Plus(SK.GetEntity(es[0]->point[1])->PointGetNum()).ScaledBy(0.5);
+    }
+    Entity *image = ImageUnder(r->workplane, middle);
+    if(!image) return false;
+    std::shared_ptr<Pixmap> pm = PixmapOf(image);
+    ImagePlace place = ImagePlaceOf(image);
+    // As far off as about fifteen pixels on the screen, in the image's
+    // pixels.
+    double band = std::max(3.0, std::min(80.0, 15/GW.scale/place.Scale()));
+    move->image = image->h;
+
+    auto moveTo = [&](hEntity pt, Point2d to) {
+        for(hEntity p : CoincidentWith(pt)) {
+            move->points.push_back({ p, FromImagePlane(image, to) });
+        }
+    };
+
+    std::vector<ImageFitFeature> drawnAs(es.size());
+    for(size_t i = 0; i < es.size(); i++) {
+        if(!FeatureOf(image, es[i], &drawnAs[i])) return false;
+    }
+
+    bool rectangle = (es.size() == 4);
+    for(Entity *e : es) {
+        if(e->type != Entity::Type::LINE_SEGMENT) rectangle = false;
+    }
+
+    if(rectangle) {
+        // Each side shifted onto the image's, turned as it is; and each
+        // corner where its two sides cross. The sides go round, each one's
+        // first point on the next one's second.
+        for(Entity *e : es) {
+            if(Pinned(CoincidentWith(e->point[0]))) return false;
+        }
+        std::vector<ImageFitFeature> side = drawnAs;
+        bool any = false;
+        for(size_t i = 0; i < 4; i++) {
+            ImageFitFeature g;
+            if(SnapToImage(pm, place, drawnAs[i], band, /*keepTurn=*/true, &g)) {
+                side[i] = g;
+                any = true;
+            }
+        }
+        if(!any) return false;
+        Point2d corner[4];
+        for(size_t i = 0; i < 4; i++) {
+            const ImageFitFeature &p = side[i], &q = side[(i + 1) % 4];
+            if(!Crossing(p.a, p.b, q.a, q.b, &corner[i])) return false;
+            moveTo(es[i]->point[0], corner[i]);
+        }
+        for(size_t i = 0; i < 4; i++) {
+            ImageFitFeature g = drawnAs[i];
+            g.a = corner[i];
+            g.b = corner[(i + 3) % 4];
+            move->ghosts.push_back(g);
+        }
+        return true;
+    }
+    if(es.size() != 1) return false;
+
+    Entity *e = es[0];
+    const ImageFitFeature &f = drawnAs[0];
+    ImageFitFeature g;
+    switch(e->type) {
+        case Entity::Type::CIRCLE:
+            if(!SnapToImage(pm, place, f, band, /*keepTurn=*/false, &g)) return false;
+            // A circle centered on something already there keeps its
+            // center, and takes just the radius.
+            if(Pinned(CoincidentWith(e->point[0]))) {
+                g.center = f.center;
+            } else {
+                moveTo(e->point[0], g.center);
+            }
+            move->distances.push_back({ e->distance, g.radius });
+            move->ghosts.push_back(g);
+            return true;
+
+        case Entity::Type::ARC_OF_CIRCLE: {
+            for(int i = 0; i < 3; i++) {
+                if(Pinned(CoincidentWith(e->point[i]))) return false;
+            }
+            if(!SnapToImage(pm, place, f, band, /*keepTurn=*/false, &g)) return false;
+            // Its ends stay as far round as they were.
+            moveTo(e->point[0], g.center);
+            for(int i = 1; i <= 2; i++) {
+                Point2d p = InImagePlane(image, SK.GetEntity(e->point[i])->PointGetNum());
+                moveTo(e->point[i], g.center.Plus(p.Minus(f.center).WithMagnitude(g.radius)));
+            }
+            move->ghosts.push_back(g);
+            return true;
+        }
+
+        case Entity::Type::LINE_SEGMENT: {
+            if(!SnapToImage(pm, place, f, band, HeldStraight(e->h), &g)) return false;
+            Point2d dir = g.b.Minus(g.a).WithMagnitude(1);
+            Point2d ends[2] = { f.a, f.b };
+            Point2d to[2] = { f.a, f.b };
+            for(int i = 0; i < 2; i++) {
+                std::vector<hEntity> group = CoincidentWith(e->point[i]);
+                if(Pinned(group)) continue;
+                // Where it meets a line snapped already in this drawing, at
+                // the corner where the two cross; or else where the
+                // image's stroke ends, nearest the end drawn.
+                bool corner = false;
+                for(hEntity p : group) {
+                    if(p.request() == e->h.request()) continue;
+                    auto it = imageSnap.lines.find(p.request().v);
+                    if(it == imageSnap.lines.end()) continue;
+                    if(Crossing(g.a, g.b, it->second.first, it->second.second, &to[i])) {
+                        corner = true;
+                        break;
+                    }
+                }
+                if(!corner) {
+                    to[i] = g.a.Plus(dir.ScaledBy(ends[i].Minus(g.a).Dot(dir)));
+                    Point2d inward = dir.ScaledBy((ends[1 - i].Minus(ends[i]).Dot(dir) > 0) ? 1 : -1);
+                    Point2d end;
+                    if(ImageStrokeEnd(pm, place, to[i], inward, band, &end)) to[i] = end;
+                }
+                moveTo(e->point[i], to[i]);
+            }
+            g.a = to[0];
+            g.b = to[1];
+            move->ghosts.push_back(g);
+            move->lines.push_back({ drawn[0], { g.a, g.b } });
+            return true;
+        }
+
+        default:
+            return false;
+    }
+}
+
+std::vector<hRequest> SolveSpaceUI::BeingDrawn() {
+    const auto &p = GW.pending;
+    switch(p.operation) {
+        case GraphicsWindow::Pending::DRAGGING_NEW_RADIUS:
+            return { p.circle.request() };
+        case GraphicsWindow::Pending::DRAGGING_NEW_ARC_POINT:
+            return { p.point.request() };
+        case GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT:
+            return { p.request };
+        case GraphicsWindow::Pending::DRAGGING_NEW_POINT: {
+            // A rectangle, its four sides.
+            std::vector<hRequest> sides;
+            for(const hRequest &hr : p.requests) {
+                Request *r = SK.request.FindByIdNoOops(hr);
+                if(!r || r->type != Request::Type::LINE_SEGMENT) return {};
+                sides.push_back(hr);
+            }
+            if(sides.size() == 4) return sides;
+            return {};
+        }
+        default:
+            return {};
+    }
+}
+
+void SolveSpaceUI::SnapDrawnToImage(const std::vector<hRequest> &drawn) {
+    ImageSnapMove move;
+    if(!ImageSnapFor(drawn, &move)) return;
+    // So that undoing it leaves what was drawn, as it was drawn.
+    UndoRemember();
+    for(const auto &p : move.points) SK.GetEntity(p.first)->PointForceTo(p.second);
+    for(const auto &d : move.distances) SK.GetEntity(d.first)->DistanceForceTo(d.second);
+    for(const auto &l : move.lines) imageSnap.lines[l.first.v] = l.second;
+    Request *r = SK.request.FindByIdNoOops(drawn[0]);
+    if(r) MarkGroupDirty(r->group);
+    GW.Invalidate();
+}
+
 static void DrawFeature(Canvas *canvas, const Entity *image, const ImageFitFeature &f,
                         Canvas::hStroke hcs) {
     if(f.kind == ImageFitFeature::Kind::LINE) {
@@ -329,6 +600,19 @@ static void DrawFeature(Canvas *canvas, const Entity *image, const ImageFitFeatu
 // green, and those it didn't in red; and while picking points to place the
 // image by, the points picked.
 void GraphicsWindow::DrawImageFit(Canvas *canvas) {
+    // While drawing over an image, where what's drawn would snap to.
+    std::vector<hRequest> drawn = SS.BeingDrawn();
+    SolveSpaceUI::ImageSnapMove snap;
+    if(!drawn.empty() && SS.ImageSnapFor(drawn, &snap)) {
+        Entity *under = SK.GetEntity(snap.image);
+        Canvas::Stroke ghost = Style::Stroke(Style::ANALYZE);
+        ghost.layer = Canvas::Layer::FRONT;
+        ghost.width = 2;
+        ghost.color = RgbaColor::From(0, 200, 230);
+        Canvas::hStroke hcs = canvas->GetStroke(ghost);
+        for(const ImageFitFeature &g : snap.ghosts) DrawFeature(canvas, under, g, hcs);
+    }
+
     const auto &fit = SS.imageFit;
     Entity *image = FittedImage();
     if(!image) return;

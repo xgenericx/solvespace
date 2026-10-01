@@ -867,6 +867,30 @@ public:
     void LockFittedImage(bool lock);
     void StartImageFitPicking();
     void PickImageFitPoint(Vector v, hEntity hovered);
+
+    // Snapping what's drawn over an image onto the image's own lines,
+    // circles and arcs, as each is drawn.
+    bool snapToImage;
+    struct {
+        // The last request there was before this drawing began; what's
+        // tied to anything from then or before is left where it is.
+        uint32_t                 before;
+        // The lines snapped so far in this drawing, by request, as two
+        // points on each, in the workplane of the image; so that where the
+        // next one meets one, the corner goes where the two cross.
+        std::map<uint32_t, std::pair<Point2d, Point2d>> lines;
+    } imageSnap;
+    struct ImageSnapMove {
+        hEntity                                     image;
+        std::vector<std::pair<hEntity, Vector>>     points;
+        std::vector<std::pair<hEntity, double>>     distances;
+        std::vector<std::pair<hRequest, std::pair<Point2d, Point2d>>> lines;
+        std::vector<ImageFitFeature>                ghosts;
+    };
+    void StartImageSnap();
+    bool ImageSnapFor(const std::vector<hRequest> &drawn, ImageSnapMove *move);
+    void SnapDrawnToImage(const std::vector<hRequest> &drawn);
+    std::vector<hRequest> BeingDrawn();
     SEdgeList nakedEdges;
     struct {
         bool        draw;

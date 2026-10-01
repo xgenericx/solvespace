@@ -126,6 +126,7 @@ void SolveSpaceUI::Init() {
     showToolbar = settings->ThawBool("ShowToolbar", true);
     // Show the motion window
     GW.showMotionWindow = settings->ThawBool("ShowMotionWindow", false);
+    snapToImage = settings->ThawBool("SnapToImage", true);
     // Recent files menus
     for(size_t i = 0; i < MAX_RECENT; i++) {
         std::string rawPath = settings->ThawString("RecentFile_" + std::to_string(i), "");
@@ -222,6 +223,7 @@ void SolveSpaceUI::Exit() {
     TW.window->FreezePosition(settings, "TextWindow");
     if(MW.window) MW.window->FreezePosition(settings, "MotionWindow");
     settings->FreezeBool("ShowMotionWindow", GW.showMotionWindow);
+    settings->FreezeBool("SnapToImage", snapToImage);
 
     // Recent files
     for(size_t i = 0; i < MAX_RECENT; i++) {
@@ -1206,6 +1208,7 @@ void SolveSpaceUI::Clear() {
     GW.openRecentMenu = NULL;
     GW.linkRecentMenu = NULL;
     GW.showGridMenuItem = NULL;
+    GW.snapToImageMenuItem = NULL;
     GW.dimSolidModelMenuItem = NULL;
     GW.perspectiveProjMenuItem = NULL;
     GW.explodeMenuItem = NULL;

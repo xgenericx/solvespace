@@ -85,6 +85,17 @@ ImageFitResult FitImage(const std::shared_ptr<Pixmap> &pixmap,
 // so that fitting the same image again is quick.
 void ForgetImageEdges();
 
+// Snapping something drawn over an image onto the image's own line, circle
+// or arc that it nearly follows, within band pixels of it: false if there's
+// none such. A line can be kept turned the way it's drawn, and only shifted.
+bool SnapToImage(const std::shared_ptr<Pixmap> &pixmap, const ImagePlace &place,
+                 const ImageFitFeature &drawn, double band, bool keepTurn,
+                 ImageFitFeature *snapped);
+// Where, within band pixels of end, a stroke of the image that runs along a
+// line stops; the line runs on from end the way inward points.
+bool ImageStrokeEnd(const std::shared_ptr<Pixmap> &pixmap, const ImagePlace &place,
+                    Point2d end, Point2d inward, double band, Point2d *found);
+
 // Where an image entity is now, and putting it somewhere else.
 ImagePlace ImagePlaceOf(const Entity *image);
 void PlaceImage(const Entity *image, const ImagePlace &place);

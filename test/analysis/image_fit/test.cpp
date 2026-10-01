@@ -848,3 +848,195 @@ TEST_CASE(write_demo) {
     SS.imageFit = {};
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
 }
+
+//-----------------------------------------------------------------------------
+// Snapping what's drawn over the image onto it, as it's drawn.
+//-----------------------------------------------------------------------------
+
+// The plate's drawing, placed just where it belongs, with nothing yet drawn
+// over it; then a drawing begun.
+static PlateSketch MakeSnapSketch() {
+    Drawing dr = PlateDrawing();
+    PlateSketch ps = MakePlateSketch(&dr.place);
+    // Without the plate sketched, so that only what's drawn now is there.
+    SK.request.ClearTags();
+    for(hEntity he : ps.features) SK.GetRequest(he.request())->tag = 1;
+    SK.request.RemoveTagged();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    ps.features.clear();
+    SS.snapToImage = true;
+    SS.StartImageSnap();
+    return ps;
+}
+
+static hRequest DrawCircle(Point2d c, double r) {
+    ImageFitFeature f = Circle(c.x, c.y, r);
+    return Draft(f).request();
+}
+
+static hRequest DrawLine(Point2d a, Point2d b) {
+    return Draft(Line(a.x, a.y, b.x, b.y)).request();
+}
+
+static Point2d Where(hEntity point) {
+    Vector p = SK.GetEntity(point)->PointGetNum();
+    return Point2d::From(p.x, p.y);
+}
+
+TEST_CASE(snap_circle) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // A hole, drawn by eye.
+    hRequest hr = DrawCircle(Point2d::From(8.3, 7.75), 3.3);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ hr });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(hr.entity(1)).DistanceTo(Point2d::From(8, 8)) < 0.02);
+    CHECK_TRUE(fabs(SK.GetEntity(hr.entity(0))->CircleGetRadiusNum() - 3) < 0.02);
+
+    // Undone, it's as drawn.
+    SS.UndoUndo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(hr.entity(1)).DistanceTo(Point2d::From(8.3, 7.75)) < 1e-6);
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_arc) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // The big arc over the middle hole, drawn a little small and off.
+    ImageFitFeature f = Arc(30.4, 20.3, 11.6, 35, 110);
+    hRequest hr = Draft(f).request();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ hr });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(hr.entity(1)).DistanceTo(Point2d::From(30, 20)) < 0.05);
+    for(int i = 2; i <= 3; i++) {
+        CHECK_TRUE(fabs(Where(hr.entity(i)).DistanceTo(Point2d::From(30, 20)) - 12) < 0.05);
+    }
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_line_to_its_ends) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // The dimension line beside the plate, which stands on its own.
+    hRequest hr = DrawLine(Point2d::From(66.3, 0.5), Point2d::From(65.8, 39.6));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ hr });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(hr.entity(1)).DistanceTo(Point2d::From(66, 0)) < 0.12);
+    CHECK_TRUE(Where(hr.entity(2)).DistanceTo(Point2d::From(66, 40)) < 0.12);
+    CHECK_TRUE(fabs(Where(hr.entity(1)).x - 66) < 0.02 && fabs(Where(hr.entity(2)).x - 66) < 0.02);
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_lines_meet_at_the_corner) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // Up the plate's left side, then along its top, as one drawing.
+    hRequest first = DrawLine(Point2d::From(0.4, 25), Point2d::From(0.3, 39.6));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ first });
+    hRequest second = DrawLine(Where(first.entity(2)), Point2d::From(20, 40.4));
+    Constraint::ConstrainCoincident(first.entity(2), second.entity(1));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ second });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(first.entity(2)).DistanceTo(Point2d::From(0, 40)) < 0.03);
+    CHECK_TRUE(Where(second.entity(1)).DistanceTo(Point2d::From(0, 40)) < 0.03);
+    CHECK_TRUE(fabs(Where(first.entity(1)).x) < 0.02);
+    CHECK_TRUE(fabs(Where(second.entity(2)).y - 40) < 0.02);
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_rectangle) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // As the rectangle tool draws one: four sides, each one's first point on
+    // the next one's second, held vertical and horizontal by turns; around
+    // the plate's outline, a little off.
+    Point2d c0 = Point2d::From(-0.4, 0.3), c1 = Point2d::From(60.5, 40.35);
+    Point2d corner[4] = { c0, Point2d::From(c0.x, c1.y), c1, Point2d::From(c1.x, c0.y) };
+    std::vector<hRequest> sides;
+    for(int i = 0; i < 4; i++) {
+        sides.push_back(DrawLine(corner[(i + 1) % 4], corner[i]));
+    }
+    for(int i = 0; i < 4; i++) {
+        Constraint::ConstrainCoincident(sides[i].entity(1), sides[(i + 1) % 4].entity(2));
+        Constraint::Constrain((i % 2) ? Constraint::Type::HORIZONTAL : Constraint::Type::VERTICAL,
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, sides[i].entity(0));
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+    SS.SnapDrawnToImage(sides);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->IsSolvedOkay());
+    Point2d want[4] = { Point2d::From(0, 40), Point2d::From(60, 40),
+                        Point2d::From(60, 0), Point2d::From(0, 0) };
+    for(int i = 0; i < 4; i++) {
+        bool near = false;
+        for(int j = 0; j < 4; j++) {
+            if(Where(sides[i].entity(1)).DistanceTo(want[j]) < 0.03) near = true;
+        }
+        CHECK_TRUE(near);
+    }
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_keeps_what_is_tied) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // A circle centered on a point that was there before: its center stays,
+    // and only its radius snaps.
+    hRequest pt = SS.GW.AddRequest(Request::Type::DATUM_POINT, /*rememberForUndo=*/false);
+    SK.GetEntity(pt.entity(0))->PointForceTo(In3d(Point2d::From(30.2, 20.1)));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.StartImageSnap();
+    hRequest hr = DrawCircle(Point2d::From(30.2, 20.1), 6.3);
+    Constraint::ConstrainCoincident(pt.entity(0), hr.entity(1));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SnapDrawnToImage({ hr });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(hr.entity(1)).DistanceTo(Point2d::From(30.2, 20.1)) < 1e-6);
+    CHECK_TRUE(fabs(SK.GetEntity(hr.entity(0))->CircleGetRadiusNum() - 6) < 0.25);
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_only_when_asked_and_over_the_image) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    hRequest hr = DrawCircle(Point2d::From(8.3, 7.75), 3.3);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.snapToImage = false;
+    SS.SnapDrawnToImage({ hr });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Where(hr.entity(1)).DistanceTo(Point2d::From(8.3, 7.75)) < 1e-6);
+    SS.snapToImage = true;
+    // Nowhere near the image, or over it with nothing like it there.
+    hRequest off = DrawCircle(Point2d::From(200, 200), 3);
+    hRequest none = DrawCircle(Point2d::From(25, 30), 2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SolveSpaceUI::ImageSnapMove move;
+    CHECK_FALSE(SS.ImageSnapFor({ off }, &move));
+    CHECK_FALSE(SS.ImageSnapFor({ none }, &move));
+    ForgetPlateSketch(ps);
+}
+
+TEST_CASE(snap_shown_while_drawing) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    hRequest hr = DrawCircle(Point2d::From(52.2, 31.8), 2.8);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_NEW_RADIUS;
+    SS.GW.pending.circle = hr.entity(0);
+    CHECK_TRUE(SS.BeingDrawn().size() == 1);
+    SolveSpaceUI::ImageSnapMove move;
+    CHECK_TRUE(SS.ImageSnapFor(SS.BeingDrawn(), &move));
+    CHECK_TRUE(move.ghosts.size() == 1);
+    CHECK_TRUE(move.ghosts[0].center.DistanceTo(Point2d::From(52, 32)) < 0.02);
+    DrawItAll();
+    SS.GW.ClearPending();
+    ForgetPlateSketch(ps);
+}

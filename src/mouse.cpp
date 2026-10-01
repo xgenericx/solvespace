@@ -1012,6 +1012,8 @@ void GraphicsWindow::MouseLeftDown(double mx, double my, bool shiftDown, bool ct
     hConstraint hc = {};
     switch(pending.operation) {
         case Pending::COMMAND:
+            // What's drawn from here may snap to an image under it.
+            SS.StartImageSnap();
             switch(pending.command) {
                 case Command::DATUM_POINT:
                     hr = AddRequest(Request::Type::DATUM_POINT);
@@ -1224,10 +1226,20 @@ void GraphicsWindow::MouseLeftDown(double mx, double my, bool shiftDown, bool ct
             break;
 
         case Pending::DRAGGING_NEW_POINT:
-        case Pending::DRAGGING_NEW_ARC_POINT:
+        case Pending::DRAGGING_NEW_ARC_POINT: {
             ConstrainPointByHovered(pending.point, &mouse);
+            std::vector<hRequest> drawn = SS.BeingDrawn();
             ClearPending();
+            SS.SnapDrawnToImage(drawn);
             break;
+        }
+
+        case Pending::DRAGGING_NEW_RADIUS: {
+            std::vector<hRequest> drawn = SS.BeingDrawn();
+            ClearPending();
+            SS.SnapDrawnToImage(drawn);
+            break;
+        }
 
         case Pending::DRAGGING_NEW_CUBIC_POINT: {
             hRequest hr = pending.point.request();
@@ -1303,6 +1315,9 @@ void GraphicsWindow::MouseLeftDown(double mx, double my, bool shiftDown, bool ct
                 Constraint::TryConstrain(constraintSuggestion,
                     Entity::NO_ENTITY, Entity::NO_ENTITY, pending.request.entity(0));
             }
+
+            // Onto a line of the image under it, if there's one it follows.
+            SS.SnapDrawnToImage({ pending.request });
 
             if(doneDragging) {
                 ClearPending();

@@ -141,6 +141,7 @@ const MenuEntry Menu[] = {
 { 1, N_("&Text in TrueType Font"),      Command::TTF_TEXT,         't',     KN, mReq   },
 { 1, N_("I&mage"),                      Command::IMAGE,            0,       KN, mReq   },
 { 1, N_("&Fit Image to Sketch"),        Command::FIT_IMAGE,        0,       KN, mReq   },
+{ 1, N_("Snap to Imag&e"),              Command::SNAP_TO_IMAGE,    0,       KC, mReq   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("To&ggle Construction"),        Command::CONSTRUCTION,     'g',     KN, mReq   },
 { 1, N_("Ta&ngent Arc at Point"),       Command::TANGENT_ARC,      S|'a',   KN, mReq   },
@@ -325,6 +326,8 @@ void GraphicsWindow::PopulateMainMenu() {
 
             if(Menu[i].cmd == Command::SHOW_GRID) {
                 showGridMenuItem = menuItem;
+            } else if(Menu[i].cmd == Command::SNAP_TO_IMAGE) {
+                snapToImageMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::DIM_SOLID_MODEL) {
                 dimSolidModelMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::PERSPECTIVE_PROJ) {
@@ -1029,6 +1032,7 @@ void GraphicsWindow::EnsureValidActives() {
     showMotionWndMenuItem->SetActive(SS.GW.showMotionWindow);
 
     showGridMenuItem->SetActive(SS.GW.showSnapGrid);
+    if(snapToImageMenuItem) snapToImageMenuItem->SetActive(SS.snapToImage);
     dimSolidModelMenuItem->SetActive(SS.GW.dimSolidModel);
     perspectiveProjMenuItem->SetActive(SS.usePerspectiveProj);
     explodeMenuItem->SetActive(SS.explode);
@@ -1396,6 +1400,12 @@ c:
             SS.GW.pending.description = s;
             SS.ScheduleShowTW();
             SS.GW.Invalidate(); // repaint toolbar
+            break;
+
+        case Command::SNAP_TO_IMAGE:
+            SS.snapToImage = !SS.snapToImage;
+            SS.GW.EnsureValidActives();
+            SS.GW.Invalidate();
             break;
 
         case Command::FIT_IMAGE: {

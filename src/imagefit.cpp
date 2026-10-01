@@ -14,6 +14,7 @@
 // where the fit puts it, somewhere near that, or not to be found.
 //-----------------------------------------------------------------------------
 #include <chrono>
+#include <climits>
 
 #include "solvespace.h"
 
@@ -760,8 +761,11 @@ public:
     // Looks for one feature on its own, allowing it to be somewhat off from
     // where the fit puts it: a line may be shifted and turned, a circle or
     // arc may be shifted and have another radius. Says what fraction of its
-    // samples within the image land on a stroke, and how far it is off.
-    double Alone(size_t k, double band, double tolerance, ImageFitFeatureResult *res) {
+    // samples within the image land on a stroke, and how far it is off; and,
+    // if asked, the feature where it was found. A line can be kept turned
+    // the way it is, and only shifted.
+    double Alone(size_t k, double band, double tolerance, ImageFitFeatureResult *res,
+                 bool keepTurn = false, ImageFitFeature *found = NULL) {
         const ImageFitFeature &f = features[k];
         double s = place.Scale();
         struct Seen { Point2d px, n; double t, h; bool hit; };
@@ -801,6 +805,11 @@ public:
                         S += w; St += w*sn.t; Stt += w*sn.t*sn.t;
                         Sh += w*sn.h; Sth += w*sn.t*sn.h;
                     }
+                    if(keepTurn) {
+                        if(S < 2) break;
+                        c0 = Sh/S;
+                        continue;
+                    }
                     double det = S*Stt - St*St;
                     if(S < 2 || fabs(det) < 1e-12) break;
                     c0 = (Stt*Sh - St*Sth)/det;
@@ -813,6 +822,12 @@ public:
             }
             res->centerMiss = res->radiusMiss = 0;
             res->miss = (fabs(c0) + fabs(c1)*halfLen)*s;
+            if(found) {
+                Point2d n = seen[0].n;
+                *found = f;
+                found->a = place.At(a.Plus(n.ScaledBy(c0 - c1*halfLen)));
+                found->b = place.At(b.Plus(n.ScaledBy(c0 + c1*halfLen)));
+            }
             return (double)on/seen.size();
         }
 
@@ -888,6 +903,11 @@ public:
                 res->miss = std::max(res->miss, fabs(apart)*s);
             }
         }
+        if(found) {
+            *found = f;
+            found->center = place.At(c);
+            found->radius = r*s;
+        }
         return (double)on/seen.size();
     }
 
@@ -949,6 +969,66 @@ public:
 
 void ForgetImageEdges() {
     edgeCache.clear();
+}
+
+bool SnapToImage(const std::shared_ptr<Pixmap> &pixmap, const ImagePlace &place,
+                 const ImageFitFeature &drawn, double band, bool keepTurn,
+                 ImageFitFeature *snapped) {
+    if(!pixmap || pixmap->width < 3 || pixmap->height < 3 || !(place.Scale() > 0)) {
+        return false;
+    }
+    std::shared_ptr<ImageEdges> edges = EdgesOf(pixmap);
+    std::vector<ImageFitFeature> one = { drawn };
+    Fitter fit(*edges, one, place);
+    fit.MakeSamples();
+    if(fit.tooSmall[0]) return false;
+
+    // Most of what's drawn must be over the image, and most of that must
+    // land on a stroke, as when fitting the image.
+    size_t inside = 0, count = fit.samples.size();
+    for(const Sample &sm : fit.samples) {
+        if(fit.Inside(place.PixelOf(sm.p))) inside++;
+    }
+    if(count == 0 || 2*inside < count) return false;
+    ImageFitFeatureResult res = {};
+    return fit.Alone(0, band, /*tolerance=*/1.5, &res, keepTurn, snapped) >= 0.6;
+}
+
+bool ImageStrokeEnd(const std::shared_ptr<Pixmap> &pixmap, const ImagePlace &place,
+                    Point2d end, Point2d inward, double band, Point2d *found) {
+    if(!pixmap || pixmap->width < 3 || pixmap->height < 3 || !(place.Scale() > 0)) {
+        return false;
+    }
+    std::shared_ptr<ImageEdges> edges = EdgesOf(pixmap);
+    std::vector<ImageFitFeature> none;
+    Fitter fit(*edges, none, place);
+
+    // Along the line, in half pixels from the end, outward; whether the
+    // stroke is there, at each.
+    Point2d at = place.PixelOf(end), out = place.PixelDirection(inward).ScaledBy(-1);
+    Point2d n = Point2d::From(-out.y, out.x);
+    const double STEP = 0.5;
+    int steps = (int)ceil(band/STEP);
+    std::vector<bool> there(2*steps + 1);
+    for(int i = -steps; i <= steps; i++) {
+        Point2d p = at.Plus(out.ScaledBy(i*STEP));
+        double h;
+        there[i + steps] = fit.Inside(p) && fit.Nearest(p, n, 1.5, &h);
+    }
+
+    // Where it stops: there for a pixel and a half before, and not for two
+    // after; the nearest such place to the end.
+    const int BEFORE = 3, AFTER = 4;
+    int best = INT_MAX;
+    for(int i = BEFORE - 1; i + AFTER < (int)there.size(); i++) {
+        bool stops = true;
+        for(int j = 0; j < BEFORE && stops; j++) stops = there[i - j];
+        for(int j = 1; j <= AFTER && stops; j++) stops = !there[i + j];
+        if(stops && abs(i - steps) < abs(best - steps)) best = i;
+    }
+    if(best == INT_MAX) return false;
+    *found = place.At(at.Plus(out.ScaledBy((best - steps + 0.5)*STEP)));
+    return true;
 }
 
 ImageFitResult FitImage(const std::shared_ptr<Pixmap> &pixmap,

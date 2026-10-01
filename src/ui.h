@@ -146,6 +146,7 @@ enum class Command : uint32_t {
     TTF_TEXT,
     IMAGE,
     FIT_IMAGE,
+    SNAP_TO_IMAGE,
     IMAGE_FIT_PICK,
     SPLIT_CURVES,
     TANGENT_ARC,
@@ -752,6 +753,7 @@ public:
     Platform::MenuRef linkRecentMenu;
 
     Platform::MenuItemRef showGridMenuItem;
+    Platform::MenuItemRef snapToImageMenuItem;
     Platform::MenuItemRef dimSolidModelMenuItem;
     Platform::MenuItemRef perspectiveProjMenuItem;
     Platform::MenuItemRef explodeMenuItem;
