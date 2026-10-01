@@ -90,6 +90,13 @@ public:
     // we should put as close as possible to their initial positions.
     ParamSet                        dragged;
 
+    // The places on splines being solved for, each with the range of the
+    // segment that its equations are written for: a solve goes no farther
+    // than just past the end of that, and stops there, so that they can be
+    // written again for the next. And whether it did.
+    std::vector<ConstraintBase::OnCurve> segments;
+    bool                            reachedSegmentEnd;
+
     enum {
         // In general, the tag indicates the subsys that a variable/equation
         // has been assigned to; these are exceptions for variables:

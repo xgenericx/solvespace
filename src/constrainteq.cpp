@@ -600,6 +600,14 @@ double ConstraintBase::ParamValueNow(hParam hp, double otherwise) const {
     return otherwise;
 }
 
+// So near an end of its segment that the next would put it in the same place,
+// as near as can be told, a place on a spline is in it: else one just where
+// two meet could go from one to the other and back.
+const double ConstraintBase::NEAR_SEGMENT_END = 1e-6;
+
+// The range of each is that of its segment; except that a spline that isn't
+// closed goes on past its ends, as the first and last segments carried on, as
+// a line goes on past its points.
 std::vector<ConstraintBase::OnCurve> ConstraintBase::PlacesOnCurves(hGroup hg) {
     std::vector<OnCurve> along;
     for(const ConstraintBase &c : SK.constraint) {
@@ -607,42 +615,41 @@ std::vector<ConstraintBase::OnCurve> ConstraintBase::PlacesOnCurves(hGroup hg) {
         for(const CurveParam &cp : c.CurveParams()) {
             Param *p = SK.param.FindByIdNoOops(cp.param);
             EntityBase *e = SK.entity.FindByIdNoOops(cp.curve);
-            if(p && e) along.push_back({ c.h, cp.param, cp.curve, e->CubicSegmentAt(p->val) });
+            if(!p || !e) continue;
+            int k = e->CubicSegmentAt(p->val);
+            OnCurve a = { c.h, cp.param, cp.curve, k, (double)k, (double)(k + 1) };
+            if(e->type != EntityBase::Type::CUBIC_PERIODIC) {
+                if(k == 0) a.from = VERY_NEGATIVE;
+                if(k == e->CubicSegments() - 1) a.to = VERY_POSITIVE;
+            }
+            along.push_back(a);
         }
     }
     return along;
 }
 
-// A place on a spline that the solve took out of the segment that its
-// equations were written for is where that segment would go, carried on past
-// its end, which isn't the spline; unless that's past an end of the spline
-// itself, which it goes on past, as a line goes on past its points. Just past,
-// the next segment goes on from there as smoothly as can be, so solve again
-// from there, as that one; but farther, or if it goes out again, start again
-// from where the spline is nearest, as when it's made. And round a closed
-// spline, count from its start again.
-bool ConstraintBase::PlacesWentOff(const std::vector<OnCurve> &along, ParamSet *hopped) {
+// A solve that takes a place on a spline to the end of the segment that its
+// equations are written for stops just past it, since past there they say
+// nothing about the spline, only where that segment would go if it carried
+// on; so solve again, as the next. If one somehow went far past, it's started
+// again from where the spline is nearest, as when it's made. And round a
+// closed spline, it's counted from the start again.
+bool ConstraintBase::PlacesWentOff(const std::vector<OnCurve> &along) {
     bool off = false;
     std::vector<hConstraint> reseed;
     for(const OnCurve &a : along) {
         Param *p = SK.param.FindByIdNoOops(a.param);
         EntityBase *e = SK.entity.FindByIdNoOops(a.curve);
         if(!p || !e) continue;
-        int n = e->CubicSegments();
-        bool periodic = (e->type == EntityBase::Type::CUBIC_PERIODIC);
-        double u = p->val - a.segment;
-        if(periodic) p->val -= n * floor(p->val / n);
-        bool pastEnd = !periodic && ((a.segment == 0 && u < 0) ||
-                                     (a.segment == n - 1 && u > 1));
-        // So close to an end of the segment that the next would put it in
-        // the same place, as near as can be told, is in it: else a place just
-        // where two meet could go from one to the other and back.
-        const double NEAR_END = 1e-6;
-        if((u >= -NEAR_END && u <= 1 + NEAR_END) || pastEnd) continue;
+        double t = p->val;
+        if(e->type == EntityBase::Type::CUBIC_PERIODIC) {
+            int n = e->CubicSegments();
+            p->val -= n * floor(p->val / n);
+        }
+        if(t >= a.from - NEAR_SEGMENT_END && t <= a.to + NEAR_SEGMENT_END) continue;
         off = true;
-        double past = (u < 0) ? -u : u - 1;
-        if(past > 0.5 || hopped->count(a.param)) reseed.push_back(a.constraint);
-        hopped->insert(a.param);
+        double past = (t < a.from) ? a.from - t : t - a.to;
+        if(past > 0.5) reseed.push_back(a.constraint);
     }
     for(hConstraint hc : reseed) SK.GetConstraint(hc)->SeedParams();
     return off;

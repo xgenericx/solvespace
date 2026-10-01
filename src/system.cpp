@@ -371,6 +371,14 @@ bool System::NewtonSolve() {
     bool converged = false;
     int i;
 
+    // The places on splines that are solved for here, by column.
+    std::vector<std::pair<int, const ConstraintBase::OnCurve *>> along;
+    for(const ConstraintBase::OnCurve &a : segments) {
+        for(i = 0; i < mat.n; i++) {
+            if(mat.param[i] == a.param) along.push_back({ i, &a });
+        }
+    }
+
     // Evaluate the functions at our operating point.
     mat.B.num = Eigen::VectorXd(mat.m);
     for(i = 0; i < mat.m; i++) {
@@ -382,15 +390,35 @@ bool System::NewtonSolve() {
 
         if(!SolveLeastSquares()) break;
 
+        // Not past the end of the segment that a place on a spline has its
+        // equations written for, which say nothing about the spline past
+        // there; so only as far as just past it, and then stop.
+        double part = 1;
+        const double beyond = 2 * ConstraintBase::NEAR_SEGMENT_END;
+        for(const auto &c : along) {
+            double at = param.FindById(mat.param[c.first])->val,
+                   to = at - mat.X[c.first];
+            if(to > c.second->to + ConstraintBase::NEAR_SEGMENT_END) {
+                part = min(part, (c.second->to + beyond - at) / (to - at));
+            } else if(to < c.second->from - ConstraintBase::NEAR_SEGMENT_END) {
+                part = min(part, (c.second->from - beyond - at) / (to - at));
+            }
+        }
+        part = max(0.0, part);
+
         // Take the Newton step;
         //      J(x_n) (x_{n+1} - x_n) = 0 - F(x_n)
         for(i = 0; i < mat.n; i++) {
             Param *p = param.FindById(mat.param[i]);
-            p->val -= mat.X[i];
+            p->val -= part * mat.X[i];
             if(IsReasonable(p->val)) {
                 // Very bad, and clearly not convergent
                 return false;
             }
+        }
+        if(part < 1) {
+            reachedSegmentEnd = true;
+            return false;
         }
 
         // Re-evalute the functions, since the params have just changed.
@@ -532,6 +560,8 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
                           bool andFindBad, bool andFindFree, bool forceDofCheck)
 {
     WriteEquationsExceptFor(Constraint::NO_CONSTRAINT, g);
+    segments = ConstraintBase::PlacesOnCurves(g->h);
+    reachedSegmentEnd = false;
 
     bool rankOk;
 
@@ -577,6 +607,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
         p->tag = alone;
         WriteJacobian(alone);
         if(!NewtonSolve()) {
+            if(reachedSegmentEnd) goto reached_segment_end;
             // We don't do the rank test, so let's arbitrarily return
             // the DIDNT_CONVERGE result here.
             rankOk = true;
@@ -598,6 +629,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
 
     // And do the leftovers as one big system
     if(!NewtonSolve()) {
+        if(reachedSegmentEnd) goto reached_segment_end;
         goto didnt_converge;
     }
 
@@ -620,6 +652,15 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
         pp->free  = p.free;
     }
     return rankOk ? SolveResult::OKAY : SolveResult::REDUNDANT_OKAY;
+
+reached_segment_end:
+    // Not solved yet, but where it got to, to go on from with the equations
+    // written again for the segments that the places on splines are in now.
+    for(auto &p : param) {
+        auto it = subMap.find(p.h);
+        SK.GetParam(p.h)->val = (it == subMap.end()) ? p.val : it->second->val;
+    }
+    return SolveResult::OKAY;
 
 didnt_converge:
     SK.constraint.ClearTags();

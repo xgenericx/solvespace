@@ -604,14 +604,13 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
 }
 
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
-    // Enough for a place on a spline to go on from one segment to the next,
-    // or to start again from where the spline is nearest, and go on from
-    // there. And where everything was before, to go back to if no solve puts
-    // each place on its spline; and the places that have gone on once.
-    const int PASSES = 6;
+    // A solve stops where a place on a spline reaches the end of a segment,
+    // to go on as the next; so enough solves to go along all of each spline,
+    // and more. And where everything was before, to go back to if they don't
+    // put each place on its spline.
+    int passes = 2;
     std::vector<double> start;
-    ParamSet hopped;
-    for(int pass = 0; pass < PASSES; pass++) {
+    for(int pass = 0; pass < passes; pass++) {
         WriteEqSystemForGroup(hg);
 
         // The joint angles, and where each was.
@@ -628,6 +627,10 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         std::vector<ConstraintBase::OnCurve> along = ConstraintBase::PlacesOnCurves(hg);
         if(pass == 0 && !along.empty()) {
             for(const Param &p : SK.param) start.push_back(p.val);
+            for(const ConstraintBase::OnCurve &a : along) {
+                passes += 2 + SK.GetEntity(a.curve)->CubicSegments();
+            }
+            passes = min(passes, 64);
         }
         auto restart = [&]() {
             size_t i = 0;
@@ -642,7 +645,7 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
                                        /*andFindBad=*/!g->allowRedundant,
                                        /*andFindFree=*/andFindFree,
                                        /*forceDofCheck=*/!g->dofCheckOk);
-        if(how == SolveResult::OKAY) {
+        if(how == SolveResult::OKAY && !sys.reachedSegmentEnd) {
             g->dofCheckOk = true;
         }
         g->solved.how = how;
@@ -685,8 +688,8 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         }
         // And a place on a spline that went out of the segment it was solved
         // for as is solved for again.
-        bool off = ConstraintBase::PlacesWentOff(along, &hopped);
-        if(off && pass == PASSES - 1) {
+        bool off = ConstraintBase::PlacesWentOff(along) || sys.reachedSegmentEnd;
+        if(off && pass == passes - 1) {
             // No solve put each place where its equations say.
             restart();
             g->solved.how = SolveResult::DIDNT_CONVERGE;
