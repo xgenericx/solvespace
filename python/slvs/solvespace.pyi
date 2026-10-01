@@ -43,6 +43,11 @@ class ConstraintType(IntEnum):
     ARC_LINE_LEN_RATIO = 100035
     ARC_ARC_DIFFERENCE = 100036
     ARC_LINE_DIFFERENCE = 100037
+    PT_ON_CUBIC = 100038
+    CUBIC_LINE_TANGENT_AT = 100039
+    CUBIC_LINE_NORMAL = 100040
+    CUBIC_CIRCLE_TANGENT = 100041
+    CUBIC_CUBIC_TANGENT = 100042
 
 class EntityType(IntEnum):
     POINT_IN_3D = 50000
@@ -256,6 +261,9 @@ def parallel(grouph: int, e1: Slvs_Entity, e2: Slvs_Entity, wp: Slvs_Entity = E_
     ...
 
 def tangent(grouph: int, e1: Slvs_Entity, e2: Slvs_Entity, wp: Slvs_Entity = E_FREE_IN_3D) -> Slvs_Constraint:
+    ...
+
+def tangent_anywhere(grouph: int, e1: Slvs_Entity, e2: Slvs_Entity, wp: Slvs_Entity = E_FREE_IN_3D) -> Slvs_Constraint:
     ...
 
 def distance_proj(grouph: int, e1: Slvs_Entity, e2: Slvs_Entity, value: float) -> Slvs_Constraint:

@@ -82,6 +82,7 @@ cdef extern from "slvs.h" nogil:
     Slvs_Constraint Slvs_Perpendicular(Slvs_hGroup grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane, int inverse)
     Slvs_Constraint Slvs_Parallel(Slvs_hGroup grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane)
     Slvs_Constraint Slvs_Tangent(Slvs_hGroup grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane)
+    Slvs_Constraint Slvs_TangentAnywhere(Slvs_hGroup grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane)
     Slvs_Constraint Slvs_DistanceProj(Slvs_hGroup grouph, Slvs_Entity ptA, Slvs_Entity ptB, double value)
     Slvs_Constraint Slvs_LengthDiff(Slvs_hGroup grouph, Slvs_Entity entityA, Slvs_Entity entityB, double value, Slvs_Entity workplane)
     Slvs_Constraint Slvs_Dragged(Slvs_hGroup grouph, Slvs_Entity ptA, Slvs_Entity workplane)
@@ -133,6 +134,11 @@ cdef extern from "slvs.h" nogil:
     cdef int _SLVS_C_ARC_LINE_LEN_RATIO "SLVS_C_ARC_LINE_LEN_RATIO"
     cdef int _SLVS_C_ARC_ARC_DIFFERENCE "SLVS_C_ARC_ARC_DIFFERENCE"
     cdef int _SLVS_C_ARC_LINE_DIFFERENCE "SLVS_C_ARC_LINE_DIFFERENCE"
+    cdef int _SLVS_C_PT_ON_CUBIC "SLVS_C_PT_ON_CUBIC"
+    cdef int _SLVS_C_CUBIC_LINE_TANGENT_AT "SLVS_C_CUBIC_LINE_TANGENT_AT"
+    cdef int _SLVS_C_CUBIC_LINE_NORMAL "SLVS_C_CUBIC_LINE_NORMAL"
+    cdef int _SLVS_C_CUBIC_CIRCLE_TANGENT "SLVS_C_CUBIC_CIRCLE_TANGENT"
+    cdef int _SLVS_C_CUBIC_CUBIC_TANGENT "SLVS_C_CUBIC_CUBIC_TANGENT"
 
     cdef int _SLVS_E_POINT_IN_3D "SLVS_E_POINT_IN_3D"
     cdef int _SLVS_E_POINT_IN_2D "SLVS_E_POINT_IN_2D"
@@ -294,6 +300,12 @@ def parallel(grouph: int, entityA: Slvs_Entity, entityB: Slvs_Entity, workplane:
 def tangent(grouph: int, entityA: Slvs_Entity, entityB: Slvs_Entity, workplane: Slvs_Entity = E_FREE_IN_3D) -> Slvs_Constraint:
     return Slvs_Tangent(grouph, entityA, entityB, workplane)
 
+def tangent_anywhere(grouph: int, entityA: Slvs_Entity, entityB: Slvs_Entity, workplane: Slvs_Entity = E_FREE_IN_3D) -> Slvs_Constraint:
+    """A cubic tangent to a line, a circle or an arc, or another cubic,
+    anywhere along the cubic, whether or not they share an endpoint.
+    """
+    return Slvs_TangentAnywhere(grouph, entityA, entityB, workplane)
+
 def distance_proj(grouph: int, ptA: Slvs_Entity, ptB: Slvs_Entity, value: float) -> Slvs_Constraint:
     return Slvs_DistanceProj(grouph, ptA, ptB, value)
 
@@ -352,6 +364,11 @@ class ConstraintType(IntEnum):
     ARC_LINE_LEN_RATIO = _SLVS_C_ARC_LINE_LEN_RATIO
     ARC_ARC_DIFFERENCE = _SLVS_C_ARC_ARC_DIFFERENCE
     ARC_LINE_DIFFERENCE = _SLVS_C_ARC_LINE_DIFFERENCE
+    PT_ON_CUBIC = _SLVS_C_PT_ON_CUBIC
+    CUBIC_LINE_TANGENT_AT = _SLVS_C_CUBIC_LINE_TANGENT_AT
+    CUBIC_LINE_NORMAL = _SLVS_C_CUBIC_LINE_NORMAL
+    CUBIC_CIRCLE_TANGENT = _SLVS_C_CUBIC_CIRCLE_TANGENT
+    CUBIC_CUBIC_TANGENT = _SLVS_C_CUBIC_CUBIC_TANGENT
 
 class EntityType(IntEnum):
     POINT_IN_3D = _SLVS_E_POINT_IN_3D

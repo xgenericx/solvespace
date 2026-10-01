@@ -71,6 +71,11 @@ case SLVS_C_EQUAL_RADIUS:        return ConstraintBase::Type::EQUAL_RADIUS;
 case SLVS_C_PROJ_PT_DISTANCE:    return ConstraintBase::Type::PROJ_PT_DISTANCE;
 case SLVS_C_WHERE_DRAGGED:       return ConstraintBase::Type::WHERE_DRAGGED;
 case SLVS_C_CURVE_CURVE_TANGENT: return ConstraintBase::Type::CURVE_CURVE_TANGENT;
+case SLVS_C_PT_ON_CUBIC:         return ConstraintBase::Type::PT_ON_CUBIC;
+case SLVS_C_CUBIC_LINE_TANGENT_AT: return ConstraintBase::Type::CUBIC_LINE_TANGENT_AT;
+case SLVS_C_CUBIC_LINE_NORMAL:   return ConstraintBase::Type::CUBIC_LINE_NORMAL;
+case SLVS_C_CUBIC_CIRCLE_TANGENT: return ConstraintBase::Type::CUBIC_CIRCLE_TANGENT;
+case SLVS_C_CUBIC_CUBIC_TANGENT: return ConstraintBase::Type::CUBIC_CUBIC_TANGENT;
 default: Platform::FatalError("bad constraint type " + std::to_string(type));
     }
 }
@@ -225,9 +230,20 @@ bool Slvs_IsCircle(Slvs_Entity e) {
 }
 
 Slvs_hParam Slvs_AddParam(double val) {
+    // Numbered after the others that aren't a constraint's own, which are
+    // numbered apart, from their constraint's handle, when it's first solved;
+    // so that one added after a solve can't take the handle of one that's yet
+    // to be generated.
     Param pa = {};
     pa.val   = val;
-    SK.param.AddAndAssignId(&pa);
+    pa.h.v   = 1;
+    for(int i = SK.param.n - 1; i >= 0; i--) {
+        if(ConstraintOfParam(SK.param[i].h).v == 0) {
+            pa.h.v = SK.param[i].h.v + 1;
+            break;
+        }
+    }
+    SK.param.Add(&pa);
     return pa.h.v;
 }
 
@@ -569,6 +585,8 @@ Slvs_Constraint Slvs_Coincident(uint32_t grouph, Slvs_Entity entityA, Slvs_Entit
         return Slvs_AddConstraint(grouph, SLVS_C_PT_ON_LINE, workplane, 0., entityA, SLVS_E_NONE, entityB);
     } else if(Slvs_IsPoint(entityA) && (Slvs_IsCircle(entityB) || Slvs_IsArc(entityB))) {
         return Slvs_AddConstraint(grouph, SLVS_C_PT_ON_CIRCLE, workplane, 0., entityA, SLVS_E_NONE, entityB);
+    } else if(Slvs_IsPoint(entityA) && Slvs_IsCubic(entityB)) {
+        return Slvs_AddConstraint(grouph, SLVS_C_PT_ON_CUBIC, workplane, 0., entityA, SLVS_E_NONE, entityB);
     }
     Platform::FatalError("Invalid arguments for coincident constraint");
 }
@@ -701,6 +719,11 @@ Slvs_Constraint Slvs_Angle(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity ent
 Slvs_Constraint Slvs_Perpendicular(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane = SLVS_E_FREE_IN_3D, int inverse = 0) {
     if(Slvs_IsLine2D(entityA) && Slvs_IsLine2D(entityB) && (Slvs_IsWorkplane(workplane) || Slvs_IsFreeIn3D(workplane))) {
         return Slvs_AddConstraint(grouph, SLVS_C_PERPENDICULAR, workplane, 0., SLVS_E_NONE, SLVS_E_NONE, entityA, entityB, SLVS_E_NONE, SLVS_E_NONE, inverse);
+    } else if(Slvs_IsCubic(entityA) && Slvs_IsLine(entityB) && (Slvs_IsWorkplane(workplane) || Slvs_IsFreeIn3D(workplane))) {
+        // The line is square to the cubic where it meets it, anywhere along it.
+        return Slvs_AddConstraint(grouph, SLVS_C_CUBIC_LINE_NORMAL, workplane, 0., SLVS_E_NONE, SLVS_E_NONE, entityA, entityB);
+    } else if(Slvs_IsLine(entityA) && Slvs_IsCubic(entityB) && (Slvs_IsWorkplane(workplane) || Slvs_IsFreeIn3D(workplane))) {
+        return Slvs_AddConstraint(grouph, SLVS_C_CUBIC_LINE_NORMAL, workplane, 0., SLVS_E_NONE, SLVS_E_NONE, entityB, entityA);
     }
     Platform::FatalError("Invalid arguments for perpendicular constraint");
 }
@@ -712,7 +735,47 @@ Slvs_Constraint Slvs_Parallel(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity 
     Platform::FatalError("Invalid arguments for parallel constraint");
 }
 
+// Whether an end of one is where an end of the other is, for those tangent at
+// their ends; a circle has none.
+static bool Slvs_ShareAnEndpoint(Slvs_Entity entityA, Slvs_Entity entityB) {
+    EntityBase *a = SK.entity.FindById(hEntity { entityA.h }),
+               *b = SK.entity.FindById(hEntity { entityB.h });
+    if(!a->HasEndpoints() || !b->HasEndpoints()) return false;
+    for(Vector pa : { a->EndpointStart(), a->EndpointFinish() }) {
+        for(Vector pb : { b->EndpointStart(), b->EndpointFinish() }) {
+            if(pa.Equals(pb)) return true;
+        }
+    }
+    return false;
+}
+
+// A cubic tangent to a line, a circle or an arc, or another cubic, anywhere
+// along the cubic, where they touch, whether or not they share an endpoint.
+Slvs_Constraint Slvs_TangentAnywhere(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane = SLVS_E_FREE_IN_3D) {
+    // The cubic first, or the first cubic.
+    if(!Slvs_IsCubic(entityA)) {
+        std::swap(entityA, entityB);
+    }
+    if(Slvs_IsCubic(entityA) && Slvs_IsLine(entityB) && (Slvs_IsWorkplane(workplane) || Slvs_IsFreeIn3D(workplane))) {
+        return Slvs_AddConstraint(grouph, SLVS_C_CUBIC_LINE_TANGENT_AT, workplane, 0., SLVS_E_NONE, SLVS_E_NONE, entityA, entityB);
+    } else if(Slvs_IsCubic(entityA) && Slvs_IsCircle(entityB) && (Slvs_IsWorkplane(workplane) || Slvs_IsFreeIn3D(workplane))) {
+        return Slvs_AddConstraint(grouph, SLVS_C_CUBIC_CIRCLE_TANGENT, workplane, 0., SLVS_E_NONE, SLVS_E_NONE, entityA, entityB);
+    } else if(Slvs_IsCubic(entityA) && Slvs_IsCubic(entityB) && (Slvs_IsWorkplane(workplane) || Slvs_IsFreeIn3D(workplane))) {
+        return Slvs_AddConstraint(grouph, SLVS_C_CUBIC_CUBIC_TANGENT, workplane, 0., SLVS_E_NONE, SLVS_E_NONE, entityA, entityB);
+    }
+    Platform::FatalError("Invalid arguments for tangent anywhere constraint");
+}
+
 Slvs_Constraint Slvs_Tangent(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB, Slvs_Entity workplane = SLVS_E_FREE_IN_3D) {
+    // A cubic and a line, a circle or an arc, or another cubic, that don't
+    // share an endpoint are tangent anywhere along the cubic; those that do,
+    // at that endpoint, below.
+    if((Slvs_IsCubic(entityA) || Slvs_IsCubic(entityB)) &&
+       (Slvs_IsCubic(entityA) || Slvs_IsLine(entityA) || Slvs_IsCircle(entityA)) &&
+       (Slvs_IsCubic(entityB) || Slvs_IsLine(entityB) || Slvs_IsCircle(entityB)) &&
+       !Slvs_ShareAnEndpoint(entityA, entityB)) {
+        return Slvs_TangentAnywhere(grouph, entityA, entityB, workplane);
+    }
     if(Slvs_IsArc(entityA) && Slvs_IsLine2D(entityB)) {
         if(Slvs_IsFreeIn3D(workplane)) {
             Platform::FatalError("3d workplane given for a 2d constraint");
@@ -865,6 +928,57 @@ void Slvs_MarkDragged(Slvs_Entity ptA) {
     }
 }
 
+// A constraint's own parameters, for the solver: valP, and for one that has
+// more than that, the others after it; unknowns, whatever a solve before this
+// one made of them.
+static void Slvs_AddConstraintParams(ConstraintBase *c) {
+    int n = std::max(1, c->ParamCount());
+    for(int i = 0; i < n; i++) {
+        Param *p = SK.GetParam(c->ParamAt(i));
+        p->known = false;
+        SYS.param.Add(p);
+    }
+}
+
+// Solves the group as SolveSpaceUI::SolveGroupOnce() does. A place on a cubic
+// that the solve took out of the segment its equations were written for has
+// been moved on, or started again, by PlacesWentOff(), and is solved for
+// again, from where the solve left everything; so many times at most, and if
+// it still goes out, everything is put back as it was, and the solve didn't
+// converge. A cubic here is a single segment, which goes on past its ends, so
+// a place on one never goes out of it; but it's solved the same way.
+static SolveResult Slvs_SolveGroup(Group *g, int *dof, List<hConstraint> *bad, bool andFindBad) {
+    const int PASSES = 6;
+    std::vector<double> start;
+    ParamSet hopped;
+    auto restart = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = start[i++];
+    };
+    for(int pass = 0; pass < PASSES; pass++) {
+        std::vector<ConstraintBase::OnCurve> along = ConstraintBase::PlacesOnCurves(g->h);
+        if(pass == 0 && !along.empty()) {
+            for(const Param &p : SK.param) start.push_back(p.val);
+        } else if(pass > 0) {
+            // The equations are written again, so not twice; and each
+            // parameter starts from where the last solve left it, or the
+            // place it was moved on to.
+            SYS.eq.Clear();
+            for(Param &p : SYS.param) p.val = SK.GetParam(p.h)->val;
+            bad->Clear();
+        }
+        SolveResult how = SYS.Solve(g, dof, bad, andFindBad, /*andFindFree=*/false);
+        if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) {
+            if(pass > 0 && !start.empty()) restart();
+            return how;
+        }
+        if(!ConstraintBase::PlacesWentOff(along, &hopped)) return how;
+    }
+    // No solve put each place where its equations say.
+    restart();
+    return SolveResult::DIDNT_CONVERGE;
+}
+
 Slvs_SolveResult Slvs_SolveSketch(uint32_t shg, Slvs_hConstraint **bad = nullptr)
 {
     SYS.Clear();
@@ -900,15 +1014,18 @@ Slvs_SolveResult Slvs_SolveSketch(uint32_t shg, Slvs_hConstraint **bad = nullptr
         // correctness issues, it does waste memory, so identify this case and regenerate
         // only if we actually need to.
         if(c->valP.v) {
-            SYS.param.Add(SK.GetParam(c->valP));
+            Slvs_AddConstraintParams(c);
             continue;
         }
         // If `valP` is 0, this is either a constraint which doesn't have a param, or one
         // which we haven't seen before, so try to regenerate.
-        // This generates at most a single additional param
+        // This generates its params: `valP`, and for one with more, those after it.
         c->Generate(&SK.param);
         if(c->valP.v) {
-            SYS.param.Add(SK.GetParam(c->valP));
+            // Those of one with more start from where everything else is, and
+            // after that, from where they were last solved.
+            c->SeedParams();
+            Slvs_AddConstraintParams(c);
 
             if(Slvs_CanInitiallySatisfy(*c)) {
                 c->ModifyToSatisfy();
@@ -941,7 +1058,7 @@ Slvs_SolveResult Slvs_SolveSketch(uint32_t shg, Slvs_hConstraint **bad = nullptr
     bool andFindBad = bad != nullptr;
 
     int dof = 0;
-    SolveResult status = SYS.Solve(&g, &dof, &badList, andFindBad, false, false);
+    SolveResult status = Slvs_SolveGroup(&g, &dof, &badList, andFindBad);
     Slvs_SolveResult sr = {};
     sr.dof = dof;
     sr.nbad = badList.n;
@@ -1052,10 +1169,13 @@ void Slvs_Solve(Slvs_System *ssys, uint32_t shg)
 
         c.Generate(&params);
         if(!params.IsEmpty()) {
+            // Numbered after the caller's, one after the other, so that the
+            // first is still valP, with any others after it.
+            bool first = true;
             for(Param &p : params) {
                 p.h = SK.param.AddAndAssignId(&p);
-                c.valP = p.h;
-                SYS.param.Add(&p);
+                if(first) c.valP = p.h;
+                first = false;
             }
             params.Clear();
 
@@ -1065,6 +1185,14 @@ void Slvs_Solve(Slvs_System *ssys, uint32_t shg)
         }
 
         SK.constraint.Add(&c);
+    }
+    // Now that everything is there, the parameters of the group's own
+    // constraints, for the solver; those of one that has more than valP start
+    // from where everything else is.
+    for(ConstraintBase &c : SK.constraint) {
+        if(c.group.v != shg || !c.valP.v) continue;
+        c.SeedParams();
+        Slvs_AddConstraintParams(&c);
     }
 
     for(i = 0; i < ssys->ndragged; i++) {
@@ -1081,7 +1209,7 @@ void Slvs_Solve(Slvs_System *ssys, uint32_t shg)
 
     // Now we're finally ready to solve!
     bool andFindBad = ssys->calculateFaileds ? true : false;
-    SolveResult how = SYS.Solve(&g, &(ssys->dof), &bad, andFindBad, /*andFindFree=*/false);
+    SolveResult how = Slvs_SolveGroup(&g, &(ssys->dof), &bad, andFindBad);
 
     switch(how) {
         case SolveResult::OKAY:

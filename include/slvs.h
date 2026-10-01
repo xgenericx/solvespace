@@ -118,6 +118,11 @@ typedef struct {
 #define SLVS_C_ARC_LINE_LEN_RATIO       100035
 #define SLVS_C_ARC_ARC_DIFFERENCE       100036
 #define SLVS_C_ARC_LINE_DIFFERENCE      100037
+#define SLVS_C_PT_ON_CUBIC              100038
+#define SLVS_C_CUBIC_LINE_TANGENT_AT    100039
+#define SLVS_C_CUBIC_LINE_NORMAL        100040
+#define SLVS_C_CUBIC_CIRCLE_TANGENT     100041
+#define SLVS_C_CUBIC_CUBIC_TANGENT      100042
 
 typedef struct {
     Slvs_hConstraint    h;
@@ -450,6 +455,7 @@ DLL Slvs_Constraint Slvs_AddConstraint(uint32_t grouph, int type, Slvs_Entity wo
     Slvs_Entity ptB, Slvs_Entity entityA,
     Slvs_Entity entityB, Slvs_Entity entityC,
     Slvs_Entity entityD, int other, int other2);
+/* A point and a cubic make the point on the cubic, anywhere along it. */
 DLL Slvs_Constraint Slvs_Coincident(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB,
                                     Slvs_Entity workplane);
 DLL Slvs_Constraint Slvs_Distance(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB, double value,
@@ -482,12 +488,20 @@ DLL Slvs_Constraint Slvs_SameOrientation(uint32_t grouph, Slvs_Entity entityA, S
 DLL Slvs_Constraint Slvs_Angle(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB, double value,
                                     Slvs_Entity workplane,
                                     int inverse);
+/* A cubic and a line make the line perpendicular to the cubic where it meets
+ * it, anywhere along it; inverse is then unused. */
 DLL Slvs_Constraint Slvs_Perpendicular(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB,
                                     Slvs_Entity workplane,
                                     int inverse);
 DLL Slvs_Constraint Slvs_Parallel(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB,
                                     Slvs_Entity workplane);
+/* A cubic and a line, a circle or an arc, or another cubic, that don't share
+ * an endpoint are made tangent anywhere along the cubic; those that do, at
+ * that endpoint. Slvs_TangentAnywhere() is always the former, whether they
+ * share one or not. */
 DLL Slvs_Constraint Slvs_Tangent(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB,
+                                    Slvs_Entity workplane);
+DLL Slvs_Constraint Slvs_TangentAnywhere(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB,
                                     Slvs_Entity workplane);
 DLL Slvs_Constraint Slvs_DistanceProj(uint32_t grouph, Slvs_Entity ptA, Slvs_Entity ptB, double value);
 DLL Slvs_Constraint Slvs_LengthDiff(uint32_t grouph, Slvs_Entity entityA, Slvs_Entity entityB, double value,

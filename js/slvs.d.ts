@@ -102,6 +102,11 @@ export interface SlvsModule {
   C_ARC_LINE_LEN_RATIO: 100035;
   C_ARC_ARC_DIFFERENCE: 100036;
   C_ARC_LINE_DIFFERENCE: 100037;
+  C_PT_ON_CUBIC: 100038;
+  C_CUBIC_LINE_TANGENT_AT: 100039;
+  C_CUBIC_LINE_NORMAL: 100040;
+  C_CUBIC_CIRCLE_TANGENT: 100041;
+  C_CUBIC_CUBIC_TANGENT: 100042;
 
   E_POINT_IN_3D: 50000;
   E_POINT_IN_2D: 50001;
@@ -179,6 +184,7 @@ export interface SlvsModule {
   perpendicular(grouph: number, entityA: Entity, entityB: Entity, workplane: Entity, inverse: boolean): Constraint;
   parallel(grouph: number, entityA: Entity, entityB: Entity, workplane: Entity): Constraint;
   tangent(grouph: number, entityA: Entity, entityB: Entity, workplane: Entity): Constraint;
+  tangentAnywhere(grouph: number, entityA: Entity, entityB: Entity, workplane: Entity): Constraint;
   distanceProj(grouph: number, ptA: Entity, ptB: Entity, value: number): Constraint;
   lengthDiff(grouph: number, entityA: Entity, entityB: Entity, value: number, workplane: Entity): Constraint;
   dragged(grouph: number, ptA: Entity, workplane: Entity): Constraint;

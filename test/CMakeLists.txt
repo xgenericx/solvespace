@@ -103,6 +103,23 @@ add_custom_target(test_solvespace
     COMMENT "Testing SolveSpace"
     VERBATIM)
 
+# libslvs test suite, against the library as a program would use it
+
+add_executable(slvs-testsuite
+    slvs/test.c)
+
+target_link_libraries(slvs-testsuite
+    slvs)
+
+if(UNIX)
+    target_link_libraries(slvs-testsuite m)
+endif()
+
+add_custom_target(test_slvs
+    COMMAND $<TARGET_FILE:slvs-testsuite>
+    COMMENT "Testing libslvs"
+    VERBATIM)
+
 # coverage reports
 
 if(ENABLE_COVERAGE)
