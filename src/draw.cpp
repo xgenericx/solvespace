@@ -721,7 +721,6 @@ void GraphicsWindow::DrawPersistent(Canvas *canvas) {
 // cached: it changes only when the moves are walked again, not as S moves.
 // But not the tick at each step of a path, which is sized on the screen.
 void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
-    const Camera &camera = canvas->GetCamera();
     Canvas::Stroke strokeAnalyze = Style::Stroke(Style::ANALYZE);
     strokeAnalyze.layer = Canvas::Layer::FRONT;
 
@@ -756,6 +755,9 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
     Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
     const std::vector<int> &flags = SS.posePreview.flags;
     if(!cached) {
+        // Which is all that's drawn as it's viewed: a cached canvas has no
+        // camera to ask.
+        const Camera &camera = canvas->GetCamera();
         Vector tu = camera.projRight.WithMagnitude(3 / camera.scale),
                tv = camera.projUp.WithMagnitude(3 / camera.scale);
         for(const std::vector<Vector> &path : SS.posePreview.paths) {

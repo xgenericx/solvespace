@@ -3358,3 +3358,43 @@ TEST_CASE(delete_in_pose_mode) {
         DrawItAll();
     }
 }
+
+// A canvas as the path preview is cached in: one that only takes the lines,
+// and has no camera to ask, as it's to be drawn however the sketch is viewed.
+class CachedLines : public BatchCanvas {
+public:
+    int lines = 0;
+    void DrawLine(const Vector &, const Vector &, hStroke) override { lines++; }
+    void DrawEdges(const SEdgeList &, hStroke) override {}
+    bool DrawBeziers(const SBezierList &, hStroke) override { return false; }
+    void DrawOutlines(const SOutlineList &, hStroke, DrawOutlinesAs) override {}
+    void DrawVectorText(const std::string &, double, const Vector &, const Vector &,
+                        const Vector &, hStroke) override {}
+    void DrawQuad(const Vector &, const Vector &, const Vector &, const Vector &,
+                  hFill) override {}
+    void DrawPoint(const Vector &, hStroke) override {}
+    void DrawPolygon(const SPolygon &, hFill) override {}
+    void DrawMesh(const SMesh &, hFill, hFill) override {}
+    void DrawFaces(const SMesh &, const std::vector<uint32_t> &, hFill) override {}
+    void DrawPixmap(std::shared_ptr<const Pixmap>, const Vector &, const Vector &,
+                    const Vector &, const Point2d &, const Point2d &, hFill) override {}
+    void InvalidatePixmap(std::shared_ptr<const Pixmap>) override {}
+    void Finalize() override {}
+    void Draw() override {}
+};
+
+// The path preview, with blends, cached as it is in the graphics window: all
+// but the ticks along the paths, drawn without asking where it's seen from.
+TEST_CASE(path_preview_cached) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(SS.poseTiming.points[0]);
+    SS.TogglePosePreview(hg);
+    CHECK_TRUE(!SS.posePreview.paths.empty() && !SS.posePreview.blendPaths.empty());
+    CachedLines cached;
+    SS.GW.DrawPosePreview(&cached, /*cached=*/true);
+    CHECK_TRUE(cached.lines > 0);
+}
