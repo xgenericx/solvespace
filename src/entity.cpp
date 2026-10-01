@@ -404,7 +404,14 @@ void EntityBase::CubicSegmentExprs(int k, ExprVector q[4], hEntity wrkpl) const 
         for(int p = 0; p < points; p++) {
             double c = w[s][m][p];
             if(fabs(c) < 1e-12) continue;
-            ExprVector term = (fabs(c - 1) < 1e-15) ? at[p] : at[p].ScaledBy(Expr::From(c));
+            ExprVector term = at[p];
+            if(fabs(c - 1) >= 1e-15) {
+                // As a quotient, not a product: the solver folds a factor
+                // within 0.001 of 0, or of 1, to just that, and the weight of
+                // a point far along a long spline can be that small.
+                Expr *d = Expr::From(1 / c);
+                term = ExprVector::From(term.x->Div(d), term.y->Div(d), term.z->Div(d));
+            }
             q[m] = any ? q[m].Plus(term) : term;
             any = true;
         }
