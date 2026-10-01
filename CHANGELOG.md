@@ -161,6 +161,14 @@ Poses:
   a dimension's value at a pose edits that pose. Pose mode can be turned on
   with fewer than two poses, which the poses then say; until there are two,
   drags turn the joints, to shape each pose before it's taught.
+* A move can speed up and slow down along an S-curve instead of a trapezoid
+  (the motion window's "smooth", for each move): its acceleration goes up
+  and back down evenly for that fraction of the time it speeds up for, from
+  0, the trapezoid, whose acceleration jumps, to 1, never still, so that the
+  acceleration never jumps, only how fast it changes. It takes as long, and
+  speeds up for as long, as the trapezoid, and goes as fast, but speeds up
+  harder at most, twice as hard at 1; and timed by limits, it takes longer,
+  to speed up no harder than they allow.
 * Moves can be blended at a pose between two, instead of stopping there, as
   a robot controller blends them (Lloyd and Hayward): in the motion window,
   a fraction from 0, to stop, of the shorter of the time the move to the

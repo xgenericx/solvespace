@@ -141,9 +141,11 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         g->poseTime[i + 1] = g->poseTime[i];
         g->poseAccel[i + 1] = g->poseAccel[i];
         g->poseBlend[i + 1] = g->poseBlend[i];
+        g->poseJerk[i + 1] = g->poseJerk[i];
     }
     g->poseTime[at] = 0;
     g->poseAccel[at] = 0;
+    g->poseJerk[at] = 0;
     // And stops there.
     g->poseBlend[at] = 0;
     TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
@@ -168,10 +170,12 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         g->poseTime[i] = g->poseTime[i + 1];
         g->poseAccel[i] = g->poseAccel[i + 1];
         g->poseBlend[i] = g->poseBlend[i + 1];
+        g->poseJerk[i] = g->poseJerk[i + 1];
     }
     g->poseTime[Group::MAX_POSES - 1] = 0;
     g->poseAccel[Group::MAX_POSES - 1] = 0;
     g->poseBlend[Group::MAX_POSES - 1] = 0;
+    g->poseJerk[Group::MAX_POSES - 1] = 0;
     int editing = g->poseEditing - 1;
     if(editing == index) {
         g->poseEditing = 0;

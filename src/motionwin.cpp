@@ -17,7 +17,8 @@
 namespace SolveSpace {
 
 // The widths of the columns of the tables, in characters.
-static const int MOVE_COLS = 12, TIME_COLS = 12, RAMP_COLS = 12, WHY_COLS = 38;
+static const int MOVE_COLS = 12, TIME_COLS = 12, RAMP_COLS = 12, SMOOTH_COLS = 9,
+                 WHY_COLS = 38;
 static const int NAME_COLS = 23, RATE_COLS = 12;
 // How many times through all of the moves the plots are found at.
 static const int CURVE_SAMPLES = 600;
@@ -216,6 +217,7 @@ void MotionWindow::ShowMotion() {
     std::string header = "   " + PadToColumns("move", MOVE_COLS) +
                          PadToColumns("time", TIME_COLS) +
                          PadToColumns("speeds up", RAMP_COLS) +
+                         PadToColumns("smooth", SMOOTH_COLS) +
                          PadToColumns("set by", WHY_COLS) + "freedom";
     Printf(false, "%Ft%s%E", header.c_str());
     const auto &walk = SS.poseWalk;
@@ -231,6 +233,7 @@ void MotionWindow::ShowMotion() {
         if(m.limitedByPoint.v) byName = PointName(m.limitedByPoint);
         std::string move = ssprintf("%c to %c", Group::PoseName(k), Group::PoseName(to)),
                     time = ssprintf("%.4g s", m.time), ramp = ssprintf("%.3g s", m.accel),
+                    smooth = (m.jerk > 0) ? ssprintf("%.3g", m.jerk) : std::string("0"),
                     why, freedom;
         switch(m.why) {
             case SolveSpaceUI::MOVE_TIME_TYPED:   why = "typed"; break;
@@ -258,12 +261,14 @@ void MotionWindow::ShowMotion() {
             if(freedomColor == 's') freedomColor = 'm';
         }
         bool here = (k == chosen);
-        Printf(false, "%Bp  %s%Fl%Lg%D%f%s%E%s%Fl%Lw%D%f%s%E%s%Fp%Lp%D%f%s%E%s%s%s%Fp%s%E",
+        Printf(false, "%Bp  %s%Fl%Lg%D%f%s%E%s%Fl%Lw%D%f%s%E%s%Fp%Lp%D%f%s%E%s"
+                      "%Fl%Lj%D%f%s%E%s%s%s%Fp%s%E",
                here ? 'i' : ((k & 1) ? 'd' : 'a'), here ? ">" : " ",
                link, &TextWindow::ScreenPoseGo, move.c_str(), Pad(move, MOVE_COLS).c_str(),
                link, &ScreenChangeMoveTime, time.c_str(), Pad(time, TIME_COLS).c_str(),
                typed ? 'l' : 'd', typed ? (int)'r' : (int)NOT_A_LINK, link, &ScreenChangeRamp,
                ramp.c_str(), Pad(ramp, RAMP_COLS).c_str(),
+               link, &ScreenChangeJerk, smooth.c_str(), Pad(smooth, SMOOTH_COLS).c_str(),
                why.c_str(), Pad(why, WHY_COLS).c_str(),
                freedomColor, freedom.c_str());
         int col = 3;
@@ -281,6 +286,12 @@ void MotionWindow::ShowMotion() {
                "click to change it, keeping its time" :
                "worked out from the limits: type the move's time to set this");
         col += RAMP_COLS;
+        AddTip(col, col + SMOOTH_COLS,
+               "how smoothly it speeds up and slows down: the fraction of that time spent "
+               "changing how hard, from 0, a trapezoid, whose acceleration jumps, to 1, an "
+               "S-curve, whose acceleration never does, but goes higher, twice as high at "
+               "1: click to change it");
+        col += SMOOTH_COLS;
         AddTip(col, col + WHY_COLS,
                "what set the move's time: typed, or the limit that any quicker would go past");
         col += WHY_COLS;
@@ -927,6 +938,16 @@ void MotionWindow::ScreenChangeMoveTime(int link, uint32_t v) {
     SS.MW.edit.group = hg;
     SS.MW.edit.i = i;
 }
+// How smoothly a move speeds up and slows down.
+void MotionWindow::ScreenChangeJerk(int link, uint32_t v) {
+    hGroup hg = TextWindow::PoseLinkGroup(v);
+    int i = TextWindow::PoseLinkIndex(v);
+    Group *g = SK.GetGroup(hg);
+    SS.MW.EditAt(3 + MOVE_COLS + TIME_COLS + RAMP_COLS, ssprintf("%.6g", g->poseJerk[i]));
+    SS.MW.edit.meaning = TextWindow::Edit::POSE_JERK;
+    SS.MW.edit.group = hg;
+    SS.MW.edit.i = i;
+}
 // How much the moves either side of a pose are blended there.
 void MotionWindow::ScreenChangeBlend(int link, uint32_t v) {
     hGroup hg = TextWindow::PoseLinkGroup(v);
@@ -1085,6 +1106,26 @@ bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
     return true;
 }
 
+// How smoothly a move speeds up and slows down: from 0, a trapezoid, to 1, an
+// S-curve all the way.
+bool MotionWindow::EditJerk(hGroup hg, int to, const std::string &s) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || to < 1 || to >= g->PoseCount()) return false;
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    double r = e->Eval();
+    if(r < 0 || r > 1) {
+        Error(_("How smoothly a move speeds up is from 0, a trapezoid, its acceleration "
+                "jumping, to 1, an S-curve, its acceleration changing all the time it "
+                "speeds up and slows down."));
+        return false;
+    }
+    SS.UndoRemember();
+    g->poseJerk[to] = r;
+    SS.MarkGroupDirty(hg);
+    return true;
+}
+
 // How much the moves either side of a pose are blended: from 0, or stop, to
 // stop there, up.
 bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
@@ -1145,6 +1186,10 @@ void MotionWindow::EditControlDone(std::string s) {
 
         case Edit::POSE_BLEND:
             EditBlend(edit.group, edit.i, s);
+            break;
+
+        case Edit::POSE_JERK:
+            EditJerk(edit.group, edit.i, s);
             break;
 
         case Edit::POSE_AT_TIME: {

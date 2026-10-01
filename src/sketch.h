@@ -241,6 +241,10 @@ public:
     // the default. Each move starts and ends at rest.
     double      poseTime[MAX_POSES];
     double      poseAccel[MAX_POSES];
+    // And how smoothly it speeds up and slows down: of the time that it does,
+    // the fraction spent changing how hard, from 0, at once, a trapezoid, to
+    // 1, all of it, an S-curve, so that its acceleration never jumps.
+    double      poseJerk[MAX_POSES];
     // At each pose between two moves, how much the move from it starts before
     // the move to it has stopped, blending the two, as a fraction of the
     // shorter of the time the one slows down for and the other speeds up for;

@@ -3050,9 +3050,9 @@ TEST_CASE(blend_same_path_both_ways) {
 
 // A demonstration of blending, kept as a file to open: the arm of
 // move_by_tool_position, from A to B by its joints, from B to C along a line
-// by its tip, and from C to D by its joints again, blended at B and at C by
-// all that they can be, in pose mode at A, with the motion window's times
-// typed. Opened, it's as it was made.
+// by its tip, and from C to D by its joints again, each along an S-curve,
+// blended at B and at C by all of the shorter of their ramps, in pose mode at
+// A, with the motion window's times typed. Opened, it's as it was made.
 TEST_CASE(blend_demo) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -3077,6 +3077,8 @@ TEST_CASE(blend_demo) {
     G()->poseTime[3] = 2;
     G()->poseBlend[1] = 1;
     G()->poseBlend[2] = 1;
+    // Along S-curves, all of them.
+    for(int to = 1; to <= 3; to++) G()->poseJerk[to] = 1;
     SS.MovePoseTo(hg, 0);
     Retime();
     CHECK_TRUE(Solved());
@@ -3151,17 +3153,16 @@ TEST_CASE(blend_within_limits) {
     CHECK_TRUE(SS.PoseTimingReady(hg));
     hConstraint shoulder = SS.poseTiming.joints[0];
     size_t i = TimedIndex(shoulder);
-    // Speeding up or slowing down at 40 degrees a second squared at most in
-    // the moves either side of B themselves, and half again as hard in the
-    // blend between them.
+    // The most in any move counts the blends.
     const auto &moves = SS.poseTiming.moves;
-    double inMoves = max(moves[0].peakAccel[i], moves[1].peakAccel[i]);
-    double inBlend = SS.poseTiming.blendWindows[1].peakAccel[i];
-    CHECK_TRUE(inBlend > 1.4 * inMoves);
-    CHECK_EQ_EPS(SS.poseTiming.peakAccel[i], max(inBlend, SS.poseTiming.blendWindows[2].peakAccel[i]));
+    double inBlend = SS.poseTiming.blendWindows[1].peakAccel[i], most = 0;
+    for(const auto &m : moves) most = max(most, m.peakAccel[i]);
+    for(int at : { 1, 2 }) most = max(most, SS.poseTiming.blendWindows[at].peakAccel[i]);
+    CHECK_TRUE(inBlend > 0);
+    CHECK_EQ_EPS(SS.poseTiming.peakAccel[i], most);
 
     // Over its limit, in the blend, which says so, in red.
-    Get(shoulder)->maxAccel = (inMoves + inBlend) / 2;
+    Get(shoulder)->maxAccel = 0.9 * inBlend;
     Retime();
     WindowsShown shown;
     TextGridWindow *mw = &SS.MW;
@@ -3178,4 +3179,84 @@ TEST_CASE(blend_within_limits) {
     CHECK_EQ_EPS(SS.poseTiming.blend[1], 1);
     CHECK_TRUE(SS.poseTiming.blendWindows[1].solved);
     CHECK_TRUE(SS.poseTiming.blendWindows[1].peakAccel[i] < inBlend);
+}
+
+// A move can speed up and slow down along an S-curve instead of a trapezoid:
+// how hard it speeds up goes up and back down evenly, not at once, so that it
+// never jumps. It takes the same time, speeds up for as long, and ends at the
+// pose, at rest; but speeds up harder at most: twice as hard, spending all of
+// the time it speeds up for changing how hard.
+TEST_CASE(s_curve_moves) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    size_t i = TimedIndex(arm.shoulderAngle);
+    // The move to B: 30 degrees in 2 s, speeding up for 0.5 s, at 40 degrees
+    // a second squared as a trapezoid.
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[i], 40);
+    // Both moves, so that the one from B starts as smoothly.
+    G()->poseJerk[1] = 1;
+    G()->poseJerk[2] = 1;
+    Retime();
+    const auto &m = SS.poseTiming.moves[0];
+    CHECK_EQ_EPS(m.time, 2);
+    CHECK_EQ_EPS(m.accel, 0.5);
+    CHECK_EQ_EPS(m.peakAccel[i], 80);
+    CHECK_EQ_EPS(m.peakSpeed[i], 30 / 1.5);
+    // How hard it speeds up never jumps: where the trapezoid's would, at the
+    // start, where it stops speeding up, where it starts slowing down, and
+    // where it stops.
+    const double e = 1e-7;
+    for(double t : { 0.0, 0.5, 1.5, 2.0 }) {
+        SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, { max(0.0, t - e), t + e });
+        if(t > 0) CHECK_TRUE(fabs(tr.accel[i][0] - tr.accel[i][1]) < 1e-3);
+        CHECK_TRUE(fabs(tr.accel[i][1]) < 1e-3 || t == 0.5 || t == 1.5);
+    }
+    // At the top of how hard, half way through speeding up.
+    SolveSpaceUI::PoseTrajectory mid = SS.PoseCurves(hg, { 0.25, 1.0, 2.0 });
+    CHECK_EQ_EPS(mid.accel[i][0], 80);
+    CHECK_EQ_EPS(mid.speed[i][1], 20);
+    CHECK_EQ_EPS(mid.value[i][2], 60);
+    // Half of the time changing how hard: half again as hard.
+    G()->poseJerk[1] = 0.5;
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[i], 40 / (1 - 0.25));
+
+    // Kept with the file.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "s_curve.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    Platform::RemoveFile(path);
+    CHECK_EQ_EPS(G()->poseJerk[1], 0.5);
+}
+
+// Timed by its limits, an S-curve speeds up no harder than the limit allows:
+// so for the same limit, it takes longer than the trapezoid. And with its time
+// typed, how long it speeds up for can be found from how hard it's to speed
+// up, as for the trapezoid.
+TEST_CASE(s_curve_within_limits) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    Get(arm.shoulderAngle)->maxSpeed = 100;
+    Get(arm.shoulderAngle)->maxAccel = 20;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    size_t i = TimedIndex(arm.shoulderAngle);
+    double trapezoid = SS.poseTiming.moves[0].time;
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[i], 20);
+    G()->poseJerk[1] = 1;
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[i], 20);
+    CHECK_TRUE(SS.poseTiming.moves[0].time > trapezoid * 1.2);
+
+    G()->poseTime[1] = 6;
+    Retime();
+    double lo, hi, ta = SS.PoseRampForPeak(hg, 1, arm.shoulderAngle, /*accel=*/true, 30, &lo, &hi);
+    CHECK_TRUE(ta > 0);
+    G()->poseAccel[1] = ta / 6;
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.moves[0].peakAccel[i], 30);
 }

@@ -692,6 +692,7 @@ public:
     struct PoseMoveTiming {
         double              time;
         double              accel;
+        double              jerk;
         int                 why;
         hConstraint         limitedBy;
         hEntity             limitedByPoint;

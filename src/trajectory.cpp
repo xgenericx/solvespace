@@ -3,8 +3,10 @@
 // takes the time typed for it, or else as little as the limits on the speeds
 // and accelerations of its dimensions allow, with S going from pose to pose
 // along a trapezoidal profile: speeding up evenly, then steady, then slowing
-// down evenly, the same way. Those driving the move all start and stop
-// together, each in proportion; those free in it go as the sketch takes them,
+// down evenly, the same way; or along an S-curve, its acceleration going up
+// and down evenly, so that it never jumps. Those driving the move all start
+// and stop together, each in proportion; those free in it go as the sketch
+// takes them,
 // found by walking the move, and are kept to their limits too, if they have
 // any, by taking longer. In a move with its time typed, how long it speeds up
 // for can instead be found from the top speed or the acceleration wanted of
@@ -32,57 +34,92 @@ double Constraint::MeasuredValue() const {
     return c.valA;
 }
 
-// A trapezoidal profile for S, from 0 to 1 in time T: speeding up evenly for
-// ta, with acceleration a, to the top speed vmax, then slowing down evenly
-// for ta at the end.
+// A profile for S, from 0 to 1 in time T: speeding up for ta to the top speed
+// vmax, going steadily, then slowing down for ta at the end, the same way. A
+// trapezoid speeds up evenly, the acceleration jumping to a where it starts
+// and back where it stops; an S-curve goes to it and back evenly instead, for
+// tj at each end of speeding up, a fraction of ta, so that the acceleration
+// never jumps, only how fast it changes, the jerk, which is j. Speeding up the
+// same either side of half way, it covers the same ground for the same top
+// speed whatever the shape, so how long a move takes, and speeds up for, are
+// as for the trapezoid; but it speeds up harder, at most, by 1 / (1 - r/2),
+// for r of the time spent changing how hard, twice as hard for all of it.
 struct Profile {
-    double T, ta, vmax, a;
+    double T, ta, vmax, a, tj, j;
 };
-static Profile ProfileOf(double T, double ta) {
+// How much harder an S-curve speeds up, at most, than the trapezoid does in
+// the same time, spending r of the time it speeds up for changing how hard.
+static double JerkFactor(double r) {
+    return 1 / (1 - max(0.0, min(1.0, r)) / 2);
+}
+static Profile ProfileOf(double T, double ta, double r = 0) {
     Profile p;
     p.T = T;
     p.ta = max(0.0, min(ta, T / 2));
     p.vmax = 1 / (T - p.ta);
-    p.a = (p.ta > 0) ? p.vmax / p.ta : 0;
+    r = max(0.0, min(1.0, r));
+    p.tj = r * p.ta / 2;
+    p.a = (p.ta > 0) ? p.vmax / (p.ta - p.tj) : 0;
+    p.j = (p.tj > 0) ? p.a / p.tj : 0;
     return p;
+}
+// The profile of a move, as it's timed.
+static Profile ProfileOfMove(const SolveSpaceUI::PoseMoveTiming &m) {
+    return ProfileOf(m.time, m.accel, m.jerk);
+}
+// Speeding up from rest, tau into it: how far, how fast, how hard.
+static void SpeedingUp(const Profile &p, double tau, double *s, double *sd, double *sdd) {
+    if(p.tj > 0 && tau < p.tj) {
+        *sdd = p.j * tau;
+        *sd = p.j * tau * tau / 2;
+        *s = p.j * tau * tau * tau / 6;
+    } else if(tau <= p.ta - p.tj) {
+        double v1 = p.a * p.tj / 2, s1 = p.a * p.tj * p.tj / 6, u = tau - p.tj;
+        *sdd = p.a;
+        *sd = v1 + p.a * u;
+        *s = s1 + v1 * u + p.a * u * u / 2;
+    } else {
+        // As it would slow to rest at ta from the top speed, the other way.
+        double u = p.ta - tau;
+        *sdd = p.j * u;
+        *sd = p.vmax - p.j * u * u / 2;
+        *s = p.vmax * p.ta / 2 - (p.vmax * u - p.j * u * u * u / 6);
+    }
 }
 static void ProfileAt(const Profile &p, double tau, double *s, double *sd, double *sdd) {
     tau = max(0.0, min(p.T, tau));
     if(tau < p.ta) {
-        *s = p.a * tau * tau / 2;
-        *sd = p.a * tau;
-        *sdd = p.a;
+        SpeedingUp(p, tau, s, sd, sdd);
     } else if(tau <= p.T - p.ta) {
-        *s = p.a * p.ta * p.ta / 2 + p.vmax * (tau - p.ta);
+        *s = p.vmax * p.ta / 2 + p.vmax * (tau - p.ta);
         *sd = p.vmax;
         *sdd = 0;
     } else {
-        double left = p.T - tau;
-        *s = 1 - p.a * left * left / 2;
-        *sd = p.a * left;
-        *sdd = -p.a;
+        SpeedingUp(p, p.T - tau, s, sd, sdd);
+        *s = 1 - *s;
+        *sdd = -*sdd;
     }
+}
+// The time at which S is at s; found, where it speeds up or slows down, by
+// halving the time either side, as S only goes on.
+static double ProfileTimeAtS(const Profile &p, double s) {
+    s = max(0.0, min(1.0, s));
+    double sa = p.vmax * p.ta / 2;
+    if(p.ta > 0 && (s < sa || s > 1 - sa)) {
+        double lo = (s < sa) ? 0 : p.T - p.ta, hi = (s < sa) ? p.ta : p.T;
+        for(int i = 0; i < 60; i++) {
+            double mid = (lo + hi) / 2, at, sd, sdd;
+            ProfileAt(p, mid, &at, &sd, &sdd);
+            if(at < s) lo = mid; else hi = mid;
+        }
+        return (lo + hi) / 2;
+    }
+    return p.ta + (s - sa) / p.vmax;
 }
 // How fast S goes where it's at s, and speeds up there.
 static void ProfileAtS(const Profile &p, double s, double *sd, double *sdd) {
-    double sa = p.a * p.ta * p.ta / 2;
-    if(p.ta > 0 && s < sa) {
-        *sd = sqrt(2 * p.a * s);
-        *sdd = p.a;
-    } else if(p.ta > 0 && s > 1 - sa) {
-        *sd = sqrt(2 * p.a * max(0.0, 1 - s));
-        *sdd = -p.a;
-    } else {
-        *sd = p.vmax;
-        *sdd = 0;
-    }
-}
-static double ProfileTimeAtS(const Profile &p, double s) {
-    s = max(0.0, min(1.0, s));
-    double sa = p.a * p.ta * p.ta / 2;
-    if(p.ta > 0 && s < sa) return sqrt(2 * s / p.a);
-    if(p.ta > 0 && s > 1 - sa) return p.T - sqrt(2 * (1 - s) / p.a);
-    return p.ta + (s - sa) / p.vmax;
+    double at;
+    ProfileAt(p, ProfileTimeAtS(p, s), &at, sd, sdd);
 }
 
 // The dimensions that drive any of the group's moves.
@@ -321,6 +358,10 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
                 byAPoint = poseTiming.points[i];
             }
         }
+        // As an S-curve, if it is one, which speeds up harder at most than
+        // the trapezoid in the same time, so as if limited by less.
+        m.jerk = max(0.0, min(1.0, g->poseJerk[to]));
+        A /= JerkFactor(m.jerk);
         bool typed = (g->poseTime[to] > 0);
         if(typed) {
             m.time = g->poseTime[to];
@@ -368,7 +409,7 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
             *pv = *pa = 0;
             Constraint *c = SK.GetConstraint(poseTiming.dims[i]);
             int state = c->PoseStateIn(to);
-            Profile p = ProfileOf(m.time, m.accel);
+            Profile p = ProfileOfMove(m);
             if(state == Constraint::POSE_DRIVES) {
                 double d = fabs(c->poseValue[to] - c->poseValue[k]);
                 *pv = d * p.vmax;
@@ -423,7 +464,7 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
                 peaks(i, &pv, &pa);
                 against(pv, pa, c->maxSpeed, c->maxAccel, c->h, {});
             }
-            Profile p = ProfileOf(m.time, m.accel);
+            Profile p = ProfileOfMove(m);
             for(size_t i = 0; i < points; i++) {
                 if(!motion[i]) continue;
                 double pv, pa;
@@ -448,7 +489,7 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
         // And of the points, as for those free in it, but going in any
         // direction: how fast each goes, and speeds up, is the size of how
         // fast it changes where it is.
-        Profile p = ProfileOf(m.time, m.accel);
+        Profile p = ProfileOfMove(m);
         m.pointPeakSpeed.assign(poseTiming.points.size(), 0);
         m.pointPeakAccel.assign(poseTiming.points.size(), 0);
         for(size_t i = 0; i < points; i++) {
@@ -499,6 +540,8 @@ static double JointRampOf(const Group *g, int to) {
         if(c->maxSpeed > 0) V = min(V, c->maxSpeed / d);
         if(c->maxAccel > 0) A = min(A, c->maxAccel / d);
     }
+    // As an S-curve, if the move is one, as for the move itself.
+    A /= JerkFactor(g->poseJerk[to]);
     if(std::isfinite(V) && std::isfinite(A)) return (V * V / A >= 1) ? 1 / sqrt(A) : V / A;
     if(std::isfinite(V)) return DEFAULT_ACCEL / (V * (1 - DEFAULT_ACCEL));
     if(std::isfinite(A)) return 1 / sqrt(A);
@@ -588,7 +631,7 @@ double SolveSpaceUI::PoseRampForPointPeak(hGroup hg, int to, hEntity point, bool
     const double T = g->poseTime[to];
     auto peak = [&](double ta) {
         double pv, pa;
-        PointPeaks(r, ProfileOf(T, ta), &pv, &pa);
+        PointPeaks(r, ProfileOf(T, ta, g->poseJerk[to]), &pv, &pa);
         return accel ? pa : pv;
     };
 
@@ -689,6 +732,8 @@ double SolveSpaceUI::PoseRampForPeak(hGroup hg, int to, hConstraint hc, bool acc
         if(!(want > *lo) || want > *hi * (1 + ROUNDED)) return -1;
         ta = T - d / min(want, *hi);
     } else {
+        // An S-curve speeds up harder at most, as if going further.
+        d *= JerkFactor(g->poseJerk[to]);
         *lo = 4 * d / (T * T);
         *hi = INFINITY;
         if(!(want >= *lo * (1 - ROUNDED))) return -1;
@@ -757,7 +802,7 @@ static SolveSpaceUI::PoseWhen WhenAt(double t) {
     double s, sd, sdd;
     int counts = (w.next >= 0 && w.blend >= 0.5) ? w.next : w.move;
     double local = (counts == w.move) ? w.local : w.nextLocal;
-    ProfileAt(ProfileOf(tm.moves[counts].time, tm.moves[counts].accel), local, &s, &sd, &sdd);
+    ProfileAt(ProfileOfMove(tm.moves[counts]), local, &s, &sd, &sdd);
     w.s = counts + s;
     return w;
 }
@@ -781,7 +826,7 @@ double SolveSpaceUI::PoseSAtTime(hGroup hg, double t, double *sDot, double *sDot
         k = max(0, min((int)poseTiming.moves.size() - 1, k));
         if(w.next >= 0) k = (w.blend >= 0.5) ? w.next : w.move;
         double local = (k == w.move) ? w.local : w.nextLocal;
-        Profile p = ProfileOf(poseTiming.moves[k].time, poseTiming.moves[k].accel);
+        Profile p = ProfileOfMove(poseTiming.moves[k]);
         ProfileAt(p, local, &s, &sd, &sdd);
         s += k;
     }
@@ -811,7 +856,7 @@ static double ValueAlong(size_t i, int k, double s) {
 double SolveSpaceUI::PoseSAlong(int k, double tau) {
     const auto &m = poseTiming.moves[k];
     double s, sd, sdd;
-    ProfileAt(ProfileOf(m.time, m.accel), tau, &s, &sd, &sdd);
+    ProfileAt(ProfileOfMove(m), tau, &s, &sd, &sdd);
     return k + s;
 }
 
@@ -1073,7 +1118,7 @@ static void JointAlong(size_t ji, int k, double tau, const std::vector<double> *
     const auto &tm = SS.poseTiming;
     const auto &m = tm.moves[k];
     double s, sd, sdd;
-    ProfileAt(ProfileOf(m.time, m.accel), tau, &s, &sd, &sdd);
+    ProfileAt(ProfileOfMove(m), tau, &s, &sd, &sdd);
     hConstraint hc = tm.joints[ji];
     Constraint *c = SK.GetConstraint(hc);
     if(c->PoseStateIn(k + 1) == Constraint::POSE_DRIVES) {
@@ -1154,7 +1199,7 @@ double SolveSpaceUI::PoseTimeAtS(hGroup hg, double s, bool walk) {
     if((int)poseTiming.start.size() != n) return 0;
     s = max(0.0, min((double)n, s));
     int k = min(n - 1, (int)floor(s));
-    Profile p = ProfileOf(poseTiming.moves[k].time, poseTiming.moves[k].accel);
+    Profile p = ProfileOfMove(poseTiming.moves[k]);
     return poseTiming.start[k] + ProfileTimeAtS(p, s - k);
 }
 
@@ -1369,7 +1414,7 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
         at.where.assign(points, Vector::From(NAN, NAN, NAN));
         at.velocity.assign(points, Vector::From(NAN, NAN, NAN));
         at.acceleration.assign(points, Vector::From(NAN, NAN, NAN));
-        Profile p = ProfileOf(tm.moves[k].time, tm.moves[k].accel);
+        Profile p = ProfileOfMove(tm.moves[k]);
         double s, sd, sdd;
         ProfileAt(p, tau, &s, &sd, &sdd);
         int to = k + 1;
