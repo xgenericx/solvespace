@@ -2868,11 +2868,24 @@ TEST_CASE(blend_is_smooth) {
     CHECK_LOAD("workplane.slvs");
     Arm arm = TimedArm();
     hGroup hg = SS.GW.activeGroup;
+    size_t i = TimedIndex(arm.shoulderAngle), j = TimedIndex(arm.elbowAngle);
+    const double e = 1e-6;
+    // Not blended: the move to B just after it starts slowing down, at 1.5 s,
+    // and the move from B as it stops speeding up, at 2 s + 0.5 s. Very near
+    // the ends of the blend, where it adds next to nothing, if smoothly.
+    const double near = 1e-8;
+    SolveSpaceUI::PoseTrajectory alone = SS.PoseCurves(hg, { 1.5 + near, 2.5 - near });
     G()->poseBlend[1] = 1;
     Retime();
     CHECK_TRUE(SS.PoseTimingReady(hg));
-    size_t i = TimedIndex(arm.shoulderAngle), j = TimedIndex(arm.elbowAngle);
-    const double e = 1e-6;
+    // Blended, where the blend starts and ends, the joints speed up and slow
+    // down as the one move does there, and as the other: the blend adds
+    // nothing to how fast they do, which would jump if it did.
+    SolveSpaceUI::PoseTrajectory edges = SS.PoseCurves(hg, { 1.5 + near, 2.0 - near });
+    for(size_t d : { i, j }) {
+        CHECK_TRUE(fabs(edges.accel[d][0] - alone.accel[d][0]) < 1e-4);
+        CHECK_TRUE(fabs(edges.accel[d][1] - alone.accel[d][1]) < 1e-4);
+    }
     for(double edge : { 1.5, 2.0 }) {
         SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, { edge - e, edge + e });
         for(size_t d : { i, j }) {

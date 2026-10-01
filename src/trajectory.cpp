@@ -741,10 +741,12 @@ static SolveSpaceUI::PoseWhen WhenAt(double t) {
         w.next = k + 1;
         w.nextLocal = t - tm.start[k + 1];
         double T = tm.blend[k + 1], x = max(0.0, min(1.0, w.nextLocal / T));
-        // Smoothly, from no speed to no speed, an S-curve.
-        w.blend = x * x * (3 - 2 * x);
-        w.blendRate = 6 * x * (1 - x) / T;
-        w.blendAccel = (6 - 12 * x) / (T * T);
+        // Smoothly, an S-curve, from not changing and not starting to, to the
+        // same: so the blend adds nothing to the joints' speeds where it
+        // starts and ends, nor to how fast those change, which would jump.
+        w.blend = x * x * x * (10 + x * (-15 + 6 * x));
+        w.blendRate = 30 * x * x * (1 - x) * (1 - x) / T;
+        w.blendAccel = 60 * x * (1 - x) * (1 - 2 * x) / (T * T);
     } else {
         w.move = k;
         w.local = t - tm.start[k];

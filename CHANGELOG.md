@@ -166,7 +166,8 @@ Poses:
   a fraction from 0, to stop, to 1, of the shorter of the time the move to
   the pose slows down for and the move from it speeds up for. The two moves
   overlap for that long, each at its own time, and the joints go smoothly
-  from the one to the other, with no jump in speed. They're blended in the
+  from the one to the other, along an S-curve that adds no jump in their
+  speed, nor in their acceleration. They're blended in the
   joints, the dimensions driving the moves made by the joints, even where
   one of the moves is along a line; and a move along a line is counted as
   if made by the joints, so a blend takes as long either way, and the path
