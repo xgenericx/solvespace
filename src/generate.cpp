@@ -421,8 +421,12 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         return;
     }
     // With everything solved, walk the active group along the moves between
-    // its poses, if they may have changed.
-    if(!genForBBox) UpdatePoseWalk();
+    // its poses, if they may have changed; forgetting first what was found
+    // last time, if any of what it was found for has since been deleted.
+    if(!genForBBox) {
+        ForgetStalePoseTiming();
+        UpdatePoseWalk();
+    }
 
     Platform::FreeAllTemporary();
     allConsistent = true;

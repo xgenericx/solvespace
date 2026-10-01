@@ -759,6 +759,7 @@ public:
         double  s;
     };
     void TimePoseBlends(Group *g);
+    void ForgetStalePoseTiming();
     double PoseSAlong(int move, double local);
     void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed);
     PoseWhen PoseWhenAt(hGroup hg, double t);

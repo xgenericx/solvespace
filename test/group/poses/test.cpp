@@ -3279,3 +3279,82 @@ TEST_CASE(motion_window_rates_short) {
         CHECK_TRUE(RowText(mw, row).find(c.second) != std::string::npos);
     }
 }
+
+// Draw everything, as the graphics window would.
+static void DrawItAll() {
+    Camera camera = {};
+    camera.pixelRatio = 1;
+    camera.width = 300;
+    camera.height = 300;
+    camera.projUp = SS.GW.projUp;
+    camera.projRight = SS.GW.projRight;
+    camera.scale = SS.GW.scale;
+    CairoPixmapRenderer canvas;
+    canvas.SetLighting(SS.GW.GetLighting());
+    canvas.SetCamera(camera);
+    canvas.Init();
+    canvas.StartFrame();
+    SS.GW.Draw(&canvas);
+    canvas.FlushFrame();
+    canvas.FinishFrame();
+    canvas.Clear();
+}
+
+// Deleting what the moves are made of, in pose mode, held where two moves
+// are blended, with the paths previewed, the motion window and the group's
+// page shown: a dimension placing the tip, a joint angle, a link, all that
+// drives the moves, the line that the tip's on, and everything; and each
+// undone. Nothing found walking the moves before is used after, of what's
+// gone, but walked for again.
+TEST_CASE(delete_in_pose_mode) {
+    for(int which = 0; which < 6; which++) {
+        CHECK_LOAD("blend_demo.slvs");
+        StubUndoMenus();
+        hGroup hg = SS.GW.activeGroup;
+        CHECK_TRUE(SS.PoseTimingReady(hg));
+        WindowsShown shown;
+        // Previewing the tip's path, held in the blend at B.
+        hEntity tip = SS.poseTiming.points[0];
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(tip);
+        SS.TogglePosePreview(hg);
+        CHECK_TRUE(SS.MovePoseToTime(hg, 1.75));
+        SS.TW.GoToScreen(TextWindow::Screen::GROUP_INFO);
+        SS.TW.shown.group = hg;
+        SS.TW.Show();
+        SS.MW.Show();
+        DrawItAll();
+        SS.UndoRemember();
+        SS.GW.ClearSelection();
+        const auto &tm = SS.poseTiming;
+        if(which == 0) SS.GW.MakeSelected(tm.dims[2]);
+        if(which == 1) SS.GW.MakeSelected(tm.joints[0]);
+        if(which == 2) SS.GW.MakeSelected(hRequest{ 7 }.entity(0));
+        if(which == 3) for(hConstraint hc : tm.dims) SS.GW.MakeSelected(hc);
+        if(which == 4) SS.GW.MakeSelected(tip.request().entity(0));
+        if(which == 5) for(const Request &r : SK.request) if(r.group == hg) SS.GW.MakeSelected(r.h.entity(0));
+        // As Delete does, but for hiding the editor, which has no window here.
+        SK.request.ClearTags();
+        SK.constraint.ClearTags();
+        for(GraphicsWindow::Selection *sel = SS.GW.selection.First(); sel; sel = SS.GW.selection.NextAfter(sel)) {
+            if(sel->entity.v && sel->entity.isFromRequest()) SK.request.Tag(sel->entity.request(), 1);
+            if(sel->constraint.v) SK.constraint.Tag(sel->constraint, 1);
+        }
+        SK.constraint.RemoveTagged();
+        for(Request &r : SK.request) if(r.tag) SS.GW.FixConstraintsForRequestBeingDeleted(r.h);
+        SK.request.RemoveTagged();
+        SS.GW.ClearSuper();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        SS.GW.EnsureValidActives();
+        SS.TW.Show();
+        SS.MW.Show();
+        DrawItAll();
+        for(double t : { 0.5, 1.75, 3.0 }) SS.MovePoseToTime(hg, t);
+        SS.MW.Show();
+        DrawItAll();
+        SS.UndoUndo();
+        SS.TW.Show();
+        SS.MW.Show();
+        DrawItAll();
+    }
+}

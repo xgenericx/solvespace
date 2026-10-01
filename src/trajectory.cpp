@@ -747,6 +747,47 @@ double SolveSpaceUI::PoseRampForPeak(hGroup hg, int to, hConstraint hc, bool acc
     return max(1e-6 * T, min(ta, T / 2));
 }
 
+// What was found walking the moves names the dimensions and points that it was
+// found for; once any of those, or the group, is deleted, it's to be found
+// again, and forgotten till then, as is the preview of the paths, and where
+// any group is held blended by joints that are gone.
+void SolveSpaceUI::ForgetStalePoseTiming() {
+    auto &tm = poseTiming;
+    bool stale = tm.group.v && !SK.group.FindByIdNoOops(tm.group);
+    auto gone = [](hConstraint hc) { return !SK.constraint.FindByIdNoOops(hc); };
+    for(hConstraint hc : tm.dims) stale = stale || gone(hc);
+    for(hConstraint hc : tm.joints) stale = stale || gone(hc);
+    for(const auto &by : tm.pointDims) {
+        for(hConstraint hc : by) stale = stale || gone(hc);
+    }
+    for(hEntity he : tm.points) stale = stale || !SK.entity.FindByIdNoOops(he);
+    if(stale) {
+        tm = {};
+        poseWalk.dirty = true;
+    }
+    for(Group &g : SK.group) {
+        for(const auto &joint : g.poseBlendJoints) {
+            if(gone(joint.first)) g.poseBlendAt = 0;
+        }
+    }
+    bool previewGone = false;
+    for(hEntity he : posePreview.points) {
+        previewGone = previewGone || !SK.entity.FindByIdNoOops(he);
+    }
+    if(stale || previewGone) {
+        std::vector<hEntity> points;
+        for(hEntity he : posePreview.points) {
+            if(SK.entity.FindByIdNoOops(he)) points.push_back(he);
+        }
+        posePreview.points = points;
+        posePreview.paths.clear();
+        posePreview.flags.clear();
+        posePreview.frames.clear();
+        posePreview.blendPaths.clear();
+        poseWalk.dirty = true;
+    }
+}
+
 // Whether the moves of the group are timed as they now are; if not, and it's
 // the active group, walk them now, to time them.
 bool SolveSpaceUI::PoseTimingReady(hGroup hg) {
