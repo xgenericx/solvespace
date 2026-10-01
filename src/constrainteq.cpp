@@ -63,6 +63,9 @@ bool ConstraintBase::IsProjectible() const {
         case Type::WHERE_DRAGGED:
         case Type::COMMENT:
         case Type::PT_ON_CUBIC:
+        case Type::CUBIC_LINE_TANGENT_AT:
+        case Type::CUBIC_LINE_NORMAL:
+        case Type::CUBIC_CUBIC_TANGENT:
             return true;
 
         case Type::PT_PLANE_DISTANCE:
@@ -78,10 +81,7 @@ bool ConstraintBase::IsProjectible() const {
         case Type::CURVE_CURVE_TANGENT:
         case Type::ARC_LINE_TANGENT:
         case Type::EQUAL_RADIUS:
-        case Type::CUBIC_LINE_TANGENT_AT:
-        case Type::CUBIC_LINE_NORMAL:
         case Type::CUBIC_CIRCLE_TANGENT:
-        case Type::CUBIC_CUBIC_TANGENT:
             return false;
     }
     ssassert(false, "Impossible");
