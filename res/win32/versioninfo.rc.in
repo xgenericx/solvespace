@@ -13,9 +13,9 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "The SolveSpace authors"
             VALUE "ProductName",      "SolveSpace"
-            VALUE "ProductVersion",   "${PROJECT_VERSION}~${solvespace_GIT_HASH}"
+            VALUE "ProductVersion",   "${solvespace_DISPLAY_VERSION}~${solvespace_GIT_HASH}"
             VALUE "FileDescription",  "SolveSpace, a parametric 2d/3d CAD"
-            VALUE "FileVersion",      "${PROJECT_VERSION}~${solvespace_GIT_HASH}"
+            VALUE "FileVersion",      "${solvespace_DISPLAY_VERSION}~${solvespace_GIT_HASH}"
             VALUE "OriginalFilename", "solvespace.exe"
             VALUE "InternalName",     "solvespace"
             VALUE "LegalCopyright",   "(c) 2008-2026 Jonathan Westhues and other authors"

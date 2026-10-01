@@ -44,6 +44,10 @@ string(SUBSTRING "${GIT_COMMIT_HASH}" 0 8 solvespace_GIT_HASH)
 project(solvespace
     VERSION 3.2
     LANGUAGES C CXX ASM)
+# This fork's own releases, after the version it's from; shown as the version
+# everywhere but where a version must be only numbers.
+set(solvespace_VERSION_LABEL "eric1")
+set(solvespace_DISPLAY_VERSION "${PROJECT_VERSION}.${solvespace_VERSION_LABEL}")
 
 if(EMSCRIPTEN)
     # Enable optimization. Workaround for "too many locals" error when runs in the browser.
