@@ -116,6 +116,10 @@ if(MINGW)
         # See https://msdn.microsoft.com/en-us/library/aa366778
         set(CMAKE_EXE_LINKER_FLAGS "-Wl,--large-address-aware")
     endif()
+    # And the rest of MinGW's runtime, its threads, linked in too, so that
+    # what's built runs with nothing beside it but what Windows has.
+    set(CMAKE_EXE_LINKER_FLAGS    "${CMAKE_EXE_LINKER_FLAGS} -static")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -static")
 endif()
 
 # Ensure that all platforms use 64-bit IEEE floating point operations for consistency;
