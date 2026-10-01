@@ -283,6 +283,12 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
                 newp->free = prevp->free;
             }
         }
+        // And for those of a constraint's own that are new, from where
+        // everything else is, now that it's where it was.
+        for(auto &con : SK.constraint) {
+            if(con.group != hg || con.ParamCount() == 0) continue;
+            if(!prev.FindByIdNoOops(con.ParamAt(0))) con.SeedParams();
+        }
 
         if(hg == Group::HGROUP_REFERENCES) {
             ForceReferences();
@@ -598,7 +604,14 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
 }
 
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
-    for(int pass = 0; pass < 2; pass++) {
+    // Enough for a place on a spline to go on from one segment to the next,
+    // or to start again from where the spline is nearest, and go on from
+    // there. And where everything was before, to go back to if no solve puts
+    // each place on its spline; and the places that have gone on once.
+    const int PASSES = 6;
+    std::vector<double> start;
+    ParamSet hopped;
+    for(int pass = 0; pass < PASSES; pass++) {
         WriteEqSystemForGroup(hg);
 
         // The joint angles, and where each was.
@@ -611,6 +624,30 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
             if(c.group != hg || !c.JointAngleHasParam()) continue;
             if(Param *p = SK.param.FindByIdNoOops(c.valP)) measured.push_back({ c.h, p->val });
         }
+        // And the places on splines, each with the segment that its equations
+        // are written for, which is the one that it's in.
+        struct Along {
+            hConstraint constraint;
+            hParam      param;
+            hEntity     curve;
+            int         segment;
+        };
+        std::vector<Along> along;
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg) continue;
+            for(const ConstraintBase::CurveParam &cp : c.CurveParams()) {
+                Param *p = SK.param.FindByIdNoOops(cp.param);
+                Entity *e = SK.entity.FindByIdNoOops(cp.curve);
+                if(p && e) along.push_back({ c.h, cp.param, cp.curve, e->CubicSegmentAt(p->val) });
+            }
+        }
+        if(pass == 0 && !along.empty()) {
+            for(const Param &p : SK.param) start.push_back(p.val);
+        }
+        auto restart = [&]() {
+            size_t i = 0;
+            for(Param &p : SK.param) p.val = start[i++];
+        };
 
         Group *g = SK.GetGroup(hg);
         g->solved.remove.Clear();
@@ -625,7 +662,12 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         }
         g->solved.how = how;
         Platform::FreeAllTemporary();
-        if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) return;
+        if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) {
+            // With everything where it was, not where a solve before this one
+            // left it.
+            if(pass > 0 && !start.empty()) restart();
+            return;
+        }
 
         // Such a joint angle is solved for as any of the angles that are the
         // same but for whole turns, which the geometry can't tell apart; and
@@ -656,7 +698,45 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
             p->val -= 360 * turns;
             if(c->IsJointLeader()) again = true;
         }
-        if(!again) return;
+        // A place on a spline that the solve took out of the segment that its
+        // equations were written for is where that segment would go, carried
+        // on past its end, which isn't the spline; unless that's past an end
+        // of the spline itself, which it goes on past, as a line goes on past
+        // its points. Just past, the next segment goes on from there as
+        // smoothly as can be, so solve again from there, as that one; but
+        // farther, or if it goes out again, start again from where the spline
+        // is nearest, as when it's made. And round a closed spline, count from
+        // its start again.
+        bool off = false;
+        std::vector<hConstraint> reseed;
+        for(const Along &a : along) {
+            Param *p = SK.param.FindByIdNoOops(a.param);
+            Entity *e = SK.entity.FindByIdNoOops(a.curve);
+            if(!p || !e) continue;
+            int n = e->CubicSegments();
+            bool periodic = (e->type == Entity::Type::CUBIC_PERIODIC);
+            double u = p->val - a.segment;
+            if(periodic) p->val -= n * floor(p->val / n);
+            bool pastEnd = !periodic && ((a.segment == 0 && u < 0) ||
+                                         (a.segment == n - 1 && u > 1));
+            // So close to an end of the segment that the next would put it in
+            // the same place, as near as can be told, is in it: else a place
+            // just where two meet could go from one to the other and back.
+            const double NEAR_END = 1e-6;
+            if((u >= -NEAR_END && u <= 1 + NEAR_END) || pastEnd) continue;
+            off = true;
+            double past = (u < 0) ? -u : u - 1;
+            if(past > 0.5 || hopped.count(a.param)) reseed.push_back(a.constraint);
+            hopped.insert(a.param);
+        }
+        for(hConstraint hc : reseed) SK.GetConstraint(hc)->SeedParams();
+        if(off && pass == PASSES - 1) {
+            // No solve put each place where its equations say.
+            restart();
+            g->solved.how = SolveResult::DIDNT_CONVERGE;
+            return;
+        }
+        if(!again && !off) return;
     }
 }
 

@@ -636,6 +636,21 @@ public:
     ExprVector CubicGetFinishTangentExprs() const;
     Vector CubicGetStartTangentNum() const;
     Vector CubicGetFinishTangentNum() const;
+    // Anywhere along a cubic spline, which is a chain of cubic Bezier
+    // segments: how many, and of one, its four control points; and at t, from
+    // 0 at the start, 1 at the end of the first segment, and on, which
+    // segment that's in, and where the spline is there, or how fast that
+    // changes along it, or how fast that does, as found for that segment,
+    // and written in a workplane's coordinates, or in 3d. And the t where
+    // it's nearest a point.
+    int CubicSegments() const;
+    int CubicSegmentAt(double t) const;
+    void CubicSegmentExprs(int k, ExprVector q[4], hEntity wrkpl = FREE_IN_3D) const;
+    void CubicSegmentNum(int k, Vector q[4]) const;
+    ExprVector CubicAtExprs(Expr *t, int k, int derivative = 0,
+                            hEntity wrkpl = FREE_IN_3D) const;
+    Vector CubicAtNum(double t, int derivative = 0) const;
+    double CubicNearestT(Vector p) const;
 
     bool HasEndpoints() const;
     Vector EndpointStart() const;
@@ -782,6 +797,15 @@ public:
         ARC_LINE_LEN_RATIO     = 211,
         ARC_ARC_DIFFERENCE     = 212,
         ARC_LINE_DIFFERENCE    = 213,
+        // On a cubic spline anywhere along it, at the place its first
+        // parameter says: a point; a line through it, tangent to it there, or
+        // square to it; an arc or circle tangent to it; or another cubic, at
+        // the place its second parameter says.
+        PT_ON_CUBIC            = 220,
+        CUBIC_LINE_TANGENT_AT  = 221,
+        CUBIC_LINE_NORMAL      = 222,
+        CUBIC_CIRCLE_TANGENT   = 223,
+        CUBIC_CUBIC_TANGENT    = 224,
         COMMENT                = 1000
     };
 
@@ -866,6 +890,20 @@ public:
 
     void GenerateEquations(IdList<Equation,hEquation> *entity,
                            bool forReference = false) const;
+    // One on a cubic spline anywhere along it has parameters of its own, one
+    // after the other from the first, valP: how many, and each; and the first
+    // values of them, from where everything else is, when they're new. And of
+    // those, the ones for where along a spline, each with its spline; and a
+    // parameter's value now.
+    int ParamCount() const;
+    hParam ParamAt(int i) const;
+    void SeedParams();
+    struct CurveParam {
+        hParam  param;
+        hEntity curve;
+    };
+    std::vector<CurveParam> CurveParams() const;
+    double ParamValueNow(hParam hp, double otherwise) const;
     // Some helpers when generating symbolic constraint equations
     void ModifyToSatisfy();
     double JointAngleMeasured() const;
@@ -958,6 +996,8 @@ public:
                  Vector ref, Vector *labelPos, Vector gr, Vector gu);
     void DoProjectedPoint(Canvas *canvas, Canvas::hStroke hcs, Vector *p);
     void DoProjectedPoint(Canvas *canvas, Canvas::hStroke hcs, Vector *p, Vector n, Vector o);
+    void DoLetterAtCubic(Canvas *canvas, Canvas::hStroke hcs, const char *letter,
+                         hEntity hcubic, hParam t, std::vector<Vector> *refs);
 
     void DoEqualLenTicks(Canvas *canvas, Canvas::hStroke hcs,
                          Vector a, Vector b, Vector gn, Vector *refp);
@@ -1137,8 +1177,26 @@ inline hRequest hParam::request() const
 
 inline hEquation hConstraint::equation(int i) const
     { hEquation r; r.v = (v << 16) | (uint32_t)i; return r; }
-inline hParam hConstraint::param(int i) const
-    { hParam r; r.v = v | 0x40000000 | (uint32_t)i; return r; }
+// A constraint's first parameter is as it always was, for those that have only
+// one; the others, which may have more, have theirs numbered apart from those,
+// eight to a constraint, one after the other, since the constraints themselves
+// are numbered one after the other, and can't have the index added to their
+// own.
+inline hParam hConstraint::param(int i) const {
+    hParam r;
+    r.v = (i == 0) ? (v | 0x40000000) : (0x60000000 | (v << 3) | (uint32_t)(i - 1));
+    return r;
+}
+// The constraint that a parameter is of, if any.
+inline hConstraint ConstraintOfParam(hParam hp) {
+    hConstraint r = {};
+    if((hp.v & 0xe0000000) == 0x60000000) {
+        r.v = (hp.v & 0x1fffffff) >> 3;
+    } else if((hp.v & 0xc0000000) == 0x40000000) {
+        r.v = hp.v & 0x3fffffff;
+    }
+    return r;
+}
 
 inline bool hEquation::isFromConstraint() const
     { if(v & 0xc0000000) return false; else return true; }

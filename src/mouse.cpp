@@ -893,6 +893,15 @@ bool GraphicsWindow::ConstrainPointByHovered(hEntity pt, const Point2d *projecte
             pt, Entity::NO_ENTITY, e->h);
         return true;
     }
+    if(e->type == Entity::Type::CUBIC || e->type == Entity::Type::CUBIC_PERIODIC) {
+        if(projected != NULL) {
+            Vector snapPos = SnapToEntityByScreenPoint(*projected, e->h);
+            point->PointForceTo(snapPos);
+        }
+        Constraint::Constrain(Constraint::Type::PT_ON_CUBIC,
+            pt, Entity::NO_ENTITY, e->h);
+        return true;
+    }
 
     return false;
 }

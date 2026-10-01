@@ -142,6 +142,14 @@ static bool Slvs_CanInitiallySatisfy(const ConstraintBase &c) {
     case ConstraintBase::Type::COMMENT:
         // Can't initially satisfy these constraints
         return false;
+
+    case ConstraintBase::Type::PT_ON_CUBIC:
+    case ConstraintBase::Type::CUBIC_LINE_TANGENT_AT:
+    case ConstraintBase::Type::CUBIC_LINE_NORMAL:
+    case ConstraintBase::Type::CUBIC_CIRCLE_TANGENT:
+    case ConstraintBase::Type::CUBIC_CUBIC_TANGENT:
+        // Their parameters start from the geometry instead, by SeedParams()
+        return false;
     }
     ssassert(false, "Unexpected constraint type");
 }

@@ -62,6 +62,7 @@ bool ConstraintBase::IsProjectible() const {
         case Type::PERPENDICULAR:
         case Type::WHERE_DRAGGED:
         case Type::COMMENT:
+        case Type::PT_ON_CUBIC:
             return true;
 
         case Type::PT_PLANE_DISTANCE:
@@ -77,6 +78,10 @@ bool ConstraintBase::IsProjectible() const {
         case Type::CURVE_CURVE_TANGENT:
         case Type::ARC_LINE_TANGENT:
         case Type::EQUAL_RADIUS:
+        case Type::CUBIC_LINE_TANGENT_AT:
+        case Type::CUBIC_LINE_NORMAL:
+        case Type::CUBIC_CIRCLE_TANGENT:
+        case Type::CUBIC_CUBIC_TANGENT:
             return false;
     }
     ssassert(false, "Impossible");
@@ -537,7 +542,110 @@ void ConstraintBase::AddEq(IdList<Equation,hEquation> *l, const ExprVector &v,
     }
 }
 
+// How many parameters of its own one on a cubic spline anywhere along it has:
+// where along the spline, first, and any others that it solves for.
+int ConstraintBase::ParamCount() const {
+    switch(type) {
+        // Where along the spline.
+        case Type::PT_ON_CUBIC:
+            return 1;
+
+        // Where along the spline.
+        case Type::CUBIC_LINE_TANGENT_AT:
+            return 1;
+
+        // Where along the spline.
+        case Type::CUBIC_LINE_NORMAL:
+            return 1;
+
+        // Where along the spline.
+        case Type::CUBIC_CIRCLE_TANGENT:
+            return 1;
+
+        // Where along each of the two.
+        case Type::CUBIC_CUBIC_TANGENT:
+            return 2;
+
+        default:
+            return 0;
+    }
+}
+
+// Its parameters are one after the other from the first, valP; which libslvs,
+// numbering them as it adds them, keeps so.
+hParam ConstraintBase::ParamAt(int i) const {
+    ssassert(i >= 0 && i < 8, "Unexpected constraint parameter");
+    return hParam { valP.v + (uint32_t)i };
+}
+
+// For one on a cubic spline anywhere along it, where along it, as the first
+// parameter says; for one on two, the second, where along the second.
+std::vector<ConstraintBase::CurveParam> ConstraintBase::CurveParams() const {
+    switch(type) {
+        case Type::PT_ON_CUBIC:
+        case Type::CUBIC_LINE_TANGENT_AT:
+        case Type::CUBIC_LINE_NORMAL:
+        case Type::CUBIC_CIRCLE_TANGENT:
+            return { { ParamAt(0), entityA } };
+        case Type::CUBIC_CUBIC_TANGENT:
+            return { { ParamAt(0), entityA }, { ParamAt(1), entityB } };
+        default:
+            return {};
+    }
+}
+
+// A parameter's value as last solved, or before there's been one, otherwise.
+double ConstraintBase::ParamValueNow(hParam hp, double otherwise) const {
+    if(Param *p = SK.param.FindByIdNoOops(hp)) return p->val;
+    return otherwise;
+}
+
+// The first values of its own parameters, when they're new, from where
+// everything else is: for a place on a spline, where the spline is nearest
+// whatever's to be on it there, which the solver goes on from, and so can't
+// be far from.
+void ConstraintBase::SeedParams() {
+    for(int i = 0; i < ParamCount(); i++) {
+        if(!SK.param.FindByIdNoOops(ParamAt(i))) return;
+    }
+    switch(type) {
+        case Type::PT_ON_CUBIC: {
+            EntityBase *cubic = SK.GetEntity(entityA);
+            Vector p = SK.GetEntity(ptA)->PointGetNum();
+            SK.GetParam(ParamAt(0))->val = cubic->CubicNearestT(p);
+            return;
+        }
+
+        case Type::CUBIC_LINE_TANGENT_AT:
+            return;
+
+        case Type::CUBIC_LINE_NORMAL:
+            return;
+
+        case Type::CUBIC_CIRCLE_TANGENT:
+            return;
+
+        case Type::CUBIC_CUBIC_TANGENT:
+            return;
+
+        default:
+            return;
+    }
+}
+
 void ConstraintBase::Generate(ParamList *l) {
+    // One on a cubic spline anywhere along it has its own, numbered apart
+    // from those of the others; the first values of which, when they're new,
+    // are found once everything else has been, by SeedParams().
+    if(int n = ParamCount()) {
+        valP = h.param(1);
+        for(int i = 0; i < n; i++) {
+            Param p = {};
+            p.h = ParamAt(i);
+            l->Add(&p);
+        }
+        return;
+    }
     switch(type) {
         case Type::PARALLEL:
         case Type::CUBIC_LINE_TANGENT:
@@ -1361,6 +1469,31 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             }
             return;
         }
+
+        case Type::PT_ON_CUBIC: {
+            // The point is where the spline is at t, which the solver finds;
+            // as the segment that t was in before it solves, which is solved
+            // for again if t is then in another.
+            EntityBase *cubic = SK.GetEntity(entityA);
+            hParam t = ParamAt(0);
+            int k = cubic->CubicSegmentAt(ParamValueNow(t, 0));
+            ExprVector on = cubic->CubicAtExprs(Expr::From(t), k, 0, workplane);
+            ExprVector pt = SK.GetEntity(ptA)->PointGetExprsInWorkplane(workplane);
+            AddEq(l, on.Minus(pt));
+            return;
+        }
+
+        case Type::CUBIC_LINE_TANGENT_AT:
+            return;
+
+        case Type::CUBIC_LINE_NORMAL:
+            return;
+
+        case Type::CUBIC_CIRCLE_TANGENT:
+            return;
+
+        case Type::CUBIC_CUBIC_TANGENT:
+            return;
 
         case Type::COMMENT:
             return;

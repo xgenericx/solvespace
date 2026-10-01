@@ -5,6 +5,7 @@
 //
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
+#include <map>
 #include "solvespace.h"
 
 namespace SolveSpace {
@@ -192,6 +193,315 @@ Vector EntityBase::CubicGetFinishTangentNum() const {
     Vector pon  = SK.GetEntity(point[3+extraPoints])->PointGetNum(),
            poff = SK.GetEntity(point[2+extraPoints])->PointGetNum();
     return (pon.Minus(poff));
+}
+
+//-----------------------------------------------------------------------------
+// A cubic spline is drawn through its points: the first and the last, with the
+// handles after the first and before the last setting its tangents there, and
+// between them any others, each of which it passes through; or, periodic, it
+// passes through all of them, and closes. It's a chain of cubic Bezier
+// segments, one from each point it passes through to the next, with control
+// points between that make it, and how it bends, go on smoothly across each.
+// Those are found all at once, by a small linear system for the offset of
+// each from the point it's next to, the same system for each of x, y and z;
+// and as its matrix doesn't depend on where the points are, each control
+// point is the same sum of the spline's points, with weights found by solving
+// it once for each point alone. So anywhere along the spline can be written
+// for the solver, as a polynomial in its points and in how far along it is.
+//-----------------------------------------------------------------------------
+
+// The control points of each of the segments of the spline through these, the
+// spline's own points, in order.
+static void SplineControlPoints(const std::vector<Vector> &pts, int ep, bool periodic,
+                                std::vector<std::vector<Vector>> *segments) {
+    static const int MAX_N = BandedMatrix::MAX_UNKNOWNS;
+    // The number of unknowns to solve for.
+    int n = periodic ? 3 + ep : ep;
+    ssassert(n < MAX_N, "Too many unknowns");
+    // The number of on-curve points, one more than the number of segments.
+    int count = periodic ? 4 + ep : 2 + ep;
+
+    int i, j, a;
+    // The starting and finishing control points that define our end tangents
+    // (if the spline isn't periodic), and the on-curve points.
+    Vector ctrl_s = {};
+    Vector ctrl_f = {};
+    Vector pt[MAX_N+4];
+    if(periodic) {
+        for(i = 0; i < ep + 3; i++) {
+            pt[i] = pts[i];
+        }
+        pt[i++] = pts[0];
+    } else {
+        ctrl_s = pts[1];
+        ctrl_f = pts[ep+2];
+        j = 0;
+        pt[j++] = pts[0];
+        for(i = 2; i <= ep + 1; i++) {
+            pt[j++] = pts[i];
+        }
+        pt[j++] = pts[ep+3];
+    }
+
+    // The unknowns that we will be solving for, a set for each coordinate.
+    double Xx[MAX_N], Xy[MAX_N], Xz[MAX_N];
+    // For a cubic Bezier section f(t) as t goes from 0 to 1,
+    //    f' (0) = 3*(P1 - P0)
+    //    f' (1) = 3*(P3 - P2)
+    //    f''(0) = 6*(P0 - 2*P1 + P2)
+    //    f''(1) = 6*(P3 - 2*P2 + P1)
+    for(a = 0; a < 3; a++) {
+        BandedMatrix bm = {};
+        bm.n = n;
+
+        for(i = 0; i < n; i++) {
+            int im, it, ip;
+            if(periodic) {
+                im = WRAP(i - 1, n);
+                it = i;
+                ip = WRAP(i + 1, n);
+            } else {
+                im = i;
+                it = i + 1;
+                ip = i + 2;
+            }
+            // All of these are expressed in terms of a constant part, and
+            // of X[i-1], X[i], and X[i+1]; so let these be the four
+            // components of that vector;
+            Vector4 A, B, C, D, E;
+            // The on-curve interpolated point
+            C = Vector4::From((pt[it]).Element(a), 0, 0, 0);
+            // control point one back, C - X[i]
+            B = C.Plus(Vector4::From(0, 0, -1, 0));
+            // control point one forward, C + X[i]
+            D = C.Plus(Vector4::From(0, 0, 1, 0));
+            // control point two back
+            if(i == 0 && !periodic) {
+                A = Vector4::From(ctrl_s.Element(a), 0, 0, 0);
+            } else {
+                // pt[im] + X[i-1]
+                A = Vector4::From(pt[im].Element(a), 1, 0, 0);
+            }
+            // control point two forward
+            if(i == (n - 1) && !periodic) {
+                E = Vector4::From(ctrl_f.Element(a), 0, 0, 0);
+            } else {
+                // pt[ip] - X[i+1]
+                E = Vector4::From((pt[ip]).Element(a), 0, 0, -1);
+            }
+            // Write the second derivatives of each segment, dropping constant
+            Vector4 fprev_pp = (C.Minus(B.ScaledBy(2))).Plus(A),
+                    fnext_pp = (C.Minus(D.ScaledBy(2))).Plus(E),
+                    eq       = fprev_pp.Minus(fnext_pp);
+
+            bm.B[i] = -eq.w;
+            if(periodic) {
+                bm.A[i][WRAP(i-2, n)] = eq.x;
+                bm.A[i][WRAP(i-1, n)] = eq.y;
+                bm.A[i][i]            = eq.z;
+            } else {
+                // The wrapping would work, except when n = 1 and everything
+                // wraps to zero...
+                if(i > 0) {
+                    bm.A[i][i - 1] = eq.x;
+                }
+                bm.A[i][i] = eq.y;
+                if(i < (n-1)) {
+                    bm.A[i][i + 1] = eq.z;
+                }
+            }
+        }
+        bm.Solve();
+        double *X = (a == 0) ? Xx :
+                    (a == 1) ? Xy :
+                               Xz;
+        memcpy(X, bm.X, n*sizeof(double));
+    }
+
+    segments->clear();
+    for(i = 0; i < count - 1; i++) {
+        Vector p0, p1, p2, p3;
+        if(periodic) {
+            p0 = pt[i];
+            int iw = WRAP(i - 1, n);
+            p1 = p0.Plus({Xx[iw], Xy[iw], Xz[iw]});
+        } else if(i == 0) {
+            p0 = pt[0];
+            p1 = ctrl_s;
+        } else {
+            p0 = pt[i];
+            p1 = p0.Plus({Xx[i-1], Xy[i-1], Xz[i-1]});
+        }
+        if(periodic) {
+            p3 = pt[i+1];
+            int iw = WRAP(i, n);
+            p2 = p3.Minus({Xx[iw], Xy[iw], Xz[iw]});
+        } else if(i == (count - 2)) {
+            p3 = pt[count-1];
+            p2 = ctrl_f;
+        } else {
+            p3 = pt[i+1];
+            p2 = p3.Minus({Xx[i], Xy[i], Xz[i]});
+        }
+        segments->push_back({ p0, p1, p2, p3 });
+    }
+}
+
+// The weights of each of a spline's points in each control point of each of
+// its segments, for a spline of so many points; found once for each shape.
+typedef std::vector<std::vector<std::vector<double>>> SplineWeights;
+static const SplineWeights &WeightsOfSpline(int ep, bool periodic) {
+    static std::map<std::pair<int, bool>, SplineWeights> found;
+    auto key = std::make_pair(ep, periodic);
+    auto at = found.find(key);
+    if(at != found.end()) return at->second;
+
+    int points = periodic ? 3 + ep : 4 + ep;
+    SplineWeights w;
+    for(int p = 0; p < points; p++) {
+        std::vector<Vector> alone(points, Vector::From(0, 0, 0));
+        alone[p] = Vector::From(1, 0, 0);
+        std::vector<std::vector<Vector>> segments;
+        SplineControlPoints(alone, ep, periodic, &segments);
+        if(w.empty()) {
+            w.assign(segments.size(), std::vector<std::vector<double>>(4, std::vector<double>(points)));
+        }
+        for(size_t k = 0; k < segments.size(); k++) {
+            for(int m = 0; m < 4; m++) w[k][m][p] = segments[k][m].x;
+        }
+    }
+    return found[key] = w;
+}
+
+int EntityBase::CubicSegments() const {
+    return (type == Type::CUBIC_PERIODIC) ? 3 + extraPoints : 1 + extraPoints;
+}
+
+// The segment that t is in: before the start, or past the end, of a spline
+// that isn't periodic, the first or last, which goes on beyond its ends; for
+// one that is, t as it is, which the segment is found from by going round.
+int EntityBase::CubicSegmentAt(double t) const {
+    int k = (int)floor(t);
+    if(type == Type::CUBIC_PERIODIC) return k;
+    return max(0, min(CubicSegments() - 1, k));
+}
+
+static int SegmentOf(const EntityBase *e, int k) {
+    int n = e->CubicSegments();
+    return (e->type == EntityBase::Type::CUBIC_PERIODIC) ? WRAP(k, n) : max(0, min(n - 1, k));
+}
+
+void EntityBase::CubicSegmentExprs(int k, ExprVector q[4], hEntity wrkpl) const {
+    bool periodic = (type == Type::CUBIC_PERIODIC);
+    const SplineWeights &w = WeightsOfSpline(extraPoints, periodic);
+    int s = SegmentOf(this, k), points = periodic ? 3 + extraPoints : 4 + extraPoints;
+    std::vector<ExprVector> at;
+    for(int p = 0; p < points; p++) {
+        at.push_back(SK.GetEntity(point[p])->PointGetExprsInWorkplane(wrkpl));
+    }
+    for(int m = 0; m < 4; m++) {
+        bool any = false;
+        for(int p = 0; p < points; p++) {
+            double c = w[s][m][p];
+            if(fabs(c) < 1e-12) continue;
+            ExprVector term = (fabs(c - 1) < 1e-15) ? at[p] : at[p].ScaledBy(Expr::From(c));
+            q[m] = any ? q[m].Plus(term) : term;
+            any = true;
+        }
+        if(!any) q[m] = ExprVector::From(0.0, 0.0, 0.0);
+    }
+}
+
+void EntityBase::CubicSegmentNum(int k, Vector q[4]) const {
+    bool periodic = (type == Type::CUBIC_PERIODIC);
+    int points = periodic ? 3 + extraPoints : 4 + extraPoints;
+    std::vector<Vector> pts;
+    for(int p = 0; p < points; p++) pts.push_back(SK.GetEntity(point[p])->PointGetNum());
+    std::vector<std::vector<Vector>> segments;
+    SplineControlPoints(pts, extraPoints, periodic, &segments);
+    int s = SegmentOf(this, k);
+    for(int m = 0; m < 4; m++) q[m] = segments[s][m];
+}
+
+// A Bezier segment with these control points at u, from 0 at its start to 1 at
+// its end; or how fast that changes as u does; or how fast that does.
+static ExprVector BezierExprs(const ExprVector q[4], Expr *u, int derivative) {
+    Expr *v = Expr::From(1.0)->Minus(u);
+    if(derivative == 0) {
+        return q[0].ScaledBy(v->Times(v)->Times(v))
+            .Plus(q[1].ScaledBy(Expr::From(3.0)->Times(v)->Times(v)->Times(u)))
+            .Plus(q[2].ScaledBy(Expr::From(3.0)->Times(v)->Times(u)->Times(u)))
+            .Plus(q[3].ScaledBy(u->Times(u)->Times(u)));
+    } else if(derivative == 1) {
+        return q[1].Minus(q[0]).ScaledBy(v->Times(v))
+            .Plus(q[2].Minus(q[1]).ScaledBy(Expr::From(2.0)->Times(v)->Times(u)))
+            .Plus(q[3].Minus(q[2]).ScaledBy(u->Times(u)))
+            .ScaledBy(Expr::From(3.0));
+    }
+    return q[2].Minus(q[1].ScaledBy(Expr::From(2.0))).Plus(q[0]).ScaledBy(v)
+        .Plus(q[3].Minus(q[2].ScaledBy(Expr::From(2.0))).Plus(q[1]).ScaledBy(u))
+        .ScaledBy(Expr::From(6.0));
+}
+static Vector BezierNum(const Vector q[4], double u, int derivative) {
+    double v = 1 - u;
+    if(derivative == 0) {
+        return q[0].ScaledBy(v*v*v).Plus(q[1].ScaledBy(3*v*v*u))
+            .Plus(q[2].ScaledBy(3*v*u*u)).Plus(q[3].ScaledBy(u*u*u));
+    } else if(derivative == 1) {
+        return q[1].Minus(q[0]).ScaledBy(3*v*v).Plus(q[2].Minus(q[1]).ScaledBy(6*v*u))
+            .Plus(q[3].Minus(q[2]).ScaledBy(3*u*u));
+    }
+    return q[2].Minus(q[1].ScaledBy(2)).Plus(q[0]).ScaledBy(6*v)
+        .Plus(q[3].Minus(q[2].ScaledBy(2)).Plus(q[1]).ScaledBy(6*u));
+}
+
+// At t, as found for segment k, whichever t is in; which is how the solver
+// is given it, with k as t is before it solves.
+ExprVector EntityBase::CubicAtExprs(Expr *t, int k, int derivative, hEntity wrkpl) const {
+    ExprVector q[4];
+    CubicSegmentExprs(k, q, wrkpl);
+    return BezierExprs(q, t->Minus(Expr::From((double)k)), derivative);
+}
+Vector EntityBase::CubicAtNum(double t, int derivative) const {
+    int k = CubicSegmentAt(t);
+    Vector q[4];
+    CubicSegmentNum(k, q);
+    return BezierNum(q, t - k, derivative);
+}
+
+// The t of the place on the spline nearest a point: nearest of many along
+// each segment, then nearer still, where it's square to the spline.
+double EntityBase::CubicNearestT(Vector p) const {
+    const int SAMPLES = 32;
+    double best = 0, bestDistance = VERY_POSITIVE;
+    for(int k = 0; k < CubicSegments(); k++) {
+        Vector q[4];
+        CubicSegmentNum(k, q);
+        double u = 0, d = VERY_POSITIVE;
+        for(int i = 0; i <= SAMPLES; i++) {
+            double ui = (double)i / SAMPLES, di = BezierNum(q, ui, 0).Minus(p).Magnitude();
+            if(di < d) {
+                d = di;
+                u = ui;
+            }
+        }
+        for(int it = 0; it < 20; it++) {
+            Vector off = BezierNum(q, u, 0).Minus(p), d1 = BezierNum(q, u, 1),
+                   d2 = BezierNum(q, u, 2);
+            double f = off.Dot(d1), df = d1.Dot(d1) + off.Dot(d2);
+            // Only toward where it's nearest, not farthest.
+            if(df < LENGTH_EPS) break;
+            double step = f / df;
+            u = max(0.0, min(1.0, u - step));
+            if(fabs(step) < 1e-12) break;
+        }
+        d = BezierNum(q, u, 0).Minus(p).Magnitude();
+        if(d < bestDistance) {
+            bestDistance = d;
+            best = k + u;
+        }
+    }
+    return best;
 }
 
 bool EntityBase::IsWorkplane() const {

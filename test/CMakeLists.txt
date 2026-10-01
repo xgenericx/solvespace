@@ -53,6 +53,11 @@ set(testsuite_SOURCES
     constraint/arc_line_tangent/test.cpp
     constraint/cubic_line_tangent/test.cpp
     constraint/curve_curve_tangent/test.cpp
+    constraint/pt_on_cubic/test.cpp
+    constraint/cubic_line_tangent_at/test.cpp
+    constraint/cubic_line_normal/test.cpp
+    constraint/cubic_circle_tangent/test.cpp
+    constraint/cubic_cubic_tangent/test.cpp
     constraint/equal_radius/test.cpp
     constraint/where_dragged/test.cpp
     constraint/comment/test.cpp

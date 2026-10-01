@@ -287,10 +287,10 @@ bool System::SolveLeastSquares() {
         // the geometry to match it: dragging a link must turn the joint, not
         // be resisted by it.
         hParam hp = mat.param[c];
-        if((hp.v & 0xc0000000) == 0x40000000) {
-            hConstraint hc = { hp.v & 0x3fffffff };
+        hConstraint hc = ConstraintOfParam(hp);
+        if(hc.v != 0) {
             ConstraintBase *cb = SK.constraint.FindByIdNoOops(hc);
-            if(cb && cb->JointAngleHasParam()) scale[c] = 1000.0;
+            if(cb && cb->JointAngleHasParam() && hp.v == hc.param(0).v) scale[c] = 1000.0;
         }
         // Likewise a group's S, left free when it's dragged in pose mode.
         if((hp.v & 0x80000000) && (hp.v & 0xffff) == (uint32_t)Group::POSE_S_PARAM) {

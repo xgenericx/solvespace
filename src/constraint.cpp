@@ -51,6 +51,11 @@ std::string Constraint::DescriptionString() const {
         case Type::EQUAL_ANGLE:         s = C_("constr-name", "eq-angle"); break;
         case Type::EQUAL_LINE_ARC_LEN:  s = C_("constr-name", "eq-line-len-arc-len"); break;
         case Type::WHERE_DRAGGED:       s = C_("constr-name", "lock-where-dragged"); break;
+        case Type::PT_ON_CUBIC:         s = C_("constr-name", "pt-on-cubic"); break;
+        case Type::CUBIC_LINE_TANGENT_AT: s = C_("constr-name", "cubic-line-tangent-at"); break;
+        case Type::CUBIC_LINE_NORMAL:   s = C_("constr-name", "cubic-line-normal"); break;
+        case Type::CUBIC_CIRCLE_TANGENT: s = C_("constr-name", "cubic-circle-tangent"); break;
+        case Type::CUBIC_CUBIC_TANGENT: s = C_("constr-name", "cubic-cubic-tangent"); break;
         case Type::COMMENT:             s = C_("constr-name", "comment"); break;
         default:                        s = "???"; break;
     }
@@ -88,6 +93,8 @@ hConstraint Constraint::AddConstraint(Constraint *c, bool rememberForUndo) {
 
     hConstraint hc = SK.constraint.AddAndAssignId(c);
     SK.GetConstraint(hc)->Generate(&SK.param);
+    // With its own parameters, if it has any, from where everything is.
+    SK.GetConstraint(hc)->SeedParams();
 
     SS.MarkGroupDirty(c->group);
     SK.GetGroup(c->group)->dofCheckOk = false;
@@ -133,6 +140,19 @@ hConstraint Constraint::TryConstrain(Constraint::Type type, hEntity ptA, hEntity
 hConstraint Constraint::ConstrainCoincident(hEntity ptA, hEntity ptB) {
     return Constrain(Type::POINTS_COINCIDENT, ptA, ptB,
         Entity::NO_ENTITY, Entity::NO_ENTITY, /*other=*/false, /*other2=*/false);
+}
+
+// Whether an end of one is where an end of the other is, for those tangent at
+// their ends; a closed spline, or a circle, has none.
+static bool ShareAnEndpoint(hEntity ha, hEntity hb) {
+    Entity *a = SK.GetEntity(ha), *b = SK.GetEntity(hb);
+    if(!a->HasEndpoints() || !b->HasEndpoints()) return false;
+    for(Vector pa : { a->EndpointStart(), a->EndpointFinish() }) {
+        for(Vector pb : { b->EndpointStart(), b->EndpointFinish() }) {
+            if(pa.Equals(pb)) return true;
+        }
+    }
+    return false;
 }
 
 bool Constraint::ConstrainArcLineTangent(Constraint *c, Entity *line, Entity *arc,
@@ -508,6 +528,11 @@ void Constraint::MenuConstrain(Command id) {
                 c.ptA = gs.point[0];
                 c.entityA = gs.entity[0];
                 newcons.push_back(c);
+            } else if(gs.points == 1 && gs.cubics + gs.periodicCubics == 1 && gs.n == 2) {
+                c.type = Type::PT_ON_CUBIC;
+                c.ptA = gs.point[0];
+                c.entityA = gs.entity[0];
+                newcons.push_back(c);
             } else if(gs.points == 1 && gs.faces >= 1 && gs.n == gs.points+gs.faces) {
                 c.type = Type::PT_ON_FACE;
                 c.ptA = gs.point[0];
@@ -522,6 +547,7 @@ void Constraint::MenuConstrain(Command id) {
                         "    * a point and a workplane (point in plane)\n"
                         "    * a point and a line segment (point on line)\n"
                         "    * a point and a circle or arc (point on curve)\n"
+                        "    * a point and a cubic spline (point on curve)\n"
                         "    * a point and one to three plane faces (point on face(s))\n"));
                 return;
             }
@@ -1143,6 +1169,34 @@ void Constraint::MenuConstrain(Command id) {
                     c.entityB = gs.vector[k];
                     newcons.push_back(c);
                 }
+            } else if(gs.lineSegments == 1 && gs.cubics + gs.periodicCubics == 1 &&
+                      gs.n == 2 && !ShareAnEndpoint(gs.entity[0], gs.entity[1])) {
+                // Tangent anywhere along a spline, where it touches it; the
+                // spline first.
+                c.type = Type::CUBIC_LINE_TANGENT_AT;
+                c.entityA = gs.entity[0];
+                c.entityB = gs.entity[1];
+                if(SK.GetEntity(c.entityA)->type == Entity::Type::LINE_SEGMENT) {
+                    swap(c.entityA, c.entityB);
+                }
+                newcons.push_back(c);
+            } else if(gs.circlesOrArcs == 1 && gs.cubics + gs.periodicCubics == 1 &&
+                      gs.n == 2 && !ShareAnEndpoint(gs.entity[0], gs.entity[1])) {
+                // Likewise a circle or an arc.
+                c.type = Type::CUBIC_CIRCLE_TANGENT;
+                c.entityA = gs.entity[0];
+                c.entityB = gs.entity[1];
+                if(SK.GetEntity(c.entityA)->IsCircle()) {
+                    swap(c.entityA, c.entityB);
+                }
+                newcons.push_back(c);
+            } else if(gs.cubics + gs.periodicCubics == 2 && gs.n == 2 &&
+                      !ShareAnEndpoint(gs.entity[0], gs.entity[1])) {
+                // And another spline.
+                c.type = Type::CUBIC_CUBIC_TANGENT;
+                c.entityA = gs.entity[0];
+                c.entityB = gs.entity[1];
+                newcons.push_back(c);
             } else if(gs.lineSegments == 1 && gs.arcs == 1 &&
                       (gs.n == 2 || (gs.points == 1 && gs.n == 3))) {
                 Entity *line = SK.GetEntity(gs.entity[0]),
@@ -1199,7 +1253,10 @@ void Constraint::MenuConstrain(Command id) {
                         "    * two line segments, arcs, or beziers, that share "
                               "an endpoint (tangent)\n"
                         "    * two line segments, arcs, or beziers, that do not share "
-                              "an endpoint and the end point(s) of the curve(s) (tangent)\n"));
+                              "an endpoint and the end point(s) of the curve(s) (tangent)\n"
+                        "    * a bezier and a line segment, circle, arc, or another "
+                              "bezier, that do not share an endpoint (tangent anywhere "
+                              "along the bezier)\n"));
                         return;
             }
             SS.UndoRemember();
@@ -1216,13 +1273,24 @@ void Constraint::MenuConstrain(Command id) {
                 c.type = Type::PERPENDICULAR;
                 c.entityA = gs.vector[0];
                 c.entityB = gs.vector[1];
+            } else if(gs.lineSegments == 1 && gs.cubics + gs.periodicCubics == 1 && gs.n == 2) {
+                // Square to a spline where it meets it, anywhere along it; the
+                // spline first.
+                c.type = Type::CUBIC_LINE_NORMAL;
+                c.entityA = gs.entity[0];
+                c.entityB = gs.entity[1];
+                if(SK.GetEntity(c.entityA)->type == Entity::Type::LINE_SEGMENT) {
+                    swap(c.entityA, c.entityB);
+                }
             } else {
                 Error(_("Bad selection for perpendicular constraint. This "
                         "constraint can apply to:\n\n"
                         "    * two faces\n"
                         "    * two line segments\n"
                         "    * a line segment and a normal\n"
-                        "    * two normals\n"));
+                        "    * two normals\n"
+                        "    * a line segment and a bezier (normal to the bezier "
+                              "where it meets it)\n"));
                 return;
             }
             AddConstraint(&c);

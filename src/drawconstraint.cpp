@@ -663,6 +663,36 @@ bool Constraint::IsVisible() const {
     return false;
 }
 
+// A letter beside the place on a spline at t, out from it square to the
+// spline, as for a tangent at one of its ends; and where, as a reference.
+void Constraint::DoLetterAtCubic(Canvas *canvas, Canvas::hStroke hcs, const char *letter,
+                                 hEntity hcubic, hParam t, std::vector<Vector> *refs) {
+    const Camera &camera = canvas->GetCamera();
+    Vector u, v, n;
+    if(workplane == Entity::FREE_IN_3D) {
+        u = camera.projRight;
+        v = camera.projUp;
+        n = u.Cross(v);
+    } else {
+        EntityBase *wn = SK.GetEntity(workplane)->Normal();
+        u = wn->NormalU();
+        v = wn->NormalV();
+        n = wn->NormalN();
+    }
+    Entity *cubic = SK.GetEntity(hcubic);
+    double at = ParamValueNow(t, 0);
+    Vector p = cubic->CubicAtNum(at).Plus(cubic->ExplodeOffset());
+    Vector out = n.Cross(cubic->CubicAtNum(at, 1));
+    if(out.Magnitude() < LENGTH_EPS) out = u;
+    Vector textAt = p.Plus(out.WithMagnitude(14/camera.scale));
+
+    double textHeight = Style::TextHeight(GetStyle()) / camera.scale;
+    Vector ex = VectorFont::Builtin()->GetExtents(textHeight, letter);
+    canvas->DrawVectorText(letter, textHeight, textAt.Minus(ex.ScaledBy(0.5)),
+                           u.WithMagnitude(1), v.WithMagnitude(1), hcs);
+    if(refs) refs->push_back(textAt);
+}
+
 bool Constraint::DoLineExtend(Canvas *canvas, Canvas::hStroke hcs,
                               Vector p0, Vector p1, Vector pt, double salient) {
     Vector dir = p1.Minus(p0);
@@ -956,6 +986,7 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
         }
 
         case Type::PT_ON_CIRCLE:
+        case Type::PT_ON_CUBIC:
         case Type::PT_ON_LINE:
         case Type::PT_ON_FACE:
         case Type::PT_IN_PLANE: {
@@ -1511,6 +1542,22 @@ s:
             if(refs) refs->push_back(ref);
             return;
         }
+
+        case Type::CUBIC_LINE_TANGENT_AT:
+            DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
+            return;
+
+        case Type::CUBIC_LINE_NORMAL:
+            DoLetterAtCubic(canvas, hcs, "N", entityA, ParamAt(0), refs);
+            return;
+
+        case Type::CUBIC_CIRCLE_TANGENT:
+            DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
+            return;
+
+        case Type::CUBIC_CUBIC_TANGENT:
+            DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
+            return;
     }
     ssassert(false, "Unexpected constraint type");
 }
