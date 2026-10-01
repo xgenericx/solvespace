@@ -1547,9 +1547,47 @@ s:
             DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
             return;
 
-        case Type::CUBIC_LINE_NORMAL:
-            DoLetterAtCubic(canvas, hcs, "N", entityA, ParamAt(0), refs);
+        case Type::CUBIC_LINE_NORMAL: {
+            // A square corner where the line meets the spline, between the
+            // way the spline goes there and the line, toward the farther of
+            // its points; in a workplane, as projected into it.
+            Vector r, n;
+            if(workplane == Entity::FREE_IN_3D) {
+                r = camera.projRight;
+                n = r.Cross(camera.projUp);
+            } else {
+                EntityBase *wn = SK.GetEntity(workplane)->Normal();
+                r = wn->NormalU();
+                n = wn->NormalN();
+            }
+            Entity *cubic = SK.GetEntity(entityA), *line = SK.GetEntity(entityB);
+            double at = ParamValueNow(ParamAt(0), 0);
+            Vector p = cubic->CubicAtNum(at), along = cubic->CubicAtNum(at, 1),
+                   a = SK.GetEntity(line->point[0])->PointGetNum(),
+                   b = SK.GetEntity(line->point[1])->PointGetNum();
+            if(workplane != Entity::FREE_IN_3D) {
+                p = p.ProjectInto(workplane);
+                along = along.ProjectVectorInto(workplane);
+                a = a.ProjectInto(workplane);
+                b = b.ProjectInto(workplane);
+            }
+            Vector out = (a.Minus(p).Magnitude() > b.Minus(p).Magnitude()) ? a.Minus(p) : b.Minus(p);
+            // Square to the spline even before it's solved; and if the way
+            // either goes can't be told, square to the other.
+            if(along.Magnitude() < LENGTH_EPS) along = n.Cross(out);
+            if(along.Magnitude() < LENGTH_EPS) along = r;
+            out = out.Minus(along.ScaledBy(out.Dot(along) / along.Dot(along)));
+            if(out.Magnitude() < LENGTH_EPS) out = n.Cross(along);
+
+            Vector u = along.WithMagnitude(12/camera.scale),
+                   v = out.WithMagnitude(12/camera.scale);
+            p = p.Plus(cubic->ExplodeOffset());
+            Vector corner = p.Plus(u).Plus(v);
+            DoLine(canvas, hcs, p.Plus(u), corner);
+            DoLine(canvas, hcs, corner, p.Plus(v));
+            if(refs) refs->push_back(corner);
             return;
+        }
 
         case Type::CUBIC_CIRCLE_TANGENT: {
             // Out from the circle, in its plane, where it touches the spline,
