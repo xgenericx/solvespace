@@ -96,6 +96,8 @@ public:
     // that it's in. And whether it did.
     std::vector<ConstraintBase::OnCurve> segments;
     bool                            leftSegment;
+    // Whether to go along them as far as each step says, not in parts.
+    bool                            jumpAlongSplines;
 
     enum {
         // In general, the tag indicates the subsys that a variable/equation
@@ -850,6 +852,7 @@ public:
                      bool genForBBox = false);
     void SolveGroup(hGroup hg, bool andFindFree);
     void SolveGroupOnce(hGroup hg, bool andFindFree);
+    bool SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<double> *start);
     void SolveGroupAndReport(hGroup hg, bool andFindFree);
     SolveResult TestRankForGroup(hGroup hg, int *rank = NULL);
     void WriteEqSystemForGroup(hGroup hg);

@@ -394,11 +394,12 @@ bool System::NewtonSolve() {
         // only part of the way, again and again as it needs: so the solve goes
         // along the spline as it goes, and doesn't guess where the spline
         // will be from too far away, which can find it touching the wrong way.
+        // Unless it's to go there in one, as a last try.
         const double MOST_ALONG = 0.25;
         double part = 1;
         for(const auto &c : along) {
             double step = fabs(mat.X[c.first]);
-            if(step > MOST_ALONG) part = min(part, MOST_ALONG / step);
+            if(step > MOST_ALONG && !jumpAlongSplines) part = min(part, MOST_ALONG / step);
         }
 
         // Take the Newton step;

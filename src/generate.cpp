@@ -604,12 +604,34 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
 }
 
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
-    // A solve stops where a place on a spline reaches the end of a segment,
-    // to go on as the next; so enough solves to go along all of each spline,
-    // and more. And where everything was before, to go back to if they don't
-    // put each place on its spline.
-    int passes = 2;
+    // Where everything was before, to go back to if the solves don't put each
+    // place on a spline on it: going along the splines in parts, which keeps
+    // to the way things are, or if that fails, as far as each step says, which
+    // can go farther.
     std::vector<double> start;
+    auto restart = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = start[i++];
+    };
+    for(int jump = 0; jump < 2; jump++) {
+        if(jump == 1) {
+            if(start.empty()) return;
+            restart();
+        }
+        sys.jumpAlongSplines = (jump == 1);
+        if(SolveGroupPasses(hg, andFindFree, &start)) return;
+    }
+    restart();
+}
+
+// Solved for again and again, as places on splines go from one segment to
+// the next, and joint angles are counted round again: true once that's done,
+// solved or not, or false if it didn't put each place on a spline on it, and
+// so is to be tried another way, or gone back from to where it all started.
+bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<double> *start) {
+    // A solve stops where a place on a spline goes out of a segment, to go on
+    // as the next; so enough solves to go along all of each spline, and more.
+    int passes = 2;
     for(int pass = 0; pass < passes; pass++) {
         WriteEqSystemForGroup(hg);
 
@@ -626,16 +648,14 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         // And the places on splines.
         std::vector<ConstraintBase::OnCurve> along = ConstraintBase::PlacesOnCurves(hg);
         if(pass == 0 && !along.empty()) {
-            for(const Param &p : SK.param) start.push_back(p.val);
+            if(start->empty()) {
+                for(const Param &p : SK.param) start->push_back(p.val);
+            }
             for(const ConstraintBase::OnCurve &a : along) {
                 passes += 2 + SK.GetEntity(a.curve)->CubicSegments();
             }
             passes = min(passes, 64);
         }
-        auto restart = [&]() {
-            size_t i = 0;
-            for(Param &p : SK.param) p.val = start[i++];
-        };
 
         Group *g = SK.GetGroup(hg);
         g->solved.remove.Clear();
@@ -651,10 +671,8 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         g->solved.how = how;
         Platform::FreeAllTemporary();
         if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) {
-            // With everything where it was, not where a solve before this one
-            // left it.
-            if(pass > 0 && !start.empty()) restart();
-            return;
+            // Not solved; and with places on splines, to be gone back to.
+            return start->empty();
         }
 
         // Such a joint angle is solved for as any of the angles that are the
@@ -691,12 +709,12 @@ void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
         bool off = ConstraintBase::PlacesWentOff(along) || sys.leftSegment;
         if(off && pass == passes - 1) {
             // No solve put each place where its equations say.
-            restart();
             g->solved.how = SolveResult::DIDNT_CONVERGE;
-            return;
+            return false;
         }
-        if(!again && !off) return;
+        if(!again && !off) return true;
     }
+    return true;
 }
 
 void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {
