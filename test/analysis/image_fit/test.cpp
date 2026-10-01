@@ -1040,3 +1040,29 @@ TEST_CASE(snap_shown_while_drawing) {
     SS.GW.ClearPending();
     ForgetPlateSketch(ps);
 }
+
+// Drawing a circle over the image as the mouse does, with the snap shown,
+// then cancelling it with Esc, which takes it away again by undoing.
+TEST_CASE(snap_shown_then_cancelled) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakeSnapSketch();
+    // As clicking the center does, then dragging out the radius.
+    hRequest hr = SS.GW.AddRequest(Request::Type::CIRCLE);
+    SK.GetEntity(hr.entity(1))->PointForceTo(In3d(Point2d::From(30.1, 19.9)));
+    SK.GetEntity(hr.entity(64))->DistanceForceTo(0);
+    SS.GW.AddToPending(hr);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_NEW_RADIUS;
+    SS.GW.pending.circle = hr.entity(0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    DrawItAll();
+    SK.GetEntity(hr.entity(64))->DistanceForceTo(6.2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SolveSpaceUI::ImageSnapMove move;
+    CHECK_TRUE(SS.ImageSnapFor(SS.BeingDrawn(), &move));
+    DrawItAll();
+    SS.GW.MenuEdit(Command::UNSELECT_ALL);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    DrawItAll();
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    ForgetPlateSketch(ps);
+}

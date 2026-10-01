@@ -3398,3 +3398,35 @@ TEST_CASE(path_preview_cached) {
     SS.GW.DrawPosePreview(&cached, /*cached=*/true);
     CHECK_TRUE(cached.lines > 0);
 }
+
+// Drawing a circle in a pose group, with its paths previewed and its page
+// shown, then cancelling it with Esc, which undoes it: the page is shown
+// again before the sketch is generated from what the undo restored, while
+// the circle's points are still there; the moves aren't walked for them.
+TEST_CASE(cancel_drawing_in_pose_mode) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(SS.poseTiming.points[0]);
+    SS.TogglePosePreview(hg);
+    WindowsShown shown;
+    hRequest hr = SS.GW.AddRequest(Request::Type::CIRCLE);
+    SK.GetEntity(hr.entity(1))->PointForceTo(Vector::From(3, 2, 0));
+    SK.GetEntity(hr.entity(64))->DistanceForceTo(1);
+    SS.GW.AddToPending(hr);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_NEW_RADIUS;
+    SS.GW.pending.circle = hr.entity(0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    // The walk now has the circle's center among the group's points.
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    SS.TW.Show();
+    SS.GW.ClearSuper();
+    SS.UndoUndo();
+    CHECK_TRUE(SK.request.FindByIdNoOops(hr) == NULL);
+    SS.TW.Show();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(!SS.posePreview.paths.empty());
+}

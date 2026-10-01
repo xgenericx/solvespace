@@ -123,10 +123,17 @@ void SolveSpaceUI::PopOntoCurrentFrom(UndoStack *uk) {
     *ut = {};
 
     // And reset the state everywhere else in the program, since the
-    // sketch just changed a lot.
+    // sketch just changed a lot. The text window is shown again before the
+    // sketch is generated from what was restored, while its entities are
+    // still those from before; so the moves of a pose group, which it may
+    // show, are walked only after, and nothing gone is walked for.
+    SS.ForgetStalePoseTiming();
+    bool held = SS.poseWalk.hold;
+    SS.poseWalk.hold = true;
     SS.GW.ClearSuper();
     SS.TW.ClearSuper();
     SS.ReloadAllLinked(SS.saveFile);
+    SS.poseWalk.hold = held;
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     SS.ScheduleShowTW();
 
