@@ -297,6 +297,8 @@ Expr *ConstraintBase::ValueExpr() const {
                                                    : Expr::From(leader->valA);
         return theta->Times(Expr::From(jointRatio))->Plus(Expr::From(jointOffset));
     }
+    double blended;
+    if(BlendDriven(&blended)) return Expr::From(blended);
     if(IsPoseDriver()) {
         Group *g = SK.GetGroup(group);
         int k = g->PoseSegment(PoseSValue());
@@ -406,8 +408,29 @@ bool ConstraintBase::FreeWhileShaping() const {
 // to that pose; or else if it's a reference dimension.
 bool ConstraintBase::ActsAsReference() const {
     if(FreeWhileShaping()) return true;
+    // Where two moves are blended, the joints drive; of the rest, those held
+    // through both moves are held, and the others only measure.
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(g && g->poseBlendAt > 0 && CanChoosePoseDriver()) {
+        if(BlendDriven(NULL)) return false;
+        int at = g->poseBlendAt;
+        return !(PoseStateIn(at) == POSE_HELD && PoseStateIn(at + 1) == POSE_HELD);
+    }
     if(CanChoosePoseDriver()) return PoseStateInChosenMove() == POSE_FREE;
     return reference;
+}
+
+// While its group is held where two moves are blended, whether it's one of
+// the joints driven there, and to what.
+bool ConstraintBase::BlendDriven(double *value) const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || g->poseBlendAt <= 0) return false;
+    for(const auto &joint : g->poseBlendJoints) {
+        if(joint.first != h) continue;
+        if(value) *value = joint.second;
+        return true;
+    }
+    return false;
 }
 
 // Its group's S: where it was put, or while it's dragged, where the solver

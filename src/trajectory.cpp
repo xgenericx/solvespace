@@ -458,6 +458,96 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
         }
         poseTiming.moves.push_back(m);
     }
+    TimePoseBlends(g);
+}
+
+// Whether a dimension places a point that's followed, with another, as x and
+// y place the tip of an arm: which is how a move along a line is made.
+static bool PlacesAPoint(hConstraint hc) {
+    for(const auto &by : SS.poseTiming.pointDims) {
+        if(by.size() >= 2 && std::find(by.begin(), by.end(), hc) != by.end()) return true;
+    }
+    return false;
+}
+
+// Whether the move to the pose at index is made by the joints, as most are:
+// by dimensions that don't place a point that's followed.
+static bool IsJointMove(int to) {
+    bool any = false;
+    for(hConstraint hc : SS.poseTiming.dims) {
+        Constraint *c = SK.GetConstraint(hc);
+        if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+        if(PlacesAPoint(hc)) return false;
+        any = true;
+    }
+    return any;
+}
+
+// How long a move would speed up for, made by the joints, each going from its
+// value in the pose before to that in the pose after in proportion, as in a
+// move by the joints, as quick as their limits allow; or as typed.
+static double JointRampOf(const Group *g, int to) {
+    if(g->poseTime[to] > 0) {
+        double f = (g->poseAccel[to] > 0) ? g->poseAccel[to] : DEFAULT_ACCEL;
+        return min(0.5, f) * g->poseTime[to];
+    }
+    double V = INFINITY, A = INFINITY;
+    for(hConstraint hc : SS.poseTiming.joints) {
+        Constraint *c = SK.GetConstraint(hc);
+        double d = fabs(c->poseValue[to] - c->poseValue[to - 1]);
+        if(d < 1e-12) continue;
+        if(c->maxSpeed > 0) V = min(V, c->maxSpeed / d);
+        if(c->maxAccel > 0) A = min(A, c->maxAccel / d);
+    }
+    if(std::isfinite(V) && std::isfinite(A)) return (V * V / A >= 1) ? 1 / sqrt(A) : V / A;
+    if(std::isfinite(V)) return DEFAULT_ACCEL / (V * (1 - DEFAULT_ACCEL));
+    if(std::isfinite(A)) return 1 / sqrt(A);
+    return DEFAULT_ACCEL;
+}
+
+// The blends at the poses between two moves, Lloyd and Hayward's: the move
+// from a pose starts while the one to it is still slowing down, both go on at
+// once for a while, each at its own time, and the joints go from where the one
+// would have them to where the other would, smoothly. They're blended in the
+// joints, which is how the controller blends them, however the moves are made:
+// those that drive the moves made by the joints, or if none are, the
+// dimensions that don't place points. How long they overlap is a fraction of
+// the shorter of the time the one slows down for and the other speeds up for,
+// at most half of either move; and of a move along a line, the time that it
+// would speed up for, made by the joints instead. So it's the same whichever
+// way the moves go, from first to last or back, and the path is the same.
+void SolveSpaceUI::TimePoseBlends(Group *g) {
+    auto &tm = poseTiming;
+    int n = g->PoseCount();
+    tm.joints.clear();
+    for(int to = 1; to < n; to++) {
+        if(!IsJointMove(to)) continue;
+        for(hConstraint hc : tm.dims) {
+            if(SK.GetConstraint(hc)->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+            if(std::find(tm.joints.begin(), tm.joints.end(), hc) == tm.joints.end()) {
+                tm.joints.push_back(hc);
+            }
+        }
+    }
+    if(tm.joints.empty()) {
+        for(hConstraint hc : tm.dims) {
+            if(!PlacesAPoint(hc)) tm.joints.push_back(hc);
+        }
+    }
+    tm.blend.assign(n, 0);
+    tm.blendMiss.assign(n, std::vector<double>());
+    for(int at = 1; at + 1 < n && (int)tm.moves.size() == n - 1; at++) {
+        double f = max(0.0, min(1.0, g->poseBlend[at]));
+        if(f <= 0 || tm.joints.empty()) continue;
+        double into = IsJointMove(at) ? tm.moves[at - 1].accel : JointRampOf(g, at),
+               from = IsJointMove(at + 1) ? tm.moves[at].accel : JointRampOf(g, at + 1);
+        double most = 0.5 * min(tm.moves[at - 1].time, tm.moves[at].time);
+        tm.blend[at] = min(most, f * min(into, from));
+    }
+    tm.start.assign(tm.moves.size(), 0);
+    for(size_t k = 1; k < tm.moves.size(); k++) {
+        tm.start[k] = tm.start[k - 1] + tm.moves[k - 1].time - tm.blend[k];
+    }
 }
 
 // Whether the top speed and acceleration of a point in a move can be set: if
@@ -623,30 +713,113 @@ bool SolveSpaceUI::PoseTimingReady(hGroup hg) {
     return poseTiming.group == hg && (int)poseTiming.moves.size() == n - 1;
 }
 
+// From the start of the first move to the end of the last, less how long they
+// overlap where they're blended.
 double SolveSpaceUI::PoseTimelineLength(hGroup hg) {
     if(!PoseTimingReady(hg)) return 0;
-    double t = 0;
-    for(const PoseMoveTiming &m : poseTiming.moves) t += m.time;
-    return t;
+    const auto &tm = poseTiming;
+    if(tm.start.size() != tm.moves.size() || tm.moves.empty()) return 0;
+    return tm.start.back() + tm.moves.back().time;
 }
 
-// S at time t, from the first pose, and how fast it goes, and speeds up.
+// Where the moves are at time t, from the first pose: as poseTiming has them,
+// timed or not.
+static SolveSpaceUI::PoseWhen WhenAt(double t) {
+    const auto &tm = SS.poseTiming;
+    SolveSpaceUI::PoseWhen w = {};
+    w.next = -1;
+    int n = (int)tm.moves.size();
+    if(n == 0 || (int)tm.start.size() != n) return w;
+    t = max(0.0, min(tm.start.back() + tm.moves.back().time, t));
+    int k = 0;
+    while(k < n - 1 && t > tm.start[k + 1] + tm.blend[k + 1]) k++;
+    // Where the move to pose k + 1 and the one from it overlap; or else in
+    // move k, or the move from pose k, where it has overlapped the one before.
+    if(k + 1 < n && tm.blend[k + 1] > 0 && t >= tm.start[k + 1]) {
+        w.move = k;
+        w.local = t - tm.start[k];
+        w.next = k + 1;
+        w.nextLocal = t - tm.start[k + 1];
+        double T = tm.blend[k + 1], x = max(0.0, min(1.0, w.nextLocal / T));
+        // Smoothly, from no speed to no speed, an S-curve.
+        w.blend = x * x * (3 - 2 * x);
+        w.blendRate = 6 * x * (1 - x) / T;
+        w.blendAccel = (6 - 12 * x) / (T * T);
+    } else {
+        w.move = k;
+        w.local = t - tm.start[k];
+    }
+    double s, sd, sdd;
+    int counts = (w.next >= 0 && w.blend >= 0.5) ? w.next : w.move;
+    double local = (counts == w.move) ? w.local : w.nextLocal;
+    ProfileAt(ProfileOf(tm.moves[counts].time, tm.moves[counts].accel), local, &s, &sd, &sdd);
+    w.s = counts + s;
+    return w;
+}
+
+SolveSpaceUI::PoseWhen SolveSpaceUI::PoseWhenAt(hGroup hg, double t) {
+    if(!PoseTimingReady(hg)) {
+        PoseWhen w = {};
+        w.next = -1;
+        return w;
+    }
+    return WhenAt(t);
+}
+
+// S at time t, from the first pose, and how fast it goes, and speeds up: of
+// the move that counts more there, where two are blended.
 double SolveSpaceUI::PoseSAtTime(hGroup hg, double t, double *sDot, double *sDotDot) {
     double sd = 0, sdd = 0, s = 0;
     if(PoseTimingReady(hg)) {
-        int k = 0, n = (int)poseTiming.moves.size();
-        t = max(0.0, t);
-        while(k < n - 1 && t > poseTiming.moves[k].time) {
-            t -= poseTiming.moves[k].time;
-            k++;
-        }
+        PoseWhen w = WhenAt(t);
+        int k = (int)floor(w.s);
+        k = max(0, min((int)poseTiming.moves.size() - 1, k));
+        if(w.next >= 0) k = (w.blend >= 0.5) ? w.next : w.move;
+        double local = (k == w.move) ? w.local : w.nextLocal;
         Profile p = ProfileOf(poseTiming.moves[k].time, poseTiming.moves[k].accel);
-        ProfileAt(p, t, &s, &sd, &sdd);
+        ProfileAt(p, local, &s, &sd, &sdd);
         s += k;
     }
     if(sDot) *sDot = sd;
     if(sDotDot) *sDotDot = sdd;
     return s;
+}
+
+// A dimension that drives any move, along move k at s, from 0 to 1 along it:
+// in proportion, if it drives the move, or else as the walk found it.
+static double ValueAlong(size_t i, int k, double s) {
+    const auto &tm = SS.poseTiming;
+    Constraint *c = SK.GetConstraint(tm.dims[i]);
+    if(c->PoseStateIn(k + 1) == Constraint::POSE_DRIVES) {
+        return c->poseValue[k] + s * (c->poseValue[k + 1] - c->poseValue[k]);
+    }
+    if(i >= tm.values.size()) return NAN;
+    const std::vector<double> &y = tm.values[i];
+    double u = max(0.0, min(1.0, s)) * tm.steps;
+    int j = max(0, min(tm.steps - 1, (int)floor(u)));
+    int a = k * tm.steps + j;
+    if(a + 1 >= (int)y.size()) return NAN;
+    return y[a] + (u - j) * (y[a + 1] - y[a]);
+}
+
+// The joints where two moves are blended: each from where the one move would
+// have it to where the other would, each at its own time.
+bool SolveSpaceUI::PoseBlendedJoints(hGroup hg, const PoseWhen &w,
+                                     std::vector<std::pair<hConstraint, double>> *joints) {
+    joints->clear();
+    const auto &tm = poseTiming;
+    if(w.next < 0 || tm.group != hg) return false;
+    double sa, sb, sd, sdd;
+    ProfileAt(ProfileOf(tm.moves[w.move].time, tm.moves[w.move].accel), w.local, &sa, &sd, &sdd);
+    ProfileAt(ProfileOf(tm.moves[w.next].time, tm.moves[w.next].accel), w.nextLocal,
+              &sb, &sd, &sdd);
+    for(hConstraint hc : tm.joints) {
+        size_t i = std::find(tm.dims.begin(), tm.dims.end(), hc) - tm.dims.begin();
+        double a = ValueAlong(i, w.move, sa), b = ValueAlong(i, w.next, sb);
+        if(!std::isfinite(a) || !std::isfinite(b)) return false;
+        joints->push_back({ hc, a + w.blend * (b - a) });
+    }
+    return true;
 }
 
 // The time at which S is at s, from the first pose; beyond the poses, at
@@ -660,12 +833,19 @@ double SolveSpaceUI::PoseTimeAtS(hGroup hg, double s, bool walk) {
         return 0;
     }
     int n = (int)poseTiming.moves.size();
+    if((int)poseTiming.start.size() != n) return 0;
     s = max(0.0, min((double)n, s));
     int k = min(n - 1, (int)floor(s));
-    double t = 0;
-    for(int i = 0; i < k; i++) t += poseTiming.moves[i].time;
     Profile p = ProfileOf(poseTiming.moves[k].time, poseTiming.moves[k].accel);
-    return t + ProfileTimeAtS(p, s - k);
+    return poseTiming.start[k] + ProfileTimeAtS(p, s - k);
+}
+
+// The time that the group is at now: where it's held, blended, if it is.
+double SolveSpaceUI::PoseTimeNow(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return 0;
+    if(g->poseBlendAt > 0) return g->poseBlendTime;
+    return PoseTimeAtS(hg, g->poseS, /*walk=*/false);
 }
 
 // Sample what the dimensions that drive any move do, through all of them,
@@ -683,18 +863,22 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
     }
     tr.dims = poseTiming.dims;
     std::vector<PoseMoveTiming> moves = poseTiming.moves;
-    double start = 0;
+    // Each move, from where it starts, but where it's blended with the one
+    // before, from where that one has stopped, which the samples of that one
+    // go to.
+    std::vector<PoseWhen> when;
     for(size_t k = 0; k < moves.size(); k++) {
         int count = max(10, (int)ceil(moves[k].time * rate));
-        Profile p = ProfileOf(moves[k].time, moves[k].accel);
+        double overlap = (k > 0) ? poseTiming.blend[k] : 0;
         for(int j = (k == 0) ? 0 : 1; j <= count; j++) {
-            double tau = moves[k].time * j / count, s, sd, sdd;
-            ProfileAt(p, tau, &s, &sd, &sdd);
-            tr.time.push_back(start + tau);
-            tr.s.push_back(k + s);
-            tr.move.push_back((int)k);
+            double tau = moves[k].time * j / count;
+            if(k > 0 && tau <= overlap) continue;
+            PoseWhen w = WhenAt(poseTiming.start[k] + tau);
+            tr.time.push_back(poseTiming.start[k] + tau);
+            tr.s.push_back(w.s);
+            tr.move.push_back((w.next >= 0 && w.blend >= 0.5) ? w.next : w.move);
+            when.push_back(w);
         }
-        start += moves[k].time;
     }
     size_t count = tr.time.size(), dims = tr.dims.size();
     tr.value.assign(dims, std::vector<double>(count, 0));
@@ -708,6 +892,10 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
     const double s0 = g->poseS;
     const int editing = g->poseEditing;
     g->poseEditing = 0;
+    // Where it's held, blended, if it is, to go back to.
+    const int blendAt = g->poseBlendAt;
+    const double blendTime = g->poseBlendTime;
+    const std::vector<std::pair<hConstraint, double>> blendJoints = g->poseBlendJoints;
     std::vector<double> saved;
     for(const Param &p : SK.param) saved.push_back(p.val);
     auto restore = [&]() {
@@ -715,6 +903,12 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
         for(Param &p : SK.param) p.val = saved[i++];
     };
     auto solveAt = [&](size_t i) {
+        std::vector<std::pair<hConstraint, double>> joints;
+        if(when[i].next >= 0 && PoseBlendedJoints(hg, when[i], &joints)) {
+            HoldPoseBlended(hg, when[i], tr.time[i], joints);
+        } else {
+            SK.GetGroup(hg)->poseBlendAt = 0;
+        }
         SK.GetGroup(hg)->poseS = tr.s[i];
         SolveGroup(hg, /*andFindFree=*/false);
         if(!SK.GetGroup(hg)->IsSolvedOkay()) tr.solved = false;
@@ -736,14 +930,22 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
     g = SK.GetGroup(hg);
     g->poseS = s0;
     g->poseEditing = editing;
+    g->poseBlendAt = blendAt;
+    g->poseBlendTime = blendTime;
+    g->poseBlendJoints = blendJoints;
     SolveGroup(hg, /*andFindFree=*/false);
     restore();
 
+    // Those driving the move are as its profile says; but where two moves are
+    // blended, and of the rest, from the samples either side.
     for(size_t d = 0; d < dims; d++) {
         Constraint *c = SK.GetConstraint(tr.dims[d]);
+        auto drives = [&](size_t i) {
+            return when[i].next < 0 && c->PoseStateIn(tr.move[i] + 1) == Constraint::POSE_DRIVES;
+        };
         for(size_t i = 0; i < count; i++) {
             int k = tr.move[i], to = k + 1;
-            if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) {
+            if(drives(i)) {
                 double sd, sdd, delta = c->poseValue[to] - c->poseValue[k];
                 PoseSAtTime(hg, tr.time[i], &sd, &sdd);
                 // At the end of a move, at rest.
@@ -758,8 +960,7 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
         }
         // Those not driving, how fast their speeds change, likewise.
         for(size_t i = 0; i < count; i++) {
-            int to = tr.move[i] + 1;
-            if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) continue;
+            if(drives(i)) continue;
             size_t lo = (i > 0) ? i - 1 : i, hi = (i + 1 < count) ? i + 1 : i;
             double dt = tr.time[hi] - tr.time[lo];
             tr.accel[d][i] = (dt > 0) ? (tr.speed[d][hi] - tr.speed[d][lo]) / dt : 0;
@@ -805,7 +1006,8 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
     const auto &tm = poseTiming;
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || g->PoseCount() < 2 || tm.group != hg ||
-       (int)tm.moves.size() != g->PoseCount() - 1 || tm.steps < 1) {
+       (int)tm.moves.size() != g->PoseCount() - 1 || tm.steps < 1 ||
+       tm.start.size() != tm.moves.size()) {
         return tr;
     }
     tr.solved = true;
@@ -814,7 +1016,7 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
     tr.value.assign(dims, std::vector<double>(count, NAN));
     tr.speed.assign(dims, std::vector<double>(count, NAN));
     tr.accel.assign(dims, std::vector<double>(count, NAN));
-    int n = (int)tm.moves.size(), steps = tm.steps;
+    int steps = tm.steps;
     const double h = 1.0 / steps;
     // And the points: how far each has gone at each step of the walk, along
     // the path from one step to the next.
@@ -833,71 +1035,78 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
             gone[d][a] = gone[d][a - 1] + step;
         }
     }
-    for(size_t i = 0; i < count; i++) {
-        int k = 0;
-        double t = max(0.0, times[i]);
-        while(k < n - 1 && t > tm.moves[k].time) {
-            t -= tm.moves[k].time;
-            k++;
-        }
+    // Each at time tau into move k: their values, how fast they change, and
+    // how fast that does; and of the points, how far each has gone, where it
+    // is, and how fast that changes, and how fast that does.
+    struct At {
+        std::vector<double> value, speed, accel, travel;
+        std::vector<Vector> where, velocity, acceleration;
+    };
+    auto evaluate = [&](int k, double tau) {
+        At at;
+        at.value.assign(dims, NAN);
+        at.speed.assign(dims, NAN);
+        at.accel.assign(dims, NAN);
+        at.travel.assign(points, NAN);
+        at.where.assign(points, Vector::From(NAN, NAN, NAN));
+        at.velocity.assign(points, Vector::From(NAN, NAN, NAN));
+        at.acceleration.assign(points, Vector::From(NAN, NAN, NAN));
         Profile p = ProfileOf(tm.moves[k].time, tm.moves[k].accel);
         double s, sd, sdd;
-        ProfileAt(p, t, &s, &sd, &sdd);
-        tr.time.push_back(times[i]);
-        tr.s.push_back(k + s);
-        tr.move.push_back(k);
+        ProfileAt(p, tau, &s, &sd, &sdd);
         int to = k + 1;
         for(size_t d = 0; d < dims; d++) {
             Constraint *c = SK.constraint.FindByIdNoOops(tr.dims[d]);
             if(!c) continue;
             if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) {
                 double from = c->poseValue[k], delta = c->poseValue[to] - from;
-                tr.value[d][i] = from + delta * s;
-                tr.speed[d][i] = delta * sd;
-                tr.accel[d][i] = delta * sdd;
+                at.value[d] = from + delta * s;
+                at.speed[d] = delta * sd;
+                at.accel[d] = delta * sdd;
                 continue;
             }
             if(d >= tm.values.size()) continue;
             const std::vector<double> &y = tm.values[d];
             // Its value at step j of the move, and how fast that changes along
             // S there, and how fast that does.
-            auto at = [&](int j) {
+            auto value = [&](int j) {
                 int a = k * steps + j;
                 return (a >= 0 && a < (int)y.size()) ? y[a] : NAN;
             };
             auto d1 = [&](int j) {
                 int lo = max(0, j - 1), hi = min(steps, j + 1);
-                return (at(hi) - at(lo)) / ((hi - lo) * h);
+                return (value(hi) - value(lo)) / ((hi - lo) * h);
             };
             auto d2 = [&](int j) {
                 if(steps < 2) return 0.0;
                 j = max(1, min(steps - 1, j));
-                return (at(j + 1) - 2 * at(j) + at(j - 1)) / (h * h);
+                return (value(j + 1) - 2 * value(j) + value(j - 1)) / (h * h);
             };
             double u = s * steps;
             int j = max(0, min(steps - 1, (int)floor(u)));
             double f = u - j,
                    dy = d1(j) + f * (d1(j + 1) - d1(j)),
                    ddy = d2(j) + f * (d2(j + 1) - d2(j));
-            tr.value[d][i] = at(j) + f * (at(j + 1) - at(j));
-            tr.speed[d][i] = dy * sd;
-            tr.accel[d][i] = ddy * sd * sd + dy * sdd;
+            at.value[d] = value(j) + f * (value(j + 1) - value(j));
+            at.speed[d] = dy * sd;
+            at.accel[d] = ddy * sd * sd + dy * sdd;
         }
         // Likewise for the points, going in any direction.
         for(size_t d = 0; d < points; d++) {
             const std::vector<Vector> &y = tm.pointValues[d];
-            auto at = [&](int j) {
+            auto where = [&](int j) {
                 int a = k * steps + j;
                 return (a >= 0 && a < (int)y.size()) ? y[a] : Vector::From(NAN, NAN, NAN);
             };
             auto d1 = [&](int j) {
                 int lo = max(0, j - 1), hi = min(steps, j + 1);
-                return at(hi).Minus(at(lo)).ScaledBy(1.0 / ((hi - lo) * h));
+                return where(hi).Minus(where(lo)).ScaledBy(1.0 / ((hi - lo) * h));
             };
             auto d2 = [&](int j) {
                 if(steps < 2) return Vector::From(0, 0, 0);
                 j = max(1, min(steps - 1, j));
-                return at(j + 1).Minus(at(j).ScaledBy(2)).Plus(at(j - 1)).ScaledBy(1.0 / (h * h));
+                return where(j + 1).Minus(where(j).ScaledBy(2)).Plus(where(j - 1))
+                    .ScaledBy(1.0 / (h * h));
             };
             double u = s * steps;
             int j = max(0, min(steps - 1, (int)floor(u)));
@@ -906,11 +1115,53 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
                    ddy = d2(j).Plus(d2(j + 1).Minus(d2(j)).ScaledBy(f));
             int a = k * steps + j;
             if(a + 1 < (int)gone[d].size()) {
-                tr.pointTravel[d][i] = gone[d][a] + f * (gone[d][a + 1] - gone[d][a]);
+                at.travel[d] = gone[d][a] + f * (gone[d][a + 1] - gone[d][a]);
             }
-            if(Finite(dy) && Finite(ddy)) {
-                tr.pointSpeed[d][i] = dy.ScaledBy(sd).Magnitude();
-                tr.pointAccel[d][i] = ddy.ScaledBy(sd * sd).Plus(dy.ScaledBy(sdd)).Magnitude();
+            at.where[d] = where(j).Plus(where(j + 1).Minus(where(j)).ScaledBy(f));
+            at.velocity[d] = dy.ScaledBy(sd);
+            at.acceleration[d] = ddy.ScaledBy(sd * sd).Plus(dy.ScaledBy(sdd));
+        }
+        return at;
+    };
+    for(size_t i = 0; i < count; i++) {
+        PoseWhen w = WhenAt(times[i]);
+        tr.time.push_back(times[i]);
+        tr.s.push_back(w.s);
+        tr.move.push_back((w.next >= 0 && w.blend >= 0.5) ? w.next : w.move);
+        At at = evaluate(w.move, w.local);
+        // Where two moves are blended, from the one to the other: their
+        // values, and so how fast those change, and how fast that does, as
+        // the blend goes.
+        if(w.next >= 0) {
+            At b = evaluate(w.next, w.nextLocal);
+            double l = w.blend, dl = w.blendRate, ddl = w.blendAccel;
+            for(size_t d = 0; d < dims; d++) {
+                double dv = b.value[d] - at.value[d], ds = b.speed[d] - at.speed[d],
+                       da = b.accel[d] - at.accel[d];
+                at.accel[d] += l * da + 2 * dl * ds + ddl * dv;
+                at.speed[d] += l * ds + dl * dv;
+                at.value[d] += l * dv;
+            }
+            for(size_t d = 0; d < points; d++) {
+                Vector dv = b.where[d].Minus(at.where[d]),
+                       ds = b.velocity[d].Minus(at.velocity[d]),
+                       da = b.acceleration[d].Minus(at.acceleration[d]);
+                at.acceleration[d] = at.acceleration[d].Plus(da.ScaledBy(l))
+                    .Plus(ds.ScaledBy(2 * dl)).Plus(dv.ScaledBy(ddl));
+                at.velocity[d] = at.velocity[d].Plus(ds.ScaledBy(l)).Plus(dv.ScaledBy(dl));
+                at.travel[d] += l * (b.travel[d] - at.travel[d]);
+            }
+        }
+        for(size_t d = 0; d < dims; d++) {
+            tr.value[d][i] = at.value[d];
+            tr.speed[d][i] = at.speed[d];
+            tr.accel[d][i] = at.accel[d];
+        }
+        for(size_t d = 0; d < points; d++) {
+            tr.pointTravel[d][i] = at.travel[d];
+            if(Finite(at.velocity[d]) && Finite(at.acceleration[d])) {
+                tr.pointSpeed[d][i] = at.velocity[d].Magnitude();
+                tr.pointAccel[d][i] = at.acceleration[d].Magnitude();
             }
         }
     }

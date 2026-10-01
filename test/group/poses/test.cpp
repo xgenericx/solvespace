@@ -2170,8 +2170,12 @@ TEST_CASE(motion_window_tables) {
     int timeAt = (int)RowText(mw, moves).find("time"),
         rampAt = (int)RowText(mw, moves).find("speeds up");
     CHECK_TRUE(FindRow(mw, ">A to B", moves) == moves + 1);
+    // Between them, at B, whether the two are blended there: not yet.
+    int atB = FindRow(mw, "   at B", moves);
+    CHECK_TRUE(atB == moves + 2);
+    CHECK_TRUE(RowText(mw, atB).find("stop") != std::string::npos);
     int toC = FindRow(mw, " B to C", moves);
-    CHECK_TRUE(toC == moves + 2);
+    CHECK_TRUE(toC == moves + 3);
 
     // The move to C made auto: with no limits, it takes a second, and how
     // long it speeds up for is worked out, and says so.
@@ -2817,4 +2821,216 @@ TEST_CASE(drag_along_a_path_that_doubles_back) {
     CHECK_EQ_EPS(SS.GW.SAlongPath(mp, 0.6), 0.75);
     CHECK_EQ_EPS(SS.GW.SAlongPath(mp, 1.4), 1.25);
     SS.GW.pending.path.clear();
+}
+
+// Blending the moves at a pose between two, as Lloyd and Hayward do: the move
+// from B starts while the move to B is still slowing down, by a fraction of
+// the shorter of the time the one slows down for and the other speeds up for;
+// here, all of the half second the move to B slows down for, which takes that
+// much off the time of the moves.
+TEST_CASE(blend_overlaps_the_moves) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_EQ_EPS(SS.PoseTimelineLength(hg), 5);
+    CHECK_EQ_EPS(SS.poseTiming.blend[1], 0);
+
+    G()->poseBlend[1] = 1;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_EQ_EPS(SS.poseTiming.blend[1], 0.5);
+    CHECK_EQ_EPS(SS.PoseTimelineLength(hg), 4.5);
+    CHECK_EQ_EPS(SS.poseTiming.start[1], 1.5);
+    // Blended in the joints, which drive both moves.
+    const auto &joints = SS.poseTiming.joints;
+    CHECK_TRUE(std::find(joints.begin(), joints.end(), arm.shoulderAngle) != joints.end());
+    CHECK_TRUE(std::find(joints.begin(), joints.end(), arm.elbowAngle) != joints.end());
+
+    G()->poseBlend[1] = 0.5;
+    Retime();
+    CHECK_EQ_EPS(SS.poseTiming.blend[1], 0.25);
+    CHECK_EQ_EPS(SS.PoseTimelineLength(hg), 4.75);
+
+    // Kept with the file.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "blend.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    Platform::RemoveFile(path);
+    CHECK_EQ_EPS(G()->poseBlend[1], 0.5);
+}
+
+// Through the blend, the joints go smoothly from the one move to the other:
+// where it starts as the move to B, where it ends as the move from B, and the
+// speed of each without a jump at either end, an S-curve. In between, they're
+// not where the moves would have them, nor at B.
+TEST_CASE(blend_is_smooth) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseBlend[1] = 1;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    size_t i = TimedIndex(arm.shoulderAngle), j = TimedIndex(arm.elbowAngle);
+    const double e = 1e-6;
+    for(double edge : { 1.5, 2.0 }) {
+        SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, { edge - e, edge + e });
+        for(size_t d : { i, j }) {
+            CHECK_TRUE(fabs(tr.value[d][0] - tr.value[d][1]) < 1e-4);
+            CHECK_TRUE(fabs(tr.speed[d][0] - tr.speed[d][1]) < 1e-3);
+        }
+    }
+    // At 1.75 s, half way: the move to B is at 0.25 s from stopping, and the
+    // move from B 0.25 s from starting, each a quarter of the way through
+    // its ramp, and they're blended half and half.
+    SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, { 1.75 });
+    // Going 30 degrees in 2 s, speeding up for 0.5 s, at 1 / 0.75 of the move
+    // a second squared; then 40 degrees in 3 s, speeding up for 1.5 s, at
+    // 1 / 2.25.
+    double toB = 30 + 30 * (1 - (1 / 0.75) * 0.25 * 0.25 / 2),
+           fromB = 60 + 40 * ((1 / 2.25) * 0.25 * 0.25 / 2);
+    CHECK_EQ_EPS(tr.value[i][0], (toB + fromB) / 2);
+    CHECK_TRUE(fabs(tr.value[i][0] - 60) > 0.1);
+}
+
+// Played to a time in the blend, the group is held there by the joints, at
+// what the blend says; and moving S lets go of it.
+TEST_CASE(blend_holds_by_the_joints) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseBlend[1] = 1;
+    Retime();
+    CHECK_TRUE(SS.MovePoseToTime(hg, 1.8));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->poseBlendAt == 1);
+    CHECK_EQ_EPS(SS.PoseTimeNow(hg), 1.8);
+    SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, { 1.8 });
+    double shoulder = tr.value[TimedIndex(arm.shoulderAngle)][0],
+           elbow = tr.value[TimedIndex(arm.elbowAngle)][0];
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, shoulder);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, elbow);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(shoulder, elbow, 10, 8)));
+    CHECK_TRUE(G()->solved.dof == 0);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(G()->poseBlendAt == 0);
+}
+
+// The arm of move_by_tool_position, with its tip followed, and the move to C
+// made along a line by the tip's position: the move to B by the joints, 2 s,
+// slowing down for half a second, and the move to C, 3 s, speeding up to half
+// way; or the other way round, by the tip from C to B, then by the joints to
+// A. Blended at B by all that the move by the joints slows down for, or speeds
+// up for: the overlap is the same both ways.
+struct BlendedArm {
+    Arm         arm;
+    double      total;
+};
+static BlendedArm ArmBlendedAtB(bool backward, double blend, bool typed = true) {
+    BlendedArm b = {};
+    StubUndoMenus();
+    double first[2] = { 30, 45 }, last[2] = { 100, 40 };
+    if(backward) std::swap(first, last);
+    b.arm = MakeArm(first[0], first[1], 10, 8);
+    AddTipCoordinates(&b.arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(b.arm.shoulderAngle, 60);
+    SetValue(b.arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SetValue(b.arm.shoulderAngle, last[0]);
+    SetValue(b.arm.elbowAngle, last[1]);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    // The move by the tip: from B to C, or from C to B.
+    SS.MovePoseTo(hg, backward ? 0.5 : 1.5);
+    DriveByTip(b.arm);
+    int byJoints = backward ? 2 : 1, byTip = backward ? 1 : 2;
+    if(typed) {
+        G()->poseTime[byJoints] = 2;
+        G()->poseTime[byTip] = 3;
+        G()->poseAccel[byTip] = 0.5;
+    } else {
+        // Or as quick as the joints' limits allow, and the tip's: the move by
+        // the tip then speeds up for less than it would by the joints.
+        for(hConstraint hc : { b.arm.shoulderAngle, b.arm.elbowAngle }) {
+            Get(hc)->maxSpeed = 40;
+            Get(hc)->maxAccel = 30;
+        }
+        for(hConstraint hc : { b.arm.tipX, b.arm.tipY }) {
+            Get(hc)->maxSpeed = 4;
+            Get(hc)->maxAccel = 40;
+        }
+    }
+    G()->poseBlend[1] = blend;
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    b.total = SS.PoseTimelineLength(hg);
+    return b;
+}
+
+// A blend between a move by the joints and one along a line is timed as if
+// both were made by the joints, so it's the same whichever way they go: the
+// joints, and so the tip, go along the same path backward as forward, at each
+// time from the end as at that time from the start.
+TEST_CASE(blend_same_path_both_ways) {
+    for(bool typed : { true, false }) {
+        CHECK_LOAD("workplane.slvs");
+        BlendedArm forward = ArmBlendedAtB(/*backward=*/false, 1, typed);
+        hGroup hg = SS.GW.activeGroup;
+        CHECK_TRUE(SS.PoseTimingReady(hg));
+        double overlap = SS.poseTiming.blend[1], blendStart = SS.poseTiming.start[1];
+        CHECK_TRUE(overlap > 0);
+        if(typed) {
+            CHECK_EQ_EPS(overlap, 0.5);
+            CHECK_EQ_EPS(forward.total, 4.5);
+        } else {
+            // Timed as the move by the tip would be by the joints, which speed
+            // up for longer than the tip lets it.
+            CHECK_TRUE(overlap > SS.poseTiming.moves[1].accel * 2);
+        }
+        CHECK_TRUE(SS.poseTiming.joints.size() == 2);
+        // All the way along, and into the blend, through it, and out.
+        std::vector<double> times, inBlend;
+        for(int k = 0; k <= 90; k++) times.push_back(forward.total * k / 90);
+        for(double f : { 0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0 }) {
+            inBlend.push_back(blendStart + f * overlap);
+            times.push_back(inBlend.back());
+        }
+        SolveSpaceUI::PoseTrajectory there = SS.PoseCurves(hg, times);
+        size_t si = TimedIndex(forward.arm.shoulderAngle),
+               ei = TimedIndex(forward.arm.elbowAngle);
+        std::vector<Vector> tipThere;
+        for(double t : inBlend) {
+            CHECK_TRUE(SS.MovePoseToTime(hg, t));
+            CHECK_TRUE(Solved());
+            tipThere.push_back(PointAt(forward.arm.tip));
+        }
+        // The tip cuts the corner at B.
+        CHECK_TRUE(SS.poseTiming.blendMiss[1].size() == SS.poseTiming.points.size());
+        double miss = 0;
+        for(double m : SS.poseTiming.blendMiss[1]) miss = max(miss, m);
+        CHECK_TRUE(miss > 0.01);
+
+        CHECK_LOAD("workplane.slvs");
+        BlendedArm backward = ArmBlendedAtB(/*backward=*/true, 1, typed);
+        hg = SS.GW.activeGroup;
+        CHECK_TRUE(SS.PoseTimingReady(hg));
+        CHECK_EQ_EPS(SS.poseTiming.blend[1], overlap);
+        CHECK_EQ_EPS(backward.total, forward.total);
+        std::vector<double> fromEnd;
+        for(double t : times) fromEnd.push_back(backward.total - t);
+        SolveSpaceUI::PoseTrajectory back = SS.PoseCurves(hg, fromEnd);
+        size_t sb = TimedIndex(backward.arm.shoulderAngle),
+               eb = TimedIndex(backward.arm.elbowAngle);
+        for(size_t k = 0; k < times.size(); k++) {
+            CHECK_TRUE(fabs(back.value[sb][k] - there.value[si][k]) < 1e-6);
+            CHECK_TRUE(fabs(back.value[eb][k] - there.value[ei][k]) < 1e-6);
+        }
+        for(size_t k = 0; k < inBlend.size(); k++) {
+            CHECK_TRUE(SS.MovePoseToTime(hg, backward.total - inBlend[k]));
+            CHECK_TRUE(Solved());
+            CHECK_TRUE(PointAt(backward.arm.tip).Minus(tipThere[k]).Magnitude() < 1e-6);
+        }
+    }
 }

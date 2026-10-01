@@ -161,6 +161,18 @@ Poses:
   a dimension's value at a pose edits that pose. Pose mode can be turned on
   with fewer than two poses, which the poses then say; until there are two,
   drags turn the joints, to shape each pose before it's taught.
+* Moves can be blended at a pose between two, instead of stopping there, as
+  a robot controller blends them (Lloyd and Hayward): in the motion window,
+  a fraction from 0, to stop, to 1, of the shorter of the time the move to
+  the pose slows down for and the move from it speeds up for. The two moves
+  overlap for that long, each at its own time, and the joints go smoothly
+  from the one to the other, with no jump in speed. They're blended in the
+  joints, the dimensions driving the moves made by the joints, even where
+  one of the moves is along a line; and a move along a line is counted as
+  if made by the joints, so a blend takes as long either way, and the path
+  is the same backward as forward. How far the points followed miss the pose
+  is found by solving, and shown; and playing, scrubbing, the plots and the
+  export go through the blends.
 
 Misc:
 * Initialize the color picker to the current color instead of black.

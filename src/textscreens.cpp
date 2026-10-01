@@ -475,7 +475,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     }
     double total = 0;
     if(timed) {
-        for(const auto &m : SS.poseTiming.moves) total += m.time;
+        total = SS.PoseTimelineLength(hg);
     }
     // Printf() has no %g, so the numbers here are formatted beforehand. How
     // the moves go in time is in the motion window.

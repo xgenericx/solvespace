@@ -337,6 +337,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         } else if(c->JointLeader()) {
             // And any that follow a joint angle, with the value they follow.
             c->valA = c->FollowedValue();
+        } else if(c->BlendDriven(&c->valA)) {
+            // And the joints where two moves are blended, with theirs there.
         } else if(c->IsPoseDriver()) {
             // And any driving a move between poses, with their value at S.
             c->valA = c->ValueAtPose(c->PoseSValue());

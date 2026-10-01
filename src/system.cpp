@@ -460,6 +460,8 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     for(hParam hp : dragged) {
         if(param.FindByIdNoOops(hp)) dragging = true;
     }
+    // A drag lets go of where two moves are blended, to move along a move.
+    if(dragging) g->poseBlendAt = 0;
     g->poseEditDrag = dragging && g->PoseShaping();
     g->poseSFree = false;
     bool poseS = g->PoseModeActive() && param.FindByIdNoOops(g->PoseSParam());

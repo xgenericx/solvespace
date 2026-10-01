@@ -140,9 +140,12 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
     for(int i = n - 1; i >= at; i--) {
         g->poseTime[i + 1] = g->poseTime[i];
         g->poseAccel[i + 1] = g->poseAccel[i];
+        g->poseBlend[i + 1] = g->poseBlend[i];
     }
     g->poseTime[at] = 0;
     g->poseAccel[at] = 0;
+    // And stops there.
+    g->poseBlend[at] = 0;
     TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
 }
 
@@ -164,9 +167,11 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
     for(int i = index; i < Group::MAX_POSES - 1; i++) {
         g->poseTime[i] = g->poseTime[i + 1];
         g->poseAccel[i] = g->poseAccel[i + 1];
+        g->poseBlend[i] = g->poseBlend[i + 1];
     }
     g->poseTime[Group::MAX_POSES - 1] = 0;
     g->poseAccel[Group::MAX_POSES - 1] = 0;
+    g->poseBlend[Group::MAX_POSES - 1] = 0;
     int editing = g->poseEditing - 1;
     if(editing == index) {
         g->poseEditing = 0;
@@ -388,8 +393,10 @@ bool SolveSpaceUI::LearnNewPoseDimensions() {
 bool SolveSpaceUI::MovePoseTo(hGroup hg, double s1) {
     Group *g = SK.GetGroup(hg);
     if(!g->PoseModeActive()) return false;
-    // Which stops any pose being edited, from where the move then starts.
+    // Which stops any pose being edited, from where the move then starts; and
+    // being held where two moves are blended, from along the one there.
     g->poseEditing = 0;
+    g->poseBlendAt = 0;
     double s0 = g->poseS;
     int n = g->PoseCount();
 
@@ -435,6 +442,39 @@ bool SolveSpaceUI::MovePoseTo(hGroup hg, double s1) {
     return ok;
 }
 
+// Hold the group where two moves are blended, by the joints there, as the
+// next solve has it.
+void SolveSpaceUI::HoldPoseBlended(hGroup hg, const PoseWhen &w, double t,
+                                   const std::vector<std::pair<hConstraint, double>> &joints) {
+    Group *g = SK.GetGroup(hg);
+    g->poseBlendAt = w.next;
+    g->poseBlendTime = t;
+    g->poseBlendJoints = joints;
+    g->poseS = w.s;
+}
+
+void SolveSpaceUI::StopPoseBlend(hGroup hg) {
+    if(Group *g = SK.group.FindByIdNoOops(hg)) g->poseBlendAt = 0;
+}
+
+// Go to where the moves are at time t, as they're timed: along the move that
+// it's in, or where two are blended, along the one that counts more there,
+// which is near, and then held there by the joints.
+bool SolveSpaceUI::MovePoseToTime(hGroup hg, double t) {
+    Group *g = SK.GetGroup(hg);
+    if(!g->PoseModeActive() || !PoseTimingReady(hg)) return false;
+    PoseWhen w = PoseWhenAt(hg, t);
+    if(!MovePoseTo(hg, w.s)) return false;
+    std::vector<std::pair<hConstraint, double>> joints;
+    if(w.next < 0 || !PoseBlendedJoints(hg, w, &joints)) return true;
+    HoldPoseBlended(hg, w, t, joints);
+    poseWalk.hold = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    poseWalk.hold = false;
+    return SK.GetGroup(hg)->IsSolvedOkay();
+}
+
 // Step S to the next of the steps in the moves, either way.
 void SolveSpaceUI::StepPose(hGroup hg, int direction) {
     Group *g = SK.GetGroup(hg);
@@ -472,7 +512,7 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
     } else if(g->poseS <= 1e-6 || posePlay.direction == 0) {
         posePlay.direction = 1;
     }
-    posePlay.time = PoseTimeAtS(hg, g->poseS);
+    posePlay.time = PoseTimeNow(hg);
     posePlay.lastMillis = GetMilliseconds();
     if(!posePlay.timer) posePlay.timer = Platform::CreateTimer();
     posePlay.timer->onTimeout = [this] {
@@ -498,7 +538,7 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
             posePlay.time = 0;
             atEnd = true;
         }
-        if(!MovePoseTo(posePlay.group, PoseSAtTime(posePlay.group, posePlay.time))) {
+        if(!MovePoseToTime(posePlay.group, posePlay.time)) {
             StopPosePlay();
             Error(_("Stopped playing at S = %.3f, where the sketch can't be solved."),
                   SK.GetGroup(posePlay.group)->poseS);
@@ -751,9 +791,14 @@ void SolveSpaceUI::WalkPoseMoves() {
     if(!g || !g->PoseModeActive()) return;
 
     hGroup hg = g->h;
-    // While a pose is being edited, the moves are walked as they now are.
+    // While a pose is being edited, the moves are walked as they now are; and
+    // each move as it is, not where it's held blended with the next.
     int editing = g->poseEditing;
     g->poseEditing = 0;
+    const int blendAt = g->poseBlendAt;
+    const double blendTime = g->poseBlendTime;
+    const std::vector<std::pair<hConstraint, double>> blendJoints = g->poseBlendJoints;
+    g->poseBlendAt = 0;
     std::vector<hEntity> points;
     if(posePreview.group == hg) {
         for(hEntity he : posePreview.points) {
@@ -899,12 +944,52 @@ void SolveSpaceUI::WalkPoseMoves() {
     for(int k = kstart + 1; k <= kmax; k++) sample(k, /*forward=*/true);
     restore();
 
+    // Timed, and where moves are blended, how far each of the points followed
+    // misses the pose between them: the most, of many places in the blend,
+    // each solved for, from the one before.
+    UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
+    {
+        auto &tm = poseTiming;
+        const int SAMPLES = 16;
+        for(int at = 1; at + 1 < n && at < (int)tm.blend.size(); at++) {
+            if(tm.blend[at] <= 0) continue;
+            tm.blendMiss[at].assign(tm.points.size(), 0);
+            // From the pose, as the moves come to it.
+            SK.GetGroup(hg)->poseBlendAt = 0;
+            SK.GetGroup(hg)->poseS = at;
+            SolveGroup(hg, /*andFindFree=*/false);
+            for(int j = 0; j <= SAMPLES; j++) {
+                double t = tm.start[at] + tm.blend[at] * j / SAMPLES;
+                PoseWhen w = PoseWhenAt(hg, t);
+                std::vector<std::pair<hConstraint, double>> joints;
+                if(w.next < 0 || !PoseBlendedJoints(hg, w, &joints)) continue;
+                HoldPoseBlended(hg, w, t, joints);
+                SolveGroup(hg, /*andFindFree=*/false);
+                if(!SK.GetGroup(hg)->IsSolvedOkay()) continue;
+                for(size_t i = 0; i < tm.points.size() && i < tm.pointValues.size(); i++) {
+                    Vector pose = tm.pointValues[i][at * steps],
+                           now = SK.GetEntity(tm.points[i])->PointGetNum();
+                    if(!std::isfinite(pose.x) || !std::isfinite(pose.y) ||
+                       !std::isfinite(pose.z)) {
+                        continue;
+                    }
+                    tm.blendMiss[at][i] = max(tm.blendMiss[at][i], now.Minus(pose).Magnitude());
+                }
+            }
+            restore();
+        }
+        SK.GetGroup(hg)->poseBlendAt = 0;
+    }
+
     // And the solver's results for the group as they were, from the same start.
-    SK.GetGroup(hg)->poseS = s0;
-    SK.GetGroup(hg)->poseEditing = editing;
+    g = SK.GetGroup(hg);
+    g->poseS = s0;
+    g->poseEditing = editing;
+    g->poseBlendAt = blendAt;
+    g->poseBlendTime = blendTime;
+    g->poseBlendJoints = blendJoints;
     SolveGroup(hg, /*andFindFree=*/false);
     restore();
-    UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
     if(!previewing) {
         posePreview.paths.clear();
         posePreview.flags.clear();

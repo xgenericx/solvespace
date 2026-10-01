@@ -720,7 +720,35 @@ public:
         std::vector<double>                 pointPeakSpeed;
         std::vector<double>                 pointPeakAccel;
         std::vector<std::vector<Vector>>    pointValues;
+        // And the joints, which moves are blended in; when each move starts;
+        // and at each pose, how long the moves either side overlap, blended,
+        // and the most that each of the points misses the pose by there.
+        std::vector<hConstraint>            joints;
+        std::vector<double>                 start;
+        std::vector<double>                 blend;
+        std::vector<std::vector<double>>    blendMiss;
     } poseTiming;
+    // Where the moves are at a time: in one, or where two overlap, blended,
+    // the one before, and the one after, how far into each, and how far the
+    // blend has gone from the one to the other, and how fast that changes,
+    // and how fast that does; and S, as of the one that counts more there.
+    struct PoseWhen {
+        int     move;
+        double  local;
+        int     next;
+        double  nextLocal;
+        double  blend, blendRate, blendAccel;
+        double  s;
+    };
+    void TimePoseBlends(Group *g);
+    PoseWhen PoseWhenAt(hGroup hg, double t);
+    bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
+                           std::vector<std::pair<hConstraint, double>> *joints);
+    bool MovePoseToTime(hGroup hg, double t);
+    void HoldPoseBlended(hGroup hg, const PoseWhen &w, double t,
+                         const std::vector<std::pair<hConstraint, double>> &joints);
+    void StopPoseBlend(hGroup hg);
+    double PoseTimeNow(hGroup hg);
     // What the dimensions that drive any move do through all of the moves,
     // sampled in time: their values, and how fast those change, and speed up.
     struct PoseTrajectory {

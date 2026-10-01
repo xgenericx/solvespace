@@ -241,6 +241,16 @@ public:
     // the default. Each move starts and ends at rest.
     double      poseTime[MAX_POSES];
     double      poseAccel[MAX_POSES];
+    // At each pose between two moves, how much the move from it starts before
+    // the move to it has stopped, blending the two, as a fraction of the
+    // shorter of the time the one slows down for and the other speeds up for;
+    // 0 to stop there.
+    double      poseBlend[MAX_POSES];
+    // Not saved: while held where two moves are blended, the pose between
+    // them, and the time there, and the values that the joints are driven to.
+    int         poseBlendAt;
+    double      poseBlendTime;
+    std::vector<std::pair<hConstraint, double>> poseBlendJoints;
     // Points whose motion is followed in the motion window, besides those
     // that two or more of the dimensions driving any move place; and limits
     // on how fast any of them goes itself, and speeds up, or 0 for none. A
@@ -943,6 +953,7 @@ public:
     bool IsPoseEditable() const;
     bool FreeWhileShaping() const;
     bool ActsAsReference() const;
+    bool BlendDriven(double *value) const;
     double PoseSValue() const;
     double ValueAtPose(double s) const;
     void GenerateJointAngleEquation(IdList<Equation,hEquation> *l) const;

@@ -180,10 +180,18 @@ void MotionWindow::ShowMotion() {
     // The move that S is in, whose drivers are chosen, and whose peaks are
     // shown.
     int chosen = g->PoseDriversTo(g->poseS) - 1;
+    // Each pose at the time it's reached, or where it's blended past, half way
+    // through the blend.
+    if(tm.start.size() != tm.moves.size() || (int)tm.blend.size() != n) {
+        Printf(false, "%Ft motion%E of %s", g->DescriptionString().c_str());
+        Printf(false, "   %Fg(not timed yet)%E");
+        return;
+    }
     poseTimes.push_back(0);
-    for(const auto &m : tm.moves) poseTimes.push_back(poseTimes.back() + m.time);
-    totalTime = poseTimes.back();
-    nowTime = SS.PoseTimeAtS(hg, g->poseS, /*walk=*/false);
+    for(int at = 1; at + 1 < n; at++) poseTimes.push_back(tm.start[at] + tm.blend[at] / 2);
+    totalTime = tm.start.back() + tm.moves.back().time;
+    poseTimes.push_back(totalTime);
+    nowTime = SS.PoseTimeNow(hg);
 
     // Playing, and going to a time.
     bool playing = SS.posePlay.playing && SS.posePlay.group == hg;
@@ -278,6 +286,44 @@ void MotionWindow::ShowMotion() {
         col += WHY_COLS;
         AddTip(col, MAX_COLS, "from walking the move: whether what drives it is enough to "
                               "make it");
+
+        // At the pose it goes to, if another goes on from there: whether the
+        // two are blended, by how much, and how far that misses the pose.
+        if(to + 1 >= n) continue;
+        double f = g->poseBlend[to], overlap = tm.blend[to];
+        std::string how = (f > 0) ? ssprintf("%.3g", f) : std::string("stop"),
+                    what;
+        if(f > 0 && tm.joints.empty()) {
+            what = "nothing to blend in: no joints drive any move";
+        } else if(f > 0) {
+            what = ssprintf("overlap %.3g s", overlap);
+            const auto &miss = tm.blendMiss[to];
+            double most = 0;
+            size_t worst = 0;
+            for(size_t i = 0; i < miss.size(); i++) {
+                if(miss[i] > most) {
+                    most = miss[i];
+                    worst = i;
+                }
+            }
+            if(most > 0 && worst < tm.points.size()) {
+                what += ", " + PointName(tm.points[worst]) + " misses " +
+                        ssprintf("%c", Group::PoseName(to)) + " by " +
+                        SS.MmToString(most, /*editable=*/true) + " " + SS.UnitName();
+            }
+        }
+        std::string label = ssprintf("   at %c", Group::PoseName(to));
+        Printf(false, "%Bp  %s%s%Fl%Lb%D%f%s%E%s%Fp%s%E",
+               (k & 1) ? 'd' : 'a', label.c_str(), Pad(label, MOVE_COLS - 1).c_str(),
+               link, &ScreenChangeBlend, how.c_str(), Pad(how, TIME_COLS).c_str(),
+               (f > 0 && tm.joints.empty()) ? 'x' : 's', what.c_str());
+        AddTip(3 + MOVE_COLS, 3 + MOVE_COLS + TIME_COLS,
+               "blend: start the next move while this one slows down, as a fraction, from 0 "
+               "to stop here to 1, of the shorter of the time this one slows down for and "
+               "the next speeds up for, as made by the joints: click to change it");
+        AddTip(3 + MOVE_COLS + TIME_COLS, MAX_COLS,
+               "how long the moves overlap, blended in the joints, the same both ways; and "
+               "the most that any point followed misses the pose by, found by solving");
     }
     if(tm.dims.empty()) {
         Printf(true, "   %Fg(nothing drives any move)%E");
@@ -620,7 +666,7 @@ double MotionWindow::PlotTimeAcross(double width, int column, double x) {
 void MotionWindow::ScrubTo(double t) {
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || !g->PoseModeActive() || totalTime <= 0) return;
-    SS.MovePoseTo(group, SS.PoseSAtTime(group, max(0.0, min(totalTime, t))));
+    SS.MovePoseToTime(group, max(0.0, min(totalTime, t)));
     SS.ScheduleShowTW();
 }
 
@@ -835,6 +881,17 @@ void MotionWindow::ScreenChangeMoveTime(int link, uint32_t v) {
     SS.MW.edit.group = hg;
     SS.MW.edit.i = i;
 }
+// How much the moves either side of a pose are blended there.
+void MotionWindow::ScreenChangeBlend(int link, uint32_t v) {
+    hGroup hg = TextWindow::PoseLinkGroup(v);
+    int i = TextWindow::PoseLinkIndex(v);
+    Group *g = SK.GetGroup(hg);
+    SS.MW.EditAt(3 + MOVE_COLS, (g->poseBlend[i] > 0) ? ssprintf("%.6g", g->poseBlend[i])
+                                                      : std::string("stop"));
+    SS.MW.edit.meaning = TextWindow::Edit::POSE_BLEND;
+    SS.MW.edit.group = hg;
+    SS.MW.edit.i = i;
+}
 // How long a move with its time typed speeds up for, and slows down for.
 void MotionWindow::ScreenChangeRamp(int link, uint32_t v) {
     hGroup hg = TextWindow::PoseLinkGroup(v);
@@ -982,6 +1039,32 @@ bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
     return true;
 }
 
+// How much the moves either side of a pose are blended: from 0, or stop, to
+// stop there, to 1.
+bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || at < 1 || at + 1 >= g->PoseCount()) return false;
+    std::string t = s;
+    t.erase(0, t.find_first_not_of(" 	"));
+    t.erase(t.find_last_not_of(" 	") + 1);
+    double f = 0;
+    if(!t.empty() && t != "stop" && t != "STOP" && t != "Stop") {
+        Expr *e = Expr::From(t, /*popUpError=*/true);
+        if(!e) return false;
+        f = e->Eval();
+        if(f < 0 || f > 1) {
+            Error(_("A blend is from 0, to stop at the pose, to 1, overlapping the moves "
+                    "for all of the shorter of the time one slows down for and the other "
+                    "speeds up for."));
+            return false;
+        }
+    }
+    SS.UndoRemember();
+    g->poseBlend[at] = f;
+    SS.MarkGroupDirty(hg);
+    return true;
+}
+
 void MotionWindow::EditControlDone(std::string s) {
     using Edit = TextWindow::Edit;
     switch(edit.meaning) {
@@ -1013,6 +1096,10 @@ void MotionWindow::EditControlDone(std::string s) {
             SS.MarkGroupDirty(g->h);
             break;
         }
+
+        case Edit::POSE_BLEND:
+            EditBlend(edit.group, edit.i, s);
+            break;
 
         case Edit::POSE_AT_TIME: {
             Group *g = SK.group.FindByIdNoOops(edit.group);

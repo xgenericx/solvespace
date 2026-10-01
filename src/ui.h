@@ -428,7 +428,8 @@ public:
         POINT_MAX_SPEED       = 913,
         POINT_MAX_ACCEL       = 914,
         POINT_PEAK_SPEED      = 915,
-        POINT_PEAK_ACCEL      = 916
+        POINT_PEAK_ACCEL      = 916,
+        POSE_BLEND            = 917
     };
     struct {
         bool        showAgain;
@@ -705,11 +706,13 @@ public:
     // What's typed for them, shared with the property browser.
     static bool EditPlaySpeed(const std::string &s);
     static bool EditMoveTime(hGroup hg, int to, const std::string &s);
+    static bool EditBlend(hGroup hg, int at, const std::string &s);
 
     static void ScreenChangeSpeed(int link, uint32_t v);
     static void ScreenChangeTimeNow(int link, uint32_t v);
     static void ScreenChangeMoveTime(int link, uint32_t v);
     static void ScreenChangeRamp(int link, uint32_t v);
+    static void ScreenChangeBlend(int link, uint32_t v);
     static void ScreenChangeLimit(int link, uint32_t v);
     static void ScreenChangePeak(int link, uint32_t v);
     static void ScreenChangePointLimit(int link, uint32_t v);
