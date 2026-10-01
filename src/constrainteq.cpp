@@ -562,9 +562,11 @@ int ConstraintBase::ParamCount() const {
         case Type::CUBIC_CIRCLE_TANGENT:
             return 1;
 
-        // Where along each of the two.
+        // Where along each of the two; and in 3d, how many times as long the
+        // first one's tangent is as the second one's, for them to be along
+        // each other.
         case Type::CUBIC_CUBIC_TANGENT:
-            return 2;
+            return (workplane == EntityBase::FREE_IN_3D) ? 3 : 2;
 
         default:
             return 0;
@@ -648,6 +650,215 @@ bool ConstraintBase::PlacesWentOff(const std::vector<OnCurve> &along, ParamSet *
     return off;
 }
 
+// For two splines tangent to each other anywhere along both: a spline as
+// numbers, the four control points of each of its segments, in the
+// coordinates that the equations are written in, a workplane's or 3d; found
+// once, to look all along it.
+struct TouchingSpline {
+    std::vector<Vector> q;
+    int                 n;
+    bool                periodic;
+};
+
+static TouchingSpline TouchingSplineOf(const EntityBase *cubic, hEntity wrkpl) {
+    TouchingSpline s = {};
+    s.n = cubic->CubicSegments();
+    s.periodic = (cubic->type == EntityBase::Type::CUBIC_PERIODIC);
+    bool inPlane = (wrkpl != EntityBase::FREE_IN_3D);
+    Vector o = {}, u = {}, v = {};
+    if(inPlane) {
+        EntityBase *w = SK.GetEntity(wrkpl);
+        o = w->WorkplaneGetOffset();
+        u = w->Normal()->NormalU();
+        v = w->Normal()->NormalV();
+    }
+    for(int k = 0; k < s.n; k++) {
+        Vector q[4];
+        cubic->CubicSegmentNum(k, q);
+        for(Vector p : q) {
+            if(inPlane) p = Vector::From(p.Minus(o).Dot(u), p.Minus(o).Dot(v), 0);
+            s.q.push_back(p);
+        }
+    }
+    return s;
+}
+
+// Where it is at t, or how fast that changes along it, or how fast that does:
+// as the segment that t is in, which goes on past an end of one that isn't
+// closed, as the equations have it.
+static Vector TouchingSplineAt(const TouchingSpline &s, double t, int derivative) {
+    int k;
+    if(s.periodic) {
+        t -= s.n * floor(t / s.n);
+        k = min(s.n - 1, (int)floor(t));
+    } else {
+        k = max(0, min(s.n - 1, (int)floor(t)));
+    }
+    const Vector *q = &s.q[4*k];
+    double u = t - k, v = 1 - u;
+    if(derivative == 0) {
+        return q[0].ScaledBy(v*v*v).Plus(q[1].ScaledBy(3*v*v*u))
+            .Plus(q[2].ScaledBy(3*v*u*u)).Plus(q[3].ScaledBy(u*u*u));
+    } else if(derivative == 1) {
+        return q[1].Minus(q[0]).ScaledBy(3*v*v).Plus(q[2].Minus(q[1]).ScaledBy(6*v*u))
+            .Plus(q[3].Minus(q[2]).ScaledBy(3*u*u));
+    }
+    return q[2].Minus(q[1].ScaledBy(2)).Plus(q[0]).ScaledBy(6*v)
+        .Plus(q[3].Minus(q[2].ScaledBy(2)).Plus(q[1]).ScaledBy(6*u));
+}
+
+// Which way it goes at t, as a unit vector, and how fast that turns along it.
+static void TouchingSplineDirection(const TouchingSpline &s, double t, Vector *dir,
+                                    Vector *turn) {
+    Vector d = TouchingSplineAt(s, t, 1), dd = TouchingSplineAt(s, t, 2);
+    double m = d.Magnitude();
+    if(m < LENGTH_EPS) {
+        *dir = *turn = Vector::From(0, 0, 0);
+        return;
+    }
+    *dir = d.ScaledBy(1/m);
+    *turn = dd.Minus(dir->ScaledBy(dir->Dot(dd))).ScaledBy(1/m);
+}
+
+// How far from touching the splines are, at ta along the first and tb along
+// the second: the vector between their places, and the sine of the angle
+// between their directions, as the cross product of those, times a length;
+// and how each of those changes with ta, and with tb. The sum of their
+// squares, which is what's made least, is returned.
+static double TouchingMiss(const TouchingSpline &a, const TouchingSpline &b, double len,
+                           double ta, double tb, Vector miss[2], Vector change[2][2]) {
+    Vector ua, dua, ub, dub;
+    TouchingSplineDirection(a, ta, &ua, &dua);
+    TouchingSplineDirection(b, tb, &ub, &dub);
+    miss[0] = TouchingSplineAt(a, ta, 0).Minus(TouchingSplineAt(b, tb, 0));
+    miss[1] = ua.Cross(ub).ScaledBy(len);
+    change[0][0] = TouchingSplineAt(a, ta, 1);
+    change[0][1] = TouchingSplineAt(b, tb, 1).ScaledBy(-1);
+    change[1][0] = dua.Cross(ub).ScaledBy(len);
+    change[1][1] = ua.Cross(dub).ScaledBy(len);
+    return miss[0].MagSquared() + miss[1].MagSquared();
+}
+
+// The places along two splines where they come nearest to touching, which
+// is where a tangent constraint between them can have them touch with the
+// least change: near each other, and going nearly the same way, or opposite
+// ways. The angle between them counts as a length, its sine times a quarter
+// of how fast the two go along, which is about as far as a spline's points
+// must move to turn it by that much. So two that cross at a small angle, or
+// cross twice, a little one inside the other, are nearest touching at the
+// crossing, or between the two, where they're going the same way; but not
+// where they cross at a large angle. First of many places along each, then
+// nearer, from the best few of those.
+static void NearestTouch(const TouchingSpline &a, const TouchingSpline &b,
+                         double *ta, double *tb) {
+    const int SAMPLES = 16, BEST = 8;
+    struct Along {
+        std::vector<double> t;
+        std::vector<Vector> p, dir;
+        double              speed;
+    };
+    auto sample = [&](const TouchingSpline &s) {
+        Along al = {};
+        int count = s.n * SAMPLES + (s.periodic ? 0 : 1);
+        for(int i = 0; i < count; i++) {
+            double t = (double)i / SAMPLES;
+            Vector d = TouchingSplineAt(s, t, 1);
+            al.t.push_back(t);
+            al.p.push_back(TouchingSplineAt(s, t, 0));
+            al.dir.push_back(d.Magnitude() < LENGTH_EPS ? Vector::From(0, 0, 0)
+                                                        : d.WithMagnitude(1));
+            al.speed += d.Magnitude() / count;
+        }
+        return al;
+    };
+    Along sa = sample(a), sb = sample(b);
+    double len = (sa.speed + sb.speed) / 8;
+    int na = (int)sa.t.size(), nb = (int)sb.t.size();
+
+    std::vector<double> f(na * nb);
+    for(int i = 0; i < na; i++) {
+        for(int j = 0; j < nb; j++) {
+            f[i*nb + j] = sa.p[i].Minus(sb.p[j]).MagSquared() +
+                          sa.dir[i].Cross(sb.dir[j]).ScaledBy(len).MagSquared();
+        }
+    }
+    // Where it's least of all the places around it, going round a closed one.
+    struct Start {
+        double f;
+        int    i, j;
+    };
+    std::vector<Start> starts;
+    for(int i = 0; i < na; i++) {
+        for(int j = 0; j < nb; j++) {
+            bool least = true;
+            for(int di = -1; di <= 1 && least; di++) {
+                for(int dj = -1; dj <= 1 && least; dj++) {
+                    int ii = i + di, jj = j + dj;
+                    if(a.periodic) ii = WRAP(ii, na);
+                    if(b.periodic) jj = WRAP(jj, nb);
+                    if(ii < 0 || ii >= na || jj < 0 || jj >= nb) continue;
+                    if(f[ii*nb + jj] < f[i*nb + j]) least = false;
+                }
+            }
+            if(least) starts.push_back({ f[i*nb + j], i, j });
+        }
+    }
+    std::sort(starts.begin(), starts.end(),
+              [](const Start &x, const Start &y) { return x.f < y.f; });
+    if(starts.size() > (size_t)BEST) starts.resize(BEST);
+
+    // Then from each, nearer, by Gauss-Newton steps, made shorter while
+    // they'd leave them farther from touching; and on a spline that isn't
+    // closed, not past its ends.
+    auto within = [](const TouchingSpline &s, double t) {
+        return s.periodic ? t : max(0.0, min((double)s.n, t));
+    };
+    double best = VERY_POSITIVE;
+    *ta = sa.t[0];
+    *tb = sb.t[0];
+    for(const Start &st : starts) {
+        double x0 = sa.t[st.i], x1 = sb.t[st.j], damp = 1e-3;
+        Vector m[2], c[2][2];
+        double fx = TouchingMiss(a, b, len, x0, x1, m, c);
+        for(int it = 0; it < 50 && fx > 0; it++) {
+            double h00 = c[0][0].MagSquared() + c[1][0].MagSquared(),
+                   h01 = c[0][0].Dot(c[0][1]) + c[1][0].Dot(c[1][1]),
+                   h11 = c[0][1].MagSquared() + c[1][1].MagSquared(),
+                   g0  = c[0][0].Dot(m[0]) + c[1][0].Dot(m[1]),
+                   g1  = c[0][1].Dot(m[0]) + c[1][1].Dot(m[1]);
+            double a00 = h00 * (1 + damp) + 1e-30, a11 = h11 * (1 + damp) + 1e-30,
+                   det = a00*a11 - h01*h01;
+            double s0 = -(a11*g0 - h01*g1) / det, s1 = -(a00*g1 - h01*g0) / det;
+            double y0 = within(a, x0 + s0), y1 = within(b, x1 + s1);
+            Vector mn[2], cn[2][2];
+            double fy = TouchingMiss(a, b, len, y0, y1, mn, cn);
+            if(fy < fx) {
+                bool done = fabs(y0 - x0) + fabs(y1 - x1) < 1e-12;
+                x0 = y0;
+                x1 = y1;
+                fx = fy;
+                for(int r = 0; r < 2; r++) {
+                    m[r] = mn[r];
+                    c[r][0] = cn[r][0];
+                    c[r][1] = cn[r][1];
+                }
+                damp = max(damp / 4, 1e-9);
+                if(done) break;
+            } else {
+                damp *= 8;
+                if(damp > 1e8) break;
+            }
+        }
+        if(fx < best) {
+            best = fx;
+            *ta = x0;
+            *tb = x1;
+        }
+    }
+    if(a.periodic) *ta -= a.n * floor(*ta / a.n);
+    if(b.periodic) *tb -= b.n * floor(*tb / b.n);
+}
+
 // The first values of its own parameters, when they're new, from where
 // everything else is: for a place on a spline, where the spline is nearest
 // whatever's to be on it there, which the solver goes on from, and so can't
@@ -673,8 +884,23 @@ void ConstraintBase::SeedParams() {
         case Type::CUBIC_CIRCLE_TANGENT:
             return;
 
-        case Type::CUBIC_CUBIC_TANGENT:
+        case Type::CUBIC_CUBIC_TANGENT: {
+            // Where the two come nearest to touching; and in 3d, how many
+            // times as long the first one's tangent is as the second one's,
+            // as near as can be along it.
+            TouchingSpline a = TouchingSplineOf(SK.GetEntity(entityA), workplane),
+                           b = TouchingSplineOf(SK.GetEntity(entityB), workplane);
+            double ta, tb;
+            NearestTouch(a, b, &ta, &tb);
+            SK.GetParam(ParamAt(0))->val = ta;
+            SK.GetParam(ParamAt(1))->val = tb;
+            if(workplane == EntityBase::FREE_IN_3D) {
+                Vector da = TouchingSplineAt(a, ta, 1), db = TouchingSplineAt(b, tb, 1);
+                double dd = db.Dot(db);
+                SK.GetParam(ParamAt(2))->val = (dd > LENGTH_EPS) ? da.Dot(db) / dd : 1;
+            }
             return;
+        }
 
         default:
             return;
@@ -1540,8 +1766,27 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
         case Type::CUBIC_CIRCLE_TANGENT:
             return;
 
-        case Type::CUBIC_CUBIC_TANGENT:
+        case Type::CUBIC_CUBIC_TANGENT: {
+            // The two splines are at the same place, at tA along the first and
+            // tB along the second, with their tangents there along each other;
+            // each as the segment that its place was in before the solve.
+            EntityBase *ca = SK.GetEntity(entityA), *cb = SK.GetEntity(entityB);
+            hParam ta = ParamAt(0), tb = ParamAt(1);
+            int ka = ca->CubicSegmentAt(ParamValueNow(ta, 0)),
+                kb = cb->CubicSegmentAt(ParamValueNow(tb, 0));
+            ExprVector pa = ca->CubicAtExprs(Expr::From(ta), ka, 0, workplane),
+                       pb = cb->CubicAtExprs(Expr::From(tb), kb, 0, workplane),
+                       da = ca->CubicAtExprs(Expr::From(ta), ka, 1, workplane),
+                       db = cb->CubicAtExprs(Expr::From(tb), kb, 1, workplane);
+            AddEq(l, pa.Minus(pb), 0);
+            if(workplane == EntityBase::FREE_IN_3D) {
+                AddEq(l, VectorsParallel3d(da, db, ParamAt(2)), 3);
+            } else {
+                // In the workplane's coordinates, as for two parallel lines.
+                AddEq(l, (da.x->Times(db.y))->Minus(da.y->Times(db.x)), 2);
+            }
             return;
+        }
 
         case Type::COMMENT:
             return;
