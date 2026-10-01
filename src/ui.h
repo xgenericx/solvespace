@@ -769,6 +769,9 @@ public:
     std::shared_ptr<ViewportCanvas> canvas;
     std::shared_ptr<BatchCanvas>    persistentCanvas;
     bool persistentDirty;
+    // The path preview, which changes only when the moves are walked again.
+    std::shared_ptr<BatchCanvas>    previewCanvas;
+    bool previewDirty;
 
     // These parameters define the map from 2d screen coordinates to the
     // coordinates of the 3d sketch points. We will use an axonometric
@@ -1050,6 +1053,7 @@ public:
     void Invalidate(bool clearPersistent = false);
     void DrawEntities(Canvas *canvas, bool persistent);
     void DrawPersistent(Canvas *canvas);
+    void DrawPosePreview(Canvas *canvas, bool cached);
     void Draw(Canvas *canvas);
     void Paint();
 

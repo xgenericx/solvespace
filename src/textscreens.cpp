@@ -68,6 +68,7 @@ void TextWindow::ScreenShowGroupsSpecial(int link, uint32_t v) {
         }
     }
     SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
 }
 void TextWindow::ScreenActivateGroup(int link, uint32_t v) {
     SS.GW.activeGroup.v = v;

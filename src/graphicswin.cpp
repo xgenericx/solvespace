@@ -447,6 +447,8 @@ void GraphicsWindow::Init() {
                 canvas = NULL;
                 persistentCanvas = NULL;
                 persistentDirty = true;
+                previewCanvas = NULL;
+                previewDirty = true;
             };
             window->onRender = std::bind(&GraphicsWindow::Paint, this);
             window->onKeyboardEvent = std::bind(&GraphicsWindow::KeyboardEvent, this, _1);
@@ -462,6 +464,8 @@ void GraphicsWindow::Init() {
         if(canvas) {
             persistentCanvas = canvas->CreateBatch();
             persistentDirty = true;
+            previewCanvas = canvas->CreateBatch();
+            previewDirty = true;
         }
     }
 
@@ -1142,6 +1146,7 @@ void GraphicsWindow::MenuEdit(Command id) {
                 SS.GenerateAll(SolveSpaceUI::Generate::ALL);
             }
             SS.GW.persistentDirty = true;
+            SS.GW.previewDirty = true;
             break;
 
         case Command::SELECT_ALL: {

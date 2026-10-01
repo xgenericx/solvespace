@@ -714,6 +714,93 @@ void GraphicsWindow::DrawPersistent(Canvas *canvas) {
     }
 }
 
+// The group previewed as it moves between its poses: faintly, the lines and
+// curves that move, at each step, and fainter still beyond the poses; and the
+// paths of the points previewed, and through the blends. All of that is in
+// the sketch's own coordinates, and so the same however it's viewed, and is
+// cached: it changes only when the moves are walked again, not as S moves.
+// But not the tick at each step of a path, which is sized on the screen.
+void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
+    const Camera &camera = canvas->GetCamera();
+    Canvas::Stroke strokeAnalyze = Style::Stroke(Style::ANALYZE);
+    strokeAnalyze.layer = Canvas::Layer::FRONT;
+
+    // In front of everything, as the paths below are, so that no image or
+    // surface hides them; but behind the dimensions.
+    if(cached && !SS.posePreview.frames.empty()) {
+        Canvas::Stroke strokeFrame = Style::Stroke(Style::ANALYZE);
+        strokeFrame.layer = Canvas::Layer::FRONT;
+        strokeFrame.zIndex = 1;
+        strokeFrame.width = 1;
+        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(70);
+        Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
+        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(30);
+        Canvas::hStroke hcsFrameBeyond = canvas->GetStroke(strokeFrame);
+        const std::vector<int> &flags = SS.posePreview.flags;
+        for(size_t j = 0; j < SS.posePreview.frames.size() && j < flags.size(); j++) {
+            if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
+            Canvas::hStroke hcs = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED)
+                                  ? hcsFrameBeyond : hcsFrame;
+            for(const std::pair<Vector, Vector> &piece : SS.posePreview.frames[j]) {
+                canvas->DrawLine(piece.first, piece.second, hcs);
+            }
+        }
+    }
+
+    // And the paths previewed between the poses of a group: through each step,
+    // with a tick at each, so that how fast a point moves along its path shows;
+    // dashed beyond the poses, and in red where the sketch can't be solved.
+    if(SS.posePreview.paths.empty()) return;
+    Canvas::Stroke strokePath = strokeAnalyze;
+    strokePath.zIndex = 2;
+    Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
+    const std::vector<int> &flags = SS.posePreview.flags;
+    if(!cached) {
+        Vector tu = camera.projRight.WithMagnitude(3 / camera.scale),
+               tv = camera.projUp.WithMagnitude(3 / camera.scale);
+        for(const std::vector<Vector> &path : SS.posePreview.paths) {
+            for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
+                if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
+                canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcsPath);
+                canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcsPath);
+            }
+        }
+        return;
+    }
+    Canvas::Stroke strokeBeyond = strokePath;
+    strokeBeyond.stipplePattern = StipplePattern::DASH;
+    strokeBeyond.stippleScale = 4.0;
+    Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
+    Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
+    strokeFailed.layer = Canvas::Layer::FRONT;
+    strokeFailed.zIndex = 2;
+    Canvas::hStroke hcsFailed = canvas->GetStroke(strokeFailed);
+    for(const std::vector<Vector> &path : SS.posePreview.paths) {
+        for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
+            int a = flags[j - 1], b = flags[j];
+            Canvas::hStroke hcs = hcsPath;
+            if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
+               a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH) {
+                hcs = hcsFailed;
+            } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
+                      b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
+                hcs = hcsBeyond;
+            }
+            canvas->DrawLine(path[j - 1], path[j], hcs);
+        }
+    }
+    // And where moves are blended, the path taken through the blend, cutting
+    // the corner, bolder, in another colour.
+    Canvas::Stroke strokeBlend = strokePath;
+    strokeBlend.width += 2;
+    strokeBlend.zIndex = 3;
+    strokeBlend.color = RgbaColor::FromFloat(0.1f, 0.85f, 0.35f);
+    Canvas::hStroke hcsBlend = canvas->GetStroke(strokeBlend);
+    for(const std::vector<Vector> &path : SS.posePreview.blendPaths) {
+        for(size_t j = 1; j < path.size(); j++) canvas->DrawLine(path[j - 1], path[j], hcsBlend);
+    }
+}
+
 void GraphicsWindow::Draw(Canvas *canvas) {
     const Camera &camera = canvas->GetCamera();
 
@@ -785,79 +872,20 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     canvas->DrawEdges(tracedEdges, hcsAnalyze);
     tracedEdges.Clear();
 
-    // The group previewed as it moves between its poses: faintly, the lines
-    // and curves that move, at each step, and fainter still beyond the poses.
-    // In front of everything, as the paths below are, so that no image or
-    // surface hides them; but behind the dimensions.
-    if(!SS.posePreview.frames.empty()) {
-        Canvas::Stroke strokeFrame = Style::Stroke(Style::ANALYZE);
-        strokeFrame.layer = Canvas::Layer::FRONT;
-        strokeFrame.zIndex = 1;
-        strokeFrame.width = 1;
-        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(70);
-        Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
-        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(30);
-        Canvas::hStroke hcsFrameBeyond = canvas->GetStroke(strokeFrame);
-        const std::vector<int> &flags = SS.posePreview.flags;
-        for(size_t j = 0; j < SS.posePreview.frames.size() && j < flags.size(); j++) {
-            if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
-            Canvas::hStroke hcs = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED)
-                                  ? hcsFrameBeyond : hcsFrame;
-            for(const std::pair<Vector, Vector> &piece : SS.posePreview.frames[j]) {
-                canvas->DrawLine(piece.first, piece.second, hcs);
-            }
+    // The group previewed as it moves between its poses: what doesn't change
+    // as S does, or as the view does, drawn once, till it does; and the rest.
+    if(previewCanvas != NULL) {
+        if(previewDirty) {
+            previewDirty = false;
+            previewCanvas->Clear();
+            DrawPosePreview(&*previewCanvas, /*cached=*/true);
+            previewCanvas->Finalize();
         }
+        previewCanvas->Draw();
+    } else {
+        DrawPosePreview(canvas, /*cached=*/true);
     }
-
-    // And the paths previewed between the poses of a group: through each step,
-    // with a tick at each, so that how fast a point moves along its path shows;
-    // dashed beyond the poses, and in red where the sketch can't be solved.
-    if(!SS.posePreview.paths.empty()) {
-        Canvas::Stroke strokePath = strokeAnalyze;
-        strokePath.zIndex = 2;
-        Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
-        Canvas::Stroke strokeBeyond = strokePath;
-        strokeBeyond.stipplePattern = StipplePattern::DASH;
-        strokeBeyond.stippleScale = 4.0;
-        Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
-        Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
-        strokeFailed.layer = Canvas::Layer::FRONT;
-        strokeFailed.zIndex = 2;
-        Canvas::hStroke hcsFailed = canvas->GetStroke(strokeFailed);
-
-        const std::vector<int> &flags = SS.posePreview.flags;
-        Vector tu = camera.projRight.WithMagnitude(3 / camera.scale),
-               tv = camera.projUp.WithMagnitude(3 / camera.scale);
-        for(const std::vector<Vector> &path : SS.posePreview.paths) {
-            for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
-                if(flags[j] != SolveSpaceUI::POSE_SAMPLE_FAILED) {
-                    canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcsPath);
-                    canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcsPath);
-                }
-                if(j == 0) continue;
-                int a = flags[j - 1], b = flags[j];
-                Canvas::hStroke hcs = hcsPath;
-                if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
-                   a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH) {
-                    hcs = hcsFailed;
-                } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
-                          b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
-                    hcs = hcsBeyond;
-                }
-                canvas->DrawLine(path[j - 1], path[j], hcs);
-            }
-        }
-        // And where moves are blended, the path taken through the blend,
-        // cutting the corner, bolder, in another colour.
-        Canvas::Stroke strokeBlend = strokePath;
-        strokeBlend.width += 2;
-        strokeBlend.zIndex = 3;
-        strokeBlend.color = RgbaColor::FromFloat(0.1f, 0.85f, 0.35f);
-        Canvas::hStroke hcsBlend = canvas->GetStroke(strokeBlend);
-        for(const std::vector<Vector> &path : SS.posePreview.blendPaths) {
-            for(size_t j = 1; j < path.size(); j++) canvas->DrawLine(path[j - 1], path[j], hcsBlend);
-        }
-    }
+    DrawPosePreview(canvas, /*cached=*/false);
 
     Canvas::Stroke strokeError = Style::Stroke(Style::DRAW_ERROR);
     strokeError.layer = Canvas::Layer::FRONT;

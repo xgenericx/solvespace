@@ -456,6 +456,7 @@ void TextWindow::ScreenLoadFactoryDefaultStyles(int link, uint32_t v) {
     Style::LoadFactoryDefaults();
     SS.TW.GoToScreen(Screen::LIST_OF_STYLES);
     SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
 }
 
 void TextWindow::ScreenCreateCustomStyle(int link, uint32_t v) {
@@ -526,6 +527,7 @@ void TextWindow::ScreenChangeStylePatternType(int link, uint32_t v) {
     Style *s = Style::Get(hs);
     s->stippleType = (StipplePattern)(link - 1);
     SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
 }
 
 void TextWindow::ScreenChangeStyleMetric(int link, uint32_t v) {
@@ -745,6 +747,7 @@ bool TextWindow::EditControlDoneForStyles(const std::string &str) {
         default: return false;
     }
     SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
     return true;
 }
 

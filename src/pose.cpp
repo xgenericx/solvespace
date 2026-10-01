@@ -616,6 +616,7 @@ int SolveSpaceUI::PoseDrivers(hGroup hg, int to) {
 }
 
 void SolveSpaceUI::ClearPosePreview() {
+    GW.previewDirty = true;
     posePreview.group = {};
     posePreview.points.clear();
     posePreview.paths.clear();
@@ -784,6 +785,8 @@ void SolveSpaceUI::UpdatePoseWalk() {
 // arrangements, like an arm with its elbow up or down; and the paths of the
 // points previewed. Then put everything back as it was.
 void SolveSpaceUI::WalkPoseMoves() {
+    // Whatever it finds, the preview is drawn again from.
+    GW.previewDirty = true;
     poseWalk.dirty = false;
     poseWalk.group = {};
     poseWalk.segmentDof.clear();
