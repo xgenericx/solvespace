@@ -137,6 +137,7 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
     }
 
     if(!leftDown && (pending.operation == Pending::DRAGGING_POINTS ||
+                     pending.operation == Pending::DRAGGING_ALONG_PATH ||
                      pending.operation == Pending::DRAGGING_MARQUEE))
     {
         ClearPending();
@@ -225,7 +226,11 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
                     ClearSelection();
                     MakeSelected(dragEntity);
                 }
-                if(e->type == Entity::Type::CIRCLE && selection.n <= 1) {
+                if(StartDraggingAlongPath(dragEntity)) {
+                    // In pose mode, moving between the poses: along the
+                    // path that it takes, by moving S.
+                    hover.Clear();
+                } else if(e->type == Entity::Type::CIRCLE && selection.n <= 1) {
                     // Drag the radius.
                     pending.circle = dragEntity;
                     pending.operation = Pending::DRAGGING_RADIUS;
@@ -310,6 +315,18 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
             UpdateDraggedNum(&(c->disp.offset), x, y);
             orig.mouse = mp;
             Invalidate();
+            return;
+        }
+
+        case Pending::DRAGGING_ALONG_PATH: {
+            // S where the path comes nearest the mouse, and the group solved
+            // there, as by going to it; nothing pulled toward the mouse.
+            Group *g = SK.GetGroup(activeGroup);
+            double s = SAlongPath(mp, g->poseS);
+            if(fabs(s - g->poseS) > 1e-9) SS.MovePoseTo(g->h, s);
+            orig.mouse = mp;
+            Invalidate();
+            SS.ScheduleShowTW();
             return;
         }
 
@@ -1336,6 +1353,14 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
     orig.mouseDown = false;
 
     switch(pending.operation) {
+        case Pending::DRAGGING_ALONG_PATH:
+            // Only S moved, so the moves are as they were.
+            if(!hoverWasSelectedOnMousedown) ClearSelection();
+            hoverWasSelectedOnMousedown = false;
+            ClearPending();
+            Invalidate();
+            break;
+
         case Pending::DRAGGING_POINTS:
         case Pending::DRAGGING_CONSTRAINT:
         case Pending::DRAGGING_NORMAL:

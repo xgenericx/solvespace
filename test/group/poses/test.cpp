@@ -2745,3 +2745,76 @@ TEST_CASE(follow_any_point) {
     SS.GW.ClearSelection();
 }
 
+
+// In pose mode, moving between the poses, a drag goes along the path that
+// what's dragged takes: S moves to where the path comes nearest the mouse,
+// and the group is solved there, as by going to it.
+TEST_CASE(drag_along_the_path) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.GW.scale = 20;
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    Retime();
+
+    // Grabbing the tip, its path, as walked.
+    SS.GW.orig.mouseOnButtonDown = SS.GW.ProjectPoint(PointAt(arm.tip));
+    CHECK_TRUE(SS.GW.StartDraggingAlongPath(arm.tip));
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_ALONG_PATH);
+    const std::vector<Vector> &path = SS.GW.pending.path;
+    int steps = G()->PoseSteps();
+    CHECK_TRUE((int)path.size() == 2 * steps + 1);
+    // The mouse where the tip is at S = 1.3: S goes there, and the tip.
+    int k = (int)round(1.3 * steps);
+    double s = SS.GW.SAlongPath(SS.GW.ProjectPoint(path[k]), G()->poseS);
+    CHECK_EQ_EPS(s, (double)k / steps);
+    CHECK_TRUE(SS.MovePoseTo(hg, s));
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), path[k]));
+    // Past the last pose, no further than it.
+    Point2d end = SS.GW.ProjectPoint(path.back()),
+            before = SS.GW.ProjectPoint(path[path.size() - 2]);
+    s = SS.GW.SAlongPath(end.Plus(end.Minus(before).ScaledBy(10)), G()->poseS);
+    CHECK_EQ_EPS(s, 2);
+    SS.GW.ClearPending(false);
+
+    // Grabbing the second link a quarter of the way along it, from the elbow:
+    // the path of that place on it.
+    hEntity link = arm.tip.request().entity(0);
+    Point2d a = SS.GW.ProjectPoint(PointAt(arm.elbow)), b = SS.GW.ProjectPoint(PointAt(arm.tip));
+    SS.GW.orig.mouseOnButtonDown = a.Plus(b.Minus(a).ScaledBy(0.25));
+    CHECK_TRUE(SS.GW.StartDraggingAlongPath(link));
+    const auto &walk = SS.poseWalk;
+    size_t ie = std::find(walk.points.begin(), walk.points.end(), arm.elbow) - walk.points.begin(),
+           it = std::find(walk.points.begin(), walk.points.end(), arm.tip) - walk.points.begin();
+    for(size_t j = 0; j < SS.GW.pending.path.size(); j += 7) {
+        Vector at = walk.pointsAt[ie][j].Plus(
+            walk.pointsAt[it][j].Minus(walk.pointsAt[ie][j]).ScaledBy(0.25));
+        CHECK_TRUE(CloseTo(SS.GW.pending.path[j], at));
+    }
+    SS.GW.ClearPending(false);
+
+    // Not what doesn't move with S, like the base; nor while editing a pose.
+    CHECK_FALSE(SS.GW.StartDraggingAlongPath(arm.baseLine.request().entity(1)));
+    SS.EditPose(hg, 1);
+    CHECK_FALSE(SS.GW.StartDraggingAlongPath(arm.tip));
+    SS.StopPoseEdit(hg);
+}
+
+// Along a path that doubles back on itself, the place nearest the mouse is
+// found from where S is, not from wherever else the path comes as near.
+TEST_CASE(drag_along_a_path_that_doubles_back) {
+    CHECK_LOAD("workplane.slvs");
+    TimedArm();
+    SS.GW.scale = 20;
+    int steps = G()->PoseSteps();
+    std::vector<Vector> path;
+    for(int k = 0; k <= 2 * steps; k++) {
+        double x = (k <= steps) ? k : 2 * steps - k;
+        path.push_back(Vector::From(x, 0, 0));
+    }
+    SS.GW.pending.path = path;
+    Point2d mp = SS.GW.ProjectPoint(Vector::From(0.75 * steps, 0, 0));
+    CHECK_EQ_EPS(SS.GW.SAlongPath(mp, 0.6), 0.75);
+    CHECK_EQ_EPS(SS.GW.SAlongPath(mp, 1.4), 1.25);
+    SS.GW.pending.path.clear();
+}
