@@ -162,6 +162,18 @@ TEST_CASE(alias_set_from_its_page) {
     // what was clicked.
     CHECK_TRUE(SS.TW.editControl.shown);
     CHECK_TRUE(SS.TW.editControl.halfRow == SS.TW.top[FindRow("alias   (none)")]);
+    // Another selected instead, before it's typed, closes it: what's typed
+    // isn't for that one.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(g.lead.angle);
+    SS.TW.Show();
+    CHECK_FALSE(SS.TW.editControl.shown);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(g.follow.angle);
+    SS.TW.Show();
+    CHECK_TRUE(Click("[set]"));
+    CHECK_TRUE(SS.TW.editControl.shown);
+    CHECK_TRUE(SS.TW.edit.constraint == g.follow.angle);
     SS.TW.EditControlDone("  Gear2 ");
     CHECK_EQ_STR(Get(g.follow.angle)->alias, "Gear2");
     SS.TW.Show();

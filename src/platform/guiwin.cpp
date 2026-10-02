@@ -1378,11 +1378,13 @@ public:
         sscheck(MoveWindow(hEditor, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
                            /*bRepaint=*/true));
         ShowWindow(hEditor, SW_SHOW);
+        // Even when it's to start empty, so as not to start with what was last
+        // typed in it; and ready to type in, either way.
+        sscheck(SendMessageW(hEditor, WM_SETTEXT, 0, (LPARAM)textW.c_str()));
         if(!textW.empty()) {
-            sscheck(SendMessageW(hEditor, WM_SETTEXT, 0, (LPARAM)textW.c_str()));
             sscheck(SendMessageW(hEditor, EM_SETSEL, 0, textW.length()));
-            sscheck(SetFocus(hEditor));
         }
+        sscheck(SetFocus(hEditor));
     }
 
     void HideEditor() override {

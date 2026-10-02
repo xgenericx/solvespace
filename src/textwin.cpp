@@ -327,6 +327,8 @@ void TextGridWindow::ShowEditControl(int col, const std::string &str, int halfRo
     editControl.shown = true;
     // Without a window, as when testing, there's nothing to edit it in.
     if(!window) return;
+    // One already open, maybe for something else, is shown again afresh.
+    window->HideEditor();
 
     int x = LEFT_MARGIN + CHAR_WIDTH_*col;
     int y = (halfRow - scrollPos)*(LINE_HEIGHT/2);
@@ -581,8 +583,12 @@ void TextWindow::Show() {
                                     shown.screen != Screen::PASTE_TRANSFORMED)
     {
         // What's edited on the page for what's selected stays open, though
-        // the page is shown again.
-        if(edit.meaning != Edit::TTF_TEXT && edit.meaning != Edit::CONSTRAINT_ALIAS) {
+        // the page is shown again; but an alias, only while the constraint
+        // that it's for is what's selected.
+        bool aliasOfSelected = (edit.meaning == Edit::CONSTRAINT_ALIAS) &&
+                               gs.n == 0 && gs.constraints == 1 &&
+                               gs.constraint[0] == edit.constraint;
+        if(edit.meaning != Edit::TTF_TEXT && !aliasOfSelected) {
             HideEditControl();
         }
         ShowHeader(false);

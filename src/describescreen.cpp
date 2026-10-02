@@ -118,9 +118,11 @@ bool SolveSpaceUI::SetConstraintAlias(hConstraint hc, const std::string &typed) 
                 _("Use it for %s instead, and clear it from %s?"),
                 c->HandleDescription().c_str(),
                 SK.GetConstraint(other)->HandleDescription().c_str()));
-            dialog->AddButton(C_("button", "&Use It Here"), MessageDialog::Response::YES,
+            // Yes and no: on Windows, a message box has only certain sets of
+            // buttons, with their own names, and not yes and cancel.
+            dialog->AddButton(C_("button", "&Yes"), MessageDialog::Response::YES,
                               /*isDefault=*/true);
-            dialog->AddButton(C_("button", "&Cancel"), MessageDialog::Response::CANCEL);
+            dialog->AddButton(C_("button", "&No"), MessageDialog::Response::NO);
             move = (dialog->RunModal() == MessageDialog::Response::YES);
         }
         if(!move) return false;
