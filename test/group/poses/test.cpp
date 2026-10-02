@@ -454,6 +454,17 @@ TEST_CASE(other_way_round_in_pose_mode) {
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(100, -60, 10, 12)));
 }
 
+// What drives the move is drawn bolder, in the colour of the paths, with no
+// word for it in its label.
+TEST_CASE(driving_label_has_no_word) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    SS.SetPoseMode(SS.GW.activeGroup, true);
+    CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, 0.5));
+    CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
+    CHECK_TRUE(Get(arm.shoulderAngle)->Label().find("DRIVES") == std::string::npos);
+}
+
 // The path preview solves the group at each step between the poses, finds the
 // selected points there, and leaves everything as it was.
 TEST_CASE(path_preview) {

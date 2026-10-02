@@ -992,6 +992,7 @@ public:
     hStyle GetStyle() const;
     bool HasLabel() const;
     std::string Label() const;
+    std::string ShownLabel() const;
     bool ValueIsDistance() const;
     bool ValueCanBeNegative() const;
     std::string EditValueString() const;
@@ -1003,6 +1004,7 @@ public:
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };
     void Draw(DrawAs how, Canvas *canvas);
+    void DrawAliasBeside(DrawAs how, Canvas *canvas);
     Vector GetLabelPos(const Camera &camera);
     void GetReferencePoints(const Camera &camera, std::vector<Vector> *refs);
 

@@ -307,6 +307,30 @@ TEST_CASE(docs_joint_angles) {
     ShootGraphics("joint_turns.png", 520, 420);
 }
 
+TEST_CASE(docs_aliases) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    Arm arm = MakeArm(30, 45, 10, 8);
+    // And a line held horizontal, which has no value, only its sign.
+    hRequest level = AddLine(Vector::From(-9, 14, 0), Vector::From(-1, 14.3, 0));
+    hConstraint flat = Constraint::Constrain(Constraint::Type::HORIZONTAL, Entity::NO_ENTITY,
+                                             Entity::NO_ENTITY, level.entity(0));
+    Regenerate();
+    SS.SetConstraintAlias(arm.shoulderAngle, "JT1");
+    SS.SetConstraintAlias(arm.elbowAngle, "JT2");
+    SS.SetConstraintAlias(arm.upperLength, "L1");
+    SS.SetConstraintAlias(flat, "LEVEL");
+    View(2, 7, 22);
+    ShootGraphics("aliases.png", 560, 420);
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    ShootRows(&SS.TW, "aliases_list.png", "dimensions", "");
+    Select({ arm.shoulderAngle }, {});
+    ShootRows(&SS.TW, "alias_page.png", "", "", 560);
+    SS.GW.ClearSelection();
+}
+
 TEST_CASE(docs_followers) {
     if(!Dir()) return;
     CHECK_LOAD("workplane.slvs");

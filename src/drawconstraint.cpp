@@ -29,11 +29,10 @@ std::string Constraint::Label() const {
         // is shown with its sign, since that changes as the joint turns.
         result = SS.MmToStringSI((JointLeader() && ValueCanBeNegative()) ? valA : fabs(valA));
     }
+    // What drives the move that the group is in, in pose mode, is drawn
+    // bolder, in the colour of the paths; it needs no word for it too.
     if(ActsAsReference() && !FreeWhileShaping()) {
         result += " REF";
-    } else if(DrivesChosenMove()) {
-        // In pose mode, set by S, in the move that the group is in.
-        result += " DRIVES";
     }
     // And what it follows, if it follows a joint angle.
     if(ConstraintBase *leader = JointLeader()) {
@@ -49,6 +48,12 @@ std::string Constraint::Label() const {
         result += ssprintf(" (paused, %s)", Constraint::NameOf(jointLeader).c_str());
     }
     return result;
+}
+
+// As the label is shown in the sketch: after its alias, if it has one.
+std::string Constraint::ShownLabel() const {
+    if(alias.empty() || type == Type::COMMENT) return Label();
+    return alias + " " + Label();
 }
 
 void Constraint::DoLine(Canvas *canvas, Canvas::hStroke hcs, Vector a, Vector b) {
@@ -71,7 +76,7 @@ void Constraint::DoLabel(Canvas *canvas, Canvas::hStroke hcs,
                          Vector ref, Vector *labelPos, Vector gr, Vector gu) {
     const Camera &camera = canvas->GetCamera();
 
-    std::string s = Label();
+    std::string s = ShownLabel();
     double textHeight = Style::TextHeight(GetStyle()) / camera.scale;
     double swidth  = VectorFont::Builtin()->GetWidth(textHeight, s),
            sheight = VectorFont::Builtin()->GetCapHeight(textHeight);
@@ -128,7 +133,7 @@ int Constraint::DoLineTrimmedAgainstBox(Canvas *canvas, Canvas::hStroke hcs,
     const Camera &camera = canvas->GetCamera();
     double th      = Style::TextHeight(GetStyle()) / camera.scale;
     double pixels  = 1.0 / camera.scale;
-    double swidth  = VectorFont::Builtin()->GetWidth(th, Label()) + 8 * pixels,
+    double swidth  = VectorFont::Builtin()->GetWidth(th, ShownLabel()) + 8 * pixels,
            sheight = VectorFont::Builtin()->GetCapHeight(th) + 8 * pixels;
     Vector gu = camera.projUp.WithMagnitude(1),
            gr = camera.projRight.WithMagnitude(1);
@@ -299,7 +304,7 @@ void Constraint::DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref) 
     if(fabs(sweep) > 2*PI*MAX_TURNS) sweep = copysign(2*PI*MAX_TURNS, sweep) + remainder(sweep, 2*PI);
 
     double th = Style::TextHeight(GetStyle()) / camera.scale;
-    double swidth  = VectorFont::Builtin()->GetWidth(th, Label()) + 8*pixels,
+    double swidth  = VectorFont::Builtin()->GetWidth(th, ShownLabel()) + 8*pixels,
            sheight = VectorFont::Builtin()->GetCapHeight(th) + 6*pixels;
     double textR = sqrt(swidth*swidth + sheight*sheight) / 2;
 
@@ -523,7 +528,7 @@ void Constraint::DoArcForAngle(Canvas *canvas, Canvas::hStroke hcs,
         double r = max(sqrt(rda*rda + rdna*rdna), 15.0 * pixels);
 
         double th = Style::TextHeight(GetStyle()) / camera.scale;
-        double swidth   = VectorFont::Builtin()->GetWidth(th, Label()) + 8*pixels,
+        double swidth   = VectorFont::Builtin()->GetWidth(th, ShownLabel()) + 8*pixels,
                sheight  = VectorFont::Builtin()->GetCapHeight(th) + 6*pixels;
         double textR = sqrt(swidth * swidth + sheight * sheight) / 2.0;
         *ref = pi.Plus(rm.WithMagnitude(std::max(rm.Magnitude(), 15 * pixels + textR)));
@@ -1628,6 +1633,37 @@ s:
 
 void Constraint::Draw(DrawAs how, Canvas *canvas) {
     DoLayout(how, canvas, NULL, NULL);
+    DrawAliasBeside(how, canvas);
+}
+
+// A constraint with no label, but an alias, has its alias drawn beside where
+// it's shown, a little up and to the right; in the same colour.
+void Constraint::DrawAliasBeside(DrawAs how, Canvas *canvas) {
+    if(alias.empty() || HasLabel() || type == Type::COMMENT) return;
+    if(!(how == DrawAs::HOVERED || how == DrawAs::SELECTED) && !IsVisible()) return;
+    const Camera &camera = canvas->GetCamera();
+    std::vector<Vector> refs;
+    GetReferencePoints(camera, &refs);
+    if(refs.empty()) return;
+
+    RgbaColor color = {};
+    switch(how) {
+        case DrawAs::DEFAULT:  color = Style::Color(GetStyle());       break;
+        case DrawAs::HOVERED:  color = Style::Color(Style::HOVERED);   break;
+        case DrawAs::SELECTED: color = Style::Color(Style::SELECTED);  break;
+    }
+    Canvas::Stroke stroke = Style::Stroke(GetStyle());
+    stroke.layer  = Canvas::Layer::FRONT;
+    stroke.color  = color;
+    stroke.zIndex = 4;
+    Canvas::hStroke hcs = canvas->GetStroke(stroke);
+
+    Vector gr = camera.projRight.ScaledBy(1/camera.scale),
+           gu = camera.projUp.ScaledBy(1/camera.scale);
+    double textHeight = Style::TextHeight(GetStyle()) / camera.scale;
+    double pixels = 1.0 / camera.scale;
+    Vector o = refs[0].Plus(gr.WithMagnitude(8*pixels)).Plus(gu.WithMagnitude(6*pixels));
+    canvas->DrawVectorText(alias, textHeight, o, gr.WithMagnitude(1), gu.WithMagnitude(1), hcs);
 }
 
 Vector Constraint::GetLabelPos(const Camera &camera) {

@@ -257,3 +257,38 @@ TEST_CASE(alias_saved) {
     CHECK_EQ_STR(Get(g.lead.length)->DescriptionString(), "Link_1");
     remove(file.raw.c_str());
 }
+
+// How many pixels of two pictures of the same size differ.
+static int Differing(const std::shared_ptr<Pixmap> &a, const std::shared_ptr<Pixmap> &b) {
+    int n = 0;
+    for(size_t i = 0; i < a->data.size() && i < b->data.size(); i++) {
+        if(a->data[i] != b->data[i]) n++;
+    }
+    return n;
+}
+
+// In the sketch, a dimension's alias is shown before its value; what's
+// exported is the value alone. A constraint with no value has its alias
+// shown beside it.
+TEST_CASE(alias_in_the_sketch) {
+    CHECK_LOAD("workplane.slvs");
+    Gears g = MakeGears();
+    std::string value = Get(g.lead.length)->Label();
+    CHECK_TRUE(SS.SetConstraintAlias(g.lead.length, "LEN"));
+    CHECK_EQ_STR(Get(g.lead.length)->ShownLabel(), "LEN " + value);
+    CHECK_EQ_STR(Get(g.lead.length)->Label(), value);
+
+    // A line, held horizontal; drawn without its alias, and with.
+    hRequest line = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(line.entity(1))->PointForceTo(Vector::From(0, 15, 0));
+    SK.GetEntity(line.entity(2))->PointForceTo(Vector::From(12, 15.5, 0));
+    hConstraint level = Constraint::Constrain(Constraint::Type::HORIZONTAL, Entity::NO_ENTITY,
+                                              Entity::NO_ENTITY, line.entity(0));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.offset = Vector::From(-6, -15, 0);
+    SS.GW.scale  = 20;
+    std::shared_ptr<Pixmap> without = Test::RenderGraphics(300, 200);
+    CHECK_TRUE(SS.SetConstraintAlias(level, "LEVEL"));
+    std::shared_ptr<Pixmap> with = Test::RenderGraphics(300, 200);
+    CHECK_TRUE(Differing(without, with) > 50);
+}
