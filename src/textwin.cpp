@@ -585,7 +585,9 @@ void TextWindow::Show() {
         // What's edited on the page for what's selected stays open, though
         // the page is shown again; but an alias, only while the constraint
         // that it's for is what's selected.
-        bool aliasOfSelected = (edit.meaning == Edit::CONSTRAINT_ALIAS) &&
+        bool aliasOfSelected = (edit.meaning == Edit::CONSTRAINT_ALIAS ||
+                                edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
+                                edit.meaning == Edit::CONSTRAINT_LIMIT_MAX) &&
                                gs.n == 0 && gs.constraints == 1 &&
                                gs.constraint[0] == edit.constraint;
         if(edit.meaning != Edit::TTF_TEXT && !aliasOfSelected) {
@@ -594,7 +596,9 @@ void TextWindow::Show() {
         ShowHeader(false);
         DescribeSelection();
     } else {
-        if(edit.meaning == Edit::TTF_TEXT || edit.meaning == Edit::CONSTRAINT_ALIAS) {
+        if(edit.meaning == Edit::TTF_TEXT || edit.meaning == Edit::CONSTRAINT_ALIAS ||
+           edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
+           edit.meaning == Edit::CONSTRAINT_LIMIT_MAX) {
             HideEditControl();
         }
         ShowHeader(true);

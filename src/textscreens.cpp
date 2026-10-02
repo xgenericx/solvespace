@@ -1619,6 +1619,14 @@ void TextWindow::EditControlDone(std::string s) {
             SS.SetConstraintAlias(edit.constraint, s);
             break;
 
+        case Edit::CONSTRAINT_LIMIT_MIN:
+            SS.SetConstraintLimit(edit.constraint, Constraint::LIMIT_MIN, s);
+            break;
+
+        case Edit::CONSTRAINT_LIMIT_MAX:
+            SS.SetConstraintLimit(edit.constraint, Constraint::LIMIT_MAX, s);
+            break;
+
         case Edit::TANGENT_ARC_RADIUS:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
                 if(e->Eval() < LENGTH_EPS) {

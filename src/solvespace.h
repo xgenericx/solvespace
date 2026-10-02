@@ -819,6 +819,8 @@ public:
         std::vector<int>    segmentDof;
         std::vector<int>    segmentSolved;
         std::vector<int>    mismatch;
+        // For each move, the dimensions that go past their limits in it.
+        std::vector<std::vector<hConstraint>> pastLimits;
         bool                dirty;
         bool                hold;
         bool                posesChanged;
@@ -839,7 +841,7 @@ public:
     // leaves.
     enum {
         POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2,
-        POSE_SAMPLE_MISMATCH = 3
+        POSE_SAMPLE_MISMATCH = 3, POSE_SAMPLE_PAST_LIMIT = 4
     };
     // And at each sample, the lines and curves of the group that move, as
     // pairs of the ends of short lines, to show the whole sketch as it goes.
@@ -897,6 +899,10 @@ public:
     // it already, it's moved from that one, when asked and told to. False if
     // it's not set.
     bool SetConstraintAlias(hConstraint hc, const std::string &alias);
+    // Gives a dimension its least or its most value, LIMIT_MIN or LIMIT_MAX,
+    // as typed; or with "" takes it away. False, with a message, if it's not
+    // a value, or can't be a limit of that one.
+    bool SetConstraintLimit(hConstraint hc, int which, const std::string &typed);
     // For tests, which can't show a dialog: the answer to whether to move an
     // alias from one constraint to another.
     std::function<bool(hConstraint from, hConstraint to)> moveAliasAnswer;
@@ -961,6 +967,7 @@ public:
                      bool genForBBox = false);
     void SolveGroup(hGroup hg, bool andFindFree);
     void SolveGroupOnce(hGroup hg, bool andFindFree);
+    void SolveGroupFreely(hGroup hg, bool andFindFree);
     bool SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<double> *start);
     void SolveGroupAndReport(hGroup hg, bool andFindFree);
     SolveResult TestRankForGroup(hGroup hg, int *rank = NULL);

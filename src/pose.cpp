@@ -818,6 +818,7 @@ void SolveSpaceUI::WalkPoseMoves() {
     poseWalk.segmentDof.clear();
     poseWalk.segmentSolved.clear();
     poseWalk.mismatch.clear();
+    poseWalk.pastLimits.clear();
     posePreview.paths.clear();
     posePreview.flags.clear();
     posePreview.frames.clear();
@@ -891,6 +892,14 @@ void SolveSpaceUI::WalkPoseMoves() {
     poseWalk.segmentDof.assign(n - 1, -1);
     poseWalk.segmentSolved.assign(n - 1, 1);
     poseWalk.mismatch.assign(n, 0);
+    poseWalk.pastLimits.assign(n - 1, std::vector<hConstraint>());
+    // The dimensions with limits, which the moves may take past them; and
+    // whether the last step did.
+    std::vector<hConstraint> limited;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.limits != 0 && c.CanBeLimited()) limited.push_back(c.h);
+    }
+    bool pastLimit = false;
     // Where each of the group's points is at each step, from the first pose to
     // the last, to tell if a drag has changed that.
     poseWalk.points = groupPoints;
@@ -922,8 +931,16 @@ void SolveSpaceUI::WalkPoseMoves() {
         int seg = gg->PoseSegment(s);
         gg->poseSegmentOverride = 0;
         bool ok = gg->IsSolvedOkay();
+        pastLimit = false;
         if(ok) {
             poseWalk.segmentDof[seg] = max(poseWalk.segmentDof[seg], gg->solved.dof);
+            for(hConstraint hc : limited) {
+                Constraint *c = SK.GetConstraint(hc);
+                if(c->LimitsAllow(c->MeasuredValue())) continue;
+                pastLimit = true;
+                std::vector<hConstraint> &past = poseWalk.pastLimits[seg];
+                if(std::find(past.begin(), past.end(), hc) == past.end()) past.push_back(hc);
+            }
         } else {
             poseWalk.segmentSolved[seg] = 0;
         }
@@ -953,6 +970,8 @@ void SolveSpaceUI::WalkPoseMoves() {
             posePreview.flags[j] = POSE_SAMPLE_FAILED;
         } else if(mismatch) {
             posePreview.flags[j] = POSE_SAMPLE_MISMATCH;
+        } else if(pastLimit) {
+            posePreview.flags[j] = POSE_SAMPLE_PAST_LIMIT;
         } else if(k < 0 || k > lastK) {
             posePreview.flags[j] = POSE_SAMPLE_EXTRAPOLATED;
         }

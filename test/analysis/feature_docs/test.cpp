@@ -329,6 +329,13 @@ TEST_CASE(docs_aliases) {
     Select({ arm.shoulderAngle }, {});
     ShootRows(&SS.TW, "alias_page.png", "", "", 560);
     SS.GW.ClearSelection();
+
+    // Limits, on the same page.
+    SS.SetConstraintLimit(arm.shoulderAngle, Constraint::LIMIT_MIN, "-10");
+    SS.SetConstraintLimit(arm.shoulderAngle, Constraint::LIMIT_MAX, "120");
+    Select({ arm.shoulderAngle }, {});
+    ShootRows(&SS.TW, "limits_page.png", "DIMENSION", "IN WORKPLANE", 560);
+    SS.GW.ClearSelection();
 }
 
 TEST_CASE(docs_followers) {

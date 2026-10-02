@@ -782,7 +782,9 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
             int a = flags[j - 1], b = flags[j];
             Canvas::hStroke hcs = hcsPath;
             if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
-               a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH) {
+               a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH ||
+               a == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT ||
+               b == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT) {
                 hcs = hcsFailed;
             } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
                       b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {

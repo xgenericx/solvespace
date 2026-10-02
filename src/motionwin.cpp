@@ -324,6 +324,19 @@ void MotionWindow::ShowMotion() {
         AddTip(col, MAX_COLS, "from walking the move: whether what drives it is enough to "
                               "make it");
 
+        // And what it takes past its limits, on a row of its own; which is
+        // only shown, the move being made as it was taught.
+        if(walked && k < (int)walk.pastLimits.size() && !walk.pastLimits[k].empty()) {
+            std::string names;
+            for(hConstraint hc : walk.pastLimits[k]) {
+                names += (names.empty() ? "" : ", ") + Constraint::NameOf(hc);
+            }
+            Printf(false, "%Bp     %Fxpast the limits of %s%E",
+                   here ? 'i' : ((k & 1) ? 'd' : 'a'), names.c_str());
+            AddTip(0, MAX_COLS, "found walking the move; the move goes as it was taught, "
+                                "and only drags are held to the limits");
+        }
+
         // At the pose it goes to, if another goes on from there: whether the
         // two are blended, by how much, and how far that misses the pose.
         if(to + 1 >= n) continue;

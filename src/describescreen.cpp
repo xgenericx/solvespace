@@ -146,6 +146,100 @@ bool SolveSpaceUI::SetConstraintAlias(hConstraint hc, const std::string &typed) 
     return true;
 }
 
+std::string Constraint::LimitValueString(double value) const {
+    double v = AsLimited(value);
+    if(ValueIsDistance()) return SS.MmToString(v) + " " + SS.UnitName();
+    if(type == Type::ANGLE) return SS.DegreeToString(v) + "°";
+    return ssprintf("%.3f", v);
+}
+
+std::string Constraint::LimitsString() const {
+    bool least = (limits & LIMIT_MIN), most = (limits & LIMIT_MAX);
+    if(least && most) {
+        return ssprintf("from %s to %s", LimitValueString(limitMin).c_str(),
+                        LimitValueString(limitMax).c_str());
+    }
+    if(least) return "at least " + LimitValueString(limitMin);
+    if(most) return "at most " + LimitValueString(limitMax);
+    return "none";
+}
+
+// Set or cleared: a for the least, b to clear it; c for the most, d to clear
+// that.
+void TextWindow::ScreenChangeConstraintLimit(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+    int which = (link == 'a' || link == 'b') ? Constraint::LIMIT_MIN : Constraint::LIMIT_MAX;
+    if(link == 'b' || link == 'd') {
+        SS.SetConstraintLimit(hc, which, "");
+        return;
+    }
+    SS.TW.edit.meaning = (which == Constraint::LIMIT_MIN) ? Edit::CONSTRAINT_LIMIT_MIN
+                                                           : Edit::CONSTRAINT_LIMIT_MAX;
+    SS.TW.edit.constraint = hc;
+    double now = (which == Constraint::LIMIT_MIN) ? c->limitMin : c->limitMax;
+    std::string shown;
+    if(c->limits & which) {
+        shown = c->ValueIsDistance() ? SS.MmToString(now, /*editable=*/true)
+                                     : ssprintf("%.6g", now);
+    }
+    SS.TW.ShowEditControl(10, shown);
+}
+
+bool SolveSpaceUI::SetConstraintLimit(hConstraint hc, int which, const std::string &typed) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanBeLimited()) return false;
+    if(typed.find_first_not_of(" \t") == std::string::npos) {
+        if(!(c->limits & which)) return true;
+        UndoRemember();
+        SK.GetConstraint(hc)->limits &= ~which;
+    } else {
+        Expr *e = Expr::From(typed, /*popUpError=*/true);
+        if(!e) return false;
+        double value = c->ValueIsDistance() ? ExprToMm(e) : e->Eval();
+        Constraint with = *c;
+        with.limits |= which;
+        if(which == Constraint::LIMIT_MIN) with.limitMin = value; else with.limitMax = value;
+
+        bool signedValue = (c->AsLimited(-1) == -1);
+        if(!signedValue && value < 0) {
+            Error(_("What %s measures can't be negative, so neither can its limits."),
+                  c->DescriptionString().c_str());
+            return false;
+        }
+        if((with.limits & Constraint::LIMIT_MIN) && (with.limits & Constraint::LIMIT_MAX) &&
+           with.limitMin > with.limitMax) {
+            Error(_("The least that %s may be can't be more than the most, %s."),
+                  c->DescriptionString().c_str(), with.LimitsString().c_str());
+            return false;
+        }
+        // Not to make it jump to them: what it is now must be within them.
+        double now = c->MeasuredValue();
+        if(!with.LimitsAllow(now)) {
+            Error(_("%s is %s now, which is outside %s; move it within them first."),
+                  c->DescriptionString().c_str(), c->LimitValueString(now).c_str(),
+                  with.LimitsString().c_str());
+            return false;
+        }
+        UndoRemember();
+        Constraint *nc = SK.GetConstraint(hc);
+        nc->limits = with.limits;
+        nc->limitMin = with.limitMin;
+        nc->limitMax = with.limitMax;
+    }
+    // Nothing moves, since what it is now is within them; but what the moves
+    // do past them is found again, to show.
+    if(SK.GetConstraint(hc)->group == poseWalk.group) {
+        poseWalk.dirty = true;
+        UpdatePoseWalkAfterDrawing();
+    }
+    ScheduleShowTW();
+    ScheduleShowMW();
+    GW.Invalidate();
+    return true;
+}
+
 void TextWindow::ScreenConstraintShowAsRadius(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.GetConstraint(hc);
@@ -583,6 +677,25 @@ void TextWindow::DescribeSelection() {
                 Printf(true, "  %Ftalias%E   %s %Fl%Lc%D%f[change]%E %Fl%Lx%D%f[clear]%E",
                        c->alias.c_str(), gs.constraint[0].v, &ScreenChangeConstraintAlias,
                        gs.constraint[0].v, &ScreenChangeConstraintAlias);
+            }
+        }
+        // The least and the most it may be.
+        if(c->CanBeLimited()) {
+            uint32_t v = gs.constraint[0].v;
+            for(int which : { (int)Constraint::LIMIT_MIN, (int)Constraint::LIMIT_MAX }) {
+                bool least = (which == Constraint::LIMIT_MIN);
+                const char *name = least ? "least" : "most ";
+                int set = least ? 'a' : 'c', clear = least ? 'b' : 'd';
+                if(c->limits & which) {
+                    double bound = least ? c->limitMin : c->limitMax;
+                    Printf(least, "  %Ft%s%E   %s %Fl%Lp%D%f[change]%E %Fl%Lp%D%f[clear]%E",
+                           name, c->LimitValueString(bound).c_str(),
+                           set, v, &ScreenChangeConstraintLimit,
+                           clear, v, &ScreenChangeConstraintLimit);
+                } else {
+                    Printf(least, "  %Ft%s%E   (none) %Fl%Lp%D%f[set]%E",
+                           name, set, v, &ScreenChangeConstraintLimit);
+                }
             }
         }
 

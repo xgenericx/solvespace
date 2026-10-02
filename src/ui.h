@@ -439,7 +439,9 @@ public:
         POINT_PEAK_ACCEL      = 916,
         POSE_BLEND            = 917,
         POSE_JERK             = 918,
-        CONSTRAINT_ALIAS      = 919
+        CONSTRAINT_ALIAS      = 919,
+        CONSTRAINT_LIMIT_MIN  = 920,
+        CONSTRAINT_LIMIT_MAX  = 921
     };
     struct {
         bool        showAgain;
@@ -488,6 +490,7 @@ public:
     // when we're describing a constraint
     static void ScreenConstraintToggleReference(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
+    static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);
 
     // and the rest from the stuff in textscreens.cpp

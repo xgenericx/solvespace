@@ -1689,6 +1689,25 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
                refuse(&c, c.jointRatio * theta + c.jointOffset)) return false;
         }
     }
+    // Nor past its limits, whether this or one that follows it.
+    auto pastLimits = [&](const Constraint *c, double value) {
+        if(c->LimitsAllow(value)) return false;
+        Error(_("This would make %s %s, which is outside its limits: %s."),
+              c->DescriptionString().c_str(), c->LimitValueString(value).c_str(),
+              c->LimitsString().c_str());
+        valA = valA0;
+        jointRatio = ratio0;
+        jointOffset = offset0;
+        return true;
+    };
+    if(pastLimits(this, FollowedValue())) return false;
+    if(isJoint) {
+        double theta = FollowedValue();
+        for(const Constraint &c : SK.constraint) {
+            if(c.JointLeader() == this &&
+               pastLimits(&c, c.jointRatio * theta + c.jointOffset)) return false;
+        }
+    }
 
     SS.UndoRemember();
     if(!isJoint) {

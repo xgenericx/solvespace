@@ -883,6 +883,26 @@ public:
     // millimetres or degrees; or 0 for no limit.
     double      maxSpeed;
     double      maxAccel;
+    // The least and the most that it may be, as it's shown, in its units:
+    // which typing it can't go past, and which a drag stops it at, if it only
+    // measures; which of them it has, as LIMIT_MIN and LIMIT_MAX.
+    enum { LIMIT_MIN = 1, LIMIT_MAX = 2 };
+    int         limits;
+    double      limitMin, limitMax;
+    // Which it's held at, as against a stop, by the solve, since otherwise it
+    // would go past it; for the solve, not saved.
+    int         limitHeld;
+
+    // Whether it can have limits: a dimension; and whether a solve can hold
+    // it at one: it has one, and doesn't follow a joint angle, which goes as
+    // that does.
+    bool CanBeLimited() const;
+    bool CanBeHeldAtLimit() const;
+    // As it's limited: with its sign, for what can be negative, as a signed
+    // distance or a joint angle; or else as how much, as a length is.
+    double AsLimited(double value) const;
+    bool LimitsAllow(double value) const;
+    double LimitHeldValue() const;
 
     bool Equals(const ConstraintBase &c) const {
         for(int i = 0; i < Group::MAX_POSES; i++) {
@@ -1042,6 +1062,10 @@ public:
     std::string DescriptionString() const;
     // As c007-joint-angle, whatever its alias.
     std::string HandleDescription() const;
+    // A value as its limits are shown and typed, in its units; and its limits,
+    // as from 10 to 20.
+    std::string LimitValueString(double value) const;
+    std::string LimitsString() const;
     // Its alias, or else its handle, as c007: how it's named short.
     std::string Name() const;
     static std::string NameOf(hConstraint hc);

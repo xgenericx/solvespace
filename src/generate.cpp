@@ -334,6 +334,9 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
             // Including those that only measure during the move between poses
             // that their group is in.
             c->ModifyToSatisfy();
+        } else if(c->limitHeld) {
+            // And one held at a limit, at it.
+            c->valA = c->LimitHeldValue();
         } else if(c->JointLeader()) {
             // And any that follow a joint angle, with the value they follow.
             c->valA = c->FollowedValue();
@@ -609,7 +612,53 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
     MarkDraggedParams();
 }
 
+// Solved, holding what only measures within its limits: solved freely first;
+// then anything that went past one is held at it, as against a stop, and it's
+// solved again, so that a drag that would take it past slides along the limit
+// instead, and stops there. What's let go of is free again in the next solve,
+// from where it was held, so it isn't held a moment longer than it's pushed.
+// Not while S moves the group along its moves, nor while they're walked: what
+// goes past a limit there is only shown to.
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
+    for(Constraint &c : SK.constraint) {
+        if(c.group == hg) c.limitHeld = 0;
+    }
+    SolveGroupFreely(hg, andFindFree);
+    if(poseWalk.walking || SK.GetGroup(hg)->PosesMove()) return;
+
+    for(int round = 0; round < 3; round++) {
+        if(!SK.GetGroup(hg)->IsSolvedOkay()) return;
+        bool any = false;
+        for(Constraint &c : SK.constraint) {
+            if(c.group != hg || c.limitHeld || !c.CanBeHeldAtLimit()) continue;
+            if(!c.ActsAsReference()) continue;
+            double measured = c.MeasuredValue();
+            if(c.LimitsAllow(measured)) continue;
+            bool below = (c.limits & Constraint::LIMIT_MIN) &&
+                         c.AsLimited(measured) < c.limitMin;
+            c.limitHeld = below ? Constraint::LIMIT_MIN : Constraint::LIMIT_MAX;
+            any = true;
+        }
+        if(!any) return;
+
+        std::vector<double> free;
+        for(const Param &p : SK.param) free.push_back(p.val);
+        SolveGroupFreely(hg, andFindFree);
+        if(!SK.GetGroup(hg)->IsSolvedOkay()) {
+            // Held there, it can't be solved, as when the rest sets what it
+            // measures; so it's left free, past its limit.
+            for(Constraint &c : SK.constraint) {
+                if(c.group == hg) c.limitHeld = 0;
+            }
+            size_t i = 0;
+            for(Param &p : SK.param) p.val = free[i++];
+            SolveGroupFreely(hg, andFindFree);
+            return;
+        }
+    }
+}
+
+void SolveSpaceUI::SolveGroupFreely(hGroup hg, bool andFindFree) {
     // Where everything was before, to go back to if the solves don't put each
     // place on a spline on it: going along the splines in parts, which keeps
     // to the way things are, or if that fails, as far as each step says, which

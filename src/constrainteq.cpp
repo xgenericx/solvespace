@@ -246,8 +246,9 @@ bool ConstraintBase::JointAngleHasParam() const {
         if(g->PoseModeActive() && HasAllPoses()) return true;
     }
     // A reference one that others follow is solved for too, since they need
-    // its angle in the solve.
-    if(reference) return IsJointLeader();
+    // its angle in the solve; and one with limits, which a solve can hold it
+    // at.
+    if(reference) return IsJointLeader() || limits != 0;
     return true;
 }
 
@@ -292,6 +293,7 @@ double ConstraintBase::FollowedValue() const {
 // group's poses, the one it has at the group's S, going in proportion from
 // its value in the pose that the move is from to that in the one it goes to.
 Expr *ConstraintBase::ValueExpr() const {
+    if(limitHeld) return Expr::From(LimitHeldValue());
     if(ConstraintBase *leader = JointLeader()) {
         Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
                                                    : Expr::From(leader->valA);
@@ -407,6 +409,8 @@ bool ConstraintBase::FreeWhileShaping() const {
 // free in the move that its group is in, or while a pose is edited, the move
 // to that pose; or else if it's a reference dimension.
 bool ConstraintBase::ActsAsReference() const {
+    // Held at a limit, it's held there.
+    if(limitHeld) return false;
     if(FreeWhileShaping()) return true;
     // Where two moves are blended, the joints drive; of the rest, those held
     // through both moves are held, and the others only measure.
@@ -418,6 +422,41 @@ bool ConstraintBase::ActsAsReference() const {
     }
     if(CanChoosePoseDriver()) return PoseStateInChosenMove() == POSE_FREE;
     return reference;
+}
+
+bool ConstraintBase::CanBeLimited() const {
+    return HasLabel() && type != Type::COMMENT;
+}
+
+bool ConstraintBase::CanBeHeldAtLimit() const {
+    return limits != 0 && CanBeLimited() && !JointLeader();
+}
+
+// What can be negative is limited with its sign: a joint angle, and a signed
+// distance; what can't, nor a plain angle, by how much it is.
+double ConstraintBase::AsLimited(double value) const {
+    bool sign = IsJointAngle() ||
+                (type == Type::PT_LINE_DISTANCE && workplane != Entity::FREE_IN_3D) ||
+                type == Type::PT_PLANE_DISTANCE || type == Type::PT_FACE_DISTANCE ||
+                type == Type::PROJ_PT_DISTANCE || JointLeader();
+    return sign ? value : fabs(value);
+}
+
+bool ConstraintBase::LimitsAllow(double value) const {
+    double v = AsLimited(value);
+    // Not quite past it, after solving to the limit.
+    double slack = 1e-7 * std::max(1.0, fabs(v));
+    if((limits & LIMIT_MIN) && v < limitMin - slack) return false;
+    if((limits & LIMIT_MAX) && v > limitMax + slack) return false;
+    return true;
+}
+
+// The value it's held to at its limit, as its own value is: with the sign it
+// has now, for what's limited by how much it is.
+double ConstraintBase::LimitHeldValue() const {
+    double bound = (limitHeld == LIMIT_MIN) ? limitMin : limitMax;
+    if(AsLimited(-1) == 1 && valA < 0) return -bound;
+    return bound;
 }
 
 // While its group is held where two moves are blended, whether it's one of
