@@ -330,6 +330,20 @@ TEST_CASE(docs_aliases) {
     ShootRows(&SS.TW, "alias_page.png", "", "", 560);
     SS.GW.ClearSelection();
 
+    // Past its limit, where nothing can hold it: the upper link's length,
+    // measured by a reference with a most of 9, set to 10 by the driving one.
+    hConstraint measured = Constraint::Constrain(Constraint::Type::PT_PT_DISTANCE,
+                                                 arm.link1.entity(1), arm.link1.entity(2),
+                                                 Entity::NO_ENTITY);
+    Get(measured)->reference = true;
+    Get(measured)->disp.offset = Vector::From(-2, 3, 0);
+    Regenerate();
+    SS.SetConstraintLimit(measured, Constraint::LIMIT_MAX, "12");
+    SetValue(arm.upperLength, 13);
+    View(4, 8, 20);
+    ShootGraphics("past_limit.png", 560, 420);
+    SetValue(arm.upperLength, 10);
+
     // Limits, on the same page.
     SS.SetConstraintLimit(arm.shoulderAngle, Constraint::LIMIT_MIN, "-10");
     SS.SetConstraintLimit(arm.shoulderAngle, Constraint::LIMIT_MAX, "120");

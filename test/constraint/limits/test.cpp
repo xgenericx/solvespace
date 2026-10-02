@@ -233,6 +233,43 @@ TEST_CASE(limits_that_cannot_be) {
     CHECK_TRUE(Get(p.angle)->limits == Constraint::LIMIT_MAX);
 }
 
+// What can't be held within its limits, since the rest sets what it measures,
+// is shown past them: > or < after its value, in the sketch, and in red; what's
+// exported is just the value.
+TEST_CASE(past_limits_shown) {
+    CHECK_LOAD("workplane.slvs");
+    Empty();
+    hRequest a = SS.GW.AddRequest(Request::Type::DATUM_POINT, /*rememberForUndo=*/false);
+    SK.GetEntity(a.entity(0))->PointForceTo(Vector::From(0, 0, 0));
+    Lock(a.entity(0));
+    hRequest b = SS.GW.AddRequest(Request::Type::DATUM_POINT, /*rememberForUndo=*/false);
+    SK.GetEntity(b.entity(0))->PointForceTo(Vector::From(10, 0, 0));
+    hConstraint length = Constraint::Constrain(Constraint::Type::PT_PT_DISTANCE,
+                                               a.entity(0), b.entity(0), Entity::NO_ENTITY);
+    Get(length)->valA = 10;
+    hConstraint measure = Constraint::Constrain(Constraint::Type::PT_PT_DISTANCE,
+                                                a.entity(0), b.entity(0), Entity::NO_ENTITY);
+    Get(measure)->reference = true;
+    Regenerate();
+    CHECK_TRUE(SS.SetConstraintLimit(measure, Constraint::LIMIT_MIN, "8"));
+    CHECK_TRUE(SS.SetConstraintLimit(measure, Constraint::LIMIT_MAX, "15"));
+    CHECK_TRUE(Get(measure)->PastLimits() == 0);
+    CHECK_TRUE(Get(measure)->ShownLabel().find('<') == std::string::npos);
+
+    CHECK_TRUE(Get(length)->ApplyEditedValue("6"));
+    Regenerate();
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(fabs(Get(measure)->valA - 6) < 1e-6);
+    CHECK_TRUE(Get(measure)->PastLimits() == -1);
+    CHECK_TRUE(Get(measure)->ShownLabel().find(" < REF") != std::string::npos);
+    CHECK_TRUE(Get(measure)->Label().find('<') == std::string::npos);
+
+    CHECK_TRUE(Get(length)->ApplyEditedValue("20"));
+    Regenerate();
+    CHECK_TRUE(Get(measure)->PastLimits() == 1);
+    CHECK_TRUE(Get(measure)->ShownLabel().find(" > REF") != std::string::npos);
+}
+
 TEST_CASE(limits_saved) {
     CHECK_LOAD("workplane.slvs");
     Pivot p = MakePivot(60, /*joint=*/true);
@@ -299,6 +336,8 @@ TEST_CASE(moves_past_limits_flagged) {
     CHECK_TRUE(Solved());
     CHECK_TRUE(fabs(Get(p.angle)->valA - 150) < 1e-6);
     CHECK_FALSE(Get(gap)->LimitsAllow(Get(gap)->valA));
+    CHECK_TRUE(Get(gap)->ShownLabel().find("GAP ") == 0);
+    CHECK_TRUE(Get(gap)->ShownLabel().find(" > REF") != std::string::npos);
 
     SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
     SS.MW.Show();

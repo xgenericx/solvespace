@@ -902,6 +902,9 @@ public:
     // distance or a joint angle; or else as how much, as a length is.
     double AsLimited(double value) const;
     bool LimitsAllow(double value) const;
+    // Whether it's past its most, as 1, or its least, as -1, as it is now; or
+    // within them, as 0.
+    int PastLimits() const;
     double LimitHeldValue() const;
 
     bool Equals(const ConstraintBase &c) const {
@@ -1011,7 +1014,7 @@ public:
     bool IsStylable() const;
     hStyle GetStyle() const;
     bool HasLabel() const;
-    std::string Label() const;
+    std::string Label(bool marked = false) const;
     std::string ShownLabel() const;
     bool ValueIsDistance() const;
     bool ValueCanBeNegative() const;

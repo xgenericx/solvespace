@@ -451,6 +451,13 @@ bool ConstraintBase::LimitsAllow(double value) const {
     return true;
 }
 
+int ConstraintBase::PastLimits() const {
+    if(limits == 0 || LimitsAllow(valA)) return 0;
+    double v = AsLimited(valA);
+    if((limits & LIMIT_MAX) && v > limitMax) return 1;
+    return -1;
+}
+
 // The value it's held to at its limit, as its own value is: with the sign it
 // has now, for what's limited by how much it is.
 double ConstraintBase::LimitHeldValue() const {

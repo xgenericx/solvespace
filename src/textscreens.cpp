@@ -652,7 +652,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         // Whether it's a reference, and whether it drives the move, are shown
         // in their own columns; whether it only measures, by the colour of
         // its value.
-        std::string value = c.Label();
+        // With > or < after it, if it's past its limits.
+        std::string value = c.Label(/*marked=*/true);
         for(const char *tag : { " REF", " DRIVES" }) {
             size_t at = value.find(tag);
             if(at != std::string::npos) value.erase(at, strlen(tag));
@@ -731,7 +732,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                driving ? 'i' : ((a & 1) ? 'd' : 'a'),
                // The value; a driving one can be edited, a reference one is
                // only measured, so clicking it just selects the constraint.
-               measures ? 'g' : 'l',
+               (c.PastLimits() != 0) ? 'x' : (measures ? 'g' : 'l'),
                c.h.v,
                measures ? (&TextWindow::ScreenSelectConstraint)
                         : (&TextWindow::ScreenEditConstraintValue),

@@ -10,7 +10,7 @@
 
 namespace SolveSpace {
 
-std::string Constraint::Label() const {
+std::string Constraint::Label(bool marked) const {
     std::string result;
     if(type == Type::ANGLE) {
         result = SS.DegreeToString(valA) + "°";
@@ -28,6 +28,13 @@ std::string Constraint::Label() const {
         // valA has units of distance. A signed one that follows a joint angle
         // is shown with its sign, since that changes as the joint turns.
         result = SS.MmToStringSI((JointLeader() && ValueCanBeNegative()) ? valA : fabs(valA));
+    }
+    // Past its most, or its least, as nothing could hold it there: as when the
+    // rest sets what it measures, or a move takes it past.
+    if(marked) {
+        int past = PastLimits();
+        if(past > 0) result += " >";
+        if(past < 0) result += " <";
     }
     // What drives the move that the group is in, in pose mode, is drawn
     // bolder, in the colour of the paths; it needs no word for it too.
@@ -52,8 +59,8 @@ std::string Constraint::Label() const {
 
 // As the label is shown in the sketch: after its alias, if it has one.
 std::string Constraint::ShownLabel() const {
-    if(alias.empty() || type == Type::COMMENT) return Label();
-    return alias + " " + Label();
+    if(alias.empty() || type == Type::COMMENT) return Label(/*marked=*/true);
+    return alias + " " + Label(/*marked=*/true);
 }
 
 void Constraint::DoLine(Canvas *canvas, Canvas::hStroke hcs, Vector a, Vector b) {
@@ -758,6 +765,10 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
     if(how == DrawAs::DEFAULT && DrivesChosenMove()) {
         color = Style::Color(Style::ANALYZE);
         stroke.width += 1;
+    }
+    // And one past its limits in red, to be seen.
+    if(how == DrawAs::DEFAULT && PastLimits() != 0) {
+        color = Style::Color(Style::DRAW_ERROR);
     }
     stroke.layer    = Canvas::Layer::FRONT;
     stroke.color    = color;
