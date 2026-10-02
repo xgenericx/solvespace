@@ -64,6 +64,79 @@ void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+void TextWindow::ScreenChangeConstraintAlias(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+    if(link == 'x') {
+        SS.SetConstraintAlias(hc, "");
+        return;
+    }
+    SS.TW.edit.meaning = Edit::CONSTRAINT_ALIAS;
+    SS.TW.edit.constraint = hc;
+    SS.TW.ShowEditControl(10, c->alias);
+}
+
+static bool SameAlias(const std::string &a, const std::string &b) {
+    if(a.size() != b.size()) return false;
+    for(size_t i = 0; i < a.size(); i++) {
+        if(tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+    }
+    return true;
+}
+
+bool SolveSpaceUI::SetConstraintAlias(hConstraint hc, const std::string &typed) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return false;
+    size_t first = typed.find_first_not_of(" \t"), last = typed.find_last_not_of(" \t");
+    std::string alias = (first == std::string::npos) ? "" : typed.substr(first, last - first + 1);
+    if(!alias.empty()) {
+        std::string why;
+        if(!Constraint::IsValidAlias(alias, &why)) {
+            Error("%s", why.c_str());
+            return false;
+        }
+    }
+    if(alias == c->alias) return true;
+
+    // Each alias names one constraint; JT1 and jt1 are taken as the same.
+    hConstraint other = {};
+    for(const Constraint &o : SK.constraint) {
+        if(o.h != hc && !o.alias.empty() && SameAlias(o.alias, alias)) other = o.h;
+    }
+    if(other.v != 0) {
+        bool move = false;
+        if(moveAliasAnswer) {
+            move = moveAliasAnswer(other, hc);
+        } else if(Platform::MessageDialogRef dialog = CreateMessageDialog(GW.window)) {
+            using Platform::MessageDialog;
+            dialog->SetType(MessageDialog::Type::QUESTION);
+            dialog->SetTitle(C_("title", "Alias Already Used"));
+            dialog->SetMessage(ssprintf(_("“%s” is already the alias of %s."),
+                alias.c_str(), SK.GetConstraint(other)->HandleDescription().c_str()));
+            dialog->SetDescription(ssprintf(
+                _("Use it for %s instead, and clear it from %s?"),
+                c->HandleDescription().c_str(),
+                SK.GetConstraint(other)->HandleDescription().c_str()));
+            dialog->AddButton(C_("button", "&Use It Here"), MessageDialog::Response::YES,
+                              /*isDefault=*/true);
+            dialog->AddButton(C_("button", "&Cancel"), MessageDialog::Response::CANCEL);
+            move = (dialog->RunModal() == MessageDialog::Response::YES);
+        }
+        if(!move) return false;
+    }
+
+    UndoRemember();
+    if(other.v != 0) SK.GetConstraint(other)->alias.clear();
+    SK.GetConstraint(hc)->alias = alias;
+    // Nothing's solved differently; it's only named differently, wherever
+    // it's named.
+    ScheduleShowTW();
+    ScheduleShowMW();
+    GW.Invalidate();
+    return true;
+}
+
 void TextWindow::ScreenConstraintShowAsRadius(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.GetConstraint(hc);
@@ -463,7 +536,9 @@ void TextWindow::DescribeSelection() {
 
     } else if(gs.n == 0 && gs.constraints == 1) {
         Constraint *c = SK.GetConstraint(gs.constraint[0]);
-        const std::string &desc = c->DescriptionString().c_str();
+        // Its alias, if it has one, and what it is.
+        const std::string desc = c->alias.empty() ? c->HandleDescription() :
+            ssprintf("%s  (%s)", c->alias.c_str(), c->HandleDescription().c_str());
 
         if(c->type == Constraint::Type::COMMENT) {
             Printf(false, "%FtCOMMENT%E  %s", desc.c_str());
@@ -490,6 +565,16 @@ void TextWindow::DescribeSelection() {
             }
         } else {
             Printf(false, "%FtCONSTRAINT%E  %s", desc.c_str());
+        }
+        if(c->type != Constraint::Type::COMMENT) {
+            if(c->alias.empty()) {
+                Printf(true, "  %Ftalias%E   (none) %Fl%Lc%D%f[set]%E",
+                       gs.constraint[0].v, &ScreenChangeConstraintAlias);
+            } else {
+                Printf(true, "  %Ftalias%E   %s %Fl%Lc%D%f[change]%E %Fl%Lx%D%f[clear]%E",
+                       c->alias.c_str(), gs.constraint[0].v, &ScreenChangeConstraintAlias,
+                       gs.constraint[0].v, &ScreenChangeConstraintAlias);
+            }
         }
 
         if(c->IsProjectible()) {

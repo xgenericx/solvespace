@@ -38,13 +38,15 @@ std::string Constraint::Label() const {
     // And what it follows, if it follows a joint angle.
     if(ConstraintBase *leader = JointLeader()) {
         if(FollowsByOffset()) {
-            result += ssprintf(" =c%03x%s%s°", leader->h.v, jointOffset < 0 ? "-" : "+",
+            result += ssprintf(" =%s%s%s°", Constraint::NameOf(leader->h).c_str(),
+                               jointOffset < 0 ? "-" : "+",
                                SS.DegreeToString(fabs(jointOffset)).c_str());
         } else {
-            result += ssprintf(" =%s*c%03x", EditValueString().c_str(), leader->h.v);
+            result += ssprintf(" =%s*%s", EditValueString().c_str(),
+                               Constraint::NameOf(leader->h).c_str());
         }
     } else if(jointLeader.v != 0 && jointPaused) {
-        result += ssprintf(" (paused, c%03x)", jointLeader.v);
+        result += ssprintf(" (paused, %s)", Constraint::NameOf(jointLeader).c_str());
     }
     return result;
 }

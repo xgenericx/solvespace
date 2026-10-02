@@ -842,6 +842,9 @@ public:
 
     bool        reference;  // a ref dimension, that generates no eqs
     std::string comment;    // since comments are represented as constraints
+    // A name of its own, shown wherever it's named instead of its handle and
+    // kind; unique among the sketch's constraints. Empty for none.
+    std::string alias;
 
     // Nonzero if an ANGLE is a joint angle: a signed angle, from entityA to
     // entityB, measured by the right-hand rule about the workplane normal
@@ -1035,6 +1038,13 @@ public:
                             hEntity he, Vector *refp);
 
     std::string DescriptionString() const;
+    // As c007-joint-angle, whatever its alias.
+    std::string HandleDescription() const;
+    // Its alias, or else its handle, as c007: how it's named short.
+    std::string Name() const;
+    static std::string NameOf(hConstraint hc);
+    // Whether this can be an alias; and if not, why, in *why.
+    static bool IsValidAlias(const std::string &alias, std::string *why);
 
     bool ShouldDrawExploded() const;
 

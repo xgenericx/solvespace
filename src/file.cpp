@@ -331,6 +331,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.maxSpeed",      'f',    &(SS.sv.c.maxSpeed)           },
     { 'c',  "Constraint.maxAccel",      'f',    &(SS.sv.c.maxAccel)           },
     { 'c',  "Constraint.comment",       'S',    &(SS.sv.c.comment)            },
+    { 'c',  "Constraint.alias",         'S',    &(SS.sv.c.alias)              },
     { 'c',  "Constraint.disp.offset.x", 'f',    &(SS.sv.c.disp.offset.x)      },
     { 'c',  "Constraint.disp.offset.y", 'f',    &(SS.sv.c.disp.offset.y)      },
     { 'c',  "Constraint.disp.offset.z", 'f',    &(SS.sv.c.disp.offset.z)      },

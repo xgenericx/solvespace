@@ -34,6 +34,7 @@ set(testsuite_SOURCES
     constraint/equal_length_lines/test.cpp
     constraint/length_ratio/test.cpp
     constraint/joint_angle/test.cpp
+    constraint/alias/test.cpp
     constraint/eq_len_pt_line_d/test.cpp
     constraint/eq_pt_ln_distances/test.cpp
     constraint/equal_angle/test.cpp

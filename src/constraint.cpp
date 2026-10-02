@@ -8,7 +8,47 @@
 
 namespace SolveSpace {
 
+std::string Constraint::Name() const {
+    return alias.empty() ? ssprintf("c%03x", h.v) : alias;
+}
+
+std::string Constraint::NameOf(hConstraint hc) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    return c ? c->Name() : ssprintf("c%03x", hc.v);
+}
+
+// A letter or an underscore, then up to 31 letters, digits, underscores,
+// dots and dashes; and not like the name of a constraint without one, as
+// c1f, which would be confused with it.
+bool Constraint::IsValidAlias(const std::string &alias, std::string *why) {
+    if(alias.empty() || alias.size() > 32) {
+        *why = _("An alias must be from 1 to 32 characters long.");
+        return false;
+    }
+    if(!(isalpha((unsigned char)alias[0]) || alias[0] == '_')) {
+        *why = _("An alias must start with a letter or an underscore.");
+        return false;
+    }
+    for(char ch : alias) {
+        if(!(isalnum((unsigned char)ch) || ch == '_' || ch == '.' || ch == '-')) {
+            *why = _("An alias can only have letters, digits, underscores, dots and dashes.");
+            return false;
+        }
+    }
+    if(tolower((unsigned char)alias[0]) == 'c' && alias.size() > 1 &&
+       alias.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos) {
+        *why = _("An alias can't look like a constraint's own name, as c007 does.");
+        return false;
+    }
+    return true;
+}
+
 std::string Constraint::DescriptionString() const {
+    if(!alias.empty()) return alias;
+    return HandleDescription();
+}
+
+std::string Constraint::HandleDescription() const {
     std::string s;
     switch(type) {
         case Type::POINTS_COINCIDENT:   s = C_("constr-name", "pts-coincident"); break;

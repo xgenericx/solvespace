@@ -209,7 +209,7 @@ std::string SolveSpaceUI::PosePointName(hEntity he, const std::vector<hConstrain
     }
     std::string name = "point ";
     for(size_t i = 0; i < placedBy.size(); i++) {
-        name += ssprintf("%sc%03x", (i > 0) ? "+" : "", placedBy[i].v);
+        name += ssprintf("%s%s", (i > 0) ? "+" : "", Constraint::NameOf(placedBy[i]).c_str());
     }
     return name;
 }

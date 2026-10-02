@@ -608,7 +608,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             std::string which;
             for(hConstraint hc : g->solved.remove) {
                 Constraint *c = SK.constraint.FindByIdNoOops(hc);
-                if(c && c->HasLabel() && !c->ActsAsReference()) which += ssprintf(" c%03x", hc.v);
+                if(c && c->HasLabel() && !c->ActsAsReference()) which += " " + c->Name();
             }
             Printf(false, "   %Fxtoo many driving and held, to agree: make free one of%s%E",
                    which.empty() ? " them" : which.c_str());
@@ -691,8 +691,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         // For one that follows a joint angle, a link that stops or starts it.
         std::string follows;
         if(c.jointLeader.v != 0) {
-            follows = c.jointPaused ? ssprintf("  paused, c%03x", c.jointLeader.v)
-                                    : ssprintf("  follows c%03x", c.jointLeader.v);
+            std::string leader = Constraint::NameOf(c.jointLeader);
+            follows = c.jointPaused ? "  paused, " + leader : "  follows " + leader;
         }
         // For one driving the move: from what to what. For one held, if it
         // was taught otherwise at the pose that the move goes to, since it
@@ -1613,6 +1613,10 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::POSE_PLAY_SPEED:
             MotionWindow::EditPlaySpeed(s);
+            break;
+
+        case Edit::CONSTRAINT_ALIAS:
+            SS.SetConstraintAlias(edit.constraint, s);
             break;
 
         case Edit::TANGENT_ARC_RADIUS:

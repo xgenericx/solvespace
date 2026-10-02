@@ -893,6 +893,13 @@ public:
         std::vector<std::pair<hRequest, std::pair<Point2d, Point2d>>> lines;
         std::vector<ImageFitFeature>                ghosts;
     };
+    // Gives a constraint an alias, or with "" none. If another constraint has
+    // it already, it's moved from that one, when asked and told to. False if
+    // it's not set.
+    bool SetConstraintAlias(hConstraint hc, const std::string &alias);
+    // For tests, which can't show a dialog: the answer to whether to move an
+    // alias from one constraint to another.
+    std::function<bool(hConstraint from, hConstraint to)> moveAliasAnswer;
     void StartImageSnap();
     bool ImageSnapFor(const std::vector<hRequest> &drawn, ImageSnapMove *move);
     void SnapDrawnToImage(const std::vector<hRequest> &drawn);

@@ -543,9 +543,9 @@ void MotionWindow::ShowMotion() {
 
         std::string placedBy;
         for(size_t j = 0; j < tm.pointDims[i].size(); j++) {
-            placedBy += ssprintf("%s%sc%03x", (j == 0) ? "" : ", ",
+            placedBy += ssprintf("%s%s%s", (j == 0) ? "" : ", ",
                                  (j > 0 && j + 1 == tm.pointDims[i].size()) ? "and " : "",
-                                 tm.pointDims[i][j].v);
+                                 Constraint::NameOf(tm.pointDims[i][j]).c_str());
         }
         std::string peakTip;
         if(settable) {
