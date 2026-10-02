@@ -282,6 +282,9 @@ public:
     struct {
         int     halfRow;
         int     col;
+        // Whether it's shown, which with no window, as when testing, is all
+        // there is of it.
+        bool    shown;
 
         struct {
             RgbaColor rgb;

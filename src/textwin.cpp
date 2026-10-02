@@ -312,6 +312,7 @@ void TextWindow::ClearSuper() {
 }
 
 void TextGridWindow::HideEditControl() {
+    editControl.shown = false;
     editControl.colorPicker.show = false;
     if(window) {
         window->HideEditor();
@@ -323,6 +324,7 @@ void TextGridWindow::ShowEditControl(int col, const std::string &str, int halfRo
     if(halfRow < 0) halfRow = top[hoveredRow];
     editControl.halfRow = halfRow;
     editControl.col = col;
+    editControl.shown = true;
     // Without a window, as when testing, there's nothing to edit it in.
     if(!window) return;
 
@@ -578,11 +580,17 @@ void TextWindow::Show() {
     } else if((gs.n > 0 || gs.constraints > 0) &&
                                     shown.screen != Screen::PASTE_TRANSFORMED)
     {
-        if(edit.meaning != Edit::TTF_TEXT) HideEditControl();
+        // What's edited on the page for what's selected stays open, though
+        // the page is shown again.
+        if(edit.meaning != Edit::TTF_TEXT && edit.meaning != Edit::CONSTRAINT_ALIAS) {
+            HideEditControl();
+        }
         ShowHeader(false);
         DescribeSelection();
     } else {
-        if(edit.meaning == Edit::TTF_TEXT) HideEditControl();
+        if(edit.meaning == Edit::TTF_TEXT || edit.meaning == Edit::CONSTRAINT_ALIAS) {
+            HideEditControl();
+        }
         ShowHeader(true);
         switch(shown.screen) {
             default:

@@ -112,6 +112,9 @@ static bool Click(const std::string &what) {
     int c = (int)RowText(r).find(what);
     auto item = SS.TW.meta[r][c];
     if(item.link == TextGridWindow::NOT_A_LINK || !item.f) return false;
+    // As the mouse does, over it.
+    SS.TW.hoveredRow = r;
+    SS.TW.hoveredCol = c;
     item.f(item.link, item.data);
     SS.TW.Show();
     return true;
@@ -155,6 +158,10 @@ TEST_CASE(alias_set_from_its_page) {
     CHECK_TRUE(FindRow("alias   (none) [set]") >= 0);
     CHECK_TRUE(Click("[set]"));
     CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::CONSTRAINT_ALIAS);
+    // Still open to type in, though the page is shown again; at the row of
+    // what was clicked.
+    CHECK_TRUE(SS.TW.editControl.shown);
+    CHECK_TRUE(SS.TW.editControl.halfRow == SS.TW.top[FindRow("alias   (none)")]);
     SS.TW.EditControlDone("  Gear2 ");
     CHECK_EQ_STR(Get(g.follow.angle)->alias, "Gear2");
     SS.TW.Show();
