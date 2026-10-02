@@ -110,6 +110,7 @@ enum class Command : uint32_t {
     SHOW_TOOLBAR,
     SHOW_TEXT_WND,
     SHOW_MOTION_WND,
+    WINDOWS_INTO_VIEW,
     UNITS_INCHES,
     UNITS_FEET_INCHES,
     UNITS_MM,

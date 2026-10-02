@@ -106,6 +106,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Show &Toolbar"),               Command::SHOW_TOOLBAR,     C|'\t',  KC, mView  },
 { 1, N_("Show Property Bro&wser"),      Command::SHOW_TEXT_WND,    '\t',    KC, mView  },
 { 1, N_("Show &Motion Window"),         Command::SHOW_MOTION_WND,  S|'\t',  KC, mView  },
+{ 1, N_("&Bring Windows into View"),    Command::WINDOWS_INTO_VIEW, 0,      KN, mView  },
 { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Full Screen"),                Command::FULL_SCREEN,      C|F|11,  KC, mView  },
 
@@ -919,6 +920,15 @@ void GraphicsWindow::MenuView(Command id) {
             SS.GW.showMotionWindow = !SS.GW.showMotionWindow;
             SS.GW.EnsureValidActives();
             SS.MW.Show();
+            break;
+
+        case Command::WINDOWS_INTO_VIEW:
+            // The property browser and the motion window, back inside this
+            // one, on its screen, one above the other.
+            if(SS.GW.window) {
+                if(SS.TW.window) SS.TW.window->BringIntoView(SS.GW.window.get(), 0);
+                if(SS.MW.window) SS.MW.window->BringIntoView(SS.GW.window.get(), 0.45);
+            }
             break;
 
         case Command::UNITS_INCHES:

@@ -260,6 +260,10 @@ public:
 
     virtual void FreezePosition(SettingsRef settings, const std::string &key) = 0;
     virtual void ThawPosition(SettingsRef settings, const std::string &key) = 0;
+    // Moves the window back into view, wholly on the screen it's nearest:
+    // where it is, if it can be; or else, given another window, inside that
+    // one, near its right edge, and down it by this fraction of its height.
+    virtual void BringIntoView(Window *inside = NULL, double down = 0) {}
 
     virtual void SetCursor(Cursor cursor) = 0;
     virtual void SetTooltip(const std::string &text, double x, double y,

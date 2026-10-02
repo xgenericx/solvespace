@@ -1123,6 +1123,48 @@ public:
 
     void SetVisible(bool visible) override {
         ShowWindow(hWindow, visible ? SW_SHOW : SW_HIDE);
+        // Dragged off the screen, or left on one that's since gone, a window
+        // could be shown where it can't be got hold of; so whenever one's
+        // shown without its title bar on a screen, it's brought back.
+        if(visible && !TitleBarOnScreen()) BringIntoView(NULL, 0);
+    }
+
+    bool TitleBarOnScreen() {
+        RECT rc;
+        sscheck(GetWindowRect(hWindow, &rc));
+        RECT bar = rc;
+        bar.bottom = std::min(rc.bottom, rc.top + (LONG)GetSystemMetrics(SM_CYCAPTION) + 8);
+        HMONITOR monitor = MonitorFromRect(&bar, MONITOR_DEFAULTTONULL);
+        if(monitor == NULL) return false;
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        sscheck(GetMonitorInfo(monitor, &mi));
+        // Enough of it to grab, and its top not above the screen.
+        RECT on;
+        if(!IntersectRect(&on, &bar, &mi.rcWork)) return false;
+        return (on.right - on.left) >= 100 && rc.top >= mi.rcWork.top;
+    }
+
+    void BringIntoView(Window *inside, double down) override {
+        RECT rc;
+        sscheck(GetWindowRect(hWindow, &rc));
+        HWND anchor = inside ? static_cast<WindowImplWin32 *>(inside)->hWindow : hWindow;
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        sscheck(GetMonitorInfo(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &mi));
+        RECT work = mi.rcWork;
+        LONG w = std::min(rc.right - rc.left, work.right - work.left),
+             h = std::min(rc.bottom - rc.top, work.bottom - work.top);
+        LONG x = rc.left, y = rc.top;
+        if(inside) {
+            RECT in;
+            sscheck(GetWindowRect(anchor, &in));
+            x = in.right - w - 24;
+            y = in.top + 80 + (LONG)(down * (in.bottom - in.top));
+        }
+        x = std::max(work.left, std::min(x, work.right - w));
+        y = std::max(work.top, std::min(y, work.bottom - h));
+        sscheck(SetWindowPos(hWindow, NULL, x, y, w, h, SWP_NOZORDER|SWP_NOACTIVATE));
     }
 
     void Focus() override {
