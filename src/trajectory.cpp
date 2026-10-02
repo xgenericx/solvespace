@@ -122,8 +122,47 @@ static void ProfileAtS(const Profile &p, double s, double *sd, double *sdd) {
     ProfileAt(p, ProfileTimeAtS(p, s), &at, sd, sdd);
 }
 
-// The dimensions that drive any of the group's moves.
+// Alphanumerically, as people count: JT2 before JT10, and whatever the case.
+static bool NaturalLess(const std::string &a, const std::string &b) {
+    size_t i = 0, j = 0;
+    while(i < a.size() && j < b.size()) {
+        if(isdigit((unsigned char)a[i]) && isdigit((unsigned char)b[j])) {
+            size_t ie = i, je = j;
+            while(ie < a.size() && isdigit((unsigned char)a[ie])) ie++;
+            while(je < b.size() && isdigit((unsigned char)b[je])) je++;
+            std::string na = a.substr(i, ie - i), nb = b.substr(j, je - j);
+            na.erase(0, std::min(na.find_first_not_of('0'), na.size() - 1));
+            nb.erase(0, std::min(nb.find_first_not_of('0'), nb.size() - 1));
+            if(na.size() != nb.size()) return na.size() < nb.size();
+            if(na != nb) return na < nb;
+            i = ie;
+            j = je;
+        } else {
+            int ca = tolower((unsigned char)a[i]), cb = tolower((unsigned char)b[j]);
+            if(ca != cb) return ca < cb;
+            i++;
+            j++;
+        }
+    }
+    return (a.size() - i) < (b.size() - j);
+}
+
+// The dimensions that drive any of the group's moves: those with aliases
+// first, alphanumerically, then the rest, as they were made. Everything
+// listed by them is in this order: the motion window's tables and plots, and
+// what's exported.
+static std::vector<hConstraint> CapturedAsMade(hGroup hg);
 std::vector<hConstraint> SolveSpaceUI::PoseCapturedDimensions(hGroup hg) {
+    std::vector<hConstraint> dims = CapturedAsMade(hg);
+    std::stable_sort(dims.begin(), dims.end(), [](hConstraint a, hConstraint b) {
+        const std::string &aa = SK.GetConstraint(a)->alias, &ba = SK.GetConstraint(b)->alias;
+        if(aa.empty() || ba.empty()) return !aa.empty() && ba.empty();
+        return NaturalLess(aa, ba);
+    });
+    return dims;
+}
+
+static std::vector<hConstraint> CapturedAsMade(hGroup hg) {
     std::vector<hConstraint> dims;
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || g->PoseCount() < 2) return dims;

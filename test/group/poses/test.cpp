@@ -3442,3 +3442,46 @@ TEST_CASE(cancel_drawing_in_pose_mode) {
     CHECK_TRUE(SS.PoseTimingReady(hg));
     CHECK_TRUE(!SS.posePreview.paths.empty());
 }
+
+// The dimensions with aliases first, alphanumerically, as JT2 before JT10,
+// then the rest as they were made: in the motion window's tables and plots,
+// and in what's exported.
+TEST_CASE(aliased_dimensions_listed_first) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const auto &dims = SS.poseTiming.dims;
+    CHECK_TRUE(dims.size() == 2);
+    CHECK_TRUE(dims[0] == arm.shoulderAngle && dims[1] == arm.elbowAngle);
+
+    CHECK_TRUE(SS.SetConstraintAlias(arm.elbowAngle, "JT2"));
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(dims[0] == arm.elbowAngle && dims[1] == arm.shoulderAngle);
+    CHECK_TRUE(SS.SetConstraintAlias(arm.shoulderAngle, "JT10"));
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(dims[0] == arm.elbowAngle && dims[1] == arm.shoulderAngle);
+    CHECK_TRUE(SS.SetConstraintAlias(arm.shoulderAngle, "jt1"));
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(dims[0] == arm.shoulderAngle && dims[1] == arm.elbowAngle);
+
+    WindowsShown shown;
+    TextGridWindow *mw = &SS.MW;
+    SS.MW.Show();
+    int table = FindRow(mw, "max speed");
+    CHECK_TRUE(table >= 0);
+    CHECK_TRUE(FindRow(mw, "jt1", table) >= 0);
+    CHECK_TRUE(FindRow(mw, "jt1", table) < FindRow(mw, "JT2", table));
+    int plots = FindRow(mw, "plots");
+    CHECK_TRUE(FindRow(mw, "jt1", plots) < FindRow(mw, "JT2", plots));
+
+    Platform::Path csv = helper->GetAssetPath(__FILE__, "aliased.csv", "out"),
+                   svg = helper->GetAssetPath(__FILE__, "aliased.svg", "out");
+    CHECK_TRUE(SS.ExportPoseTrajectory(hg, csv, svg));
+    std::string text;
+    CHECK_TRUE(ReadFile(csv, &text));
+    std::string header = text.substr(0, text.find('\n'));
+    CHECK_TRUE(header.find("jt1") != std::string::npos);
+    CHECK_TRUE(header.find("jt1") < header.find("JT2"));
+    remove(csv.raw.c_str());
+    remove(svg.raw.c_str());
+}

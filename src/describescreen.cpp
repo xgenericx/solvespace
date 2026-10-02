@@ -132,7 +132,14 @@ bool SolveSpaceUI::SetConstraintAlias(hConstraint hc, const std::string &typed) 
     if(other.v != 0) SK.GetConstraint(other)->alias.clear();
     SK.GetConstraint(hc)->alias = alias;
     // Nothing's solved differently; it's only named differently, wherever
-    // it's named.
+    // it's named. But what drives the moves is listed with those with aliases
+    // first, by them, so that's found again.
+    const auto &dims = poseTiming.dims;
+    if(std::find(dims.begin(), dims.end(), hc) != dims.end() ||
+       (other.v != 0 && std::find(dims.begin(), dims.end(), other) != dims.end())) {
+        poseWalk.dirty = true;
+        UpdatePoseWalkAfterDrawing();
+    }
     ScheduleShowTW();
     ScheduleShowMW();
     GW.Invalidate();
