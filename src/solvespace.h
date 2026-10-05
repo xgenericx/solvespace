@@ -909,6 +909,17 @@ public:
     // it already, it's moved from that one, when asked and told to. False if
     // it's not set.
     bool SetConstraintAlias(hConstraint hc, const std::string &alias);
+    // A pose's alias, which those linked with it share; or with "" none. If
+    // another has it, it's moved, when asked and told to. False if not set.
+    bool SetPoseAlias(hGroup hg, int index, const std::string &alias);
+    std::function<bool(int from, int to)> movePoseAliasAnswer;
+    // Links the pose at index, and any linked to it, to the pose at target,
+    // as the same position used again, which they then all have the values
+    // of; or unlinks it, keeping its values.
+    bool LinkPose(hGroup hg, int index, int target);
+    void UnlinkPose(hGroup hg, int index);
+    // The pose named so, by its letter or its alias; or -1.
+    int FindPose(hGroup hg, const std::string &name);
     // Gives a dimension its least or its most value, LIMIT_MIN or LIMIT_MAX,
     // as typed; or with "" takes it away. False, with a message, if it's not
     // a value, or can't be a limit of that one.

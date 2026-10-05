@@ -211,6 +211,123 @@ void TextWindow::ScreenPoseInsert(int link, uint32_t v) {
 void TextWindow::ScreenPoseDelete(int link, uint32_t v) {
     SS.DeletePose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
+// A pose's own page, from its letter.
+void TextWindow::ScreenPoseInfo(int link, uint32_t v) {
+    SS.TW.shown.pose = v;
+    SS.TW.GoToScreen(Screen::POSE_INFO);
+    SS.ScheduleShowTW();
+}
+// Its alias: s to set or change it, x to clear it.
+void TextWindow::ScreenPoseAlias(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    int i = PoseLinkIndex(v);
+    if(link == 'x') {
+        SS.SetPoseAlias(hg, i, "");
+        return;
+    }
+    SS.TW.edit.meaning = Edit::POSE_ALIAS;
+    SS.TW.edit.i = (int)v;
+    SS.TW.ShowEditControl(10, g->PoseAliasOf(i));
+}
+// What it's linked to: l to link it to another, u to unlink it.
+void TextWindow::ScreenPoseLinking(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    if(link == 'u') {
+        SS.UnlinkPose(hg, PoseLinkIndex(v));
+        return;
+    }
+    SS.TW.edit.meaning = Edit::POSE_LINK;
+    SS.TW.edit.i = (int)v;
+    SS.TW.ShowEditControl(10, "");
+}
+
+void TextWindow::ShowPoseInfo() {
+    hGroup hg = PoseLinkGroup(shown.pose);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    int i = PoseLinkIndex(shown.pose);
+    if(!g || i >= g->PoseCount()) {
+        GoToScreen(Screen::LIST_OF_GROUPS);
+        Show();
+        return;
+    }
+    int n = g->PoseCount();
+    uint32_t link = PoseLink(hg, i);
+    std::string label = g->PoseLabel(i);
+    Printf(true, "%FtPOSE%E  %c%s%s   %Fdof %s%E", Group::PoseName(i),
+           label.empty() ? "" : "  ", label.c_str(), g->DescriptionString().c_str());
+
+    const std::string &alias = g->PoseAliasOf(i);
+    if(alias.empty()) {
+        Printf(true, "  %Ftalias%E   (none) %Fl%Ls%D%f[set]%E", link, &ScreenPoseAlias);
+    } else {
+        Printf(true, "  %Ftalias%E   %s %Fl%Ls%D%f[change]%E %Fl%Lx%D%f[clear]%E",
+               alias.c_str(), link, &ScreenPoseAlias, link, &ScreenPoseAlias);
+    }
+
+    // The same position as others, or not.
+    std::vector<int> linked = g->PoseLinked(i);
+    int root = g->PoseRoot(i);
+    if(root != i) {
+        Printf(false, "  %Ftlinked%E  the same as %Fl%Lo%D%f%c%E, always %Fl%Lu%D%f[unlink]%E",
+               PoseLink(hg, root), &ScreenPoseInfo, Group::PoseName(root),
+               link, &ScreenPoseLinking);
+    } else if(linked.size() > 1) {
+        std::string also;
+        for(int j : linked) {
+            if(j != i) also += ssprintf("%s%c", also.empty() ? "" : ", ", Group::PoseName(j));
+        }
+        Printf(false, "  %Ftlinked%E  used again at %s %Fl%Lu%D%f[unlink this one]%E",
+               also.c_str(), link, &ScreenPoseLinking);
+    } else {
+        Printf(false, "  %Ftlinked%E  no %Fl%Ll%D%f[link to another]%E",
+               link, &ScreenPoseLinking);
+    }
+    if(linked.size() > 1) {
+        Printf(false, "  %Fd(changing any of %s changes them all)%E", [&]() {
+            std::string s;
+            for(int j : linked) s += ssprintf("%s%c", s.empty() ? "" : ", ", Group::PoseName(j));
+            return s;
+        }().c_str());
+    }
+
+    Printf(true, "  %Fl%Lg%D%f[go]%E %Fl%Le%D%f%s%E %Fl%Lt%D%f[teach]%E "
+                 "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E",
+           link, &ScreenPoseGo, link, &ScreenPoseEdit,
+           (g->PoseEditing() == i) ? "[done]" : "[edit]",
+           link, &ScreenPoseTeach, link, &ScreenPoseInsert, link, &ScreenPoseDelete);
+
+    // The moves to it and from it.
+    const auto &tm = SS.poseTiming;
+    bool timed = (tm.group == hg && (int)tm.moves.size() == n - 1);
+    for(int k : { i - 1, i }) {
+        if(k < 0 || k + 1 >= n) continue;
+        std::string time = timed ? ssprintf("  %.3g s", tm.moves[k].time) : std::string();
+        Printf(k == i - 1 || i == 0, "  %Ftmove%E  %Fl%Lg%D%f%s%E%s",
+               PoseLink(hg, k + 1), &ScreenPoseGo, g->PoseMoveName(k).c_str(), time.c_str());
+    }
+
+    // And where each dimension is at it.
+    Printf(true, "%Ft dimensions at this pose%E");
+    int a = 0;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !(c.poseTaught & (1 << i)) || !c.CanBePosed()) continue;
+        std::string value = c.LimitValueString(c.poseValue[i]);
+        // Padded by the characters it has, as the degree sign is one, not two.
+        int chars = 0;
+        for(unsigned char ch : value) chars += ((ch & 0xC0) != 0x80) ? 1 : 0;
+        Printf(false, "%Bp   %s%s %Fl%Ll%D%f%h%s%E",
+               (a & 1) ? 'd' : 'a', value.c_str(),
+               std::string(std::max(1, 14 - chars), ' ').c_str(),
+               c.h.v, &ScreenSelectConstraint, &ScreenHoverConstraint,
+               c.DescriptionString().c_str());
+        a++;
+    }
+    if(a == 0) Printf(false, "%Ba   (none)");
+    Printf(true, "(or %Fl%Ll%fback to home screen%E)", &ScreenHome);
+}
+
 void TextWindow::ScreenPoseStep(int link, uint32_t v) {
     SS.StepPose(hGroup{ v }, (link == '>') ? 1 : -1);
 }
@@ -355,12 +472,12 @@ static std::string PosePlace(Group *g) {
     double s = g->poseS;
     int nearest = (int)floor(s + 0.5);
     if(fabs(s - nearest) < 1e-6 && nearest >= 0 && nearest < n) {
-        return ssprintf("at %c", Group::PoseName(nearest));
+        return "at " + g->PoseTitle(nearest);
     }
-    if(s < 0) return ssprintf("before %c", Group::PoseName(0));
-    if(s > n - 1) return ssprintf("after %c", Group::PoseName(n - 1));
+    if(s < 0) return "before " + g->PoseTitle(0);
+    if(s > n - 1) return "after " + g->PoseTitle(n - 1);
     int k = g->PoseSegment(s);
-    return ssprintf("%c to %c", Group::PoseName(k), Group::PoseName(k + 1));
+    return g->PoseMoveName(k);
 }
 
 void TextWindow::ShowPoses(hGroup hg, bool onHome) {
@@ -405,10 +522,21 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     const auto &walk = SS.poseWalk;
     bool walked = on && walk.group == hg && (int)walk.segmentDof.size() == n - 1;
     bool timed = on && SS.poseTiming.group == hg && (int)SS.poseTiming.moves.size() == n - 1;
+    // Each pose's name, and what it's linked to, in a column of their own
+    // after its letter, as wide as the widest, so the rest stay in line; none
+    // at all, if none has either.
+    size_t nameCols = 0;
+    for(int i = 0; i < n; i++) nameCols = std::max(nameCols, g->PoseLabel(i).size());
+    auto named = [&](int i) {
+        if(nameCols == 0) return std::string();
+        std::string label = g->PoseLabel(i);
+        return " " + label + std::string(nameCols - label.size(), ' ');
+    };
     for(int i = 0; i < n; i++) {
         std::string info, warn;
         if(i > 0) {
-            info = ssprintf("from %c, %d driving", Group::PoseName(i - 1), SS.PoseDrivers(hg, i));
+            info = ssprintf("from %s, %d driving", g->PoseTitle(i - 1).c_str(),
+                            SS.PoseDrivers(hg, i));
             if(walked) {
                 if(!walk.segmentSolved[i - 1]) {
                     warn += "  can't be solved";
@@ -433,24 +561,27 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                 time = ssprintf("  %.3g s", m.time);
                 how = (m.why == SolveSpaceUI::MOVE_TIME_TYPED) ? "" : " auto";
             }
-            Printf(false, "%Bp  %s%Ft%c%E  %Fl%Lt%D%f[teach]%E %Fl%Lg%D%f[go]%E "
+            Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Lg%D%f[go]%E "
                           "%Fl%Le%D%f%s%E %Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E"
                           "  %Fp%Lr%D%f%s%E%Fl%Lw%D%f%s%E%Fg%s%E%Fm%s%E",
-                   (i & 1) ? 'd' : 'a', at, Group::PoseName(i),
+                   (i & 1) ? 'd' : 'a', at, link, &ScreenPoseInfo, Group::PoseName(i),
+                   named(i).c_str(),
                    link, &ScreenPoseTeach, link, &ScreenPoseGo, link, &ScreenPoseEdit, edit,
                    link, &ScreenPoseInsert, link, &ScreenPoseDelete,
                    chosen ? 'i' : 'l', link, &ScreenPoseGo, info.c_str(),
                    link, &ScreenPoseChangeTime, time.c_str(), how.c_str(), warn.c_str());
         } else if(g->poseMode) {
-            Printf(false, "%Bp  %s%Ft%c%E  %Fl%Lt%D%f[teach]%E %Fl%Le%D%f%s%E "
+            Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Le%D%f%s%E "
                           "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E",
-                   (i & 1) ? 'd' : 'a', at, Group::PoseName(i),
+                   (i & 1) ? 'd' : 'a', at, link, &ScreenPoseInfo, Group::PoseName(i),
+                   named(i).c_str(),
                    link, &ScreenPoseTeach, link, &ScreenPoseEdit, edit,
                    link, &ScreenPoseInsert, link, &ScreenPoseDelete);
         } else {
-            Printf(false, "%Bp  %s%Ft%c%E  %Fl%Lt%D%f[teach]%E "
+            Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E "
                           "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E  %Fg%s%E",
-                   (i & 1) ? 'd' : 'a', at, Group::PoseName(i),
+                   (i & 1) ? 'd' : 'a', at, link, &ScreenPoseInfo, Group::PoseName(i),
+                   named(i).c_str(),
                    link, &ScreenPoseTeach, link, &ScreenPoseInsert, link, &ScreenPoseDelete,
                    info.c_str());
         }
@@ -1619,6 +1750,22 @@ void TextWindow::EditControlDone(std::string s) {
         case Edit::CONSTRAINT_ALIAS:
             SS.SetConstraintAlias(edit.constraint, s);
             break;
+
+        case Edit::POSE_ALIAS:
+            SS.SetPoseAlias(PoseLinkGroup((uint32_t)edit.i), PoseLinkIndex((uint32_t)edit.i), s);
+            break;
+
+        case Edit::POSE_LINK: {
+            hGroup hg = PoseLinkGroup((uint32_t)edit.i);
+            int target = SS.FindPose(hg, s);
+            if(target < 0) {
+                Error(_("There's no pose named “%s”; type its letter, as B, or its "
+                        "alias."), s.c_str());
+                break;
+            }
+            SS.LinkPose(hg, PoseLinkIndex((uint32_t)edit.i), target);
+            break;
+        }
 
         case Edit::CONSTRAINT_LIMIT_MIN:
             SS.SetConstraintLimit(edit.constraint, Constraint::LIMIT_MIN, s);

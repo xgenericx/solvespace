@@ -464,6 +464,30 @@ TEST_CASE(docs_poses) {
     SS.TogglePosePreview(hg);
 }
 
+TEST_CASE(docs_named_poses) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    Arm arm = PosedArm();
+    hGroup hg = SS.GW.activeGroup;
+    // Five poses: the arm goes out to PICK and back HOME, and again.
+    SS.SetPoseAlias(hg, 1, "HOME");
+    SS.SetPoseAlias(hg, 2, "PICK");
+    SS.InsertPose(hg, 3);
+    SS.StopPoseEdit(hg);
+    SS.LinkPose(hg, 3, 1);
+    SS.MovePoseTo(hg, 1.4);
+    Regenerate();
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    ShootRows(&SS.TW, "poses_named.png", "poses", "dimensions in active", 860);
+    TextWindow::ScreenPoseInfo(0, TextWindow::PoseLink(hg, 3));
+    ShootRows(&SS.TW, "pose_page.png", "POSE", "", 620);
+    SS.GW.showMotionWindow = true;
+    ShootRows(&SS.MW, "motion_named.png", "moves", "dimensions", 900);
+    (void)arm;
+}
+
 TEST_CASE(docs_motion_window) {
     if(!Dir()) return;
     CHECK_LOAD("workplane.slvs");

@@ -617,6 +617,7 @@ void TextWindow::Show() {
             case Screen::EDIT_VIEW:          ShowEditView();         break;
             case Screen::TANGENT_ARC:        ShowTangentArc();       break;
             case Screen::IMAGE_FIT:          ShowImageFit();         break;
+            case Screen::POSE_INFO:          ShowPoseInfo();         break;
         }
     }
     Printf(false, "");

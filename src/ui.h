@@ -340,7 +340,8 @@ public:
         PASTE_TRANSFORMED   = 7,
         EDIT_VIEW           = 8,
         TANGENT_ARC         = 9,
-        IMAGE_FIT           = 10
+        IMAGE_FIT           = 10,
+        POSE_INFO           = 11
     };
     typedef struct {
         Screen  screen;
@@ -349,6 +350,8 @@ public:
         hStyle      style;
 
         hConstraint constraint;
+        // The pose shown, as PoseLink makes it.
+        uint32_t    pose;
 
         struct {
             int         times;
@@ -441,7 +444,9 @@ public:
         POSE_JERK             = 918,
         CONSTRAINT_ALIAS      = 919,
         CONSTRAINT_LIMIT_MIN  = 920,
-        CONSTRAINT_LIMIT_MAX  = 921
+        CONSTRAINT_LIMIT_MAX  = 921,
+        POSE_ALIAS            = 922,
+        POSE_LINK             = 923
     };
     struct {
         bool        showAgain;
@@ -475,6 +480,7 @@ public:
     void ShowEditView();
     void ShowTangentArc();
     void ShowImageFit();
+    void ShowPoseInfo();
     // Special screen, based on selection
     void DescribeSelection();
 
@@ -571,6 +577,9 @@ public:
     static void ScreenPoseTeach(int link, uint32_t v);
     static void ScreenPoseGo(int link, uint32_t v);
     static void ScreenPoseEdit(int link, uint32_t v);
+    static void ScreenPoseInfo(int link, uint32_t v);
+    static void ScreenPoseAlias(int link, uint32_t v);
+    static void ScreenPoseLinking(int link, uint32_t v);
     static void ScreenPoseStep(int link, uint32_t v);
     static void ScreenPosePlay(int link, uint32_t v);
     static void ScreenPoseLoop(int link, uint32_t v);

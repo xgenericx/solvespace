@@ -199,6 +199,66 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.poseBlendQ",         'f',    &(SS.sv.g.poseBlend[16])      },
     { 'g',  "Group.poseBlendR",         'f',    &(SS.sv.g.poseBlend[17])      },
     { 'g',  "Group.poseBlendS",         'f',    &(SS.sv.g.poseBlend[18])      },
+    { 'g',  "Group.poseIdA",           'd',    &(SS.sv.g.poseId[0])          },
+    { 'g',  "Group.poseLinkA",         'd',    &(SS.sv.g.poseLink[0])        },
+    { 'g',  "Group.poseAliasA",        'S',    &(SS.sv.g.poseAlias[0])       },
+    { 'g',  "Group.poseIdB",           'd',    &(SS.sv.g.poseId[1])          },
+    { 'g',  "Group.poseLinkB",         'd',    &(SS.sv.g.poseLink[1])        },
+    { 'g',  "Group.poseAliasB",        'S',    &(SS.sv.g.poseAlias[1])       },
+    { 'g',  "Group.poseIdC",           'd',    &(SS.sv.g.poseId[2])          },
+    { 'g',  "Group.poseLinkC",         'd',    &(SS.sv.g.poseLink[2])        },
+    { 'g',  "Group.poseAliasC",        'S',    &(SS.sv.g.poseAlias[2])       },
+    { 'g',  "Group.poseIdD",           'd',    &(SS.sv.g.poseId[3])          },
+    { 'g',  "Group.poseLinkD",         'd',    &(SS.sv.g.poseLink[3])        },
+    { 'g',  "Group.poseAliasD",        'S',    &(SS.sv.g.poseAlias[3])       },
+    { 'g',  "Group.poseIdE",           'd',    &(SS.sv.g.poseId[4])          },
+    { 'g',  "Group.poseLinkE",         'd',    &(SS.sv.g.poseLink[4])        },
+    { 'g',  "Group.poseAliasE",        'S',    &(SS.sv.g.poseAlias[4])       },
+    { 'g',  "Group.poseIdF",           'd',    &(SS.sv.g.poseId[5])          },
+    { 'g',  "Group.poseLinkF",         'd',    &(SS.sv.g.poseLink[5])        },
+    { 'g',  "Group.poseAliasF",        'S',    &(SS.sv.g.poseAlias[5])       },
+    { 'g',  "Group.poseIdG",           'd',    &(SS.sv.g.poseId[6])          },
+    { 'g',  "Group.poseLinkG",         'd',    &(SS.sv.g.poseLink[6])        },
+    { 'g',  "Group.poseAliasG",        'S',    &(SS.sv.g.poseAlias[6])       },
+    { 'g',  "Group.poseIdH",           'd',    &(SS.sv.g.poseId[7])          },
+    { 'g',  "Group.poseLinkH",         'd',    &(SS.sv.g.poseLink[7])        },
+    { 'g',  "Group.poseAliasH",        'S',    &(SS.sv.g.poseAlias[7])       },
+    { 'g',  "Group.poseIdI",           'd',    &(SS.sv.g.poseId[8])          },
+    { 'g',  "Group.poseLinkI",         'd',    &(SS.sv.g.poseLink[8])        },
+    { 'g',  "Group.poseAliasI",        'S',    &(SS.sv.g.poseAlias[8])       },
+    { 'g',  "Group.poseIdJ",           'd',    &(SS.sv.g.poseId[9])          },
+    { 'g',  "Group.poseLinkJ",         'd',    &(SS.sv.g.poseLink[9])        },
+    { 'g',  "Group.poseAliasJ",        'S',    &(SS.sv.g.poseAlias[9])       },
+    { 'g',  "Group.poseIdK",           'd',    &(SS.sv.g.poseId[10])         },
+    { 'g',  "Group.poseLinkK",         'd',    &(SS.sv.g.poseLink[10])       },
+    { 'g',  "Group.poseAliasK",        'S',    &(SS.sv.g.poseAlias[10])      },
+    { 'g',  "Group.poseIdL",           'd',    &(SS.sv.g.poseId[11])         },
+    { 'g',  "Group.poseLinkL",         'd',    &(SS.sv.g.poseLink[11])       },
+    { 'g',  "Group.poseAliasL",        'S',    &(SS.sv.g.poseAlias[11])      },
+    { 'g',  "Group.poseIdM",           'd',    &(SS.sv.g.poseId[12])         },
+    { 'g',  "Group.poseLinkM",         'd',    &(SS.sv.g.poseLink[12])       },
+    { 'g',  "Group.poseAliasM",        'S',    &(SS.sv.g.poseAlias[12])      },
+    { 'g',  "Group.poseIdN",           'd',    &(SS.sv.g.poseId[13])         },
+    { 'g',  "Group.poseLinkN",         'd',    &(SS.sv.g.poseLink[13])       },
+    { 'g',  "Group.poseAliasN",        'S',    &(SS.sv.g.poseAlias[13])      },
+    { 'g',  "Group.poseIdO",           'd',    &(SS.sv.g.poseId[14])         },
+    { 'g',  "Group.poseLinkO",         'd',    &(SS.sv.g.poseLink[14])       },
+    { 'g',  "Group.poseAliasO",        'S',    &(SS.sv.g.poseAlias[14])      },
+    { 'g',  "Group.poseIdP",           'd',    &(SS.sv.g.poseId[15])         },
+    { 'g',  "Group.poseLinkP",         'd',    &(SS.sv.g.poseLink[15])       },
+    { 'g',  "Group.poseAliasP",        'S',    &(SS.sv.g.poseAlias[15])      },
+    { 'g',  "Group.poseIdQ",           'd',    &(SS.sv.g.poseId[16])         },
+    { 'g',  "Group.poseLinkQ",         'd',    &(SS.sv.g.poseLink[16])       },
+    { 'g',  "Group.poseAliasQ",        'S',    &(SS.sv.g.poseAlias[16])      },
+    { 'g',  "Group.poseIdR",           'd',    &(SS.sv.g.poseId[17])         },
+    { 'g',  "Group.poseLinkR",         'd',    &(SS.sv.g.poseLink[17])       },
+    { 'g',  "Group.poseAliasR",        'S',    &(SS.sv.g.poseAlias[17])      },
+    { 'g',  "Group.poseIdS",           'd',    &(SS.sv.g.poseId[18])         },
+    { 'g',  "Group.poseLinkS",         'd',    &(SS.sv.g.poseLink[18])       },
+    { 'g',  "Group.poseAliasS",        'S',    &(SS.sv.g.poseAlias[18])      },
+    { 'g',  "Group.poseIdT",           'd',    &(SS.sv.g.poseId[19])         },
+    { 'g',  "Group.poseLinkT",         'd',    &(SS.sv.g.poseLink[19])       },
+    { 'g',  "Group.poseAliasT",        'S',    &(SS.sv.g.poseAlias[19])      },
     { 'g',  "Group.pointMotionA.point", 'x',    &(SS.sv.g.pointMotion[0].point.v)  },
     { 'g',  "Group.pointMotionA.follow",'d',    &(SS.sv.g.pointMotion[0].follow)   },
     { 'g',  "Group.pointMotionA.speed", 'f',    &(SS.sv.g.pointMotion[0].maxSpeed) },
@@ -458,6 +518,14 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     int i, j;
     for(auto &g : SK.group) {
         sv.g = g;
+        // The poses' numbers only matter to what's linked by them; without
+        // links, they're numbered again as they're loaded, so older versions
+        // can read what's saved.
+        bool linked = false;
+        for(int i = 0; i < Group::MAX_POSES; i++) linked = linked || (g.poseLink[i] != 0);
+        if(!linked) {
+            for(int i = 0; i < Group::MAX_POSES; i++) sv.g.poseId[i] = 0;
+        }
         SaveUsingTable(filename, 'g');
         fprintf(fh, "AddGroup\n\n");
     }
@@ -754,6 +822,8 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
     // Whose poses are now as above.
     for(Group &g : SK.group) {
         if(g.posesTaught) g.poseVersion = 2;
+        // And each pose numbered, as those from before poses were weren't.
+        g.EnsurePoseIds();
     }
 
     return true;

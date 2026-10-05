@@ -250,6 +250,15 @@ public:
     // shorter of the time the one slows down for and the other speeds up for;
     // 0 to stop there.
     double      poseBlend[MAX_POSES];
+    // Each pose's own number, which stays the same as poses are inserted and
+    // deleted before it, and isn't used again in the group; 0 for none yet.
+    int         poseId[MAX_POSES];
+    // For a pose that's linked to another, the same position used again, the
+    // number of that one, the first of them, whose values it always has; or 0.
+    int         poseLink[MAX_POSES];
+    // A name of its own for a pose, as HOME; that of the first of those
+    // linked, for all of them. Empty for none.
+    std::string poseAlias[MAX_POSES];
     // Not saved: while held where two moves are blended, the pose between
     // them, and the time there, and the values that the joints are driven to.
     int         poseBlendAt;
@@ -395,6 +404,25 @@ public:
         return PoseSegment(editing >= 0 ? editing : s) + 1;
     }
     static char PoseName(int i) { return (char)('A' + i); }
+    // The pose with that number, or -1.
+    int PoseIndexOfId(int id) const;
+    // The first of those linked to the pose at i, whose values they have; i
+    // itself, for one not linked.
+    int PoseRoot(int i) const;
+    // Those linked with it, it too, in order.
+    std::vector<int> PoseLinked(int i) const;
+    bool PoseIsLinked(int i) const { return PoseLinked(i).size() > 1; }
+    // Its alias, which is that of the first of those linked with it.
+    const std::string &PoseAliasOf(int i) const { return poseAlias[PoseRoot(i)]; }
+    // How it's named short: its alias, or its letter.
+    std::string PoseTitle(int i) const;
+    // As it's listed: what it's named, beside its letter, and which it's the
+    // same as, for one linked to another, as HOME =B.
+    std::string PoseLabel(int i) const;
+    // A move, from pose k to pose k + 1, named by them.
+    std::string PoseMoveName(int k) const;
+    // Gives every taught pose a number, those without one the next free.
+    void EnsurePoseIds();
     void TransformImportedBy(Vector t, Quaternion q);
     bool IsTriangleMeshAssembly() const;
     bool IsForcedToMeshBySource() const;

@@ -17,8 +17,10 @@
 namespace SolveSpace {
 
 // The widths of the columns of the tables, in characters.
-static const int MOVE_COLS = 12, TIME_COLS = 12, RAMP_COLS = 12, SMOOTH_COLS = 9,
-                 WHY_COLS = 38;
+static const int TIME_COLS = 12, RAMP_COLS = 12, SMOOTH_COLS = 9, WHY_COLS = 38;
+// That of the moves, wider for the poses' names, if they're long; as found
+// each time the window's shown.
+static int MOVE_COLS = 12;
 static const int NAME_COLS = 23, RATE_COLS = 12;
 // How many times through all of the moves the plots are found at.
 static const int CURVE_SAMPLES = 600;
@@ -195,6 +197,11 @@ void MotionWindow::ShowMotion() {
     }
     hGroup hg = g->h;
     int n = g->PoseCount();
+    MOVE_COLS = 12;
+    for(int k = 0; k + 1 < n; k++) {
+        MOVE_COLS = std::max(MOVE_COLS, (int)g->PoseMoveName(k).size() + 2);
+        MOVE_COLS = std::max(MOVE_COLS, (int)g->PoseTitle(k + 1).size() + 7);
+    }
     const auto &tm = SS.poseTiming;
     // Not yet walked along the moves, which the next regeneration does; and
     // when anything's changed, as they were last walked, till they are again,
@@ -257,7 +264,7 @@ void MotionWindow::ShowMotion() {
         Constraint *by = SK.constraint.FindByIdNoOops(m.limitedBy);
         std::string byName = by ? by->DescriptionString() : std::string("?");
         if(m.limitedByPoint.v) byName = PointName(m.limitedByPoint);
-        std::string move = ssprintf("%c to %c", Group::PoseName(k), Group::PoseName(to)),
+        std::string move = g->PoseMoveName(k),
                     time = ssprintf("%.4g s", m.time), ramp = ssprintf("%.3g s", m.accel),
                     smooth = (m.jerk > 0) ? ssprintf("%.3g", m.jerk) : std::string("0"),
                     why, freedom;
@@ -299,8 +306,8 @@ void MotionWindow::ShowMotion() {
                freedomColor, freedom.c_str());
         int col = 3;
         AddTip(col, col + MOVE_COLS,
-               ssprintf("go to %c, which chooses this move, for what drives it and for its "
-                        "peaks", Group::PoseName(to)));
+               ssprintf("go to %s, which chooses this move, for what drives it and for its "
+                        "peaks", g->PoseTitle(to).c_str()));
         col += MOVE_COLS;
         AddTip(col, col + TIME_COLS, typed ?
                "typed: click to change it, to auto, seconds, or seconds and how long it "
@@ -359,7 +366,7 @@ void MotionWindow::ShowMotion() {
             }
             if(most > 0 && worst < tm.points.size()) {
                 what += ", " + PointName(tm.points[worst]) + " misses " +
-                        ssprintf("%c", Group::PoseName(to)) + " by " +
+                        g->PoseTitle(to) + " by " +
                         SS.MmToString(most, /*editable=*/true) + " " + SS.UnitName();
             }
             // And whatever goes furthest past its limit in the blend, if any.
@@ -389,7 +396,7 @@ void MotionWindow::ShowMotion() {
                         PointName(tm.points[i]));
             }
         }
-        std::string label = ssprintf("   at %c", Group::PoseName(to));
+        std::string label = "   at " + g->PoseTitle(to);
         Printf(false, "%Bp  %s%s%Fl%Lb%D%f%s%E%s%Fp%s%E",
                (k & 1) ? 'd' : 'a', label.c_str(), Pad(label, MOVE_COLS - 1).c_str(),
                link, &ScreenChangeBlend, how.c_str(), Pad(how, TIME_COLS).c_str(),
@@ -422,8 +429,7 @@ void MotionWindow::ShowMotion() {
     // The dimensions that drive any move: their limits, and how fast each
     // goes, and speeds up or slows down, in the move and in any.
     const auto &move = tm.moves[chosen];
-    std::string moveName = ssprintf("in %c to %c", Group::PoseName(chosen),
-                                    Group::PoseName(chosen + 1));
+    std::string moveName = "in " + SK.GetGroup(hg)->PoseMoveName(chosen);
     Printf(true, "%Ft dimensions%E  %Fg(that drive any move: their limits, and how fast each "
                  "goes, and speeds up)%E");
     Printf(false, "%Ft%s%s%sin any move%E",
@@ -477,7 +483,7 @@ void MotionWindow::ShowMotion() {
                over(av, c->maxSpeed) ? 'x' : 'd', vany.c_str(), Pad(vany, RATE_COLS).c_str(),
                over(aa, c->maxAccel) ? 'x' : 'd', aany.c_str());
 
-        std::string inMove = ssprintf("%c to %c", Group::PoseName(chosen), Group::PoseName(to)),
+        std::string inMove = SK.GetGroup(hg)->PoseMoveName(chosen),
                     peakTip;
         if(settable) {
             peakTip = "in " + inMove + ", whose time is typed: click to set it; the move keeps "
@@ -513,7 +519,7 @@ void MotionWindow::ShowMotion() {
     // limits of their own, if set, which moves timed auto keep to, along a
     // path that bends too; and in a move with its time typed, its peaks set
     // by clicking them, as for a dimension that drives it.
-    std::string inMove = ssprintf("%c to %c", Group::PoseName(chosen), Group::PoseName(chosen + 1));
+    std::string inMove = SK.GetGroup(hg)->PoseMoveName(chosen);
     for(size_t i = 0; i < tm.points.size() && i < tm.pointDims.size(); i++) {
         Entity *e = SK.entity.FindByIdNoOops(tm.points[i]);
         if(!e || i >= move.pointPeakSpeed.size()) continue;
@@ -1212,8 +1218,8 @@ void MotionWindow::EditControlDone(std::string s) {
             double ta = e->Eval(), T = g->poseTime[to];
             if(ta <= 0 || ta > T / 2 * (1 + 1e-9)) {
                 Error(_("A move speeds up for more than no time, and for at most half of its "
-                        "time, which for %c to %c is %s."),
-                      Group::PoseName(to - 1), Group::PoseName(to),
+                        "time, which for %s is %s."),
+                      g->PoseMoveName(to - 1).c_str(),
                       ssprintf("%.4g s", T / 2).c_str());
                 break;
             }

@@ -1745,8 +1745,9 @@ bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
     out += "\n";
     for(size_t i = 0; i < count; i++) {
         int k = tr.move[i];
-        out += ssprintf("%.6f,%.9g,%c-%c", tr.time[i], tr.s[i],
-                        Group::PoseName(k), Group::PoseName(k + 1));
+        out += ssprintf("%.6f,%.9g,%s-%s", tr.time[i], tr.s[i],
+                        SK.GetGroup(hg)->PoseTitle(k).c_str(),
+                        SK.GetGroup(hg)->PoseTitle(k + 1).c_str());
         for(const Panel &p : panels) {
             // Adding zero makes any negative zero plain zero.
             out += ssprintf(",%.9g,%.9g,%.9g", (*p.series[0])[i] * p.scale + 0.0,

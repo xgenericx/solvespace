@@ -952,12 +952,15 @@ void GraphicsWindow::Draw(Canvas *canvas) {
         std::string text;
         int k = active->PoseSegment(active->poseS);
         if(active->PoseEditing() >= 0) {
-            text = ssprintf("POSE  editing %c", Group::PoseName(active->PoseEditing()));
+            int e = active->PoseEditing();
+            std::string label = active->PoseLabel(e);
+            text = ssprintf("POSE  editing %c%s%s", Group::PoseName(e),
+                            label.empty() ? "" : " ", label.c_str());
         } else if(!active->PoseModeActive()) {
             text = "POSE  ERR: teach at least two poses";
         } else {
-            text = ssprintf("POSE  S = %.3f  %c to %c", active->poseS,
-                            Group::PoseName(k), Group::PoseName(k + 1));
+            text = ssprintf("POSE  S = %.3f  %s", active->poseS,
+                            active->PoseMoveName(k).c_str());
         }
         double h = Style::DefaultTextHeight() / camera.scale;
         double w = VectorFont::Builtin()->GetWidth(h, text);

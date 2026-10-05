@@ -3577,6 +3577,242 @@ TEST_CASE(editing_a_pose_walks_only_its_moves) {
     CHECK_TRUE(SS.poseWalk.samplesSolved == all);
 }
 
+// An arm taught seven poses, A to G, the shoulder and elbow each different
+// in each; in pose mode, at A.
+static Arm SevenPoses() {
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    for(int i = 0; i < 7; i++) {
+        SetValue(arm.shoulderAngle, 30 + 15 * i);
+        SetValue(arm.elbowAngle, 45 - 8 * i);
+        SS.TeachPose(hg, i);
+    }
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    return arm;
+}
+
+// A pose has a number of its own, which stays with it as poses are inserted
+// and deleted before it.
+TEST_CASE(poses_numbered) {
+    CHECK_LOAD("workplane.slvs");
+    SevenPoses();
+    hGroup hg = SS.GW.activeGroup;
+    for(int i = 0; i < 7; i++) CHECK_TRUE(G()->poseId[i] == i + 1);
+    SS.InsertPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 8);
+    CHECK_TRUE(G()->poseId[2] == 8 && G()->poseId[3] == 3);
+    SS.DeletePose(hg, 0);
+    CHECK_TRUE(G()->poseId[0] == 2 && G()->poseId[1] == 8);
+}
+
+// A pose's alias, which names it in the moves and the motion window; the
+// poses' table has a column for it, after their letters, so the rest stay in
+// line.
+TEST_CASE(pose_alias) {
+    CHECK_LOAD("workplane.slvs");
+    SevenPoses();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.SetPoseAlias(hg, 1, "HOME"));
+    CHECK_EQ_STR(G()->PoseTitle(1), "HOME");
+    CHECK_EQ_STR(G()->PoseMoveName(0), "A to HOME");
+    CHECK_EQ_STR(G()->PoseMoveName(1), "HOME to C");
+    CHECK_FALSE(SS.SetPoseAlias(hg, 2, "X"));
+    CHECK_FALSE(SS.SetPoseAlias(hg, 2, "two words"));
+    CHECK_TRUE(SS.FindPose(hg, "home") == 1);
+    CHECK_TRUE(SS.FindPose(hg, "c") == 2);
+
+    // Each alias names one pose: moved, if told to, or left.
+    SS.movePoseAliasAnswer = [](int, int) { return false; };
+    CHECK_FALSE(SS.SetPoseAlias(hg, 4, "home"));
+    CHECK_EQ_STR(G()->PoseAliasOf(1), "HOME");
+    SS.movePoseAliasAnswer = [](int, int) { return true; };
+    CHECK_TRUE(SS.SetPoseAlias(hg, 4, "Home"));
+    CHECK_EQ_STR(G()->PoseAliasOf(4), "Home");
+    CHECK_TRUE(G()->PoseAliasOf(1).empty());
+    SS.movePoseAliasAnswer = nullptr;
+    CHECK_TRUE(SS.SetPoseAlias(hg, 2, "PICK"));
+
+    WindowsShown shown;
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    SS.TW.Show();
+    TextGridWindow *tw = &SS.TW;
+    // Each pose's row: its letter after where S is marked, then its buttons.
+    int teach = -1, found = 0;
+    for(int r = 0; r < tw->rows; r++) {
+        std::string row = RowText(tw, r);
+        int at = (int)row.find("[teach]");
+        if(at < 0 || row.size() < 4 || row[3] < 'A' || row[3] > 'G' || row[4] != ' ') continue;
+        if(teach < 0) teach = at;
+        CHECK_TRUE(at == teach);
+        found++;
+    }
+    CHECK_TRUE(found == 7);
+    CHECK_TRUE(FindRow(tw, "C PICK") >= 0);
+    // And the motion window, its moves by name.
+    SS.MW.Show();
+    CHECK_TRUE(FindRow(&SS.MW, "B to PICK") >= 0);
+    CHECK_TRUE(FindRow(&SS.MW, "Home to F") >= 0);
+}
+
+// Poses linked, the same position used again: B, then D and F linked to it;
+// all have its values, and change as one; and a pose is labelled with what
+// it's linked to.
+TEST_CASE(linked_poses) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = SevenPoses();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.SetPoseAlias(hg, 1, "HOME"));
+    CHECK_TRUE(SS.LinkPose(hg, 3, 1));
+    CHECK_TRUE(SS.LinkPose(hg, 5, SS.FindPose(hg, "HOME")));
+    CHECK_TRUE(G()->PoseLinked(5) == std::vector<int>({ 1, 3, 5 }));
+    for(int i : { 3, 5 }) {
+        CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[i], Get(arm.shoulderAngle)->poseValue[1]);
+        CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[i], Get(arm.elbowAngle)->poseValue[1]);
+    }
+    CHECK_EQ_STR(G()->PoseLabel(1), "HOME");
+    CHECK_EQ_STR(G()->PoseLabel(3), "HOME =B");
+    CHECK_EQ_STR(G()->PoseTitle(5), "HOME");
+    CHECK_EQ_STR(G()->PoseMoveName(4), "E to HOME");
+    CHECK_TRUE(SS.MovePoseTo(hg, 3));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, Get(arm.shoulderAngle)->poseValue[1]);
+
+    // Edited at F, by its shoulder, B and D are too.
+    SS.EditPose(hg, 5);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Get(arm.shoulderAngle)->ApplyEditedValue("52");
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    for(int i : { 1, 3, 5 }) CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[i], 52);
+    SS.StopPoseEdit(hg);
+
+    // Unlinked, D keeps its values, and B and F stay linked.
+    SS.UnlinkPose(hg, 3);
+    CHECK_FALSE(G()->PoseIsLinked(3));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[3], 52);
+    CHECK_TRUE(G()->PoseLinked(1) == std::vector<int>({ 1, 5 }));
+    CHECK_TRUE(G()->PoseLabel(3).empty());
+
+    // B deleted, F is what was B, with its name; inserting a pose before it
+    // leaves it linked, as by its number.
+    SS.LinkPose(hg, 3, 1);
+    SS.DeletePose(hg, 1);
+    CHECK_EQ_STR(G()->PoseAliasOf(2), "HOME");
+    CHECK_TRUE(G()->PoseRoot(4) == 2);
+    CHECK_EQ_STR(G()->PoseLabel(4), "HOME =C");
+    SS.InsertPose(hg, 0);
+    CHECK_TRUE(G()->PoseLinked(3) == std::vector<int>({ 3, 5 }));
+}
+
+// Editing a pose that others are linked to walks again only the moves into
+// and out of those, what was found of the rest kept; as walking them all
+// finds.
+TEST_CASE(editing_linked_poses_walks_their_moves) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = SevenPoses();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.LinkPose(hg, 5, 1));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    SS.EditPose(hg, 5);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    int all = SS.poseWalk.samplesSolved;
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    Vector from = PointAt(arm.tip);
+    for(int i = 1; i <= 3; i++) {
+        SK.GetEntity(arm.tip)->PointForceTo(from.Plus(Vector::From(0.25 * i, 0.15 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    // The moves to and from B and F; not those from C to E.
+    int steps = G()->PoseSteps();
+    CHECK_TRUE(all == 6 * steps + 1);
+    CHECK_TRUE(SS.poseWalk.samplesSolved < all);
+    CHECK_TRUE(SS.poseWalk.samplesSolved >= 4 * steps);
+    for(size_t j = 0; j < SS.posePreview.flags.size(); j++) {
+        int k = (int)j + SS.posePreview.firstStep;
+        bool between = (k > 2 * steps && k < 4 * steps);
+        CHECK_TRUE(SS.PoseSampleEdited(j) == !between);
+    }
+
+    auto paths = SS.posePreview.paths;
+    auto flags = SS.posePreview.flags;
+    auto dof = SS.poseWalk.segmentDof;
+    auto mismatch = SS.poseWalk.mismatch;
+    std::vector<double> times;
+    for(const auto &m : SS.poseTiming.moves) times.push_back(m.time);
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.samplesSolved == all);
+    for(size_t i = 0; i < paths.size(); i++) {
+        for(size_t j = 0; j < paths[i].size(); j++) {
+            CHECK_TRUE(SS.posePreview.paths[i][j].Minus(paths[i][j]).Magnitude() < 1e-6);
+        }
+    }
+    CHECK_TRUE(SS.posePreview.flags == flags);
+    CHECK_TRUE(SS.poseWalk.segmentDof == dof);
+    CHECK_TRUE(SS.poseWalk.mismatch == mismatch);
+    for(size_t m = 0; m < times.size(); m++) {
+        CHECK_TRUE(fabs(SS.poseTiming.moves[m].time - times[m]) < 1e-9);
+    }
+}
+
+TEST_CASE(linked_poses_saved) {
+    CHECK_LOAD("workplane.slvs");
+    SevenPoses();
+    hGroup hg = SS.GW.activeGroup;
+    Platform::Path file = helper->GetAssetPath(__FILE__, "linked.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(file));
+    std::string text;
+    CHECK_TRUE(ReadFile(file, &text));
+    CHECK_TRUE(text.find("Group.poseId") == std::string::npos);
+
+    CHECK_TRUE(SS.SetPoseAlias(hg, 1, "HOME"));
+    CHECK_TRUE(SS.LinkPose(hg, 5, 1));
+    CHECK_TRUE(SS.SaveToFile(file));
+    CHECK_TRUE(SS.LoadFromFile(file));
+    SS.AfterNewFile();
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(G()->PoseLinked(5) == std::vector<int>({ 1, 5 }));
+    CHECK_EQ_STR(G()->PoseLabel(5), "HOME =B");
+    remove(file.raw.c_str());
+}
+
+// A pose's own page, from its letter in the list of poses.
+TEST_CASE(pose_page) {
+    CHECK_LOAD("workplane.slvs");
+    SevenPoses();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.SetPoseAlias(hg, 1, "HOME"));
+    CHECK_TRUE(SS.LinkPose(hg, 5, 1));
+    WindowsShown shown;
+    TextGridWindow *tw = &SS.TW;
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    SS.TW.Show();
+    int r = FindRow(tw, "F HOME =B");
+    CHECK_TRUE(r >= 0);
+    CHECK_TRUE(ClickAt(tw, r, (int)RowText(tw, r).find("F HOME")));
+    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::POSE_INFO);
+    CHECK_TRUE(FindRow(tw, "POSE  F  HOME =B") >= 0);
+    CHECK_TRUE(FindRow(tw, "the same as B, always [unlink]") >= 0);
+    CHECK_TRUE(FindRow(tw, "move  E to HOME") >= 0);
+    CHECK_TRUE(FindRow(tw, "dimensions at this pose") >= 0);
+    int unlink = FindRow(tw, "[unlink]");
+    CHECK_TRUE(ClickAt(tw, unlink, (int)RowText(tw, unlink).find("[unlink]")));
+    CHECK_FALSE(G()->PoseIsLinked(5));
+    CHECK_TRUE(FindRow(tw, "[link to another]") >= 0);
+}
+
 // How long editing a pose takes, in a sketch named by POSE_TIMING_FILE, its
 // pose POSE_TIMING_POSE edited, with the paths previewed; when asked.
 TEST_CASE(pose_edit_timing) {

@@ -40,6 +40,215 @@ static int InsertPoseBit(int bits, int i) {
     return low | ((bits >> i) << (i + 1));
 }
 
+int Group::PoseIndexOfId(int id) const {
+    if(id == 0) return -1;
+    for(int i = 0; i < PoseCount(); i++) {
+        if(poseId[i] == id) return i;
+    }
+    return -1;
+}
+
+int Group::PoseRoot(int i) const {
+    if(i < 0 || i >= MAX_POSES) return i;
+    int root = PoseIndexOfId(poseLink[i]);
+    return (root >= 0) ? root : i;
+}
+
+std::vector<int> Group::PoseLinked(int i) const {
+    std::vector<int> linked;
+    int root = PoseRoot(i);
+    for(int j = 0; j < PoseCount(); j++) {
+        if(j == root || PoseRoot(j) == root) linked.push_back(j);
+    }
+    if(linked.empty()) linked.push_back(i);
+    return linked;
+}
+
+std::string Group::PoseTitle(int i) const {
+    const std::string &alias = PoseAliasOf(i);
+    return alias.empty() ? std::string(1, PoseName(i)) : alias;
+}
+
+std::string Group::PoseLabel(int i) const {
+    std::string label = PoseAliasOf(i);
+    int root = PoseRoot(i);
+    if(root != i) {
+        label += (label.empty() ? "=" : " =") + std::string(1, PoseName(root));
+    }
+    return label;
+}
+
+std::string Group::PoseMoveName(int k) const {
+    return PoseTitle(k) + " to " + PoseTitle(k + 1);
+}
+
+void Group::EnsurePoseIds() {
+    int next = 1;
+    for(int i = 0; i < MAX_POSES; i++) next = std::max(next, poseId[i] + 1);
+    for(int i = 0; i < PoseCount(); i++) {
+        if(poseId[i] == 0) poseId[i] = next++;
+    }
+}
+
+// Whatever the pose at index has, those linked with it have too.
+static void SyncLinkedPoses(Group *g, int index) {
+    std::vector<int> linked = g->PoseLinked(index);
+    if(linked.size() < 2) return;
+    for(Constraint &c : SK.constraint) {
+        if(c.group != g->h) continue;
+        for(int j : linked) {
+            if(j == index) continue;
+            c.poseValue[j] = c.poseValue[index];
+            if(c.poseTaught & (1 << index)) c.poseTaught |= (1 << j);
+        }
+    }
+}
+
+static std::string Trimmed(const std::string &s) {
+    size_t first = s.find_first_not_of(" \t"), last = s.find_last_not_of(" \t");
+    return (first == std::string::npos) ? "" : s.substr(first, last - first + 1);
+}
+
+static bool SameName(const std::string &a, const std::string &b) {
+    if(a.size() != b.size()) return false;
+    for(size_t i = 0; i < a.size(); i++) {
+        if(tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+    }
+    return true;
+}
+
+int SolveSpaceUI::FindPose(hGroup hg, const std::string &typed) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return -1;
+    std::string name = Trimmed(typed);
+    int n = g->PoseCount();
+    if(name.size() == 1) {
+        int i = toupper((unsigned char)name[0]) - 'A';
+        return (i >= 0 && i < n) ? i : -1;
+    }
+    for(int i = 0; i < n; i++) {
+        if(!g->poseAlias[i].empty() && SameName(g->poseAlias[i], name)) return i;
+    }
+    return -1;
+}
+
+bool SolveSpaceUI::SetPoseAlias(hGroup hg, int index, const std::string &typed) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || index < 0 || index >= g->PoseCount()) return false;
+    int root = g->PoseRoot(index);
+    std::string alias = Trimmed(typed);
+    if(!alias.empty()) {
+        std::string why;
+        if(!Constraint::IsValidAlias(alias, &why)) {
+            Error("%s", why.c_str());
+            return false;
+        }
+        if(alias.size() == 1) {
+            Error(_("A pose's alias can't be a single letter, as A is, which names a pose "
+                    "by where it is."));
+            return false;
+        }
+    }
+    if(alias == g->poseAlias[root]) return true;
+    int other = -1;
+    for(int i = 0; i < g->PoseCount(); i++) {
+        if(i != root && g->PoseRoot(i) == i && !g->poseAlias[i].empty() &&
+           SameName(g->poseAlias[i], alias)) other = i;
+    }
+    if(other >= 0) {
+        bool move = false;
+        if(movePoseAliasAnswer) {
+            move = movePoseAliasAnswer(other, root);
+        } else if(Platform::MessageDialogRef dialog = CreateMessageDialog(GW.window)) {
+            using Platform::MessageDialog;
+            dialog->SetType(MessageDialog::Type::QUESTION);
+            dialog->SetTitle(C_("title", "Alias Already Used"));
+            dialog->SetMessage(ssprintf(_("“%s” is already the alias of pose %c."),
+                                        alias.c_str(), Group::PoseName(other)));
+            dialog->SetDescription(ssprintf(_("Use it for pose %c instead, and clear it "
+                                              "from pose %c?"),
+                                            Group::PoseName(root), Group::PoseName(other)));
+            dialog->AddButton(C_("button", "&Yes"), MessageDialog::Response::YES,
+                              /*isDefault=*/true);
+            dialog->AddButton(C_("button", "&No"), MessageDialog::Response::NO);
+            move = (dialog->RunModal() == MessageDialog::Response::YES);
+        }
+        if(!move) return false;
+    }
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    if(other >= 0) g->poseAlias[other].clear();
+    g->poseAlias[root] = alias;
+    // Only named differently: in the lists, and the moves' names.
+    ScheduleShowTW();
+    ScheduleShowMW();
+    GW.Invalidate();
+    return true;
+}
+
+bool SolveSpaceUI::LinkPose(hGroup hg, int index, int target) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    int n = g ? g->PoseCount() : 0;
+    if(!g || index < 0 || index >= n || target < 0 || target >= n) return false;
+    if(index == target) {
+        Error(_("A pose can't be linked to itself."));
+        return false;
+    }
+    int root = g->PoseRoot(target);
+    if(g->PoseRoot(index) == root) return true;
+    StopPosePlay();
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    g->EnsurePoseIds();
+    // It, and if others are linked to it, those too.
+    std::vector<int> moving = (g->PoseRoot(index) == index) ? g->PoseLinked(index)
+                                                             : std::vector<int>{ index };
+    int was = g->PoseRoot(index);
+    if(g->poseAlias[root].empty() && was == index) g->poseAlias[root] = g->poseAlias[index];
+    for(int j : moving) {
+        g->poseLink[j] = g->poseId[root];
+        if(j != root) g->poseAlias[j].clear();
+    }
+    g->poseLink[root] = 0;
+    // They're all the same position now, as it is where it's linked to.
+    SyncLinkedPoses(g, root);
+    int editing = g->PoseEditing();
+    if(editing >= 0 && std::find(moving.begin(), moving.end(), editing) != moving.end()) {
+        StopPoseEdit(hg);
+    }
+    g = SK.GetGroup(hg);
+    if(g->PoseModeActive()) MovePoseTo(hg, g->poseS);
+    MarkGroupDirty(hg);
+    GenerateAll();
+    ScheduleShowTW();
+    ScheduleShowMW();
+    return true;
+}
+
+void SolveSpaceUI::UnlinkPose(hGroup hg, int index) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || index < 0 || index >= g->PoseCount() || !g->PoseIsLinked(index)) return;
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    std::vector<int> linked = g->PoseLinked(index);
+    if(g->PoseRoot(index) == index) {
+        // The rest stay linked, to the next of them, which takes the name.
+        int heir = (linked[0] == index) ? linked[1] : linked[0];
+        g->poseAlias[heir] = g->poseAlias[index];
+        g->poseAlias[index].clear();
+        g->poseLink[heir] = 0;
+        for(int j : linked) {
+            if(j != heir && j != index) g->poseLink[j] = g->poseId[heir];
+        }
+    }
+    g->poseLink[index] = 0;
+    MarkGroupDirty(hg);
+    poseWalk.dirty = true;
+    ScheduleShowTW();
+    ScheduleShowMW();
+    GW.Invalidate();
+}
+
 // Record the values of all of the group's dimensions in the pose at index,
 // which may be one past the last, for a new pose. A new pose is moved to as
 // the move to the pose driversOf, if any, is, since that's how the group
@@ -80,6 +289,9 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     }
     g->posesTaught |= bit;
     g->poseVersion = 2;
+    g->EnsurePoseIds();
+    // And for those linked with it, the same position.
+    SyncLinkedPoses(g, index);
     return changed;
 }
 
@@ -143,7 +355,14 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         g->poseAccel[i + 1] = g->poseAccel[i];
         g->poseBlend[i + 1] = g->poseBlend[i];
         g->poseJerk[i + 1] = g->poseJerk[i];
+        g->poseId[i + 1] = g->poseId[i];
+        g->poseLink[i + 1] = g->poseLink[i];
+        g->poseAlias[i + 1] = g->poseAlias[i];
     }
+    // A pose of its own, linked to none.
+    g->poseId[at] = 0;
+    g->poseLink[at] = 0;
+    g->poseAlias[at].clear();
     g->poseTime[at] = 0;
     g->poseAccel[at] = 0;
     g->poseJerk[at] = 0;
@@ -158,6 +377,18 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
     if(index < 0 || index >= n) return;
     StopPosePlay();
     UndoRemember();
+    // What's linked to it is linked to the next of them instead, which takes
+    // its name.
+    std::vector<int> linked = g->PoseLinked(index);
+    if(linked.size() > 1 && g->PoseRoot(index) == index) {
+        int heir = (linked[0] == index) ? linked[1] : linked[0];
+        int heirId = g->poseId[heir];
+        g->poseAlias[heir] = g->poseAlias[index];
+        g->poseLink[heir] = 0;
+        for(int j : linked) {
+            if(j != heir && j != index) g->poseLink[j] = heirId;
+        }
+    }
     for(Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         for(int i = index; i < Group::MAX_POSES - 1; i++) c.poseValue[i] = c.poseValue[i + 1];
@@ -172,7 +403,13 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         g->poseAccel[i] = g->poseAccel[i + 1];
         g->poseBlend[i] = g->poseBlend[i + 1];
         g->poseJerk[i] = g->poseJerk[i + 1];
+        g->poseId[i] = g->poseId[i + 1];
+        g->poseLink[i] = g->poseLink[i + 1];
+        g->poseAlias[i] = g->poseAlias[i + 1];
     }
+    g->poseId[Group::MAX_POSES - 1] = 0;
+    g->poseLink[Group::MAX_POSES - 1] = 0;
+    g->poseAlias[Group::MAX_POSES - 1].clear();
     g->poseTime[Group::MAX_POSES - 1] = 0;
     g->poseAccel[Group::MAX_POSES - 1] = 0;
     g->poseBlend[Group::MAX_POSES - 1] = 0;
@@ -828,6 +1065,7 @@ struct WalkCache {
     std::vector<std::vector<Vector>>        capturedPointsAt, pointsAt;
     std::vector<int>                        segmentDof, segmentSolved, mismatch;
     std::vector<std::vector<hConstraint>>   pastLimits;
+    std::vector<std::vector<double>>        params;
 };
 WalkCache walkCache;
 }
@@ -839,10 +1077,17 @@ bool SolveSpaceUI::PoseSampleEdited(size_t j) {
     if(!g || posePreview.steps <= 0) return false;
     int P = g->PoseEditing(), n = g->PoseCount(), steps = posePreview.steps;
     if(P < 0) return false;
-    int k = (int)j + posePreview.firstStep;
-    if(k < 0) return P <= 1;
-    if(k > (n - 1) * steps) return P >= n - 2;
-    return k >= (P - 1) * steps && k <= (P + 1) * steps;
+    // Of those linked with it too, the same position.
+    std::vector<int> edited = g->PoseLinked(P);
+    auto isEdited = [&](int i) {
+        return std::find(edited.begin(), edited.end(), i) != edited.end();
+    };
+    auto moveEdited = [&](int m) { return isEdited(m) || isEdited(m + 1); };
+    int k = (int)j + posePreview.firstStep, lastK = (n - 1) * steps;
+    if(k <= 0) return moveEdited(0);
+    if(k >= lastK) return moveEdited(n - 2);
+    if(k % steps == 0) return moveEdited(k / steps - 1) || moveEdited(k / steps);
+    return moveEdited((k - 1) / steps);
 }
 
 void SolveSpaceUI::ForgetPoseWalkCache() {
@@ -1036,12 +1281,19 @@ void SolveSpaceUI::WalkPoseMoves() {
     };
 
     // All that the walk is found from, but the values of the pose being
-    // edited: to tell if it's only those that have changed since the last.
+    // edited, and of those linked with it, the same position used again: to
+    // tell if it's only those that have changed since the last.
     int P = editing - 1;
+    std::vector<int> edited;
+    if(P >= 0 && P < n) edited = g->PoseLinked(P);
+    auto isEdited = [&](int i) {
+        return std::find(edited.begin(), edited.end(), i) != edited.end();
+    };
     std::vector<double> print;
     auto add = [&](double v) { print.push_back(v); };
     add(hg.v); add(n); add(steps); add(kmin); add(kmax); add(editing); add(previewing);
-    add(s0);
+    add(s0); add(SK.param.n);
+    for(int i = 0; i < n; i++) add(g->poseLink[i] ? g->PoseRoot(i) : -1);
     for(const std::vector<hEntity> *list : { &points, &curves, &groupPoints, &capturedPoints }) {
         add((double)list->size());
         for(hEntity he : *list) add(he.v);
@@ -1065,7 +1317,7 @@ void SolveSpaceUI::WalkPoseMoves() {
         bool posed = c.HasAllPoses();
         if((!posed && !c.reference) || (posed && c.poseHeld != 0)) add(c.valA);
         for(int i = 0; i < n; i++) {
-            if(i != P) add(c.poseValue[i]);
+            if(!isEdited(i)) add(c.poseValue[i]);
         }
     }
     // And where all that's fixed in the solve is: what's of other groups,
@@ -1083,14 +1335,27 @@ void SolveSpaceUI::WalkPoseMoves() {
     }
 
     // While a pose is edited, held at it, and nothing else has changed, only
-    // the moves into and out of it are walked again; from the pose before to
-    // the pose after, which are walked to as well, so as to tell if a move
-    // arrives at them differently from how the next leaves. Beyond those, all
-    // is as it was found; but not where that's still part of one of the two
-    // moves, past the first pose or the last.
+    // the moves into and out of it, and of those linked with it, are walked
+    // again; and the poses at their ends, to tell if a move arrives at them
+    // differently from how the next leaves. The rest is as it was found, but
+    // what's past the first pose or the last, if that's part of one of them.
     bool reuse = walkCache.valid && P >= 0 && fabs(s0 - P) < 1e-9 && walkCache.print == print;
-    int below = (reuse && P - 1 >= 1) ? (P - 1) * steps : INT_MIN,
-        above = (reuse && P + 1 <= n - 2) ? (P + 1) * steps : INT_MAX;
+    auto moveEdited = [&](int m) { return isEdited(m) || isEdited(m + 1); };
+    // The moves that the sample at step k is of: at a pose between two, both.
+    auto movesOf = [&](int k, int *a, int *b) {
+        int m = (k <= 0) ? 0 : (k >= lastK) ? n - 2 : (k - 1) / steps;
+        *a = *b = m;
+        if(k > 0 && k < lastK && k % steps == 0) {
+            *a = k / steps - 1;
+            *b = k / steps;
+        }
+    };
+    auto reusable = [&](int k) {
+        if(!reuse) return false;
+        int a, b;
+        movesOf(k, &a, &b);
+        return !moveEdited(a) && !moveEdited(b);
+    };
     auto reused = [&](int k) {
         int j = k - kmin;
         posePreview.flags[j] = walkCache.flags[j];
@@ -1108,29 +1373,50 @@ void SolveSpaceUI::WalkPoseMoves() {
             }
         }
     };
+    // Where everything was solved to at each step, to go on from: where a
+    // move is walked again after one that's found as it was, from where that
+    // one ended.
+    std::vector<std::vector<double>> paramsAt(count);
+    auto keep = [&](int k) {
+        std::vector<double> &at = paramsAt[k - kmin];
+        at.clear();
+        for(const Param &p : SK.param) at.push_back(p.val);
+    };
+    auto startFrom = [&](int k) {
+        const std::vector<double> &at = walkCache.params[k - kmin];
+        if(at.size() != (size_t)SK.param.n) return;
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = at[i++];
+    };
+    auto walk = [&](int k, bool forward) {
+        int before = forward ? k - 1 : k + 1;
+        if(reusable(k)) {
+            reused(k);
+            paramsAt[k - kmin] = walkCache.params[k - kmin];
+            return true;
+        }
+        if(before >= kmin && before <= kmax && reusable(before)) startFrom(before);
+        sample(k, forward);
+        keep(k);
+        return false;
+    };
 
     int kstart = max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
-    for(int k = kstart; k >= kmin; k--) {
-        if(k < below) reused(k); else sample(k, /*forward=*/false);
-    }
+    for(int k = kstart; k >= kmin; k--) walk(k, /*forward=*/false);
     restore();
-    for(int k = kstart + 1; k <= kmax; k++) {
-        if(k > above) reused(k); else sample(k, /*forward=*/true);
-    }
+    for(int k = kstart + 1; k <= kmax; k++) walk(k, /*forward=*/true);
     restore();
     if(reuse) {
-        // And what was found of the moves beyond, and the poses there.
+        // And what was found of the moves that weren't walked again, and the
+        // poses between them.
         for(int m = 0; m + 1 < n; m++) {
-            bool before = (below != INT_MIN && m < P - 1), after = (above != INT_MAX && m > P);
-            if(!before && !after) continue;
+            if(moveEdited(m)) continue;
             poseWalk.segmentDof[m] = walkCache.segmentDof[m];
             poseWalk.segmentSolved[m] = walkCache.segmentSolved[m];
             poseWalk.pastLimits[m] = walkCache.pastLimits[m];
         }
         for(int j = 0; j < n; j++) {
-            if((below != INT_MIN && j < P - 1) || (above != INT_MAX && j > P + 1)) {
-                poseWalk.mismatch[j] = walkCache.mismatch[j];
-            }
+            if(reusable(j * steps)) poseWalk.mismatch[j] = walkCache.mismatch[j];
         }
     }
     // Kept for the next, with what it was found from.
@@ -1146,6 +1432,7 @@ void SolveSpaceUI::WalkPoseMoves() {
     walkCache.segmentSolved = poseWalk.segmentSolved;
     walkCache.mismatch = poseWalk.mismatch;
     walkCache.pastLimits = poseWalk.pastLimits;
+    walkCache.params = std::move(paramsAt);
 
     // Timed, and solved for through the blends, which are made from that.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
