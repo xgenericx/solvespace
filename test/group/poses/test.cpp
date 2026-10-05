@@ -3867,8 +3867,9 @@ static void CheckWalkedQuicklyAsInFull(Test::Helper *helper) {
     CHECK_TRUE(quick.full * 3 < full.full);
 }
 
-TEST_CASE(walked_quickly_as_in_full) {
-    CHECK_LOAD("workplane.slvs");
+// An arm through five poses, the middle move by its tip, its tip's path
+// previewed.
+static Arm WalkedArm() {
     StubUndoMenus();
     Arm arm = MakeArm(30, 45, 10, 8);
     AddTipCoordinates(&arm);
@@ -3889,7 +3890,127 @@ TEST_CASE(walked_quickly_as_in_full) {
     SS.GW.MakeSelected(arm.tip);
     SS.TogglePosePreview(hg);
     SS.GW.ClearSelection();
+    return arm;
+}
+
+TEST_CASE(walked_quickly_as_in_full) {
+    CHECK_LOAD("workplane.slvs");
+    WalkedArm();
     CheckWalkedQuicklyAsInFull(helper);
+}
+
+// What a walk found, to compare.
+struct WalkFound {
+    std::vector<std::vector<Vector>> paths, pointsAt, blendPaths;
+    std::vector<int> flags, dof, solved, mismatch;
+};
+static WalkFound FoundByWalk() {
+    WalkFound w;
+    w.paths = SS.posePreview.paths;
+    w.pointsAt = SS.poseWalk.pointsAt;
+    w.blendPaths = SS.posePreview.blendPaths;
+    w.flags = SS.posePreview.flags;
+    w.dof = SS.poseWalk.segmentDof;
+    w.solved = SS.poseWalk.segmentSolved;
+    w.mismatch = SS.poseWalk.mismatch;
+    return w;
+}
+// How far apart the two found each point, at most; or infinitely, if they
+// didn't find the same.
+static double WalksDiffer(const WalkFound &a, const WalkFound &b) {
+    if(a.flags != b.flags || a.dof != b.dof || a.solved != b.solved ||
+       a.mismatch != b.mismatch) {
+        return INFINITY;
+    }
+    double worst = 0;
+    auto compare = [&](const std::vector<std::vector<Vector>> &x,
+                       const std::vector<std::vector<Vector>> &y) {
+        if(x.size() != y.size()) {
+            worst = INFINITY;
+            return;
+        }
+        for(size_t i = 0; i < x.size(); i++) {
+            if(x[i].size() != y[i].size()) {
+                worst = INFINITY;
+                return;
+            }
+            for(size_t j = 0; j < x[i].size(); j++) {
+                if(std::isnan(x[i][j].x) || std::isnan(y[i][j].x)) {
+                    if(std::isnan(x[i][j].x) != std::isnan(y[i][j].x)) worst = INFINITY;
+                    continue;
+                }
+                worst = max(worst, x[i][j].Minus(y[i][j]).Magnitude());
+            }
+        }
+    };
+    compare(a.paths, b.paths);
+    compare(a.pointsAt, b.pointsAt);
+    compare(a.blendPaths, b.blendPaths);
+    return worst;
+}
+
+// Given only so long at once, a walk is put off part way, and gone on with,
+// till it's done; showing what the last one found till then. And finds the
+// same as all at once.
+TEST_CASE(walked_in_slices) {
+    CHECK_LOAD("workplane.slvs");
+    WalkedArm();
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    WalkFound all = FoundByWalk();
+    CHECK_TRUE(!all.paths.empty());
+
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.sliceSteps = 7;
+    SS.poseWalk.dirty = true;
+    int slices = 0;
+    do {
+        SS.UpdatePoseWalk(/*budget=*/1000000);
+        slices++;
+        if(SS.poseWalk.inProgress) {
+            CHECK_TRUE(SS.poseWalk.dirty && SS.poseWalk.deferred);
+            CHECK_TRUE(WalksDiffer(FoundByWalk(), all) == 0);
+        }
+    } while(SS.poseWalk.inProgress && slices < 100);
+    SS.poseWalk.sliceSteps = 0;
+    CHECK_TRUE(!SS.poseWalk.inProgress && !SS.poseWalk.dirty && !SS.poseWalk.deferred);
+    CHECK_TRUE(slices > 3);
+    CHECK_TRUE(WalksDiffer(FoundByWalk(), all) < 1e3 * LENGTH_EPS);
+}
+
+// Dragging, a walk put off part way goes on with what it found, whatever has
+// changed since; and once the drag is done, is walked again, as it all is.
+TEST_CASE(walked_in_slices_while_dragging) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    WalkFound all = FoundByWalk();
+    SS.poseWalk.sliceSteps = 7;
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    // A pose changed, then changed back as the walk goes on.
+    Constraint *elbow = SK.GetConstraint(arm.elbowAngle);
+    elbow->poseValue[4] += 5;
+    SS.poseWalk.posesChanged = true;
+    SS.poseWalk.dirty = true;
+    SS.poseWalk.nextWalk = 0;
+    SS.UpdatePoseWalk(/*budget=*/1000000);
+    CHECK_TRUE(SS.poseWalk.inProgress);
+    SK.GetConstraint(arm.elbowAngle)->poseValue[4] -= 5;
+    int slices = 1;
+    while(SS.poseWalk.inProgress && slices < 100) {
+        SS.UpdatePoseWalk(/*budget=*/1000000);
+        slices++;
+    }
+    CHECK_TRUE(slices > 3 && !SS.poseWalk.inProgress);
+    // Done, but found partly from how it was before: to be found again.
+    CHECK_TRUE(SS.poseWalk.dirty);
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    SS.UpdatePoseWalk();
+    SS.poseWalk.sliceSteps = 0;
+    CHECK_TRUE(!SS.poseWalk.dirty);
+    CHECK_TRUE(WalksDiffer(FoundByWalk(), all) < 1e3 * LENGTH_EPS);
 }
 
 TEST_CASE(walked_quickly_as_in_full_blended) {
@@ -3932,6 +4053,23 @@ TEST_CASE(pose_edit_timing) {
         SS.UpdatePoseWalk();
         fprintf(stderr, "a whole walk%s: %.0f ms, %d solved in full\n",
                 quickly ? "" : ", all in full", ms(t), SS.poseWalk.solvedFully);
+    }
+    {
+        // And in slices, as with a window.
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        int slices = 0;
+        double longest = 0, total = 0;
+        do {
+            auto t = now();
+            SS.UpdatePoseWalk(/*budget=*/12);
+            double took = ms(t);
+            longest = max(longest, took);
+            total += took;
+            slices++;
+        } while(SS.poseWalk.inProgress && slices < 1000);
+        fprintf(stderr, "a whole walk in %d slices: %.0f ms in all, the longest %.1f ms\n",
+                slices, total, longest);
     }
     auto t = now();
 

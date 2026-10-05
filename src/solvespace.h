@@ -680,11 +680,13 @@ public:
     void StopPosePlay();
     void SetPoseState(hConstraint hc, int state);
     void TogglePosePreview(hGroup hg);
-    void UpdatePoseWalk();
+    // With a time given, only for so long, with the rest put off.
+    void UpdatePoseWalk(int64_t budget = 0);
     void UpdatePoseWalkAfterDrawing();
+    int64_t PoseWalkSlice();
     // Walking the moves next time from the start, all of them.
     void ForgetPoseWalkCache();
-    void WalkPoseMoves();
+    void WalkPoseMoves(int64_t budget = 0);
     void ClearPosePreview();
     int PoseDimensionsThatDiffer(hGroup hg);
     int PoseDrivers(hGroup hg, int to);
@@ -857,7 +859,12 @@ public:
         // next is put off till the sketch has been drawn as it now is.
         int64_t             took;
         bool                deferred;
-        Platform::TimerRef  afterDrawing;
+        // Whether one has been put off part way, to go on with after the
+        // sketch is drawn again.
+        bool                inProgress;
+        // Or at most so many steps at once, if not 0, as for a test.
+        int                 sliceSteps;
+        Platform::TimerRef  slice;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    pointsAt;
     } poseWalk;

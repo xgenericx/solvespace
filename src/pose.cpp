@@ -971,6 +971,14 @@ bool SolveSpaceUI::PoseWalkOutOfDate() {
     return false;
 }
 
+// The time a walk is given at once, with a window to draw in; the rest is put
+// off to after the sketch is drawn again, as much each time, so that neither a
+// drag nor what's just been changed waits long for it.
+int64_t SolveSpaceUI::PoseWalkSlice() {
+    const int64_t SLICE = 12;
+    return GW.window ? SLICE : 0;
+}
+
 // Walk the active group along its moves again, if anything but S has changed
 // them. While dragging, only if the poses have, as in shaping one by dragging
 // it, or anything else has changed the moves, as when dragging a point that
@@ -980,16 +988,18 @@ bool SolveSpaceUI::PoseWalkOutOfDate() {
 // much time again, with where it stops walked after. And without what's
 // dragged pulling at the group at each step of the walk, with the drag as it
 // was after. Then show what it found.
-void SolveSpaceUI::UpdatePoseWalk() {
+void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     if(!poseWalk.dirty || poseWalk.hold) return;
-    if(Dragging()) {
+    // A walk put off part way goes on as soon as it can.
+    bool goingOn = poseWalk.inProgress && budget > 0;
+    if(Dragging() && !goingOn) {
         if(!poseWalk.posesChanged && !PoseWalkOutOfDate()) return;
         int64_t now = GetMilliseconds();
         if(now < poseWalk.nextWalk) {
             if(!poseWalk.timer) {
                 poseWalk.timer = Platform::CreateTimer();
                 poseWalk.timer->onTimeout = [this] {
-                    UpdatePoseWalk();
+                    UpdatePoseWalk(PoseWalkSlice());
                     GW.Invalidate();
                 };
             }
@@ -1001,7 +1011,7 @@ void SolveSpaceUI::UpdatePoseWalk() {
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     bool editDrag = g && g->poseEditDrag, sFree = g && g->poseSFree;
     poseWalk.walking = true;
-    WalkPoseMoves();
+    WalkPoseMoves(budget);
     poseWalk.walking = false;
     // What it solved last is freed with the rest, and not to be solved again.
     sys.canSolveAgain = false;
@@ -1013,32 +1023,27 @@ void SolveSpaceUI::UpdatePoseWalk() {
     int64_t now = GetMilliseconds();
     poseWalk.nextWalk = now + (now - started);
     poseWalk.took = now - started;
-    poseWalk.deferred = false;
-    ScheduleShowTW();
+    // Till it's done, what the last walk found is what there is.
+    poseWalk.deferred = poseWalk.inProgress;
+    if(poseWalk.dirty && budget > 0) {
+        if(!poseWalk.slice) {
+            poseWalk.slice = Platform::CreateTimer();
+            poseWalk.slice->onTimeout = [this] {
+                UpdatePoseWalk(PoseWalkSlice());
+                GW.Invalidate();
+            };
+        }
+        poseWalk.slice->RunAfterNextFrame();
+    }
+    if(!poseWalk.inProgress) ScheduleShowTW();
 }
 
-// As UpdatePoseWalk, but a walk that takes long is put off until the sketch
-// has been drawn as it now is, so that what's changed, like a circle drawn
-// and snapped to an image, shows at once, and its paths after. Only with a
-// window to draw in; and not while dragging, which walks as it goes.
+// As UpdatePoseWalk, but with a window to draw in, only for so long at once,
+// and the rest after the sketch has been drawn again: so that what's changed,
+// like a circle drawn and snapped to an image, shows at once, and its paths
+// after; and a drag goes on as the moves are walked.
 void SolveSpaceUI::UpdatePoseWalkAfterDrawing() {
-    const int64_t LONG = 50;
-    if(!poseWalk.dirty || poseWalk.hold) return;
-    if(!GW.window || Dragging() || poseWalk.took < LONG) {
-        UpdatePoseWalk();
-        return;
-    }
-    if(!poseWalk.afterDrawing) {
-        poseWalk.afterDrawing = Platform::CreateTimer();
-        poseWalk.afterDrawing->onTimeout = [this] {
-            if(!poseWalk.deferred) return;
-            poseWalk.deferred = false;
-            UpdatePoseWalk();
-            GW.Invalidate();
-        };
-    }
-    poseWalk.deferred = true;
-    poseWalk.afterDrawing->RunAfterNextFrame();
+    UpdatePoseWalk(PoseWalkSlice());
 }
 
 // Walk the active group along all of its moves: solve it at each step of S
@@ -1059,7 +1064,14 @@ namespace {
 typedef std::vector<std::pair<Vector, Vector>> WalkPieces;
 struct WalkCache {
     bool                                    valid = false;
-    std::vector<double>                     print;
+    // All that it was found from but the values of the poses being edited;
+    // just how the walk is made up, of what, without any values; and those.
+    std::vector<double>                     print, shape, editedValues;
+    // Which steps it found, of a walk that may have been put off part way;
+    // and whether all of them were found from it all as it is in the print,
+    // not some as it was before, going on with a walk while dragging.
+    std::vector<char>                       known;
+    bool                                    exact = false;
     std::vector<int>                        flags;
     std::vector<std::vector<Vector>>        paths;
     std::vector<std::vector<WalkPieces>>    curveAt;
@@ -1096,9 +1108,31 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
 }
 
-void SolveSpaceUI::WalkPoseMoves() {
+void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     // Whatever it finds, the preview is drawn again from.
     GW.previewDirty = true;
+    // What's shown, kept showing if the walk is put off part way, till it's
+    // done.
+    int64_t started = GetMilliseconds();
+    bool goingOn = poseWalk.inProgress;
+    poseWalk.inProgress = false;
+    auto shownPreview = posePreview;
+    hGroup shownGroup = poseWalk.group;
+    std::vector<int> shownDof = poseWalk.segmentDof, shownSolved = poseWalk.segmentSolved,
+                     shownMismatch = poseWalk.mismatch;
+    std::vector<std::vector<hConstraint>> shownPastLimits = poseWalk.pastLimits;
+    std::vector<hEntity> shownPoints = poseWalk.points;
+    std::vector<std::vector<Vector>> shownPointsAt = poseWalk.pointsAt;
+    auto showAsBefore = [&]() {
+        posePreview = shownPreview;
+        poseWalk.group = shownGroup;
+        poseWalk.segmentDof = shownDof;
+        poseWalk.segmentSolved = shownSolved;
+        poseWalk.mismatch = shownMismatch;
+        poseWalk.pastLimits = shownPastLimits;
+        poseWalk.points = shownPoints;
+        poseWalk.pointsAt = shownPointsAt;
+    };
     poseWalk.dirty = false;
     poseWalk.group = {};
     poseWalk.segmentDof.clear();
@@ -1299,27 +1333,35 @@ void SolveSpaceUI::WalkPoseMoves() {
     auto isEdited = [&](int i) {
         return std::find(edited.begin(), edited.end(), i) != edited.end();
     };
-    std::vector<double> print;
+    // And how the walk is made up, of what, without the values; and the
+    // values of the poses edited.
+    std::vector<double> print, shape, editedValues;
     auto add = [&](double v) { print.push_back(v); };
-    add(hg.v); add(n); add(steps); add(kmin); add(kmax); add(editing); add(previewing);
-    add(s0); add(SK.param.n);
-    for(int i = 0; i < n; i++) add(g->poseLink[i] ? g->PoseRoot(i) : -1);
+    auto addShape = [&](double v) {
+        print.push_back(v);
+        shape.push_back(v);
+    };
+    addShape(hg.v); addShape(n); addShape(steps); addShape(kmin); addShape(kmax);
+    addShape(editing); addShape(previewing); addShape(SK.param.n);
+    add(s0);
+    for(int i = 0; i < n; i++) addShape(g->poseLink[i] ? g->PoseRoot(i) : -1);
     for(const std::vector<hEntity> *list : { &points, &curves, &groupPoints, &capturedPoints }) {
-        add((double)list->size());
-        for(hEntity he : *list) add(he.v);
+        addShape((double)list->size());
+        for(hEntity he : *list) addShape(he.v);
     }
     for(const std::vector<hConstraint> *list : { &captured, &limited }) {
-        add((double)list->size());
-        for(hConstraint hc : *list) add(hc.v);
+        addShape((double)list->size());
+        for(hConstraint hc : *list) addShape(hc.v);
     }
     std::vector<hEntity> locked;
     for(const Constraint &c : SK.constraint) {
         if(c.type == Constraint::Type::WHERE_DRAGGED && c.group == hg) locked.push_back(c.ptA);
         if(c.group != hg) continue;
-        add(c.h.v); add((double)c.type); add(c.reference); add(c.jointAngle);
-        add(c.jointLeader.v); add(c.jointRatio); add(c.jointOffset); add(c.jointPaused);
-        add(c.poseTaught); add(c.poseFree); add(c.poseHeld);
-        add(c.limits); add(c.limitMin); add(c.limitMax);
+        addShape(c.h.v); addShape((double)c.type); addShape(c.reference);
+        addShape(c.jointAngle); addShape(c.jointLeader.v);
+        add(c.jointRatio); add(c.jointOffset); add(c.jointPaused);
+        addShape(c.poseTaught); addShape(c.poseFree); addShape(c.poseHeld);
+        addShape(c.limits); add(c.limitMin); add(c.limitMax);
         add(c.other); add(c.other2);
         // What it holds its own value to, through a move that it's held in,
         // or in all of them, for one that takes no part in them; not a
@@ -1327,8 +1369,16 @@ void SolveSpaceUI::WalkPoseMoves() {
         bool posed = c.HasAllPoses();
         if((!posed && !c.reference) || (posed && c.poseHeld != 0)) add(c.valA);
         for(int i = 0; i < n; i++) {
-            if(!isEdited(i)) add(c.poseValue[i]);
+            if(!isEdited(i)) {
+                add(c.poseValue[i]);
+            } else {
+                editedValues.push_back(c.poseValue[i]);
+            }
         }
+    }
+    // With no pose edited, where everything is, which the walk starts from.
+    if(P < 0) {
+        for(const Param &p : SK.param) add(p.val);
     }
     // And where all that's fixed in the solve is: what's of other groups,
     // and what's locked where dragged.
@@ -1349,7 +1399,17 @@ void SolveSpaceUI::WalkPoseMoves() {
     // again; and the poses at their ends, to tell if a move arrives at them
     // differently from how the next leaves. The rest is as it was found, but
     // what's past the first pose or the last, if that's part of one of them.
-    bool reuse = walkCache.valid && P >= 0 && fabs(s0 - P) < 1e-9 && walkCache.print == print;
+    // And those too, if the poses edited haven't changed either, or none is;
+    // and with no pose edited, whatever was found, if nothing at all has
+    // changed, as when going on with a walk put off part way. And while
+    // dragging, going on with one, whatever was found, whatever has changed
+    // since, but how the walk is made up: found again once it's done, after.
+    bool sameShape = walkCache.valid && walkCache.shape == shape &&
+                     walkCache.known.size() == (size_t)count;
+    bool reuse = sameShape && walkCache.exact && walkCache.print == print &&
+                 (P < 0 || fabs(s0 - P) < 1e-9);
+    bool reuseEdited = reuse && walkCache.editedValues == editedValues;
+    bool roughly = sameShape && budget > 0 && goingOn && Dragging();
     auto moveEdited = [&](int m) { return isEdited(m) || isEdited(m + 1); };
     // The moves that the sample at step k is of: at a pose between two, both.
     auto movesOf = [&](int k, int *a, int *b) {
@@ -1361,6 +1421,8 @@ void SolveSpaceUI::WalkPoseMoves() {
         }
     };
     auto reusable = [&](int k) {
+        if(!sameShape || !walkCache.known[k - kmin]) return false;
+        if(roughly || reuseEdited) return true;
         if(!reuse) return false;
         int a, b;
         movesOf(k, &a, &b);
@@ -1398,40 +1460,82 @@ void SolveSpaceUI::WalkPoseMoves() {
         size_t i = 0;
         for(Param &p : SK.param) p.val = at[i++];
     };
+    // Which steps are found, and of those, which as they were; and, with a
+    // time given, whether it ran out, when the rest is put off.
+    std::vector<char> known(count, 0), wasReused(count, 0);
+    bool stopped = false, incomplete = false, anyReused = false;
+    int solvedHere = 0;
     auto walk = [&](int k, bool forward) {
-        int before = forward ? k - 1 : k + 1;
+        int j = k - kmin, before = forward ? k - 1 : k + 1;
         if(reusable(k)) {
             reused(k);
-            paramsAt[k - kmin] = walkCache.params[k - kmin];
-            return true;
+            paramsAt[j] = walkCache.params[j];
+            known[j] = wasReused[j] = 1;
+            anyReused = true;
+            return;
         }
-        if(before >= kmin && before <= kmax && reusable(before)) startFrom(before);
+        // Each step goes on from the one before, so once one is put off, all
+        // after it are.
+        if(stopped || (budget > 0 && GetMilliseconds() - started > budget) ||
+           (budget > 0 && poseWalk.sliceSteps > 0 && solvedHere >= poseWalk.sliceSteps)) {
+            stopped = incomplete = true;
+            return;
+        }
+        if(before >= kmin && before <= kmax && wasReused[before - kmin]) startFrom(before);
         sample(k, forward);
         keep(k);
-        return false;
+        known[j] = 1;
+        solvedHere++;
     };
 
     int kstart = max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
     for(int k = kstart; k >= kmin; k--) walk(k, /*forward=*/false);
     restore();
+    stopped = false;
     for(int k = kstart + 1; k <= kmax; k++) walk(k, /*forward=*/true);
     restore();
-    if(reuse) {
-        // And what was found of the moves that weren't walked again, and the
-        // poses between them.
+    if(sameShape) {
+        // And what was found of the moves at the steps that weren't walked
+        // again, with what was found at those that were; and of the poses
+        // between them.
+        std::vector<int> reusedOf(n - 1, 0), solvedOf(n - 1, 0);
+        for(int k = kmin; k <= kmax; k++) {
+            int j = k - kmin, a, b;
+            if(!known[j]) continue;
+            movesOf(k, &a, &b);
+            std::vector<int> &of = wasReused[j] ? reusedOf : solvedOf;
+            if(a >= 0 && a + 1 < n) of[a]++;
+            if(b != a && b >= 0 && b + 1 < n) of[b]++;
+        }
         for(int m = 0; m + 1 < n; m++) {
-            if(moveEdited(m)) continue;
-            poseWalk.segmentDof[m] = walkCache.segmentDof[m];
-            poseWalk.segmentSolved[m] = walkCache.segmentSolved[m];
-            poseWalk.pastLimits[m] = walkCache.pastLimits[m];
+            if(reusedOf[m] == 0) continue;
+            if(solvedOf[m] == 0) {
+                poseWalk.segmentDof[m] = walkCache.segmentDof[m];
+                poseWalk.segmentSolved[m] = walkCache.segmentSolved[m];
+                poseWalk.pastLimits[m] = walkCache.pastLimits[m];
+                continue;
+            }
+            poseWalk.segmentDof[m] = max(poseWalk.segmentDof[m], walkCache.segmentDof[m]);
+            poseWalk.segmentSolved[m] = poseWalk.segmentSolved[m] && walkCache.segmentSolved[m];
+            for(hConstraint hc : walkCache.pastLimits[m]) {
+                std::vector<hConstraint> &past = poseWalk.pastLimits[m];
+                if(std::find(past.begin(), past.end(), hc) == past.end()) past.push_back(hc);
+            }
         }
         for(int j = 0; j < n; j++) {
-            if(reusable(j * steps)) poseWalk.mismatch[j] = walkCache.mismatch[j];
+            int k = j * steps;
+            if(k >= kmin && k <= kmax && wasReused[k - kmin]) {
+                poseWalk.mismatch[j] = walkCache.mismatch[j];
+            }
         }
     }
     // Kept for the next, with what it was found from.
     walkCache.valid = true;
     walkCache.print = print;
+    walkCache.shape = shape;
+    walkCache.editedValues = editedValues;
+    walkCache.known = known;
+    walkCache.exact = !(roughly && anyReused);
     walkCache.flags = posePreview.flags;
     walkCache.paths = posePreview.paths;
     walkCache.curveAt = curveAt;
@@ -1443,6 +1547,26 @@ void SolveSpaceUI::WalkPoseMoves() {
     walkCache.mismatch = poseWalk.mismatch;
     walkCache.pastLimits = poseWalk.pastLimits;
     walkCache.params = std::move(paramsAt);
+
+    // Put off part way: what's shown is as it was, till it's done, but the
+    // solver's results for the group, as it starts.
+    if(incomplete) {
+        g = SK.GetGroup(hg);
+        g->poseS = s0;
+        g->poseEditing = editing;
+        g->poseBlendAt = blendAt;
+        g->poseBlendTime = blendTime;
+        g->poseBlendJoints = blendJoints;
+        SolveGroup(hg, /*andFindFree=*/false);
+        restore();
+        showAsBefore();
+        poseWalk.inProgress = true;
+        poseWalk.dirty = true;
+        return;
+    }
+    // Done with some of it found as it was before, while dragging: found
+    // again, once that's done.
+    if(!walkCache.exact) poseWalk.dirty = true;
 
     // Timed, and solved for through the blends, which are made from that.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
