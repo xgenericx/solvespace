@@ -174,6 +174,10 @@ public:
     // how it substituted parameters for others.
     bool                            canSolveAgain = false;
     SubstitutionMap                 lastSubstitution;
+    // And where its parameters were solved for, the last two times, solved
+    // again or not.
+    std::vector<std::vector<double>> solvedAt;
+    void RememberSolved();
 
     void Clear();
 };

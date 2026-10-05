@@ -663,6 +663,8 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     // solved alone, as long as nothing on a spline moves in segments.
     canSolveAgain = rankOk && segments.empty() && !andFindFree;
     lastSubstitution = subMap;
+    solvedAt.clear();
+    RememberSolved();
     return rankOk ? SolveResult::OKAY : SolveResult::REDUNDANT_OKAY;
 
 left_segment:
@@ -705,8 +707,30 @@ bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value,
     // It must be one solved alone, by that equation, which the equations as
     // written read but don't solve for.
     if(!p || !e || p->tag == 0 || e->tag != p->tag) return false;
-    // From where everything is now, as a solve would start.
-    for(auto &q : param) q.val = SK.GetParam(q.h)->val;
+    // From where everything is now, as a solve would start; unless that's
+    // where it was solved last, after where it was solved before, when it
+    // starts as far again on from there, in proportion, as the solution
+    // will likely be, along a move. Which Newton's method needs fewer
+    // steps from.
+    bool onFrom = (solvedAt.size() == 2);
+    size_t i = 0, at = 0;
+    for(auto &q : param) {
+        q.val = SK.GetParam(q.h)->val;
+        if(onFrom && q.val != solvedAt[1][i]) onFrom = false;
+        if(&q == p) at = i;
+        i++;
+    }
+    if(onFrom) {
+        double before = solvedAt[0][at], last = solvedAt[1][at];
+        double ratio = (last == before) ? 0 : (value - last) / (last - before);
+        if(ratio > 0 && ratio <= 2) {
+            i = 0;
+            for(auto &q : param) {
+                if(q.tag == 0) q.val += ratio * (solvedAt[1][i] - solvedAt[0][i]);
+                i++;
+            }
+        }
+    }
     p->val = value;
     if(!NewtonSolve()) return false;
     // And as it would end: and if it's not as well, solved in full, to find
@@ -721,7 +745,16 @@ bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value,
         pp->free  = q.free;
     }
     canSolveAgain = true;
+    RememberSolved();
     return true;
+}
+
+void System::RememberSolved() {
+    if(solvedAt.size() == 2) solvedAt.erase(solvedAt.begin());
+    std::vector<double> at;
+    at.reserve(param.n);
+    for(const auto &q : param) at.push_back(SK.GetParam(q.h)->val);
+    solvedAt.push_back(std::move(at));
 }
 
 SolveResult System::SolveRank(Group *g, int *rank, int *dof, List<hConstraint> *bad,
