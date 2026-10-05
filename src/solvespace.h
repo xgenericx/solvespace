@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <unordered_map>
 
 #define EIGEN_NO_DEBUG
 #undef Success
@@ -178,6 +179,15 @@ public:
     // again or not.
     std::vector<std::vector<double>> solvedAt;
     void RememberSolved();
+    // Solving again, the equations and their Jacobian as they were written,
+    // on a tape, to evaluate them all at once; where each one's value is on
+    // it, the Jacobian's in order; and whether it's evaluated where the
+    // parameters are now.
+    ExprTape                        tape;
+    std::vector<int>                tapeB, tapeA;
+    bool                            tapeWritten = false, onTape = false, tapeRan = false;
+    void WriteTape();
+    void EvalEquations();
 
     void Clear();
 };

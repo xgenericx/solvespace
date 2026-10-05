@@ -960,4 +960,85 @@ Expr *Expr::From(const std::string &input, bool popUpError) {
     return e;
 }
 
+void ExprTape::Clear() {
+    code.clear();
+    value.clear();
+    added.clear();
+    same.clear();
+}
+
+int ExprTape::Add(const Expr *e) {
+    auto it = added.find(e);
+    if(it != added.end()) return it->second;
+    Step s = {};
+    s.op = e->op;
+    s.a = s.b = -1;
+    uint64_t bits = 0;
+    switch(e->Children()) {
+        case 0:
+            switch(e->op) {
+                case Expr::Op::PARAM_PTR:
+                    s.p = &(e->parp->val);
+                    bits = (uint64_t)(uintptr_t)s.p;
+                    break;
+                case Expr::Op::PARAM:
+                    s.h = e->parh.v;
+                    bits = s.h;
+                    break;
+                case Expr::Op::CONSTANT:
+                    s.v = e->v;
+                    memcpy(&bits, &s.v, sizeof(bits));
+                    break;
+                default: ssassert(false, "Unexpected operation");
+            }
+            break;
+        case 2:
+            s.b = Add(e->b);
+            // fallthrough
+        case 1:
+            s.a = Add(e->a);
+            break;
+    }
+    // The same operation on the same, written once.
+    Key key = { s.op, s.a, s.b, bits };
+    auto found = same.find(key);
+    int at;
+    if(found != same.end()) {
+        at = found->second;
+    } else {
+        at = (int)code.size();
+        code.push_back(s);
+        same[key] = at;
+    }
+    added[e] = at;
+    return at;
+}
+
+void ExprTape::Run() {
+    value.resize(code.size());
+    double *r = value.data();
+    for(size_t i = 0; i < code.size(); i++) {
+        const Step &s = code[i];
+        switch(s.op) {
+            case Expr::Op::PARAM_PTR:   r[i] = *s.p; break;
+            case Expr::Op::PARAM:       r[i] = SK.GetParam(hParam{ s.h })->val; break;
+            case Expr::Op::CONSTANT:    r[i] = s.v; break;
+            case Expr::Op::VARIABLE:    ssassert(false, "Not supported yet");
+
+            case Expr::Op::PLUS:        r[i] = r[s.a] + r[s.b]; break;
+            case Expr::Op::MINUS:       r[i] = r[s.a] - r[s.b]; break;
+            case Expr::Op::TIMES:       r[i] = r[s.a] * r[s.b]; break;
+            case Expr::Op::DIV:         r[i] = r[s.a] / r[s.b]; break;
+
+            case Expr::Op::NEGATE:      r[i] = -r[s.a]; break;
+            case Expr::Op::SQRT:        r[i] = sqrt(r[s.a]); break;
+            case Expr::Op::SQUARE:      r[i] = r[s.a] * r[s.a]; break;
+            case Expr::Op::SIN:         r[i] = sin(r[s.a]); break;
+            case Expr::Op::COS:         r[i] = cos(r[s.a]); break;
+            case Expr::Op::ACOS:        r[i] = acos(r[s.a]); break;
+            case Expr::Op::ASIN:        r[i] = asin(r[s.a]); break;
+        }
+    }
+}
+
 } // namespace SolveSpace

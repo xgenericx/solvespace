@@ -20,6 +20,7 @@ const double System::CONVERGE_TOLERANCE = (LENGTH_EPS/(1e2));
 constexpr size_t LikelyPartialCountPerEq = 10;
 
 bool System::WriteJacobian(int tag) {
+    tapeWritten = false;
     // Clear all
     mat.param.clear();
     mat.eq.clear();
@@ -76,11 +77,55 @@ bool System::WriteJacobian(int tag) {
     return true;
 }
 
+void System::WriteTape() {
+    tape.Clear();
+    tapeB.clear();
+    tapeA.clear();
+    for(Expr *e : mat.B.sym) tapeB.push_back(tape.Add(e));
+    const int size = mat.A.sym.outerSize();
+    for(int k = 0; k < size; k++) {
+        for(Eigen::SparseMatrix <Expr *>::InnerIterator it(mat.A.sym, k); it; ++it) {
+            tapeA.push_back(tape.Add(it.value()));
+        }
+    }
+    tapeWritten = true;
+    tapeRan = false;
+}
+
+// The equations' values, where the parameters are now.
+void System::EvalEquations() {
+    mat.B.num = Eigen::VectorXd(mat.m);
+    if(onTape) {
+        tape.Run();
+        tapeRan = true;
+        for(int i = 0; i < mat.m; i++) mat.B.num[i] = tape.Value(tapeB[i]);
+        return;
+    }
+    for(int i = 0; i < mat.m; i++) mat.B.num[i] = (mat.B.sym[i])->Eval();
+}
+
 void System::EvalJacobian() {
     using namespace Eigen;
     mat.A.num.setZero();
     mat.A.num.resize(mat.m, mat.n);
     const int size = mat.A.sym.outerSize();
+
+    if(onTape) {
+        if(!tapeRan) {
+            tape.Run();
+            tapeRan = true;
+        }
+        size_t at = 0;
+        for(int k = 0; k < size; k++) {
+            for(SparseMatrix <Expr *>::InnerIterator it(mat.A.sym, k); it; ++it) {
+                double value = tape.Value(tapeA[at++]);
+                if(EXACT(value == 0.0)) continue;
+                mat.A.num.insert(it.row(), it.col()) = value;
+            }
+        }
+        mat.A.num.makeCompressed();
+        return;
+    }
 
     for(int k = 0; k < size; k++) {
         for(SparseMatrix <Expr *>::InnerIterator it(mat.A.sym, k); it; ++it) {
@@ -380,10 +425,7 @@ bool System::NewtonSolve() {
     }
 
     // Evaluate the functions at our operating point.
-    mat.B.num = Eigen::VectorXd(mat.m);
-    for(i = 0; i < mat.m; i++) {
-        mat.B.num[i] = (mat.B.sym[i])->Eval();
-    }
+    EvalEquations();
     do {
         // And evaluate the Jacobian at our initial operating point.
         EvalJacobian();
@@ -404,6 +446,7 @@ bool System::NewtonSolve() {
 
         // Take the Newton step;
         //      J(x_n) (x_{n+1} - x_n) = 0 - F(x_n)
+        tapeRan = false;
         for(i = 0; i < mat.n; i++) {
             Param *p = param.FindById(mat.param[i]);
             p->val -= part * mat.X[i];
@@ -427,8 +470,8 @@ bool System::NewtonSolve() {
         }
 
         // Re-evalute the functions, since the params have just changed.
+        EvalEquations();
         for(i = 0; i < mat.m; i++) {
-            mat.B.num[i] = (mat.B.sym[i])->Eval();
             if(IsReasonable(mat.B.num[i])) {
                 // Very bad, and clearly not convergent
                 return false;
@@ -732,10 +775,16 @@ bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value,
         }
     }
     p->val = value;
-    if(!NewtonSolve()) return false;
+    // With the equations on a tape, written once for all the steps.
+    if(!tapeWritten) WriteTape();
+    onTape = true;
+    tapeRan = false;
+    bool solved = NewtonSolve();
     // And as it would end: and if it's not as well, solved in full, to find
     // why.
-    if(!g->suppressDofCalculation && !g->allowRedundant && !TestRank(dof)) return false;
+    if(solved && !g->suppressDofCalculation && !g->allowRedundant) solved = TestRank(dof);
+    onTape = false;
+    if(!solved) return false;
     for(auto &q : param) {
         auto it = lastSubstitution.find(q.h);
         double val = (it == lastSubstitution.end()) ? q.val : it->second->val;

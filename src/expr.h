@@ -111,6 +111,52 @@ public:
     static Expr *From(const std::string &input, bool popUpError);
 };
 
+// Expressions written out as a list of operations, each on the results of
+// those before it, and each only once, however many of the expressions share
+// it, as an expression's derivatives do, with each other and with it: so all
+// of them are evaluated at once, far quicker than each by itself, but to just
+// the same values.
+class ExprTape {
+public:
+    void Clear();
+    // Where its value will be.
+    int Add(const Expr *e);
+    // Evaluate them all.
+    void Run();
+    double Value(int at) const { return value[at]; }
+    size_t Size() const { return code.size(); }
+
+private:
+    struct Step {
+        Expr::Op        op;
+        int             a, b;
+        double          v;
+        const double   *p;
+        uint32_t        h;
+    };
+    struct Key {
+        Expr::Op        op;
+        int             a, b;
+        uint64_t        bits;
+        bool operator==(const Key &o) const {
+            return op == o.op && a == o.a && b == o.b && bits == o.bits;
+        }
+    };
+    struct KeyHash {
+        size_t operator()(const Key &k) const {
+            uint64_t x = (uint64_t)k.op * 0x9E3779B97F4A7C15ull;
+            x ^= (uint64_t)(uint32_t)k.a + 0x7F4A7C159E3779B9ull + (x << 6) + (x >> 2);
+            x ^= (uint64_t)(uint32_t)k.b + 0x9E3779B97F4A7C15ull + (x << 6) + (x >> 2);
+            x ^= k.bits + 0x7F4A7C159E3779B9ull + (x << 6) + (x >> 2);
+            return (size_t)x;
+        }
+    };
+    std::vector<Step>                           code;
+    std::vector<double>                         value;
+    std::unordered_map<const Expr *, int>       added;
+    std::unordered_map<Key, int, KeyHash>       same;
+};
+
 class ExprVector {
 public:
     Expr *x, *y, *z;

@@ -112,3 +112,39 @@ TEST_CASE(errors) {
   CHECK_PARSE_ERR("(",
                   "Expected ')'");
 }
+
+// Written on a tape, an expression and its derivatives evaluate to just what
+// each does by itself, as the parameters change; with what they share
+// written once.
+TEST_CASE(tape) {
+  ParamList params = {};
+  for(uint32_t i = 1; i <= 3; i++) {
+    Param p = {};
+    p.h.v = 0x40000000 + i;
+    p.val = 0.5 * i;
+    params.Add(&p);
+  }
+  hParam x = { 0x40000001 }, y = { 0x40000002 }, z = { 0x40000003 };
+  Expr *f = Expr::From(x)->Times(Expr::From(y)->Sin())
+                ->Plus(Expr::From(z)->Square()->Div(Expr::From(x)->Plus(Expr::From(2.0))))
+                ->Minus(Expr::From(y)->Times(Expr::From(z))->Cos()->Square()->Plus(Expr::From(1.0))->Sqrt()->Negate());
+  f = f->DeepCopyWithParamsAsPointers(&params, &params);
+  std::vector<Expr *> all = { f };
+  for(hParam p : { x, y, z }) all.push_back(f->PartialWrt(p));
+  ExprTape tape;
+  std::vector<int> at;
+  int nodes = 0;
+  for(Expr *e : all) {
+    at.push_back(tape.Add(e));
+    nodes += e->Nodes();
+  }
+  CHECK_TRUE((int)tape.Size() < nodes);
+  for(int round = 0; round < 3; round++) {
+    tape.Run();
+    for(size_t i = 0; i < all.size(); i++) {
+      CHECK_TRUE(EXACT(tape.Value(at[i]) == all[i]->Eval()));
+    }
+    for(Param &p : params) p.val += 0.37;
+  }
+  params.Clear();
+}
