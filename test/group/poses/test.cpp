@@ -3531,8 +3531,13 @@ TEST_CASE(editing_a_pose_walks_only_its_moves) {
     }
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     SS.GW.pending.point = {};
-    // All four moves at first; then the two into and out of C, from B to D.
+    // All four moves at first; then the two into and out of C, from B to D,
+    // which the preview shows as what editing C changes.
     int steps = G()->PoseSteps();
+    for(size_t j = 0; j < SS.posePreview.flags.size(); j++) {
+        int k = (int)j + SS.posePreview.firstStep;
+        CHECK_TRUE(SS.PoseSampleEdited(j) == (k >= steps && k <= 3 * steps));
+    }
     CHECK_TRUE(all == 4 * steps + 1);
     CHECK_TRUE(SS.poseWalk.samplesSolved == 2 * steps + 1);
 

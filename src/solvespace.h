@@ -859,8 +859,13 @@ public:
         // And where moves are blended, the paths that the points take through
         // the blend instead, each solved for: for each point, one for each.
         std::vector<std::vector<Vector>>                    blendPaths;
+        // Which step of the moves the first sample is at, of how many a move.
+        int                                                 firstStep, steps;
     } posePreview;
     bool PoseWalkOutOfDate();
+    // Whether the preview's sample j is in a move into or out of the pose
+    // being edited, which editing it changes.
+    bool PoseSampleEdited(size_t j);
     // The last fit of an image to the sketch over it, shown in the text
     // window, and drawn over the sketch while it is.
     struct {

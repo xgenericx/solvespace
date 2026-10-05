@@ -435,6 +435,12 @@ TEST_CASE(docs_poses) {
     SS.GW.ClearSelection();
     Regenerate();
     ShootGraphics("path_preview.png", 640, 460);
+    // Editing C: the moves into and out of it, which that changes, magenta.
+    SS.EditPose(hg, 2);
+    Regenerate();
+    ShootGraphics("path_preview_editing.png", 640, 460);
+    SS.MovePoseTo(hg, 1.4);
+    Regenerate();
     SS.TogglePosePreview(hg);
 
     // Moving by the tip: free joints, the tip's x and y driving; straight

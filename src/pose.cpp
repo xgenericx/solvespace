@@ -832,6 +832,19 @@ struct WalkCache {
 WalkCache walkCache;
 }
 
+// The moves into and out of the pose, and beyond the first or last pose, where
+// that goes on from one of them.
+bool SolveSpaceUI::PoseSampleEdited(size_t j) {
+    Group *g = SK.group.FindByIdNoOops(posePreview.group);
+    if(!g || posePreview.steps <= 0) return false;
+    int P = g->PoseEditing(), n = g->PoseCount(), steps = posePreview.steps;
+    if(P < 0) return false;
+    int k = (int)j + posePreview.firstStep;
+    if(k < 0) return P <= 1;
+    if(k > (n - 1) * steps) return P >= n - 2;
+    return k >= (P - 1) * steps && k <= (P + 1) * steps;
+}
+
 void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
 }
@@ -913,6 +926,8 @@ void SolveSpaceUI::WalkPoseMoves() {
     int count = kmax - kmin + 1;
     posePreview.paths.assign(points.size(), std::vector<Vector>(count));
     posePreview.flags.assign(count, POSE_SAMPLE_OK);
+    posePreview.firstStep = kmin;
+    posePreview.steps = steps;
     std::vector<std::vector<Pieces>> curveAt(curves.size(), std::vector<Pieces>(count));
     poseWalk.group = hg;
     poseWalk.segmentDof.assign(n - 1, -1);

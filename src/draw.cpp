@@ -720,6 +720,11 @@ void GraphicsWindow::DrawPersistent(Canvas *canvas) {
 // the sketch's own coordinates, and so the same however it's viewed, and is
 // cached: it changes only when the moves are walked again, not as S moves.
 // But not the tick at each step of a path, which is sized on the screen.
+// The colour of what editing a pose changes, in the preview.
+static RgbaColor EditedColor() {
+    return RgbaColor::FromFloat(1.0f, 0.2f, 1.0f);
+}
+
 void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
     Canvas::Stroke strokeAnalyze = Style::Stroke(Style::ANALYZE);
     strokeAnalyze.layer = Canvas::Layer::FRONT;
@@ -735,11 +740,19 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
         Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
         strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(30);
         Canvas::hStroke hcsFrameBeyond = canvas->GetStroke(strokeFrame);
+        // And while a pose is edited, the moves into and out of it, which that
+        // changes, in magenta.
+        strokeFrame.color = EditedColor().WithAlpha(70);
+        Canvas::hStroke hcsFrameEdited = canvas->GetStroke(strokeFrame);
+        strokeFrame.color = EditedColor().WithAlpha(30);
+        Canvas::hStroke hcsFrameEditedBeyond = canvas->GetStroke(strokeFrame);
         const std::vector<int> &flags = SS.posePreview.flags;
         for(size_t j = 0; j < SS.posePreview.frames.size() && j < flags.size(); j++) {
             if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
-            Canvas::hStroke hcs = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED)
-                                  ? hcsFrameBeyond : hcsFrame;
+            bool beyond = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED),
+                 edited = SS.PoseSampleEdited(j);
+            Canvas::hStroke hcs = edited ? (beyond ? hcsFrameEditedBeyond : hcsFrameEdited)
+                                         : (beyond ? hcsFrameBeyond : hcsFrame);
             for(const std::pair<Vector, Vector> &piece : SS.posePreview.frames[j]) {
                 canvas->DrawLine(piece.first, piece.second, hcs);
             }
@@ -753,6 +766,9 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
     Canvas::Stroke strokePath = strokeAnalyze;
     strokePath.zIndex = 2;
     Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
+    Canvas::Stroke strokeEdited = strokePath;
+    strokeEdited.color = EditedColor();
+    Canvas::hStroke hcsEdited = canvas->GetStroke(strokeEdited);
     const std::vector<int> &flags = SS.posePreview.flags;
     if(!cached) {
         // Which is all that's drawn as it's viewed: a cached canvas has no
@@ -763,8 +779,9 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
         for(const std::vector<Vector> &path : SS.posePreview.paths) {
             for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
                 if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
-                canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcsPath);
-                canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcsPath);
+                Canvas::hStroke hcs = SS.PoseSampleEdited(j) ? hcsEdited : hcsPath;
+                canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcs);
+                canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcs);
             }
         }
         return;
@@ -773,6 +790,8 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
     strokeBeyond.stipplePattern = StipplePattern::DASH;
     strokeBeyond.stippleScale = 4.0;
     Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
+    strokeBeyond.color = EditedColor();
+    Canvas::hStroke hcsEditedBeyond = canvas->GetStroke(strokeBeyond);
     Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
     strokeFailed.layer = Canvas::Layer::FRONT;
     strokeFailed.zIndex = 2;
@@ -780,7 +799,8 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
     for(const std::vector<Vector> &path : SS.posePreview.paths) {
         for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
             int a = flags[j - 1], b = flags[j];
-            Canvas::hStroke hcs = hcsPath;
+            bool edited = SS.PoseSampleEdited(j - 1) && SS.PoseSampleEdited(j);
+            Canvas::hStroke hcs = edited ? hcsEdited : hcsPath;
             if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
                a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH ||
                a == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT ||
@@ -788,7 +808,7 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
                 hcs = hcsFailed;
             } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
                       b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
-                hcs = hcsBeyond;
+                hcs = edited ? hcsEditedBeyond : hcsBeyond;
             }
             canvas->DrawLine(path[j - 1], path[j], hcs);
         }
