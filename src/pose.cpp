@@ -1003,6 +1003,8 @@ void SolveSpaceUI::UpdatePoseWalk() {
     poseWalk.walking = true;
     WalkPoseMoves();
     poseWalk.walking = false;
+    // What it solved last is freed with the rest, and not to be solved again.
+    sys.canSolveAgain = false;
     poseWalk.posesChanged = false;
     if((g = SK.group.FindByIdNoOops(GW.activeGroup)) != NULL) {
         g->poseEditDrag = editDrag;
@@ -1207,14 +1209,22 @@ void SolveSpaceUI::WalkPoseMoves() {
         size_t i = 0;
         for(Param &p : SK.param) p.val = saved[i++];
     };
-    // Solve at s, for the move there or for the one given.
+    // Solve at s, for the move there or for the one given: in the move that
+    // the last solve was in, solved well, only by Newton's method, with the
+    // equations as that solve wrote them, which are the same all along it.
+    int solvedIn = -1;
+    poseWalk.solvedFully = 0;
     auto solveAt = [&](double s, int segment) {
         Group *gg = SK.GetGroup(hg);
-        gg->poseS = s;
         gg->poseSegmentOverride = segment + 1;
-        SolveGroup(hg, /*andFindFree=*/false);
-        gg = SK.GetGroup(hg);
         int seg = gg->PoseSegment(s);
+        if(!(poseWalk.quickly && seg == solvedIn && SolveGroupAgain(hg, s))) {
+            gg->poseS = s;
+            SolveGroup(hg, /*andFindFree=*/false);
+            poseWalk.solvedFully++;
+        }
+        gg = SK.GetGroup(hg);
+        solvedIn = (gg->IsSolvedOkay() && sys.canSolveAgain) ? seg : -1;
         gg->poseSegmentOverride = 0;
         bool ok = gg->IsSolvedOkay();
         pastLimit = false;

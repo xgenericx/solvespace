@@ -583,6 +583,7 @@ void SolveSpaceUI::SolveGroupAndReport(hGroup hg, bool andFindFree) {
 
 void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
     // Clear out the system to be solved.
+    sys.canSolveAgain = false;
     sys.entity.Clear();
     sys.param.Clear();
     sys.eq.Clear();
@@ -679,6 +680,55 @@ void SolveSpaceUI::SolveGroupFreely(hGroup hg, bool andFindFree) {
     restart();
 }
 
+// The joint angles that a solve of the group measures, and where each was.
+struct JointAngleWas {
+    hConstraint h;
+    double      was;
+};
+static std::vector<JointAngleWas> JointAnglesNow(hGroup hg) {
+    std::vector<JointAngleWas> measured;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.JointAngleHasParam()) continue;
+        if(Param *p = SK.param.FindByIdNoOops(c.valP)) measured.push_back({ c.h, p->val });
+    }
+    return measured;
+}
+
+// After a solve: true if a joint angle that others follow turned whole turns,
+// and so it's to be solved again, for them.
+static bool CountJointTurns(Group *g, const std::vector<JointAngleWas> &measured) {
+    // Such a joint angle is solved for as any of the angles that are the
+    // same but for whole turns, which the geometry can't tell apart; and
+    // where the geometry is nearly singular, the solver can take it many
+    // turns away in one solve, though the geometry turns little. So count
+    // its turns again, like an encoder, from where it was, or at a pose,
+    // from where it was taught; it can't have turned half way round in
+    // one solve. That moves nothing, unless others follow it, when solve
+    // again, for them.
+    bool again = false;
+    for(const JointAngleWas &m : measured) {
+        // Only one that measured in this solve, with the equation that
+        // makes it the angle, which the solve wrote, but not the one that
+        // holds it to a value.
+        if(!SS.sys.eq.FindByIdNoOops(m.h.equation(1)) ||
+            SS.sys.eq.FindByIdNoOops(m.h.equation(0))) continue;
+        Constraint *c = SK.constraint.FindByIdNoOops(m.h);
+        Param *p = c ? SK.param.FindByIdNoOops(c->valP) : NULL;
+        if(!p) continue;
+        double from = m.was;
+        if(c->IsPosed()) {
+            double s = c->PoseSValue();
+            int k = (int)floor(s + 0.5);
+            if(fabs(s - k) < 1e-9 && k >= 0 && k < g->PoseCount()) from = c->poseValue[k];
+        }
+        double turns = round((p->val - from) / 360);
+        if(turns == 0) continue;
+        p->val -= 360 * turns;
+        if(c->IsJointLeader()) again = true;
+    }
+    return again;
+}
+
 // Solved for again and again, as places on splines go from one segment to
 // the next, and joint angles are counted round again: true once that's done,
 // solved or not, or false if it didn't put each place on a spline on it, and
@@ -688,18 +738,13 @@ bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<dou
     // as the next; so enough solves to go along all of each spline, and more.
     int passes = 2;
     for(int pass = 0; pass < passes; pass++) {
+        // Walking, what the last solve wrote is kept till now, to solve again
+        // along the move.
+        if(poseWalk.walking) Platform::FreeAllTemporary();
         WriteEqSystemForGroup(hg);
 
         // The joint angles, and where each was.
-        struct Measured {
-            hConstraint h;
-            double      was;
-        };
-        std::vector<Measured> measured;
-        for(const Constraint &c : SK.constraint) {
-            if(c.group != hg || !c.JointAngleHasParam()) continue;
-            if(Param *p = SK.param.FindByIdNoOops(c.valP)) measured.push_back({ c.h, p->val });
-        }
+        std::vector<JointAngleWas> measured = JointAnglesNow(hg);
         // And the places on splines.
         std::vector<ConstraintBase::OnCurve> along = ConstraintBase::PlacesOnCurves(hg);
         if(pass == 0 && !along.empty()) {
@@ -724,41 +769,14 @@ bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<dou
             g->dofCheckOk = true;
         }
         g->solved.how = how;
-        Platform::FreeAllTemporary();
+        if(!poseWalk.walking) Platform::FreeAllTemporary();
         if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY) {
             // Not solved; and with places on splines, to be gone back to.
             return start->empty();
         }
 
-        // Such a joint angle is solved for as any of the angles that are the
-        // same but for whole turns, which the geometry can't tell apart; and
-        // where the geometry is nearly singular, the solver can take it many
-        // turns away in one solve, though the geometry turns little. So count
-        // its turns again, like an encoder, from where it was, or at a pose,
-        // from where it was taught; it can't have turned half way round in
-        // one solve. That moves nothing, unless others follow it, when solve
-        // again, for them.
-        bool again = false;
-        for(const Measured &m : measured) {
-            // Only one that measured in this solve, with the equation that
-            // makes it the angle, which the solve wrote, but not the one that
-            // holds it to a value.
-            if(!sys.eq.FindByIdNoOops(m.h.equation(1)) ||
-                sys.eq.FindByIdNoOops(m.h.equation(0))) continue;
-            Constraint *c = SK.constraint.FindByIdNoOops(m.h);
-            Param *p = c ? SK.param.FindByIdNoOops(c->valP) : NULL;
-            if(!p) continue;
-            double from = m.was;
-            if(c->IsPosed()) {
-                double s = c->PoseSValue();
-                int k = (int)floor(s + 0.5);
-                if(fabs(s - k) < 1e-9 && k >= 0 && k < g->PoseCount()) from = c->poseValue[k];
-            }
-            double turns = round((p->val - from) / 360);
-            if(turns == 0) continue;
-            p->val -= 360 * turns;
-            if(c->IsJointLeader()) again = true;
-        }
+        bool again = CountJointTurns(g, measured);
+
         // And a place on a spline that went out of the segment it was solved
         // for as is solved for again.
         bool off = ConstraintBase::PlacesWentOff(along) || sys.leftSegment;
@@ -768,6 +786,31 @@ bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<dou
             return false;
         }
         if(!again && !off) return true;
+    }
+    return true;
+}
+
+// Solved again at S = s, in the move that the last solve of the group was
+// in, with nothing else changed since: by Newton's method alone, with the
+// equations and their Jacobian as that solve wrote them, which are the same
+// all along the move, but for S. So far quicker, as a move is walked a step
+// at a time. False if it can't be, or didn't solve so, and so is to be solved
+// in full.
+bool SolveSpaceUI::SolveGroupAgain(hGroup hg, double s) {
+    Group *g = SK.GetGroup(hg);
+    if(!poseWalk.walking || !g->PoseModeActive()) return false;
+    std::vector<JointAngleWas> measured = JointAnglesNow(hg);
+    if(!sys.SolveAgain(g, g->PoseSParam(), hg.equation(Group::POSE_S_EQUATION), s,
+                       &(g->solved.dof))) {
+        return false;
+    }
+    g->poseS = s;
+    g->solved.how = SolveResult::OKAY;
+    if(CountJointTurns(g, measured)) {
+        // Others follow a joint angle that turned, which these equations don't
+        // know.
+        sys.canSolveAgain = false;
+        return false;
     }
     return true;
 }

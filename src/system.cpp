@@ -566,6 +566,7 @@ void System::FindWhichToRemoveToFixJacobian(Group *g, List<hConstraint> *bad, bo
 SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
                           bool andFindBad, bool andFindFree, bool forceDofCheck)
 {
+    canSolveAgain = false;
     WriteEquationsExceptFor(Constraint::NO_CONSTRAINT, g);
     segments = ConstraintBase::PlacesOnCurves(g->h);
     leftSegment = false;
@@ -658,6 +659,10 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
         pp->known = true;
         pp->free  = p.free;
     }
+    // As it is now, it can be solved again for another value of a parameter
+    // solved alone, as long as nothing on a spline moves in segments.
+    canSolveAgain = rankOk && segments.empty() && !andFindFree;
+    lastSubstitution = subMap;
     return rankOk ? SolveResult::OKAY : SolveResult::REDUNDANT_OKAY;
 
 left_segment:
@@ -690,6 +695,33 @@ didnt_converge:
     }
 
     return rankOk ? SolveResult::DIDNT_CONVERGE : SolveResult::REDUNDANT_DIDNT_CONVERGE;
+}
+
+bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value, int *dof) {
+    if(!canSolveAgain) return false;
+    canSolveAgain = false;
+    Param *p = param.FindByIdNoOops(changed);
+    Equation *e = eq.FindByIdNoOops(alone);
+    // It must be one solved alone, by that equation, which the equations as
+    // written read but don't solve for.
+    if(!p || !e || p->tag == 0 || e->tag != p->tag) return false;
+    // From where everything is now, as a solve would start.
+    for(auto &q : param) q.val = SK.GetParam(q.h)->val;
+    p->val = value;
+    if(!NewtonSolve()) return false;
+    // And as it would end: and if it's not as well, solved in full, to find
+    // why.
+    if(!g->suppressDofCalculation && !g->allowRedundant && !TestRank(dof)) return false;
+    for(auto &q : param) {
+        auto it = lastSubstitution.find(q.h);
+        double val = (it == lastSubstitution.end()) ? q.val : it->second->val;
+        Param *pp = SK.GetParam(q.h);
+        pp->val = val;
+        pp->known = true;
+        pp->free  = q.free;
+    }
+    canSolveAgain = true;
+    return true;
 }
 
 SolveResult System::SolveRank(Group *g, int *rank, int *dof, List<hConstraint> *bad,

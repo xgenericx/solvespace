@@ -3815,6 +3815,95 @@ TEST_CASE(pose_page) {
 
 // How long editing a pose takes, in a sketch named by POSE_TIMING_FILE, its
 // pose POSE_TIMING_POSE edited, with the paths previewed; when asked.
+// Walked along each move only by Newton's method from the step before, with
+// the equations as the move's first step wrote them: the same, but with far
+// fewer solves in full.
+static void CheckWalkedQuicklyAsInFull(Test::Helper *helper) {
+    struct Walked {
+        std::vector<std::vector<Vector>> paths, pointsAt;
+        std::vector<int> flags, dof, solved, mismatch;
+        int full;
+    };
+    auto walk = [&](bool quickly) {
+        SS.poseWalk.quickly = quickly;
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+        Walked w;
+        w.paths = SS.posePreview.paths;
+        w.pointsAt = SS.poseWalk.pointsAt;
+        for(auto f : SS.posePreview.flags) w.flags.push_back((int)f);
+        w.dof = SS.poseWalk.segmentDof;
+        w.solved = SS.poseWalk.segmentSolved;
+        w.mismatch = SS.poseWalk.mismatch;
+        w.full = SS.poseWalk.solvedFully;
+        return w;
+    };
+    Walked full = walk(false), quick = walk(true);
+    SS.poseWalk.quickly = true;
+    CHECK_TRUE(!full.paths.empty() && !full.pointsAt.empty());
+    CHECK_TRUE(quick.flags == full.flags);
+    CHECK_TRUE(quick.dof == full.dof);
+    CHECK_TRUE(quick.solved == full.solved);
+    CHECK_TRUE(quick.mismatch == full.mismatch);
+    double worst = 0;
+    auto compare = [&](const std::vector<std::vector<Vector>> &a,
+                       const std::vector<std::vector<Vector>> &b) {
+        CHECK_TRUE(a.size() == b.size());
+        for(size_t i = 0; i < a.size(); i++) {
+            CHECK_TRUE(a[i].size() == b[i].size());
+            for(size_t j = 0; j < a[i].size(); j++) {
+                if(std::isnan(a[i][j].x)) {
+                    CHECK_TRUE(std::isnan(b[i][j].x));
+                    continue;
+                }
+                worst = max(worst, a[i][j].Minus(b[i][j]).Magnitude());
+            }
+        }
+    };
+    compare(full.paths, quick.paths);
+    compare(full.pointsAt, quick.pointsAt);
+    CHECK_TRUE(worst < 1e3 * LENGTH_EPS);
+    CHECK_TRUE(quick.full * 3 < full.full);
+}
+
+TEST_CASE(walked_quickly_as_in_full) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    double shoulder[5] = { 30, 60, 90, 120, 150 }, elbow[5] = { 45, 60, 40, 30, 20 };
+    for(int i = 0; i < 5; i++) {
+        SetValue(arm.shoulderAngle, shoulder[i]);
+        SetValue(arm.elbowAngle, elbow[i]);
+        SS.TeachPose(hg, i);
+    }
+    SS.SetPoseMode(hg, true);
+    // The middle move by the tip, the rest by the joints.
+    SS.MovePoseTo(hg, 2.5);
+    DriveByTip(arm);
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    CheckWalkedQuicklyAsInFull(helper);
+}
+
+TEST_CASE(walked_quickly_as_in_full_blended) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(SS.poseTiming.points[0]);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    CheckWalkedQuicklyAsInFull(helper);
+}
+
 TEST_CASE(pose_edit_timing) {
     const char *file = getenv("POSE_TIMING_FILE");
     if(!file) return;
@@ -3835,10 +3924,16 @@ TEST_CASE(pose_edit_timing) {
     SS.GW.ClearSelection();
     if(SS.posePreview.group != hg) SS.TogglePosePreview(hg);
 
+    for(bool quickly : { false, true }) {
+        SS.poseWalk.quickly = quickly;
+        SS.ForgetPoseWalkCache();
+        auto t = now();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+        fprintf(stderr, "a whole walk%s: %.0f ms, %d solved in full\n",
+                quickly ? "" : ", all in full", ms(t), SS.poseWalk.solvedFully);
+    }
     auto t = now();
-    SS.poseWalk.dirty = true;
-    SS.UpdatePoseWalk();
-    fprintf(stderr, "a whole walk: %.0f ms\n", ms(t));
 
     SS.EditPose(hg, pose);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
@@ -3862,7 +3957,8 @@ TEST_CASE(pose_edit_timing) {
         SS.poseWalk.nextWalk = 0;
         t = now();
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-        fprintf(stderr, "drag frame %d: %.0f ms\n", i, ms(t));
+        fprintf(stderr, "drag frame %d: %.0f ms, %d samples, %d solved in full\n", i, ms(t),
+                SS.poseWalk.samplesSolved, SS.poseWalk.solvedFully);
     }
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     SS.GW.pending.point = {};

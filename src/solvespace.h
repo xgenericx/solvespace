@@ -163,6 +163,18 @@ public:
                           List<hConstraint> *bad = NULL,
                           bool andFindBad = false, bool andFindFree = false);
 
+    // Solves again, by Newton's method from where the last solve ended, with
+    // the equations, and their Jacobian, as it wrote them, and just the value
+    // of one parameter changed, that has an equation of its own, as a group's
+    // S: so far quicker, going along a move a step at a time. Only after a
+    // solve that ended well; false if it can't, or doesn't converge, when
+    // it's to be solved in full.
+    bool SolveAgain(Group *g, hParam changed, hEquation alone, double value, int *dof);
+    // Whether the last solve ended so that it can be solved again so, and
+    // how it substituted parameters for others.
+    bool                            canSolveAgain = false;
+    SubstitutionMap                 lastSubstitution;
+
     void Clear();
 };
 
@@ -826,6 +838,11 @@ public:
         // How many steps the last walk solved at, rather than found again as
         // the walk before had them.
         int                 samplesSolved;
+        // How many solves it did in full, writing the equations; the rest,
+        // along a move from one of those, were only by Newton's method, unless
+        // that's turned off, to compare.
+        int                 solvedFully;
+        bool                quickly = true;
         bool                dirty;
         bool                hold;
         bool                posesChanged;
@@ -990,6 +1007,7 @@ public:
     void SolveGroupOnce(hGroup hg, bool andFindFree);
     void SolveGroupFreely(hGroup hg, bool andFindFree);
     bool SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<double> *start);
+    bool SolveGroupAgain(hGroup hg, double s);
     void SolveGroupAndReport(hGroup hg, bool andFindFree);
     SolveResult TestRankForGroup(hGroup hg, int *rank = NULL);
     void WriteEqSystemForGroup(hGroup hg);
