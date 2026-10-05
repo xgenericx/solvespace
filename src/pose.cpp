@@ -10,6 +10,7 @@
 // be set, stepped, played, or dragged, and the paths that some points take
 // can be previewed.
 //-----------------------------------------------------------------------------
+#include <climits>
 #include "solvespace.h"
 
 namespace SolveSpace {
@@ -810,6 +811,31 @@ void SolveSpaceUI::UpdatePoseWalkAfterDrawing() {
 // be if the dimensions driving one could leave it in either of two
 // arrangements, like an arm with its elbow up or down; and the paths of the
 // points previewed. Then put everything back as it was.
+// What the last walk found at each step, kept to be used again for the moves
+// that nothing has changed: while a pose is edited, everything but the moves
+// into and out of it, since only its values change as it's shaped. Kept with
+// all that it was found from, but those values, to tell if anything else has
+// changed, when it's all found again.
+namespace {
+typedef std::vector<std::pair<Vector, Vector>> WalkPieces;
+struct WalkCache {
+    bool                                    valid = false;
+    std::vector<double>                     print;
+    std::vector<int>                        flags;
+    std::vector<std::vector<Vector>>        paths;
+    std::vector<std::vector<WalkPieces>>    curveAt;
+    std::vector<std::vector<double>>        capturedAt;
+    std::vector<std::vector<Vector>>        capturedPointsAt, pointsAt;
+    std::vector<int>                        segmentDof, segmentSolved, mismatch;
+    std::vector<std::vector<hConstraint>>   pastLimits;
+};
+WalkCache walkCache;
+}
+
+void SolveSpaceUI::ForgetPoseWalkCache() {
+    walkCache = {};
+}
+
 void SolveSpaceUI::WalkPoseMoves() {
     // Whatever it finds, the preview is drawn again from.
     GW.previewDirty = true;
@@ -946,7 +972,9 @@ void SolveSpaceUI::WalkPoseMoves() {
         }
         return ok;
     };
+    poseWalk.samplesSolved = 0;
     auto sample = [&](int k, bool forward) {
+        poseWalk.samplesSolved++;
         double s = (double)k / steps;
         bool ok, mismatch = false;
         if(k > 0 && k < lastK && k % steps == 0) {
@@ -992,11 +1020,117 @@ void SolveSpaceUI::WalkPoseMoves() {
         }
     };
 
+    // All that the walk is found from, but the values of the pose being
+    // edited: to tell if it's only those that have changed since the last.
+    int P = editing - 1;
+    std::vector<double> print;
+    auto add = [&](double v) { print.push_back(v); };
+    add(hg.v); add(n); add(steps); add(kmin); add(kmax); add(editing); add(previewing);
+    add(s0);
+    for(const std::vector<hEntity> *list : { &points, &curves, &groupPoints, &capturedPoints }) {
+        add((double)list->size());
+        for(hEntity he : *list) add(he.v);
+    }
+    for(const std::vector<hConstraint> *list : { &captured, &limited }) {
+        add((double)list->size());
+        for(hConstraint hc : *list) add(hc.v);
+    }
+    std::vector<hEntity> locked;
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::WHERE_DRAGGED && c.group == hg) locked.push_back(c.ptA);
+        if(c.group != hg) continue;
+        add(c.h.v); add((double)c.type); add(c.reference); add(c.jointAngle);
+        add(c.jointLeader.v); add(c.jointRatio); add(c.jointOffset); add(c.jointPaused);
+        add(c.poseTaught); add(c.poseFree); add(c.poseHeld);
+        add(c.limits); add(c.limitMin); add(c.limitMax);
+        add(c.other); add(c.other2);
+        // What it holds its own value to, through a move that it's held in,
+        // or in all of them, for one that takes no part in them; not a
+        // reference one that only measures, whose value is what it finds.
+        bool posed = c.HasAllPoses();
+        if((!posed && !c.reference) || (posed && c.poseHeld != 0)) add(c.valA);
+        for(int i = 0; i < n; i++) {
+            if(i != P) add(c.poseValue[i]);
+        }
+    }
+    // And where all that's fixed in the solve is: what's of other groups,
+    // and what's locked where dragged.
+    for(const Param &p : SK.param) {
+        if(p.h.v & 0x80000000) continue;
+        Request *r = SK.request.FindByIdNoOops(p.h.request());
+        if(r && r->group != hg) add(p.val);
+    }
+    for(hEntity he : locked) {
+        if(Entity *e = SK.entity.FindByIdNoOops(he)) {
+            Vector at = e->PointGetNum();
+            add(at.x); add(at.y); add(at.z);
+        }
+    }
+
+    // While a pose is edited, held at it, and nothing else has changed, only
+    // the moves into and out of it are walked again; from the pose before to
+    // the pose after, which are walked to as well, so as to tell if a move
+    // arrives at them differently from how the next leaves. Beyond those, all
+    // is as it was found; but not where that's still part of one of the two
+    // moves, past the first pose or the last.
+    bool reuse = walkCache.valid && P >= 0 && fabs(s0 - P) < 1e-9 && walkCache.print == print;
+    int below = (reuse && P - 1 >= 1) ? (P - 1) * steps : INT_MIN,
+        above = (reuse && P + 1 <= n - 2) ? (P + 1) * steps : INT_MAX;
+    auto reused = [&](int k) {
+        int j = k - kmin;
+        posePreview.flags[j] = walkCache.flags[j];
+        for(size_t i = 0; i < points.size(); i++) posePreview.paths[i][j] = walkCache.paths[i][j];
+        for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = walkCache.curveAt[i][j];
+        if(k >= 0 && k <= lastK) {
+            for(size_t i = 0; i < captured.size(); i++) {
+                capturedAt[i][k] = walkCache.capturedAt[i][k];
+            }
+            for(size_t i = 0; i < capturedPoints.size(); i++) {
+                capturedPointsAt[i][k] = walkCache.capturedPointsAt[i][k];
+            }
+            for(size_t i = 0; i < groupPoints.size(); i++) {
+                poseWalk.pointsAt[i][k] = walkCache.pointsAt[i][k];
+            }
+        }
+    };
+
     int kstart = max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
-    for(int k = kstart; k >= kmin; k--) sample(k, /*forward=*/false);
+    for(int k = kstart; k >= kmin; k--) {
+        if(k < below) reused(k); else sample(k, /*forward=*/false);
+    }
     restore();
-    for(int k = kstart + 1; k <= kmax; k++) sample(k, /*forward=*/true);
+    for(int k = kstart + 1; k <= kmax; k++) {
+        if(k > above) reused(k); else sample(k, /*forward=*/true);
+    }
     restore();
+    if(reuse) {
+        // And what was found of the moves beyond, and the poses there.
+        for(int m = 0; m + 1 < n; m++) {
+            bool before = (below != INT_MIN && m < P - 1), after = (above != INT_MAX && m > P);
+            if(!before && !after) continue;
+            poseWalk.segmentDof[m] = walkCache.segmentDof[m];
+            poseWalk.segmentSolved[m] = walkCache.segmentSolved[m];
+            poseWalk.pastLimits[m] = walkCache.pastLimits[m];
+        }
+        for(int j = 0; j < n; j++) {
+            if((below != INT_MIN && j < P - 1) || (above != INT_MAX && j > P + 1)) {
+                poseWalk.mismatch[j] = walkCache.mismatch[j];
+            }
+        }
+    }
+    // Kept for the next, with what it was found from.
+    walkCache.valid = true;
+    walkCache.print = print;
+    walkCache.flags = posePreview.flags;
+    walkCache.paths = posePreview.paths;
+    walkCache.curveAt = curveAt;
+    walkCache.capturedAt = capturedAt;
+    walkCache.capturedPointsAt = capturedPointsAt;
+    walkCache.pointsAt = poseWalk.pointsAt;
+    walkCache.segmentDof = poseWalk.segmentDof;
+    walkCache.segmentSolved = poseWalk.segmentSolved;
+    walkCache.mismatch = poseWalk.mismatch;
+    walkCache.pastLimits = poseWalk.pastLimits;
 
     // Timed, and solved for through the blends, which are made from that.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);

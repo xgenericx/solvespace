@@ -666,6 +666,8 @@ public:
     void TogglePosePreview(hGroup hg);
     void UpdatePoseWalk();
     void UpdatePoseWalkAfterDrawing();
+    // Walking the moves next time from the start, all of them.
+    void ForgetPoseWalkCache();
     void WalkPoseMoves();
     void ClearPosePreview();
     int PoseDimensionsThatDiffer(hGroup hg);
@@ -821,6 +823,9 @@ public:
         std::vector<int>    mismatch;
         // For each move, the dimensions that go past their limits in it.
         std::vector<std::vector<hConstraint>> pastLimits;
+        // How many steps the last walk solved at, rather than found again as
+        // the walk before had them.
+        int                 samplesSolved;
         bool                dirty;
         bool                hold;
         bool                posesChanged;

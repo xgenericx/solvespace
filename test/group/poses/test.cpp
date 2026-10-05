@@ -1,3 +1,4 @@
+#include <chrono>
 #include "solvespace.h"
 
 #include "harness.h"
@@ -3484,4 +3485,144 @@ TEST_CASE(aliased_dimensions_listed_first) {
     CHECK_TRUE(header.find("jt1") < header.find("JT2"));
     remove(csv.raw.c_str());
     remove(svg.raw.c_str());
+}
+
+// While a pose is edited, the moves are walked again only into and out of
+// it, what was found of the rest kept: and that's as walking them all again
+// finds, the path previewed, the steps marked, what's found of each move and
+// pose, and the moves' timing.
+TEST_CASE(editing_a_pose_walks_only_its_moves) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    double shoulder[5] = { 30, 60, 90, 120, 150 }, elbow[5] = { 45, 60, 40, 30, 20 };
+    for(int i = 0; i < 5; i++) {
+        SetValue(arm.shoulderAngle, shoulder[i]);
+        SetValue(arm.elbowAngle, elbow[i]);
+        SS.TeachPose(hg, i);
+    }
+    SS.SetPoseMode(hg, true);
+    // The middle move by the tip, the rest by the joints.
+    SS.MovePoseTo(hg, 2.5);
+    DriveByTip(arm);
+    for(int i = 1; i <= 4; i++) G()->poseTime[i] = 1 + 0.25 * i;
+    G()->poseBlend[1] = 0.5;
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+
+    // Editing C, which the moves from B and to D go to and from.
+    SS.EditPose(hg, 2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    int all = SS.poseWalk.samplesSolved;
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    Vector from = PointAt(arm.tip);
+    for(int i = 1; i <= 3; i++) {
+        SK.GetEntity(arm.tip)->PointForceTo(from.Plus(Vector::From(0.3 * i, -0.2 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    // All four moves at first; then the two into and out of C, from B to D.
+    int steps = G()->PoseSteps();
+    CHECK_TRUE(all == 4 * steps + 1);
+    CHECK_TRUE(SS.poseWalk.samplesSolved == 2 * steps + 1);
+
+    auto paths = SS.posePreview.paths;
+    auto flags = SS.posePreview.flags;
+    auto dof = SS.poseWalk.segmentDof;
+    auto solved = SS.poseWalk.segmentSolved;
+    auto mismatch = SS.poseWalk.mismatch;
+    std::vector<double> times;
+    for(const auto &m : SS.poseTiming.moves) times.push_back(m.time);
+
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.samplesSolved == all);
+    CHECK_TRUE(SS.posePreview.paths.size() == paths.size());
+    for(size_t i = 0; i < paths.size(); i++) {
+        CHECK_TRUE(SS.posePreview.paths[i].size() == paths[i].size());
+        for(size_t j = 0; j < paths[i].size(); j++) {
+            CHECK_TRUE(SS.posePreview.paths[i][j].Minus(paths[i][j]).Magnitude() < 1e-6);
+        }
+    }
+    CHECK_TRUE(SS.posePreview.flags == flags);
+    CHECK_TRUE(SS.poseWalk.segmentDof == dof);
+    CHECK_TRUE(SS.poseWalk.segmentSolved == solved);
+    CHECK_TRUE(SS.poseWalk.mismatch == mismatch);
+    CHECK_TRUE(SS.poseTiming.moves.size() == times.size());
+    for(size_t m = 0; m < times.size(); m++) {
+        CHECK_TRUE(fabs(SS.poseTiming.moves[m].time - times[m]) < 1e-9);
+    }
+
+    // Anything else changed, as another pose, and it's all walked again.
+    Get(arm.shoulderAngle)->poseValue[0] += 5;
+    SS.MarkGroupDirty(hg);
+    SS.poseWalk.dirty = true;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.poseWalk.samplesSolved == all);
+}
+
+// How long editing a pose takes, in a sketch named by POSE_TIMING_FILE, its
+// pose POSE_TIMING_POSE edited, with the paths previewed; when asked.
+TEST_CASE(pose_edit_timing) {
+    const char *file = getenv("POSE_TIMING_FILE");
+    if(!file) return;
+    int pose = getenv("POSE_TIMING_POSE") ? atoi(getenv("POSE_TIMING_POSE")) : 7;
+    StubUndoMenus();
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+    SS.AfterNewFile();
+    auto now = []() { return std::chrono::steady_clock::now(); };
+    auto ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    hGroup hg = {};
+    for(Group &g : SK.group) if(g.poseMode) hg = g.h;
+    CHECK_TRUE(hg.v != 0);
+    SS.GW.activeGroup = hg;
+    Group *g = SK.GetGroup(hg);
+    fprintf(stderr, "%d poses, %d steps a move\n", g->PoseCount(), g->PoseSteps());
+    SS.GW.ClearSelection();
+    if(SS.posePreview.group != hg) SS.TogglePosePreview(hg);
+
+    auto t = now();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    fprintf(stderr, "a whole walk: %.0f ms\n", ms(t));
+
+    SS.EditPose(hg, pose);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    // A point that the pose's drivers move, to drag.
+    hEntity point = {};
+    for(Entity &e : SK.entity) {
+        if(e.group != hg || !e.IsPoint() || !e.h.isFromRequest()) continue;
+        bool locked = false;
+        for(Constraint &c : SK.constraint) {
+            if(c.type == Constraint::Type::WHERE_DRAGGED && c.ptA == e.h) locked = true;
+        }
+        if(!locked) point = e.h;
+    }
+    CHECK_TRUE(point.v != 0);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = point;
+    Vector from = PointAt(point);
+    for(int i = 1; i <= 4; i++) {
+        SK.GetEntity(point)->PointForceTo(from.Plus(Vector::From(0.5 * i, 0.3 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        t = now();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        fprintf(stderr, "drag frame %d: %.0f ms\n", i, ms(t));
+    }
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
 }
