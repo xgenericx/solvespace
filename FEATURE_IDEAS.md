@@ -107,6 +107,11 @@ through a run of poses, with continuous speed through the middle ones.
 - **How:** the classic phase-plane method (forward / backward integration of max acceleration, or TOPP-RA's reachability analysis). It runs on the walk's samples of dq/ds and d²q/ds², which `poseTiming.values` already gives per step.
 - **Output:** a table s(t) replacing per-move trapezoids for timing. `PoseWhenAt`, playback, plots and export read from it.
 - **UI:** timing mode "fastest along path", per group or per run of moves.
+- **Pressure test (2026-10-06, `pressure_time_optimal`):** phase plane on the walk's samples, x = ṡ², u = s̈. Limits are linear in (u, x) at both ends of each step; a backward pass finds the most x that can still stop, a forward pass goes as fast as that allows, each step a 2-variable LP solved by its vertices.
+  - For the arm's line move by the tip, its joints limited to 30°/s and 60°/s², it takes 73–76% of the time the current trapezoid scaling gives (1.58 against 2.09 s), within every limit at every step.
+  - Joint-driven moves come out exactly as now, as they should.
+  - Checking the limits only at the start of each step overshot them by up to 26% at 20 steps; checking both ends fixed that.
+  - Still to design: point limits (|p′u + p″x| is a norm; approximate by 8–16 directions), jerk (TOPP is bang-bang), and the profile as a table in `Profile` (s(τ) in closed form per step, u constant).
 
 ### A4. Minimum-jerk / minimum-snap profiles — V3 E1
 - **What:** 5th / 7th order polynomial time laws per move, rest to rest.
@@ -166,6 +171,10 @@ Per move, a choice of time law:
   - clearance at least d.
 - **How:** Nelder-Mead to start; it needs no gradients, and a walk costs 30–50 ms. Then Levenberg-Marquardt with gradients by finite differences of walks, or exactly through the solver (dx/dp = −J_x⁻¹ J_p at each step, using the AD Jacobian), for fast convergence.
 - **Scheduling:** time-sliced, with a live preview of the best-so-far, `[stop]`, and `[apply]` (undoable).
+- **Pressure test (2026-10-06, `pressure_optimizer`, run with `PRESSURE_TESTS=1`):** Nelder-Mead over an arm's two link lengths, each try one `WalkPoseWith`, recovered a target design (11, 7 from 10, 8) exactly in 99 walks, ~1.9 ms each, 0.2 s in all.
+  - That held both by step-to-step path error and by shape alone (symmetric chamfer distance to a 3× finer "traced" polyline, as B6 needs), and from far off (6, 4) in 111 walks.
+  - On the triamp sketch a what-if walk costs ~33 ms (`pressure_optimizer_cost`, 16 walks at ±1%), so a few hundred tries is 3–10 s, time-sliced; one of those 16 couldn't be solved, so failed walks must be a penalty, not an error.
+  - Mixing joint-driven and tip-driven moves makes most tries "arrive differently" at poses whose tip position was taught (140 of 251 failed), so the "no arrives differently" constraint matters. A design that moves the tip must re-teach the tip-driven poses, or the optimizer must vary the poses too.
 
 ### B3. Classic four-bar synthesis — V3 E3
 - **Burmester:** 2/3/4/5 precision positions, giving candidate ground and moving pivots (circle-point and center-point curves).
@@ -184,6 +193,7 @@ Per move, a choice of time law:
 
 ### B6. Fit a linkage to a traced curve — V4 E1 (needs: B2, image fit)
 - **What:** target points from an image-fit trace or a sketch curve become the B2 path-error objective.
+- **Pressure test:** with B2 above, shape-only matching (chamfer distance, no step correspondence) converges as well as step matching.
 
 ---
 
@@ -364,16 +374,16 @@ ROI is roughly value per effort, with enablers credited for what they unlock.
 
 | Rank | ID | Idea | V | E | Notes |
 |---|---|---|---|---|---|
-| 1 | H2 + C1 | Probes and watch list | 5 | 2 | unlocks C2, C6, C7, C9, B2 |
-| 2 | A5 (+A4) | Motion laws library | 4 | 2 | self-contained, in `trajectory.cpp` |
-| 3 | F3 | Paths as geometry | 4 | 1–2 | samples exist; spline fit |
-| 4 | B1 | Design variables | 5 | 1 | tiny; prerequisite for synthesis |
-| 5 | H4 | Walk with overrides | 5 | 2 | unlocks B2, B4, B5, C5, C12, A6 |
-| 6 | B4 | Design sweeps | 4 | 2 | needs H4, H5 |
-| 7 | C6 | Singularity warnings | 4 | 2 | rank QR already per step |
-| 8 | C2 | Clearance | 4 | 2 | needs H2 |
-| 9 | H1 | Toolbox window | 4 | 2 | the place for everything below |
-| 10 | F1 | Export formats | 4 | 1–2 | one writer at a time |
+| 1 | H2 + C1 | Probes and watch list | 5 | 2 | unlocks C2, C6, C7, C9, B2; **done in 3.2.eric4** |
+| 2 | A5 (+A4) | Motion laws library | 4 | 2 | self-contained, in `trajectory.cpp`; **done in 3.2.eric4** |
+| 3 | F3 | Paths as geometry | 4 | 1–2 | samples exist; spline fit; **done in 3.2.eric4** |
+| 4 | B1 | Design variables | 5 | 1 | tiny; prerequisite for synthesis; **done in 3.2.eric4** |
+| 5 | H4 | Walk with overrides | 5 | 2 | unlocks B2, B4, B5, C5, C12, A6; **done in 3.2.eric4** |
+| 6 | B4 | Design sweeps | 4 | 2 | needs H4, H5; **done in 3.2.eric4** |
+| 7 | C6 | Singularity warnings | 4 | 2 | rank QR already per step; **done in 3.2.eric4** |
+| 8 | C2 | Clearance | 4 | 2 | needs H2; **done in 3.2.eric4** |
+| 9 | H1 | Toolbox window | 4 | 2 | the place for everything below; **done in 3.2.eric4** |
+| 10 | F1 | Export formats | 4 | 1–2 | one writer at a time; **done in 3.2.eric4** |
 | 11 | C9 | Heat-mapped paths | 3 | 1 | |
 | 12 | D2 | Dwell at poses | 3 | 1–2 | |
 | 13 | A7 | Reach a target | 3 | 1–2 | |
