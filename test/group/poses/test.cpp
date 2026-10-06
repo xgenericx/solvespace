@@ -5022,3 +5022,390 @@ TEST_CASE(pose_edit_timing) {
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     SS.GW.pending.point = {};
 }
+
+//-----------------------------------------------------------------------------
+// Pressure tests, of whether what's proposed for the bigger tools can be made
+// as proposed: run only with PRESSURE_TESTS set, and saying what they find.
+//-----------------------------------------------------------------------------
+
+// Nelder and Mead's simplex, the least of f from x0, each coordinate first
+// stepped by step; at most so many evaluations.
+template<class F>
+static std::vector<double> NelderMead(F f, std::vector<double> x0, std::vector<double> step,
+                                      int most, int *evals, double *least) {
+    size_t n = x0.size();
+    std::vector<std::vector<double>> x(n + 1, x0);
+    std::vector<double> fx(n + 1);
+    for(size_t i = 0; i < n; i++) x[i + 1][i] += step[i];
+    *evals = 0;
+    for(size_t i = 0; i <= n; i++) {
+        fx[i] = f(x[i]);
+        (*evals)++;
+    }
+    auto order = [&]() {
+        std::vector<size_t> idx(n + 1);
+        for(size_t i = 0; i <= n; i++) idx[i] = i;
+        std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return fx[a] < fx[b]; });
+        std::vector<std::vector<double>> xs;
+        std::vector<double> fs;
+        for(size_t i : idx) {
+            xs.push_back(x[i]);
+            fs.push_back(fx[i]);
+        }
+        x = xs;
+        fx = fs;
+    };
+    while(*evals < most) {
+        order();
+        if(fabs(fx[n] - fx[0]) < 1e-14 * (1 + fabs(fx[0]))) break;
+        std::vector<double> c(n, 0);
+        for(size_t i = 0; i < n; i++) {
+            for(size_t d = 0; d < n; d++) c[d] += x[i][d] / n;
+        }
+        auto along = [&](double t) {
+            std::vector<double> p(n);
+            for(size_t d = 0; d < n; d++) p[d] = c[d] + t * (x[n][d] - c[d]);
+            return p;
+        };
+        std::vector<double> r = along(-1);
+        double fr = f(r);
+        (*evals)++;
+        if(fr < fx[0]) {
+            std::vector<double> e = along(-2);
+            double fe = f(e);
+            (*evals)++;
+            if(fe < fr) { x[n] = e; fx[n] = fe; } else { x[n] = r; fx[n] = fr; }
+        } else if(fr < fx[n - 1]) {
+            x[n] = r;
+            fx[n] = fr;
+        } else {
+            std::vector<double> k = along(fr < fx[n] ? -0.5 : 0.5);
+            double fk = f(k);
+            (*evals)++;
+            if(fk < min(fr, fx[n])) {
+                x[n] = k;
+                fx[n] = fk;
+            } else {
+                for(size_t i = 1; i <= n; i++) {
+                    for(size_t d = 0; d < n; d++) x[i][d] = x[0][d] + 0.5 * (x[i][d] - x[0][d]);
+                    fx[i] = f(x[i]);
+                    (*evals)++;
+                }
+            }
+        }
+    }
+    order();
+    *least = fx[0];
+    return x[0];
+}
+
+// The least distance from p to a polyline.
+static double ToPolyline(Vector p, const std::vector<Vector> &line) {
+    double best = VERY_POSITIVE;
+    for(size_t i = 0; i + 1 < line.size(); i++) {
+        Vector a = line[i], b = line[i + 1], ab = b.Minus(a);
+        double t = ab.MagSquared() > 0 ? max(0.0, min(1.0, p.Minus(a).Dot(ab) / ab.MagSquared()))
+                                       : 0;
+        best = min(best, p.Minus(a.Plus(ab.ScaledBy(t))).Magnitude());
+    }
+    return best;
+}
+
+// B2 and B6: an arm's two lengths, design variables, found by the simplex from
+// the path its tip should take: walked as the design would be at each try;
+// first matching the path step by step, then only its shape, as from a
+// traced curve, with no steps of its own.
+TEST_CASE(pressure_optimizer) {
+    if(!getenv("PRESSURE_TESTS")) return;
+    CHECK_LOAD("workplane.slvs");
+    // All of its moves by the joints: by the tip, a move would go where its
+    // poses taught it, wherever the joints' moves arrive, and so arrive
+    // differently, for any other lengths.
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    {
+        double shoulder[5] = { 30, 60, 90, 120, 150 }, elbow[5] = { 45, 60, 40, 30, 20 };
+        for(int i = 0; i < 5; i++) {
+            SetValue(arm.shoulderAngle, shoulder[i]);
+            SetValue(arm.elbowAngle, elbow[i]);
+            SS.TeachPose(hg, i);
+        }
+        SS.SetPoseMode(hg, true);
+        SS.MovePoseTo(hg, 0);
+        Retime();
+    }
+    Get(arm.upperLength)->designVar = 1;
+    Get(arm.lowerLength)->designVar = 1;
+    auto now = []() { return std::chrono::steady_clock::now(); };
+    auto ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    auto walkWith = [&](double upper, double lower, SolveSpaceUI::PoseWalkResult *r) {
+        return SS.WalkPoseWith(hg, { { arm.upperLength, -1, upper },
+                                     { arm.lowerLength, -1, lower } }, r);
+    };
+    SolveSpaceUI::PoseWalkResult target;
+    CHECK_TRUE(walkWith(11, 7, &target) && target.solved);
+    const std::vector<Vector> goal = *target.PathOf(arm.tip);
+    // The traced curve: the same, but evenly along it, three times as finely.
+    std::vector<Vector> traced;
+    for(size_t k = 0; k + 1 < goal.size(); k++) {
+        for(int j = 0; j < 3; j++) {
+            traced.push_back(goal[k].Plus(goal[k + 1].Minus(goal[k]).ScaledBy(j / 3.0)));
+        }
+    }
+    traced.push_back(goal.back());
+
+    int walks = 0, failed = 0;
+    double walkMs = 0;
+    auto path = [&](const std::vector<double> &x, std::vector<Vector> *p) {
+        SolveSpaceUI::PoseWalkResult r;
+        auto t = now();
+        bool ok = walkWith(x[0], x[1], &r) && r.solved;
+        walkMs += ms(t);
+        walks++;
+        if(!ok || r.mismatch != std::vector<int>(r.mismatch.size(), 0)) {
+            failed++;
+            return false;
+        }
+        *p = *r.PathOf(arm.tip);
+        return true;
+    };
+    auto byStep = [&](const std::vector<double> &x) {
+        std::vector<Vector> p;
+        if(!path(x, &p)) return 1e6;
+        double sum = 0;
+        for(size_t k = 0; k < p.size(); k++) sum += p[k].Minus(goal[k]).MagSquared();
+        return sum / p.size();
+    };
+    auto byShape = [&](const std::vector<double> &x) {
+        std::vector<Vector> p;
+        if(!path(x, &p)) return 1e6;
+        double a = 0, b = 0;
+        for(const Vector &v : p) a += pow(ToPolyline(v, traced), 2);
+        for(const Vector &v : traced) b += pow(ToPolyline(v, p), 2);
+        return a / p.size() + b / traced.size();
+    };
+    for(int which = 0; which < 2; which++) {
+        walks = failed = 0;
+        walkMs = 0;
+        int evals;
+        double least;
+        auto t = now();
+        std::vector<double> x = (which == 0)
+            ? NelderMead(byStep, { 10, 8 }, { 1, 1 }, 300, &evals, &least)
+            : NelderMead(byShape, { 10, 8 }, { 1, 1 }, 300, &evals, &least);
+        fprintf(stderr, "%s: upper %.6f lower %.6f (want 11, 7), rms error %.3g mm, "
+                "%d walks (%d failed), %.2f ms a walk, %.0f ms in all\n",
+                which == 0 ? "path, step by step" : "shape, as traced", x[0], x[1],
+                sqrt(least), walks, failed, walkMs / walks, ms(t));
+        CHECK_TRUE(fabs(x[0] - 11) < 1e-3 && fabs(x[1] - 7) < 1e-3);
+    }
+    // And far off, where some tries can't be solved.
+    {
+        walks = failed = 0;
+        int evals;
+        double least;
+        std::vector<double> x = NelderMead(byStep, { 6, 4 }, { 3, 3 }, 400, &evals, &least);
+        fprintf(stderr, "from far off: upper %.6f lower %.6f, rms %.3g mm, %d walks (%d failed)\n",
+                x[0], x[1], sqrt(least), walks, failed);
+    }
+}
+
+// What a walk with a design variable otherwise costs, in a sketch of some
+// size: the file of POSE_TIMING_FILE, the dimensions of its group that could
+// be design variables.
+TEST_CASE(pressure_optimizer_cost) {
+    if(!getenv("PRESSURE_TESTS")) return;
+    const char *file = getenv("POSE_TIMING_FILE");
+    if(!file) return;
+    StubUndoMenus();
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+    SS.AfterNewFile();
+    hGroup hg = {};
+    for(Group &g : SK.group) if(g.poseMode) hg = g.h;
+    CHECK_TRUE(hg.v != 0);
+    SS.GW.activeGroup = hg;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    std::vector<hConstraint> vars;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.CanBeDesignVariable() && c.ValueIsDistance()) vars.push_back(c.h);
+    }
+    fprintf(stderr, "%d dimensions could be design variables\n", (int)vars.size());
+    auto now = []() { return std::chrono::steady_clock::now(); };
+    auto ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    int walks = 0, solved = 0;
+    double total = 0, longest = 0;
+    for(size_t i = 0; i < vars.size() && i < 8; i++) {
+        double v = Get(vars[i])->valA;
+        for(double f : { 0.99, 1.01 }) {
+            SolveSpaceUI::PoseWalkResult r;
+            auto t = now();
+            bool ok = SS.WalkPoseWith(hg, { { vars[i], -1, v * f } }, &r);
+            double took = ms(t);
+            total += took;
+            longest = max(longest, took);
+            walks++;
+            if(ok && r.solved) solved++;
+        }
+    }
+    if(walks > 0) {
+        fprintf(stderr, "%d walks with a design variable 1%% either way: %d solved, %.1f ms "
+                "each on average, the longest %.1f ms\n", walks, solved, total / walks, longest);
+    }
+}
+
+// A3: the time-optimal timing of a move, along the path that the walk found,
+// by the phase plane: at each step, how fast S may go and speed up so that no
+// dimension with limits goes past them, x = S' squared and u = S'' linear in
+// each; the greatest x that can still stop in time found back from the end,
+// then from the start as fast as that allows. For each of the arm's moves,
+// its joints limited, against the trapezoid that's timed now.
+struct PhaseLimit {
+    double a, b, c; // a u + b x <= c
+};
+// The most of x, with some u, under these and 0 <= x.
+static bool MostX(const std::vector<PhaseLimit> &lim, double *xBest, double *uBest) {
+    std::vector<PhaseLimit> all = lim;
+    all.push_back({ 0, -1, 0 });
+    bool found = false;
+    double best = -1, bu = 0;
+    auto feasible = [&](double u, double x) {
+        for(const PhaseLimit &l : all) {
+            if(l.a * u + l.b * x > l.c + 1e-12 * (1 + fabs(l.c))) return false;
+        }
+        return true;
+    };
+    for(size_t i = 0; i < all.size(); i++) {
+        for(size_t j = i + 1; j < all.size(); j++) {
+            double det = all[i].a * all[j].b - all[j].a * all[i].b;
+            if(fabs(det) < 1e-15) continue;
+            double u = (all[i].c * all[j].b - all[j].c * all[i].b) / det,
+                   x = (all[i].a * all[j].c - all[j].a * all[i].c) / det;
+            if(!feasible(u, x)) continue;
+            if(x > best) {
+                best = x;
+                bu = u;
+                found = true;
+            }
+        }
+    }
+    *xBest = best;
+    *uBest = bu;
+    return found;
+}
+
+TEST_CASE(pressure_time_optimal) {
+    if(!getenv("PRESSURE_TESTS")) return;
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+        Get(hc)->maxSpeed = 30;
+        Get(hc)->maxAccel = 60;
+    }
+    for(int steps : { 20, 80 }) {
+        G()->poseSteps = steps;
+        Retime();
+        CHECK_TRUE(SS.PoseTimingReady(hg));
+        const auto &tm = SS.poseTiming;
+        for(int m = 0; m < (int)tm.moves.size(); m++) {
+            // Of each dimension with limits, how fast its value changes with
+            // S along the move, and how fast that does.
+            std::vector<double> V, A;
+            std::vector<std::vector<double>> d1, d2;
+            for(size_t i = 0; i < tm.dims.size(); i++) {
+                Constraint *c = Get(tm.dims[i]);
+                if(c->maxSpeed <= 0 && c->maxAccel <= 0) continue;
+                const std::vector<double> &y = tm.values[i];
+                std::vector<double> a(steps + 1), b(steps + 1);
+                double h = 1.0 / steps;
+                for(int j = 0; j <= steps; j++) {
+                    int k = m * steps + j, lo = max(m * steps, k - 1),
+                        hi = min((m + 1) * steps, k + 1);
+                    a[j] = (y[hi] - y[lo]) / ((hi - lo) * h);
+                    b[j] = (lo < k && k < hi) ? (y[hi] - 2 * y[k] + y[lo]) / (h * h)
+                         : (j == 0) ? (y[k + 2] - 2 * y[k + 1] + y[k]) / (h * h)
+                                    : (y[k] - 2 * y[k - 1] + y[k - 2]) / (h * h);
+                }
+                d1.push_back(a);
+                d2.push_back(b);
+                V.push_back(c->maxSpeed > 0 ? c->maxSpeed : INFINITY);
+                A.push_back(c->maxAccel > 0 ? c->maxAccel : INFINITY);
+            }
+            int N = steps;
+            double ds = 1.0 / N;
+            // With u the same from step j to the next: the limits at j, and
+            // at the next, where x is x + 2 ds u.
+            auto limitsAt = [&](int j) {
+                std::vector<PhaseLimit> l;
+                for(int at : { j, j + 1 }) {
+                    if(at > N) continue;
+                    double grow = (at == j) ? 0 : 2 * ds;
+                    for(size_t i = 0; i < V.size(); i++) {
+                        double a = d1[i][at], b = d2[i][at];
+                        if(at == j && std::isfinite(V[i]) && fabs(a) > 1e-12) {
+                            l.push_back({ 0, a * a, V[i] * V[i] });
+                        }
+                        if(std::isfinite(A[i])) {
+                            l.push_back({ a + grow * b, b, A[i] });
+                            l.push_back({ -a - grow * b, -b, A[i] });
+                        }
+                    }
+                }
+                return l;
+            };
+            // Back from the end, at rest: the most x at each step that can
+            // still get to the next within what's possible there.
+            std::vector<double> most(N + 1, 0);
+            bool ok = true;
+            for(int j = N - 1; j >= 0; j--) {
+                std::vector<PhaseLimit> l = limitsAt(j);
+                l.push_back({ 2 * ds, 1, most[j + 1] });
+                l.push_back({ -2 * ds, -1, 0 });
+                double x, u;
+                if(!MostX(l, &x, &u)) {
+                    ok = false;
+                    break;
+                }
+                most[j] = x;
+            }
+            // Then from the start, at rest, as fast as can be.
+            std::vector<double> xs(N + 1, 0);
+            double T = 0;
+            for(int j = 0; j < N && ok; j++) {
+                std::vector<PhaseLimit> l = limitsAt(j);
+                // With x as it is, the most u: of a u <= c - b x.
+                double umax = INFINITY;
+                for(const PhaseLimit &p : l) {
+                    if(p.a > 0) umax = min(umax, (p.c - p.b * xs[j]) / p.a);
+                }
+                double next = xs[j] + 2 * ds * umax;
+                xs[j + 1] = max(0.0, min(most[j + 1], next));
+                T += 2 * ds / (sqrt(xs[j]) + sqrt(xs[j + 1]));
+            }
+            // And whether it keeps to them, at each step.
+            double worst = 0;
+            for(int j = 0; j <= N && ok; j++) {
+                double u = (j < N) ? (xs[j + 1] - xs[j]) / (2 * ds)
+                                   : (xs[j] - xs[j - 1]) / (2 * ds);
+                for(size_t i = 0; i < V.size(); i++) {
+                    if(std::isfinite(V[i])) {
+                        worst = max(worst, fabs(d1[i][j]) * sqrt(xs[j]) / V[i]);
+                    }
+                    if(std::isfinite(A[i])) {
+                        worst = max(worst, fabs(d1[i][j] * u + d2[i][j] * xs[j]) / A[i]);
+                    }
+                }
+            }
+            fprintf(stderr, "%d steps, move %d (%s): timed now %.4f s, time-optimal %.4f s "
+                    "(%.0f%%), at most %.3f of a limit%s\n", steps, m,
+                    G()->PoseMoveName(m).c_str(), tm.moves[m].time, T,
+                    100 * T / tm.moves[m].time, worst, ok ? "" : ", NOT SOLVED");
+        }
+    }
+}
