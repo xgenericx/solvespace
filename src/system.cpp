@@ -346,9 +346,63 @@ int System::CalculateRank() {
     return result;
 }
 
+// How near the Jacobian is to losing rank, whatever the units of its
+// parameters: the least singular value of it with each column scaled to be
+// one long, from 0, singular, to 1. Found from the factoring the rank test
+// made, A P = Q R, without another: Q keeps lengths, so the columns of R are
+// as long as A's, and scaling them scales A's; and the least singular value
+// of the square of R that's of full rank by inverse iteration, solving with it
+// and its transpose, which are triangular. Of the whole of R when A is square;
+// else a bound on it, from below.
+double System::FindConditioning(int rank) {
+    using namespace Eigen;
+    const SparseMatrix<double> &R = rankQR->solver.matrixR();
+    if(rank <= 0 || R.rows() < rank || R.cols() < rank) return NAN;
+    // Scaled as R D, by the lengths of its columns, l: solving with which is
+    // solving with R, l / x for x, and z / l for z.
+    VectorXd length(rank);
+    for(int k = 0; k < rank; k++) {
+        double sum = 0;
+        for(SparseMatrix<double>::InnerIterator it(R, k); it; ++it) sum += it.value() * it.value();
+        if(sum <= 0) return 0;
+        length[k] = sqrt(sum);
+    }
+    // Of all of R, as it is, when it's square; else the square of it.
+    SparseMatrix<double> square;
+    bool whole = (R.rows() == rank && R.cols() == rank);
+    if(!whole) {
+        square = R.topLeftCorner(rank, rank);
+        square.makeCompressed();
+    }
+    const SparseMatrix<double> &S = whole ? R : square;
+    // From where the last ended, if of the same size, which along a move is
+    // all but where this will, and so needs fewer steps.
+    bool warm = (conditionVector.size() == (size_t)rank);
+    VectorXd x = warm ? Map<const VectorXd>(conditionVector.data(), rank)
+                      : VectorXd(VectorXd::Ones(rank) / sqrt((double)rank));
+    double lambda = 0;
+    for(int i = 0; i < (warm ? 3 : 8); i++) {
+        VectorXd y = S.triangularView<Upper>().transpose().solve(
+            VectorXd(x.cwiseProduct(length)));
+        VectorXd z = S.triangularView<Upper>().solve(y).cwiseProduct(length);
+        lambda = z.norm();
+        if(!(lambda > 0) || !std::isfinite(lambda)) {
+            conditionVector.clear();
+            return 0;
+        }
+        x = z / lambda;
+    }
+    conditionVector.assign(x.data(), x.data() + rank);
+    return 1 / sqrt(lambda);
+}
+
 bool System::TestRank(int *dof, int *rank) {
     EvalJacobian();
     int jacobianRank = CalculateRank();
+    conditioning = NAN;
+    if(findConditioning && mat.n > 0 && mat.m > 0 && rankQR) {
+        conditioning = (jacobianRank < std::min(mat.m, mat.n)) ? 0 : FindConditioning(jacobianRank);
+    }
     // We are calculating dof based on real rank, not mat.m.
     // Using this approach we can calculate real dof even when redundant is allowed.
     if(dof != NULL) *dof = mat.n - jacobianRank;
@@ -686,6 +740,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
                           bool andFindBad, bool andFindFree, bool forceDofCheck)
 {
     canSolveAgain = false;
+    conditioning = NAN;
     WriteEquationsExceptFor(Constraint::NO_CONSTRAINT, g);
     segments = ConstraintBase::PlacesOnCurves(g->h);
     leftSegment = false;
@@ -829,6 +884,7 @@ didnt_converge:
 }
 
 bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value, int *dof) {
+    conditioning = NAN;
     if(!canSolveAgain) return false;
     canSolveAgain = false;
     Param *p = param.FindByIdNoOops(changed);

@@ -343,6 +343,10 @@ void MotionWindow::ShowMotion() {
             freedom += freedom.empty() ? "arrives differently" : ", arrives differently";
             if(freedomColor == 's') freedomColor = 'm';
         }
+        if(walked && SS.PoseNearSingularIn(k)) {
+            freedom += freedom.empty() ? "near singular" : ", near singular";
+            if(freedomColor == 's') freedomColor = 'm';
+        }
         // At the pose it goes to, if another goes on from there: whether the
         // two are blended, by how much, how long they overlap, and how far
         // that misses the pose; and what goes furthest past its limit in it.

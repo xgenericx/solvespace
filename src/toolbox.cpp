@@ -184,6 +184,7 @@ void ToolboxWindow::ShowTools() {
         }
 
         ShowDesign(hg);
+        ShowChecks(hg);
 
         // Exporting what the moves do.
         Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E",
@@ -287,6 +288,46 @@ void ToolboxWindow::ShowDesign(hGroup hg) {
     if(ofThis && sw.running) {
         Printf(false, "   %Fg(walking %d of %d)%E", (int)sw.runs.size() + 1, sw.count);
     }
+}
+
+// How near singular each move comes: at a singular position, as of an arm
+// reaching straight out, the solve can't tell which way to go, and the joints
+// go far for a little of the tip's way, and fast. As the least pivot of the
+// Jacobian's factoring against the most, against how that usually is through
+// the moves, so whatever the units.
+void ToolboxWindow::ShowChecks(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    const auto &walk = SS.poseWalk;
+    std::string below = ssprintf("%.3g", walk.singularBelow);
+    Printf(true, "%Ft near singular%E below %Fl%Ll%f%s%E of usual",
+           &ScreenChangeSingularBelow, walk.singularBelow > 0 ? below.c_str() : "never");
+    int n = g->PoseCount();
+    if(walk.group != hg || (int)walk.leastCondition.size() != n - 1 ||
+       !(walk.usualCondition > 0)) {
+        Printf(false, "   %Fg(not walked yet)%E");
+        return;
+    }
+    std::string header = "   " + PadToColumns("move", 14) + PadToColumns("least", 12) + "at";
+    Printf(false, "%Fg%s%E", header.c_str());
+    for(int m = 0; m + 1 < n; m++) {
+        double least = walk.leastCondition[m];
+        int at = walk.leastConditionAt[m];
+        std::string move = g->PoseMoveName(m),
+                    value = std::isfinite(least) ? ssprintf("%.3g", least) : std::string("-"),
+                    when = (at >= 0 && SS.poseTiming.steps > 0)
+                        ? ssprintf("%.3g s", SS.PoseTimeAtS(hg, (double)at /
+                                                                SS.poseTiming.steps))
+                        : std::string();
+        bool near = SS.PoseNearSingularIn(m);
+        Printf(false, "%Bp   %s%s%Fp%s%E%s%s%Fp%s%E", (m & 1) ? 'd' : 'a',
+               move.c_str(), Pad(move, 14).c_str(), near ? (int)'m' : (int)'s', value.c_str(),
+               Pad(value, 12).c_str(), when.c_str(), (int)'m', near ? "   near singular" : "");
+    }
+}
+
+void ToolboxWindow::ScreenChangeSingularBelow(int link, uint32_t v) {
+    SS.TB.EditAt(20, ssprintf("%.3g", SS.poseWalk.singularBelow));
+    SS.TB.edit.meaning = TextWindow::Edit::SINGULAR_BELOW;
 }
 
 void ToolboxWindow::ScreenMarkSelected(int link, uint32_t v) {
@@ -527,6 +568,26 @@ void ToolboxWindow::EditControlDone(std::string s) {
                 break;
             }
             sw.count = n;
+            break;
+        }
+        case TextWindow::Edit::SINGULAR_BELOW: {
+            std::string t = s;
+            t.erase(0, t.find_first_not_of(" \t"));
+            double f = 0;
+            if(t.find("never") != 0) {
+                Expr *e = Expr::From(s, /*popUpError=*/true);
+                if(!e) break;
+                f = e->Eval();
+            }
+            if(f < 0 || f >= 1) {
+                Error(_("Near singular is from 0, for never, up to 1, as near as usual."));
+                break;
+            }
+            SS.poseWalk.singularBelow = f;
+            // Walked again, to show where.
+            SS.ForgetPoseWalkCache();
+            SS.poseWalk.dirty = true;
+            SS.UpdatePoseWalk();
             break;
         }
         default:

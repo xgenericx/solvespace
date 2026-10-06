@@ -789,6 +789,8 @@ public:
     uint64_t shownPrint = 0;
 
     void ShowDesign(hGroup hg);
+    void ShowChecks(hGroup hg);
+    static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenMarkSelected(int link, uint32_t v);
     static void ScreenUnmark(int link, uint32_t v);
     static void ScreenChangeDesignValue(int link, uint32_t v);

@@ -139,6 +139,13 @@ public:
     static const double CONVERGE_TOLERANCE;
     int CalculateRank();
     bool TestRank(int *dof = NULL, int *rank = NULL);
+    // How near the Jacobian was to losing rank, as the last rank test found
+    // it, if asked to: from 1 down to 0, if it had lost some; or not a
+    // number, if it wasn't tested.
+    double                          conditioning = NAN;
+    bool                            findConditioning = false;
+    std::vector<double>             conditionVector;
+    double FindConditioning(int rank);
     static bool SolveLinearSystem(const Eigen::SparseMatrix<double> &A,
                                   const Eigen::VectorXd &B, Eigen::VectorXd *X);
     bool SolveLeastSquares();
@@ -901,14 +908,25 @@ public:
         Platform::TimerRef  slice;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    pointsAt;
+        // How near the solve was to losing rank at each step, from the first
+        // pose to the last, as System::conditioning; what that usually is,
+        // through the moves; and of each move, the least it is, against
+        // that, and at which step. Below singularBelow of usual, or 0 for
+        // never, the moves are near singular there.
+        std::vector<double>                 conditionAt;
+        double                              usualCondition;
+        std::vector<double>                 leastCondition;
+        std::vector<int>                    leastConditionAt;
+        double                              singularBelow = 0.1;
     } poseWalk;
+    bool PoseNearSingularIn(int move);
     // The paths of some points as their group goes along its moves, a sample
     // at each step, each one OK, EXTRAPOLATED beyond the poses, FAILED to
     // solve, or at a pose where the group arrives differently from how it
     // leaves.
     enum {
         POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2,
-        POSE_SAMPLE_MISMATCH = 3, POSE_SAMPLE_PAST_LIMIT = 4
+        POSE_SAMPLE_MISMATCH = 3, POSE_SAMPLE_PAST_LIMIT = 4, POSE_SAMPLE_NEAR_SINGULAR = 5
     };
     // And at each sample, the lines and curves of the group that move, as
     // pairs of the ends of short lines, to show the whole sketch as it goes.
@@ -955,6 +973,8 @@ public:
         std::vector<std::vector<double>>        values;
         std::vector<PoseMoveTiming>             moves;
         double                                  time;
+        std::vector<double>                     conditionAt, leastCondition;
+        double                                  usualCondition;
         const std::vector<Vector> *PathOf(hEntity point) const;
         bool PastAnyLimit() const;
     };

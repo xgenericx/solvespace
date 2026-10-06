@@ -799,6 +799,11 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     strokeFailed.layer = Canvas::Layer::FRONT;
     strokeFailed.zIndex = 2;
     Canvas::hStroke hcsFailed = canvas->GetStroke(strokeFailed);
+    // And where the moves come near a singular position, as an arm reaching
+    // straight out does, in orange.
+    Canvas::Stroke strokeSingular = strokePath;
+    strokeSingular.color = RgbaColor::FromFloat(1.0f, 0.55f, 0.0f);
+    Canvas::hStroke hcsSingular = canvas->GetStroke(strokeSingular);
     for(const std::vector<Vector> &path : SS.posePreview.paths) {
         for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
             int a = flags[j - 1], b = flags[j];
@@ -816,6 +821,9 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
                a == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT ||
                b == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT) {
                 hcs = hcsFailed;
+            } else if(a == SolveSpaceUI::POSE_SAMPLE_NEAR_SINGULAR ||
+                      b == SolveSpaceUI::POSE_SAMPLE_NEAR_SINGULAR) {
+                hcs = hcsSingular;
             } else if(a == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED ||
                       b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
                 hcs = edited ? hcsEditedBeyond : hcsBeyond;

@@ -4269,6 +4269,56 @@ TEST_CASE(design_variable_swept) {
     CHECK_TRUE(SS.designSweep.runs.empty() && SS.GW.overlays.empty());
 }
 
+// An arm whose tip drives it out till it's nearly straight, where the joints
+// turn far for a little of the tip's way: the moves are near singular there,
+// at their end, but not at their start; shown, and listed in the motion tools;
+// and with that turned off, not.
+TEST_CASE(near_singular_flagged) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 90, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.elbowAngle, 1);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0.5);
+    DriveByTip(arm);
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    const auto &walk = SS.poseWalk;
+    int steps = G()->PoseSteps();
+    CHECK_TRUE((int)walk.conditionAt.size() == steps + 1);
+    CHECK_TRUE(walk.conditionAt[0] > 0 && walk.conditionAt[steps] > 0);
+    CHECK_TRUE(walk.conditionAt[steps] < walk.conditionAt[0] / 10);
+    CHECK_TRUE(SS.PoseNearSingularIn(0));
+    CHECK_TRUE(walk.leastConditionAt[0] >= steps - 2);
+    const auto &flags = SS.posePreview.flags;
+    int k0 = SS.posePreview.firstStep;
+    CHECK_TRUE(flags[0 - k0] == SolveSpaceUI::POSE_SAMPLE_OK);
+    CHECK_TRUE(flags[steps - k0] == SolveSpaceUI::POSE_SAMPLE_NEAR_SINGULAR);
+    {
+        WindowsShown shownWindows;
+        SS.TB.Show();
+        CHECK_TRUE(FindRow(&SS.TB, "near singular below") >= 0);
+        int r = FindRow(&SS.TB, G()->PoseMoveName(0));
+        CHECK_TRUE(r >= 0 && RowText(&SS.TB, r).find("near singular") != std::string::npos);
+        SS.MW.Show();
+        CHECK_TRUE(FindRow(&SS.MW, "near singular") >= 0);
+        // Turned off.
+        CHECK_TRUE(Click(&SS.TB, FindRow(&SS.TB, "near singular below"), "0.1"));
+        CHECK_TRUE(SS.TB.edit.meaning == TextWindow::Edit::SINGULAR_BELOW);
+        SS.TB.EditControlDone("never");
+    }
+    CHECK_FALSE(SS.PoseNearSingularIn(0));
+    for(int f : SS.posePreview.flags) CHECK_TRUE(f != SolveSpaceUI::POSE_SAMPLE_NEAR_SINGULAR);
+    SS.poseWalk.singularBelow = 0.1;
+}
+
 // A clearance watched through the moves: what it measures at each step, as
 // walked; and where it's less than the least it may be, the moves are shown
 // going past it.

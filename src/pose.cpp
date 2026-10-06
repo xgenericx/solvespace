@@ -1013,7 +1013,9 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     bool editDrag = g && g->poseEditDrag, sFree = g && g->poseSFree;
     poseWalk.walking = true;
     sys.jacobianByAD = poseWalk.byAD;
+    sys.findConditioning = (poseWalk.singularBelow > 0);
     WalkPoseMoves(budget);
+    sys.findConditioning = false;
     sys.jacobianByAD = false;
     poseWalk.walking = false;
     // What it solved last is freed with the rest, and not to be solved again.
@@ -1088,6 +1090,7 @@ struct WalkCache {
     std::vector<int>                        segmentDof, segmentSolved, mismatch;
     std::vector<std::vector<hConstraint>>   pastLimits;
     std::vector<std::vector<double>>        params;
+    std::vector<double>                     conditionAt;
 };
 WalkCache walkCache;
 // Each solve at a step of a walk, numbered, never again the same.
@@ -1262,6 +1265,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     std::vector<hEntity> capturedPoints = PoseCapturedPoints(hg, captured, NULL);
     std::vector<std::vector<Vector>> capturedPointsAt(
         capturedPoints.size(), std::vector<Vector>(lastK + 1, Vector::From(NAN, NAN, NAN)));
+    // And how near the solve is to losing rank at each.
+    std::vector<double> conditionAt(lastK + 1, NAN);
 
     std::vector<double> saved;
     for(const Param &p : SK.param) saved.push_back(p.val);
@@ -1385,6 +1390,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         }
         for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = piecesOf(curves[i]);
         if(ok && k >= 0 && k <= lastK) {
+            conditionAt[k] = sys.conditioning;
             for(size_t i = 0; i < captured.size(); i++) {
                 capturedAt[i][k] = SK.GetConstraint(captured[i])->MeasuredValue();
             }
@@ -1515,6 +1521,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         for(size_t i = 0; i < points.size(); i++) posePreview.paths[i][j] = walkCache.paths[i][j];
         for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = std::move(walkCache.curveAt[i][j]);
         if(k >= 0 && k <= lastK) {
+            conditionAt[k] = walkCache.conditionAt[k];
             for(size_t i = 0; i < captured.size(); i++) {
                 capturedAt[i][k] = walkCache.capturedAt[i][k];
             }
@@ -1691,6 +1698,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     walkCache.mismatch = poseWalk.mismatch;
     walkCache.pastLimits = poseWalk.pastLimits;
     walkCache.params = std::move(paramsAt);
+    walkCache.conditionAt = conditionAt;
 
     // Put off part way: what's shown is as it was, till it's done, but the
     // solver's results for the group, as it starts.
@@ -1756,6 +1764,43 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     } else if(stillSame) {
         GW.previewDirty = wasDirty;
         GW.previewEditedDirty = true;
+    }
+
+    // How near singular each move comes, against how the moves usually are;
+    // and where in the preview it's nearer than it should be.
+    {
+        poseWalk.conditionAt = conditionAt;
+        std::vector<double> finite;
+        for(double c : conditionAt) {
+            if(std::isfinite(c)) finite.push_back(c);
+        }
+        double usual = NAN;
+        if(!finite.empty()) {
+            std::nth_element(finite.begin(), finite.begin() + finite.size() / 2, finite.end());
+            usual = finite[finite.size() / 2];
+        }
+        poseWalk.usualCondition = usual;
+        poseWalk.leastCondition.assign(n - 1, NAN);
+        poseWalk.leastConditionAt.assign(n - 1, -1);
+        for(int k = 0; k <= lastK; k++) {
+            if(!std::isfinite(conditionAt[k]) || !(usual > 0)) continue;
+            double against = conditionAt[k] / usual;
+            int a, b;
+            movesOf(k, &a, &b);
+            for(int m : { a, b }) {
+                if(m < 0 || m + 1 >= n) continue;
+                double &least = poseWalk.leastCondition[m];
+                if(!std::isfinite(least) || against < least) {
+                    least = against;
+                    poseWalk.leastConditionAt[m] = k;
+                }
+            }
+            int j = k - kmin;
+            if(previewing && j >= 0 && j < (int)posePreview.flags.size() &&
+               posePreview.flags[j] == POSE_SAMPLE_OK && against < poseWalk.singularBelow) {
+                posePreview.flags[j] = POSE_SAMPLE_NEAR_SINGULAR;
+            }
+        }
     }
 
     // Timed, and solved for through the blends, which are made from that.
@@ -1827,6 +1872,12 @@ const std::vector<Vector> *SolveSpaceUI::PoseWalkResult::PathOf(hEntity point) c
     return NULL;
 }
 
+bool SolveSpaceUI::PoseNearSingularIn(int move) {
+    if(move < 0 || move >= (int)poseWalk.leastCondition.size()) return false;
+    double least = poseWalk.leastCondition[move];
+    return std::isfinite(least) && least < poseWalk.singularBelow;
+}
+
 bool SolveSpaceUI::PoseWalkResult::PastAnyLimit() const {
     for(const auto &past : pastLimits) {
         if(!past.empty()) return true;
@@ -1877,7 +1928,9 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     poseWalk.inProgress = false;
     poseWalk.walking = true;
     sys.jacobianByAD = poseWalk.byAD;
+    sys.findConditioning = (poseWalk.singularBelow > 0);
     WalkPoseMoves(/*budget=*/0);
+    sys.findConditioning = false;
     sys.jacobianByAD = false;
     poseWalk.walking = false;
     sys.canSolveAgain = false;
@@ -1892,6 +1945,9 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
         r.pastLimits = poseWalk.pastLimits;
         r.points = poseWalk.points;
         r.pointsAt = std::move(poseWalk.pointsAt);
+        r.conditionAt = poseWalk.conditionAt;
+        r.leastCondition = poseWalk.leastCondition;
+        r.usualCondition = poseWalk.usualCondition;
         r.solved = true;
         for(int ok : r.segmentSolved) r.solved = r.solved && ok;
         const auto &tm = poseTiming;
