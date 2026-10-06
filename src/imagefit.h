@@ -28,6 +28,10 @@ struct ImagePlace {
 
     // The place that puts pixel px1 at p1 and pixel px2 at p2.
     static ImagePlace Through(Point2d px1, Point2d p1, Point2d px2, Point2d p2);
+    // Or, turned as the place given is, as near as it can be to doing that:
+    // only moved and scaled.
+    static ImagePlace ThroughTurnedAs(Point2d px1, Point2d p1, Point2d px2, Point2d p2,
+                                      const ImagePlace &turnedAs);
 };
 
 // One line, circle or arc of the sketch, in the image's workplane.
@@ -77,9 +81,11 @@ struct ImageFitResult {
     double      milliseconds;
 };
 
+// The image placed so that the features line up with it; unless keepTurn,
+// turned as well as moved and scaled, and with it, turned as it starts.
 ImageFitResult FitImage(const std::shared_ptr<Pixmap> &pixmap,
                         const std::vector<ImageFitFeature> &features,
-                        const ImagePlace &start);
+                        const ImagePlace &start, bool keepTurn = false);
 
 // The edges found in an image are kept for as long as the image is loaded,
 // so that fitting the same image again is quick.

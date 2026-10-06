@@ -1091,10 +1091,18 @@ public:
         ImageFitResult               result;
         int                          freed;     // constraints taken off the image
         bool                         byPoints;
+        bool                         keptTurn;  // fitted without turning it
         // When placing the image by two pairs of points: a point of the
         // sketch, then the same spot on the image, twice; on its workplane.
         std::vector<Point2d>         picked;
     } imageFit;
+    // Whether fitting turns the image to match, as well as moving and scaling
+    // it; asked when fitting from the menu, and kept in the settings. And for
+    // tests, which can't show a dialog, the answer: 1 to turn it, 0 not, -1 to
+    // cancel.
+    bool fitImageRotates = true;
+    std::function<int()> fitImageRotatesAnswer;
+    bool AskFitImageRotates();
     bool FitImageToSketch(hEntity image, const std::vector<hEntity> &chosen,
                           const ImagePlace *start = NULL);
     bool FittedImageLocked();

@@ -1467,6 +1467,8 @@ c:
                         "the lines, circles and arcs to fit it to."));
                 break;
             }
+            // Turned to match as well, or only moved and scaled.
+            if(!SS.AskFitImageRotates()) break;
             SS.GW.ClearSelection();
             SS.FitImageToSketch(image, chosen);
             break;

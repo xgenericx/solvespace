@@ -221,7 +221,8 @@ bool SolveSpaceUI::FitImageToSketch(hEntity himage, const std::vector<hEntity> &
     imageFit.image    = himage;
     imageFit.chosen   = chosen;
     imageFit.features = features;
-    imageFit.result   = FitImage(pm, features, from);
+    imageFit.keptTurn = !fitImageRotates;
+    imageFit.result   = FitImage(pm, features, from, /*keepTurn=*/!fitImageRotates);
     imageFit.freed    = 0;
     imageFit.byPoints = (start != NULL);
 
@@ -305,7 +306,9 @@ void SolveSpaceUI::PickImageFitPoint(Vector v, hEntity hovered) {
                         "pick two that are farther apart."));
                 break;
             }
-            ImagePlace by = ImagePlace::Through(q1, p[0], q2, p[2]);
+            // Turned to match, or as it is, only moved and scaled.
+            ImagePlace by = fitImageRotates ? ImagePlace::Through(q1, p[0], q2, p[2])
+                                            : ImagePlace::ThroughTurnedAs(q1, p[0], q2, p[2], now);
             FitImageToSketch(imageFit.image, imageFit.chosen, &by);
             break;
         }
@@ -665,6 +668,41 @@ void TextWindow::ScreenImageFit(int link, uint32_t v) {
         case 'u': SS.LockFittedImage(false); break;
         case 'a': SS.FitImageToSketch(SS.imageFit.image, SS.imageFit.chosen); break;
         case 't': SS.StartImageFitPicking(); break;
+        // Turned to match, or not; and fitted again so.
+        case 'r':
+            SS.fitImageRotates = !SS.fitImageRotates;
+            SS.FitImageToSketch(SS.imageFit.image, SS.imageFit.chosen);
+            break;
+    }
+}
+
+// Whether to turn the image to match, as well as move and scale it: asked
+// as it's fitted from the menu, with what was chosen last as the default.
+// False if that's cancelled.
+bool SolveSpaceUI::AskFitImageRotates() {
+    if(fitImageRotatesAnswer) {
+        int answer = fitImageRotatesAnswer();
+        if(answer < 0) return false;
+        fitImageRotates = (answer > 0);
+        return true;
+    }
+    if(!GW.window) return true;
+    using Platform::MessageDialog;
+    Platform::MessageDialogRef dialog = CreateMessageDialog(GW.window);
+    dialog->SetType(MessageDialog::Type::QUESTION);
+    dialog->SetTitle(C_("title", "Fit Image to Sketch"));
+    dialog->SetMessage(C_("dialog", "Rotate the image to match the sketch?"));
+    dialog->SetDescription(C_("dialog", "It's moved and scaled to line up with the sketch "
+                                        "either way; kept as it is, it isn't turned."));
+    dialog->AddButton(C_("button", "&Rotate to match"), MessageDialog::Response::YES,
+                      /*isDefault=*/fitImageRotates);
+    dialog->AddButton(C_("button", "&Keep its rotation"), MessageDialog::Response::NO,
+                      /*isDefault=*/!fitImageRotates);
+    dialog->AddButton(C_("button", "Cancel"), MessageDialog::Response::CANCEL);
+    switch(dialog->RunModal()) {
+        case MessageDialog::Response::YES: fitImageRotates = true;  return true;
+        case MessageDialog::Response::NO:  fitImageRotates = false; return true;
+        default:                           return false;
     }
 }
 
@@ -716,8 +754,9 @@ void TextWindow::ShowImageFit() {
                SS.MmToString(r.place.Scale()).c_str(), unit);
         double turned = atan2(r.place.b, r.place.a)*180/PI;
         // The text window's Printf takes no precision, so it's put as a string.
-        Printf(false, "%Bd   %Ftturned%E         %s°",
-               ssprintf("%.2f", (fabs(turned) < 0.005) ? 0.0 : turned).c_str());
+        Printf(false, "%Bd   %Ftturned%E         %s°%s",
+               ssprintf("%.2f", (fabs(turned) < 0.005) ? 0.0 : turned).c_str(),
+               fit.keptTurn ? "  (as it was)" : "");
         if(r.unsure) {
             Printf(true, "%FxNot sure of %s:%E", r.unsureOf.c_str());
             Printf(false, "%Fxthe features matched don't spread far%E");
@@ -776,6 +815,8 @@ void TextWindow::ShowImageFit() {
     } else {
         Printf(false, "%Fl%Ll%f[lock the image where it is]%E", &ScreenImageFit);
     }
+    Printf(false, "%Fl%Lr%f%s%E rotate the image to match  %Fg(else only moved and scaled)%E",
+           &ScreenImageFit, SS.fitImageRotates ? CHECK_TRUE : CHECK_FALSE);
     Printf(false, "%Fl%La%f[fit again]%E  %Fl%Lt%f[place by two points]%E",
            &ScreenImageFit, &ScreenImageFit);
     Printf(false, "Edit -> Undo puts the image back.");

@@ -48,6 +48,20 @@ ImagePlace ImagePlace::Through(Point2d px1, Point2d p1, Point2d px2, Point2d p2)
     return pl;
 }
 
+// With the turn fixed, the place is s times the unit one, plus a shift; the
+// least squares s and shift, for the two pairs.
+ImagePlace ImagePlace::ThroughTurnedAs(Point2d px1, Point2d p1, Point2d px2, Point2d p2,
+                                       const ImagePlace &turnedAs) {
+    double s0 = turnedAs.Scale();
+    ImagePlace unit = { turnedAs.a/s0, turnedAs.b/s0, 0, 0 };
+    Point2d q1 = unit.At(px1), q2 = unit.At(px2);
+    Point2d qm = q1.Plus(q2).ScaledBy(0.5), pm = p1.Plus(p2).ScaledBy(0.5);
+    Point2d dq = q2.Minus(q1), dp = p2.Minus(p1);
+    double s = dq.Dot(dp)/dq.MagSquared();
+    ImagePlace pl = { unit.a*s, unit.b*s, pm.x - s*qm.x, pm.y - s*qm.y };
+    return pl;
+}
+
 namespace {
 
 // Edges are kept in square cells of this many pixels, to find the ones near
@@ -426,6 +440,9 @@ public:
 
     std::vector<Crossing> crossings;
     std::vector<float>    hypotheses;
+    // Whether the image is to stay turned as it starts, only moved and
+    // scaled; then the scale is solved for along the way a and b point.
+    bool                  keepTurn = false;
 
     Fitter(const ImageEdges &e, const std::vector<ImageFitFeature> &f, const ImagePlace &start)
         : edges(e), features(f), place(start), center(), extent(1), sigma(0), normal() {}
@@ -536,7 +553,7 @@ public:
         double dScale = std::max(0.003, std::min(0.02, 3/extent));
         double dTurn  = std::max(0.002, std::min(0.02, 3/extent));
         int scales = std::min(20, (int)ceil(0.06/dScale));
-        int turns  = std::min(12, (int)ceil(0.035/dTurn));
+        int turns  = keepTurn ? 0 : std::min(12, (int)ceil(0.035/dTurn));
         double reach = 1.5*band + extent*std::max(scales*dScale, turns*dTurn);
 
         std::vector<Seen> seen;
@@ -708,11 +725,24 @@ public:
 
             double A[4][4] = {}, g[4] = {};
             double weight = 0;
+            // Kept turned, a and b only change together, in proportion, so
+            // as the scale along the way they point; the second unknown isn't
+            // one, and stays put.
+            double ua = 0, ub = 0;
+            if(keepTurn) {
+                ua = place.a/place.Scale();
+                ub = place.b/place.Scale();
+                A[1][1] = 1;
+            }
             for(size_t k = 0; k < samples.size(); k++) {
                 if(!hit[k]) continue;
                 double w = Tukey(r[k], c);
                 if(w == 0) continue;
                 Residual(k, place, J);
+                if(keepTurn) {
+                    J[0] = J[0]*ua + J[1]*ub;
+                    J[1] = 0;
+                }
                 for(int i = 0; i < 4; i++) {
                     for(int j = 0; j < 4; j++) A[i][j] += w*J[i]*J[j];
                     g[i] -= w*J[i]*r[k];
@@ -729,8 +759,14 @@ public:
             // scale, by d[0], d[1], move the samples farthest out by up to
             // this much more.
             Point2d at = place.At(center);
-            place.a += d[0];
-            place.b += d[1];
+            if(keepTurn) {
+                place.a += d[0]*ua;
+                place.b += d[0]*ub;
+                d[1] = 0;
+            } else {
+                place.a += d[0];
+                place.b += d[1];
+            }
             at = at.Plus(Point2d::From(d[2], d[3]));
             place.tx = at.x - (place.a*center.x + place.b*center.y);
             place.ty = at.y - (place.b*center.x - place.a*center.y);
@@ -961,7 +997,9 @@ public:
         }
         double s = place.Scale(), var = sigma*sigma;
         *position     = sqrt(std::max(0.0, var*(cov[2][2] + cov[3][3])))/s;
-        *turnAndScale = extent*sqrt(std::max(0.0, var*(cov[0][0] + cov[1][1])))/s;
+        // Kept turned, only the scale.
+        double spread = keepTurn ? cov[0][0] : cov[0][0] + cov[1][1];
+        *turnAndScale = extent*sqrt(std::max(0.0, var*spread))/s;
     }
 };
 
@@ -1033,7 +1071,7 @@ bool ImageStrokeEnd(const std::shared_ptr<Pixmap> &pixmap, const ImagePlace &pla
 
 ImageFitResult FitImage(const std::shared_ptr<Pixmap> &pixmap,
                         const std::vector<ImageFitFeature> &features,
-                        const ImagePlace &start) {
+                        const ImagePlace &start, bool keepTurn) {
     auto began = std::chrono::steady_clock::now();
     ImageFitResult result = {};
     result.place = start;
@@ -1055,6 +1093,7 @@ ImageFitResult FitImage(const std::shared_ptr<Pixmap> &pixmap,
 
     std::shared_ptr<ImageEdges> edges = EdgesOf(pixmap);
     Fitter fit(*edges, features, start);
+    fit.keepTurn = keepTurn;
     fit.MakeSamples();
     if(fit.samples.empty()) {
         for(size_t k = 0; k < features.size(); k++) {
@@ -1115,7 +1154,7 @@ ImageFitResult FitImage(const std::shared_ptr<Pixmap> &pixmap,
         result.unsureOf = "its position";
     } else if(turnAndScale > 1) {
         result.unsure   = true;
-        result.unsureOf = "its turn or scale";
+        result.unsureOf = keepTurn ? "its scale" : "its turn or scale";
     }
     return finish();
 }

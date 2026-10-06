@@ -128,6 +128,7 @@ void SolveSpaceUI::Init() {
     GW.showMotionWindow = settings->ThawBool("ShowMotionWindow", false);
     GW.showToolbox = settings->ThawBool("ShowToolbox", false);
     snapToImage = settings->ThawBool("SnapToImage", true);
+    fitImageRotates = settings->ThawBool("FitImageRotates", true);
     // Recent files menus
     for(size_t i = 0; i < MAX_RECENT; i++) {
         std::string rawPath = settings->ThawString("RecentFile_" + std::to_string(i), "");
@@ -232,6 +233,7 @@ void SolveSpaceUI::Exit() {
     if(TB.window) TB.window->FreezePosition(settings, "ToolboxWindow");
     settings->FreezeBool("ShowToolbox", GW.showToolbox);
     settings->FreezeBool("SnapToImage", snapToImage);
+    settings->FreezeBool("FitImageRotates", fitImageRotates);
 
     // Recent files
     for(size_t i = 0; i < MAX_RECENT; i++) {

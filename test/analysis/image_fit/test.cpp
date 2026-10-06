@@ -234,6 +234,49 @@ TEST_CASE(fit_finds_the_place) {
     CHECK_TRUE(r.typical <= r.worst);
 }
 
+// Kept turned as it starts: only moved and scaled, to as near the place as
+// that can be; exactly there, if it was turned right to start with.
+TEST_CASE(fit_keeping_its_turn) {
+    ForgetImageEdges();
+    Drawing dr = PlateDrawing();
+    std::vector<ImageFitFeature> sketch = Plate(), drawn = Plate();
+    for(const ImageFitFeature &c : Clutter()) drawn.push_back(c);
+    std::shared_ptr<Pixmap> pm = Draw(dr, drawn);
+    Point2d mid = Point2d::From(dr.width/2.0, dr.height/2.0);
+    auto turnOf = [](const ImagePlace &pl) { return atan2(pl.b, pl.a); };
+
+    // Turned right, but off and too big: found, and not turned at all.
+    ImagePlace start = Nudged(dr.place, mid, 9, -6, 1.025, 0);
+    ImageFitResult r = FitImage(pm, sketch, start, /*keepTurn=*/true);
+    CHECK_TRUE(r.ok && r.matched == (int)sketch.size());
+    CHECK_TRUE(fabs(turnOf(r.place) - turnOf(start)) < 1e-12);
+    CHECK_TRUE(CornerError(r.place, dr.place, dr.width, dr.height) < 0.25);
+
+    // Turned a degree wrong: still turned so, and as near as that allows;
+    // which turned, it isn't.
+    start = Nudged(dr.place, mid, 9, -6, 1.025, -1.0);
+    r = FitImage(pm, sketch, start, /*keepTurn=*/true);
+    CHECK_TRUE(fabs(turnOf(r.place) - turnOf(start)) < 1e-12);
+    CHECK_TRUE(fabs(r.place.Scale() - dr.place.Scale()) < 0.01*dr.place.Scale());
+    ImageFitResult turned = FitImage(pm, sketch, start);
+    CHECK_TRUE(fabs(turnOf(turned.place) - turnOf(dr.place)) < 1e-3);
+}
+
+TEST_CASE(place_through_two_points_keeping_its_turn) {
+    ImagePlace pl = PlaceOf(0.37, 23, 5, -7);
+    Point2d px1 = Point2d::From(1, 2), px2 = Point2d::From(70, -3);
+    // Turned as the place is, the place itself.
+    ImagePlace got = ImagePlace::ThroughTurnedAs(px1, pl.At(px1), px2, pl.At(px2),
+                                                 PlaceOf(1.5, 23, 0, 0));
+    CHECK_TRUE(fabs(got.a - pl.a) < 1e-12 && fabs(got.b - pl.b) < 1e-12);
+    CHECK_TRUE(fabs(got.tx - pl.tx) < 1e-9 && fabs(got.ty - pl.ty) < 1e-9);
+    // Turned otherwise, still turned so, its middle where theirs is.
+    got = ImagePlace::ThroughTurnedAs(px1, pl.At(px1), px2, pl.At(px2), PlaceOf(1, 10, 0, 0));
+    CHECK_TRUE(fabs(atan2(got.b, got.a) - 10*PI/180) < 1e-12);
+    Point2d m = px1.Plus(px2).ScaledBy(0.5);
+    CHECK_TRUE(got.At(m).DistanceTo(pl.At(m)) < 1e-9);
+}
+
 TEST_CASE(fit_reports_what_is_off) {
     ForgetImageEdges();
     Drawing dr = PlateDrawing();
@@ -732,6 +775,53 @@ TEST_CASE(sketch_fit_shown) {
     DrawItAll();
     SS.GW.ClearPending();
     DrawItAll();
+    ForgetPlateSketch(ps);
+}
+
+// Fitted without turning it, as chosen on its page, which says so; then turned
+// to match, from there; and from the menu, as asked, or not at all.
+TEST_CASE(sketch_fit_keeping_its_turn) {
+    CHECK_LOAD("workplane.slvs");
+    PlateSketch ps = MakePlateSketch();
+    double before = atan2(ImageNow(ps).b, ImageNow(ps).a);
+    TextWindowShown shown;
+    SS.fitImageRotates = false;
+    CHECK_TRUE(SS.FitImageToSketch(ps.image, {}));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.imageFit.keptTurn);
+    CHECK_TRUE(fabs(atan2(ImageNow(ps).b, ImageNow(ps).a) - before) < 1e-9);
+    SS.TW.Show();
+    CHECK_TRUE(FindRow("(as it was)") >= 0);
+    CHECK_TRUE(FindRow("rotate the image to match") >= 0);
+    // Turned to match, it's turned as the drawing is, 0.4 degrees.
+    {
+        // Its checkbox, the first thing on its row that's a link.
+        int r = FindRow("rotate the image to match");
+        bool clicked = false;
+        for(int c = 0; c < TextGridWindow::MAX_COLS && !clicked; c++) {
+            auto item = SS.TW.meta[r][c];
+            if(item.link == TextGridWindow::NOT_A_LINK || !item.f) continue;
+            item.f(item.link, item.data);
+            clicked = true;
+        }
+        CHECK_TRUE(clicked);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        SS.TW.Show();
+    }
+    CHECK_TRUE(SS.fitImageRotates && !SS.imageFit.keptTurn);
+    CHECK_TRUE(fabs(atan2(ImageNow(ps).b, ImageNow(ps).a) - 0.4*PI/180) < 1e-3);
+
+    // From the menu: kept as it is, as answered; or, cancelled, not fitted.
+    SS.fitImageRotatesAnswer = []() { return 0; };
+    SS.GW.ClearSelection();
+    SS.GW.MenuRequest(Command::FIT_IMAGE);
+    CHECK_TRUE(!SS.fitImageRotates && SS.imageFit.keptTurn);
+    SS.imageFit = {};
+    SS.fitImageRotatesAnswer = []() { return -1; };
+    SS.GW.MenuRequest(Command::FIT_IMAGE);
+    CHECK_TRUE(SS.imageFit.image.v == 0);
+    SS.fitImageRotatesAnswer = nullptr;
+    SS.fitImageRotates = true;
     ForgetPlateSketch(ps);
 }
 
