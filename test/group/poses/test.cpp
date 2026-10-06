@@ -4453,6 +4453,57 @@ TEST_CASE(cam_laws) {
     CHECK_TRUE(G()->poseLaw[2] == Group::LAW_HARMONIC && G()->poseLaw[0] == 0);
 }
 
+// The paths of the points followed made into geometry: in a sketch of its
+// own after the group, which is then active, each move's path a chain of
+// splines through every step of the walk, joined end to end; undone at once.
+TEST_CASE(paths_into_splines) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.FollowedPoints(hg) == std::vector<hEntity>{ arm.tip });
+    size_t at = std::find(SS.poseWalk.points.begin(), SS.poseWalk.points.end(), arm.tip) -
+                SS.poseWalk.points.begin();
+    CHECK_TRUE(at < SS.poseWalk.pointsAt.size());
+    const std::vector<Vector> tip = SS.poseWalk.pointsAt[at];
+    int groups = SK.groupOrder.n, steps = G()->PoseSteps(), moves = G()->PoseCount() - 1;
+    CHECK_TRUE(SS.MakePathsIntoSplines(hg));
+    CHECK_TRUE(SK.groupOrder.n == groups + 1);
+    Group *paths = SK.GetGroup(SS.GW.activeGroup);
+    CHECK_TRUE(paths->h != hg && paths->type == Group::Type::DRAWING_3D);
+    CHECK_TRUE(paths->name == "paths" && paths->IsSolvedOkay());
+    std::vector<Entity *> splines;
+    for(Entity &e : SK.entity) {
+        if(e.group == paths->h && e.type == Entity::Type::CUBIC) splines.push_back(&e);
+    }
+    int chunks = (steps + 8) / 9;
+    CHECK_TRUE((int)splines.size() == moves * chunks);
+    // Through every step, in order, each spline from where the last ended.
+    std::vector<Vector> through;
+    for(Entity *e : splines) {
+        int count = 4 + e->extraPoints;
+        CHECK_TRUE(count <= MAX_POINTS_IN_ENTITY);
+        for(int i = 0; i < count; i++) {
+            if(i == 1 || i == count - 2) continue;
+            Vector p = SK.GetEntity(e->point[i])->PointGetNum();
+            if(i == 0 && !through.empty()) {
+                CHECK_TRUE(p.Minus(through.back()).Magnitude() < 1e-6);
+                continue;
+            }
+            through.push_back(p);
+        }
+    }
+    CHECK_TRUE(through.size() == tip.size());
+    for(size_t k = 0; k < tip.size(); k++) CHECK_TRUE(through[k].Minus(tip[k]).Magnitude() < 1e-6);
+    int joined = 0;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == paths->h && c.type == Constraint::Type::POINTS_COINCIDENT) joined++;
+    }
+    CHECK_TRUE(joined == (int)splines.size() - 1);
+
+    SS.UndoUndo();
+    CHECK_TRUE(SK.groupOrder.n == groups && SS.GW.activeGroup == hg);
+}
+
 // A clearance watched through the moves: what it measures at each step, as
 // walked; and where it's less than the least it may be, the moves are shown
 // going past it.

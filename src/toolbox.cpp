@@ -186,9 +186,10 @@ void ToolboxWindow::ShowTools() {
         ShowDesign(hg);
         ShowChecks(hg);
 
-        // Exporting what the moves do.
-        Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E",
-               hg.v, &MotionWindow::ScreenExport);
+        // Exporting what the moves do; and the paths, as geometry.
+        Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E   "
+                     "%Fl%Ll%D%f[paths as splines, in a sketch of their own]%E",
+               hg.v, &MotionWindow::ScreenExport, hg.v, &ScreenPathsAsSplines);
     }
 
     // What the tools have drawn over the sketch.
@@ -416,6 +417,10 @@ void ToolboxWindow::ScreenSweepRun(int link, uint32_t v) {
 
 void ToolboxWindow::ScreenSweepApply(int link, uint32_t v) {
     SS.ApplyDesignSweep(v);
+}
+
+void ToolboxWindow::ScreenPathsAsSplines(int link, uint32_t v) {
+    SS.MakePathsIntoSplines(hGroup{ v });
 }
 
 // Watching the dimensions selected, that can be.

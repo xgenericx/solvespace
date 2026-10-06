@@ -1020,6 +1020,8 @@ public:
     // The points whose paths the tools follow: those previewed, or else
     // those that the moves are timed by.
     std::vector<hEntity> FollowedPoints(hGroup hg);
+    // Their paths made into splines, in a sketch of their own after the group.
+    bool MakePathsIntoSplines(hGroup hg);
     // The last fit of an image to the sketch over it, shown in the text
     // window, and drawn over the sketch while it is.
     struct {

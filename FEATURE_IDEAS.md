@@ -324,6 +324,7 @@ Per move, a choice of time law:
 ### F3. Paths as geometry — V4 E1–2
 - **What:** a followed point's path (walk samples) made into a spline request in a new group, for slots, guides, cams and clearance.
 - **How:** a cubic fit through the samples, reducing points to a tolerance.
+- **Status (3.2.eric4):** `SolveSpaceUI::MakePathsIntoSplines`, `[paths as splines, in a sketch of their own]` in the motion tools. It makes a "paths" sketch-in-3d group after the pose group, made active, in the pose group's workplane if it has one, and undoable at once. Each followed point's path along each move becomes a chain of splines through every walk step, at most 10 on-curve points per spline (SolveSpace's 12-point limit, less the two handles). Handles come from the walk's own finite differences, so joins within a move are smooth and joins at stop poses keep their corners. Joins are coincident constraints in that workplane; failed steps break the chain. Points are left free (no locks) for editing.
 
 ### F4. Imports — V3 E2 (CSV) / E4 (URDF, DH)
 - **CSV:** a joint trajectory, with a pose taught per row (or every Nth) of driver values.
