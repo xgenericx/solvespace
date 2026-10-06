@@ -17,8 +17,8 @@
 namespace SolveSpace {
 
 // The widths of the columns of the tables, in characters.
-static const int TIME_COLS = 12, RAMP_COLS = 12, SMOOTH_COLS = 9, BLEND_COLS = 16,
-                 WHY_COLS = 38;
+static const int TIME_COLS = 12, RAMP_COLS = 12, SHAPE_COLS = 20, BLEND_COLS = 16,
+                 WHY_COLS = 36;
 // That of the moves, wider for the poses' names, if they're long; as found
 // each time the window's shown.
 static int MOVE_COLS = 12;
@@ -299,7 +299,7 @@ void MotionWindow::ShowMotion() {
     std::string header = "   " + PadToColumns("move", MOVE_COLS) +
                          PadToColumns("time", TIME_COLS) +
                          PadToColumns("speeds up", RAMP_COLS) +
-                         PadToColumns("smooth", SMOOTH_COLS) +
+                         PadToColumns("shape", SHAPE_COLS) +
                          PadToColumns("blend at next", BLEND_COLS) +
                          PadToColumns("set by", WHY_COLS) + "freedom";
     Printf(false, "%Ft%s%E", header.c_str());
@@ -316,8 +316,11 @@ void MotionWindow::ShowMotion() {
         if(m.limitedByPoint.v) byName = PointName(m.limitedByPoint);
         std::string move = g->PoseMoveName(k),
                     time = ssprintf("%.4g s", m.time), ramp = ssprintf("%.3g s", m.accel),
-                    smooth = (m.jerk > 0) ? ssprintf("%.3g", m.jerk) : std::string("0"),
+                    smooth = g->PoseShapeName(to),
                     why, freedom;
+        // By a law, it speeds up for half of it, as the law has it.
+        bool lawful = (m.law != Group::LAW_TRAPEZOID);
+        if(lawful) ramp = "-";
         switch(m.why) {
             case SolveSpaceUI::MOVE_TIME_TYPED:   why = "typed"; break;
             case SolveSpaceUI::MOVE_TIME_DEFAULT: why = "no limits, so a second"; break;
@@ -341,10 +344,6 @@ void MotionWindow::ShowMotion() {
         }
         if(walked && to < (int)walk.mismatch.size() && walk.mismatch[to]) {
             freedom += freedom.empty() ? "arrives differently" : ", arrives differently";
-            if(freedomColor == 's') freedomColor = 'm';
-        }
-        if(walked && SS.PoseNearSingularIn(k)) {
-            freedom += freedom.empty() ? "near singular" : ", near singular";
             if(freedomColor == 's') freedomColor = 'm';
         }
         // At the pose it goes to, if another goes on from there: whether the
@@ -414,9 +413,9 @@ void MotionWindow::ShowMotion() {
                here ? 'i' : ((k & 1) ? 'd' : 'a'), here ? ">" : " ",
                link, &TextWindow::ScreenPoseGo, move.c_str(), Pad(move, MOVE_COLS).c_str(),
                link, &ScreenChangeMoveTime, time.c_str(), Pad(time, TIME_COLS).c_str(),
-               typed ? 'l' : 'd', typed ? (int)'r' : (int)NOT_A_LINK, link, &ScreenChangeRamp,
-               ramp.c_str(), Pad(ramp, RAMP_COLS).c_str(),
-               link, &ScreenChangeJerk, smooth.c_str(), Pad(smooth, SMOOTH_COLS).c_str(),
+               (typed && !lawful) ? 'l' : 'd', (typed && !lawful) ? (int)'r' : (int)NOT_A_LINK,
+               link, &ScreenChangeRamp, ramp.c_str(), Pad(ramp, RAMP_COLS).c_str(),
+               link, &ScreenChangeJerk, smooth.c_str(), Pad(smooth, SHAPE_COLS).c_str(),
                overLimit ? 'x' : 'l', hasNext ? (int)'b' : (int)NOT_A_LINK, link,
                &ScreenChangeBlend, how.c_str(), overlapText.c_str(),
                Pad(blend, BLEND_COLS).c_str(),
@@ -432,17 +431,21 @@ void MotionWindow::ShowMotion() {
                "speeds up for" :
                "worked out, as quick as the limits allow: click to type a time instead");
         col += TIME_COLS;
-        AddTip(col, col + RAMP_COLS, typed ?
+        AddTip(col, col + RAMP_COLS, lawful ?
+               "by a cam law, which speeds up for half of the move, as the law has it" :
+               typed ?
                "how long it speeds up for, and slows down for, at most half its time: "
                "click to change it, keeping its time" :
                "worked out from the limits: type the move's time to set this");
         col += RAMP_COLS;
-        AddTip(col, col + SMOOTH_COLS,
-               "how smoothly it speeds up and slows down: the fraction of that time spent "
-               "changing how hard, from 0, a trapezoid, whose acceleration jumps, to 1, an "
-               "S-curve, whose acceleration never does, but goes higher, twice as high at "
-               "1: click to change it");
-        col += SMOOTH_COLS;
+        AddTip(col, col + SHAPE_COLS,
+               "how it speeds up and slows down: a trapezoid, or an S-curve, as smooth as the "
+               "fraction of that time spent changing how hard, from 0, a trapezoid, whose "
+               "acceleration jumps, to 1, whose acceleration never does but goes higher, "
+               "twice as high; or by a cam law, for all of the move: cycloidal, harmonic, "
+               "modified sine, modified trapezoid, 3-4-5 (least jerk) or 4-5-6-7 (least "
+               "snap): click to change it");
+        col += SHAPE_COLS;
         if(hasNext) {
             std::string tip =
                 "at " + g->PoseTitle(to) + ", whether this move and the next are blended: "
@@ -474,6 +477,20 @@ void MotionWindow::ShowMotion() {
                    here ? 'i' : ((k & 1) ? 'd' : 'a'), names.c_str());
             AddTip(0, MAX_COLS, "found walking the move; the move goes as it was taught, "
                                 "and only drags are held to the limits");
+        }
+        // And where it comes near a singular position, as an arm reaching out
+        // straight, where its joints turn far for a little of its tip's way.
+        if(walked && SS.PoseNearSingularIn(k)) {
+            int at = walk.leastConditionAt[k];
+            std::string when = (at >= 0 && tm.steps > 0)
+                ? ssprintf(", at %.3g s", SS.PoseTimeAtS(hg, (double)at / tm.steps))
+                : std::string();
+            std::string against = ssprintf("%.2g", walk.leastCondition[k]);
+            Printf(false, "%Bp     %Fmnear singular%s, %s of usual%E",
+                   here ? 'i' : ((k & 1) ? 'd' : 'a'), when.c_str(), against.c_str());
+            AddTip(0, MAX_COLS, "found walking the move: how near the solve comes to losing "
+                                "rank, against how it usually is through the moves; the "
+                                "paths are orange there; see the motion tools");
         }
 
         // And likewise, in red, what the blend at the pose it goes to can't do:
@@ -1080,12 +1097,12 @@ void MotionWindow::ScreenChangeMoveTime(int link, uint32_t v) {
     SS.MW.edit.group = hg;
     SS.MW.edit.i = i;
 }
-// How smoothly a move speeds up and slows down.
+// How a move speeds up and slows down: how smoothly, or by which law.
 void MotionWindow::ScreenChangeJerk(int link, uint32_t v) {
     hGroup hg = TextWindow::PoseLinkGroup(v);
     int i = TextWindow::PoseLinkIndex(v);
     Group *g = SK.GetGroup(hg);
-    SS.MW.EditAt(3 + MOVE_COLS + TIME_COLS + RAMP_COLS, ssprintf("%.6g", g->poseJerk[i]));
+    SS.MW.EditAt(3 + MOVE_COLS + TIME_COLS + RAMP_COLS, g->PoseShapeName(i));
     SS.MW.edit.meaning = TextWindow::Edit::POSE_JERK;
     SS.MW.edit.group = hg;
     SS.MW.edit.i = i;
@@ -1095,7 +1112,7 @@ void MotionWindow::ScreenChangeBlend(int link, uint32_t v) {
     hGroup hg = TextWindow::PoseLinkGroup(v);
     int i = TextWindow::PoseLinkIndex(v);
     Group *g = SK.GetGroup(hg);
-    SS.MW.EditAt(3 + MOVE_COLS + TIME_COLS + RAMP_COLS + SMOOTH_COLS,
+    SS.MW.EditAt(3 + MOVE_COLS + TIME_COLS + RAMP_COLS + SHAPE_COLS,
                  (g->poseBlend[i] > 0) ? ssprintf("%.6g", g->poseBlend[i]) : std::string("stop"));
     SS.MW.edit.meaning = TextWindow::Edit::POSE_BLEND;
     SS.MW.edit.group = hg;
@@ -1248,22 +1265,60 @@ bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
     return true;
 }
 
-// How smoothly a move speeds up and slows down: from 0, a trapezoid, to 1, an
-// S-curve all the way.
+// How a move speeds up and slows down: how smoothly, from 0, a trapezoid, to
+// 1, an S-curve all the way; or by a cam law, by its name.
 bool MotionWindow::EditJerk(hGroup hg, int to, const std::string &s) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || to < 1 || to >= g->PoseCount()) return false;
-    Expr *e = Expr::From(s, /*popUpError=*/true);
-    if(!e) return false;
-    double r = e->Eval();
-    if(r < 0 || r > 1) {
+    std::string t;
+    for(char c : s) {
+        if(c == ' ' || c == '\t' || c == '-' || c == '_') continue;
+        t += (char)tolower((unsigned char)c);
+    }
+    int law = -1;
+    double r = -1;
+    for(int l = 1; l < Group::LAW_COUNT; l++) {
+        std::string name;
+        for(const char *c = Group::PoseLawName(l); *c; c++) {
+            if(*c != ' ' && *c != '-') name += *c;
+        }
+        if(t == name) law = l;
+    }
+    if(t == "minjerk" || t == "leastjerk" || t == "minimumjerk") law = Group::LAW_345;
+    if(t == "minsnap" || t == "leastsnap" || t == "minimumsnap") law = Group::LAW_4567;
+    if(t == "simpleharmonic") law = Group::LAW_HARMONIC;
+    if(t == "trapezoid") r = 0;
+    if(t.compare(0, 6, "scurve") == 0) {
+        r = 1;
+        if(t.size() > 6) {
+            Expr *e = Expr::From(t.substr(6), /*popUpError=*/true);
+            if(!e) return false;
+            r = e->Eval();
+        }
+    }
+    if(law < 0 && r < 0) {
+        Expr *e = Expr::From(s, /*popUpError=*/false);
+        if(!e) {
+            Error(_("A move speeds up and slows down as a trapezoid, an S-curve, or by one "
+                    "of the cam laws: cycloidal, harmonic, modified sine, modified "
+                    "trapezoid, 3-4-5 or 4-5-6-7."));
+            return false;
+        }
+        r = e->Eval();
+    }
+    if(law < 0 && (r < 0 || r > 1)) {
         Error(_("How smoothly a move speeds up is from 0, a trapezoid, its acceleration "
                 "jumping, to 1, an S-curve, its acceleration changing all the time it "
                 "speeds up and slows down."));
         return false;
     }
     SS.UndoRemember();
-    g->poseJerk[to] = r;
+    if(law > 0) {
+        g->poseLaw[to] = law;
+    } else {
+        g->poseLaw[to] = Group::LAW_TRAPEZOID;
+        g->poseJerk[to] = r;
+    }
     SS.MarkGroupDirty(hg);
     return true;
 }

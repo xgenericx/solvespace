@@ -751,6 +751,7 @@ public:
         double              time;
         double              accel;
         double              jerk;
+        int                 law;
         int                 why;
         hConstraint         limitedBy;
         hEntity             limitedByPoint;

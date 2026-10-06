@@ -245,6 +245,18 @@ public:
     // the fraction spent changing how hard, from 0, at once, a trapezoid, to
     // 1, all of it, an S-curve, so that its acceleration never jumps.
     double      poseJerk[MAX_POSES];
+    // Or by which of the cam laws, each a shape of its own for the whole of
+    // the move, as cams are made by, with nothing of how long it speeds up
+    // for or how smoothly to set; or the trapezoid, or S-curve, as above.
+    enum {
+        LAW_TRAPEZOID = 0, LAW_CYCLOIDAL = 1, LAW_HARMONIC = 2, LAW_MODIFIED_SINE = 3,
+        LAW_MODIFIED_TRAPEZOID = 4, LAW_345 = 5, LAW_4567 = 6, LAW_COUNT = 7
+    };
+    int         poseLaw[MAX_POSES];
+    static const char *PoseLawName(int law);
+    // The shape of the move to a pose, as said: its law, or for a trapezoid,
+    // how smooth it is.
+    std::string PoseShapeName(int to) const;
     // At each pose between two moves, how much the move from it starts before
     // the move to it has stopped, blending the two, as a fraction of the
     // shorter of the time the one slows down for and the other speeds up for;

@@ -111,6 +111,7 @@ through a run of poses, with continuous speed through the middle ones.
 ### A4. Minimum-jerk / minimum-snap profiles — V3 E1
 - **What:** 5th / 7th order polynomial time laws per move, rest to rest.
 - **How:** part of A5.
+- **Status (3.2.eric4):** done with A5: 3-4-5 is the minimum-jerk rest-to-rest law, 4-5-6-7 the minimum-snap one ("min jerk" / "min snap" are accepted names).
 
 ### A5. Motion laws library — V4 E2
 Per move, a choice of time law:
@@ -121,6 +122,7 @@ Per move, a choice of time law:
 - **How:** `ProfileOf` in `trajectory.cpp` becomes a switch on `Group::poseLaw[MAX_POSES]` (new, saved), each law a normalized position / velocity / acceleration / jerk function.
 - **Timing from limits:** use each law's peak coefficients (Cv, Ca), so "auto" stays correct.
 - **UI:** a "law" column in the moves table, or a choice in the "smooth" cell.
+- **Status (3.2.eric4):** `Group::poseLaw[]` (saved as `Group.poseLawB`…`T`, shifted with inserted and deleted poses): trapezoid (with its smoothness, so also S-curve), cycloidal, harmonic, modified sine, modified trapezoid, 3-4-5, 4-5-6-7. `Profile` carries the law; `LawAt` gives f, f′, f″ in closed form, each law symmetric about half way, and `LawPeaks` finds Cv and Ca once, finely. Auto timing is T = max(Cv/V, √(Ca/A)), the binding limit is reported, and the free-dimension and point refinement works unchanged through `ProfileOfMove`. A law move "speeds up for" half its time (used by blends), and its peaks can't be set by a ramp. The moves table's "smooth" column became "shape", edited by name or by a number for an S-curve. "Near singular" got a row of its own under the move, as the table had no room.
 
 ### A6. Automatic blends within limits — V3 E2 (needs: H4 helpful)
 - **What:** "auto" as a blend value: the largest blend at each pose whose `blendWindows` peaks stay within limits and whose `blendMiss` stays under a tolerance.

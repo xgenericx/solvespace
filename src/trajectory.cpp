@@ -44,17 +44,158 @@ double Constraint::MeasuredValue() const {
 // speed whatever the shape, so how long a move takes, and speeds up for, are
 // as for the trapezoid; but it speeds up harder, at most, by 1 / (1 - r/2),
 // for r of the time spent changing how hard, twice as hard for all of it.
+// Or by one of the cam laws, each a shape of its own for all of the move, as
+// below; then it speeds up for half of it, slows down for the rest, and vmax
+// and a are the most it goes and speeds up.
 struct Profile {
     double T, ta, vmax, a, tj, j;
+    int    law;
 };
+
+// The cam laws, rest to rest: how far, f, as a fraction of the move, at u, as
+// a fraction of its time; and how fast that changes with u, f1, and changes
+// again, f2. Each the same either side of half way, turned about it.
+static void LawAt(int law, double u, double *f, double *f1, double *f2) {
+    u = max(0.0, min(1.0, u));
+    bool second = (u > 0.5);
+    if(second) u = 1 - u;
+    switch(law) {
+        case Group::LAW_CYCLOIDAL:
+            *f = u - sin(2 * PI * u) / (2 * PI);
+            *f1 = 1 - cos(2 * PI * u);
+            *f2 = 2 * PI * sin(2 * PI * u);
+            break;
+        case Group::LAW_HARMONIC:
+            *f = (1 - cos(PI * u)) / 2;
+            *f1 = PI / 2 * sin(PI * u);
+            *f2 = PI * PI / 2 * cos(PI * u);
+            break;
+        case Group::LAW_MODIFIED_SINE: {
+            // A quarter of a fast sine of acceleration, then half of a slow
+            // one, then the last quarter of the fast one.
+            double k = 4 + PI;
+            if(u <= 1.0 / 8) {
+                *f = (PI * u - sin(4 * PI * u) / 4) / k;
+                *f1 = PI * (1 - cos(4 * PI * u)) / k;
+                *f2 = 4 * PI * PI * sin(4 * PI * u) / k;
+            } else {
+                double w = PI / 3 + 4 * PI * u / 3;
+                *f = (2 + PI * u - 9 * sin(w) / 4) / k;
+                *f1 = PI * (1 - 3 * cos(w)) / k;
+                *f2 = 4 * PI * PI * sin(w) / k;
+            }
+            break;
+        }
+        case Group::LAW_MODIFIED_TRAPEZOID: {
+            // Acceleration up as a sine for an eighth, steady for a quarter,
+            // and down as a sine for an eighth.
+            double A = 8 * PI / (PI + 2), w = 4 * PI;
+            double v1 = A / w, p1 = A * (1 / (8 * w) - 1 / (w * w));
+            double v2 = v1 + A / 4, p2 = p1 + v1 / 4 + A / 32;
+            if(u <= 1.0 / 8) {
+                *f = A * (u / w - sin(w * u) / (w * w));
+                *f1 = A * (1 - cos(w * u)) / w;
+                *f2 = A * sin(w * u);
+            } else if(u <= 3.0 / 8) {
+                double t = u - 1.0 / 8;
+                *f = p1 + v1 * t + A * t * t / 2;
+                *f1 = v1 + A * t;
+                *f2 = A;
+            } else {
+                double t = u - 3.0 / 8;
+                *f = p2 + v2 * t + A * (1 - cos(w * t)) / (w * w);
+                *f1 = v2 + A * sin(w * t) / w;
+                *f2 = A * cos(w * t);
+            }
+            break;
+        }
+        case Group::LAW_345:
+            *f = u * u * u * (10 - 15 * u + 6 * u * u);
+            *f1 = 30 * u * u * (1 - 2 * u + u * u);
+            *f2 = 60 * u * (1 - 3 * u + 2 * u * u);
+            break;
+        case Group::LAW_4567:
+            *f = u * u * u * u * (35 - 84 * u + 70 * u * u - 20 * u * u * u);
+            *f1 = 140 * u * u * u * (1 - 3 * u + 3 * u * u - u * u * u);
+            *f2 = 420 * u * u * (1 - 4 * u + 5 * u * u - 2 * u * u * u);
+            break;
+        default:
+            *f = u;
+            *f1 = 1;
+            *f2 = 0;
+            break;
+    }
+    if(second) {
+        *f = 1 - *f;
+        *f2 = -*f2;
+    }
+}
+// The most that each law goes, and speeds up, over the move, as fractions of
+// it per its time; found once, finely.
+static void LawPeaks(int law, double *cv, double *ca) {
+    static double v[Group::LAW_COUNT], a[Group::LAW_COUNT];
+    static bool found[Group::LAW_COUNT];
+    if(law <= 0 || law >= Group::LAW_COUNT) {
+        *cv = 1;
+        *ca = 0;
+        return;
+    }
+    if(!found[law]) {
+        const int N = 20000;
+        for(int i = 0; i <= N; i++) {
+            double f, f1, f2;
+            LawAt(law, 0.5 * i / N, &f, &f1, &f2);
+            v[law] = max(v[law], fabs(f1));
+            a[law] = max(a[law], fabs(f2));
+        }
+        found[law] = true;
+    }
+    *cv = v[law];
+    *ca = a[law];
+}
+const char *Group::PoseLawName(int law) {
+    switch(law) {
+        case LAW_CYCLOIDAL:          return "cycloidal";
+        case LAW_HARMONIC:           return "harmonic";
+        case LAW_MODIFIED_SINE:      return "modified sine";
+        case LAW_MODIFIED_TRAPEZOID: return "modified trapezoid";
+        case LAW_345:                return "3-4-5";
+        case LAW_4567:               return "4-5-6-7";
+        default:                     return "trapezoid";
+    }
+}
+
+std::string Group::PoseShapeName(int to) const {
+    int law = (to >= 0 && to < MAX_POSES) ? poseLaw[to] : 0;
+    if(law > 0 && law < LAW_COUNT) return PoseLawName(law);
+    double r = (to >= 0 && to < MAX_POSES) ? max(0.0, min(1.0, poseJerk[to])) : 0;
+    if(r <= 0) return "trapezoid";
+    if(r >= 1) return "S-curve";
+    return ssprintf("S-curve %.2g", r);
+}
+
+static int LawOf(const Group *g, int to) {
+    int law = g->poseLaw[to];
+    return (law > 0 && law < Group::LAW_COUNT) ? law : Group::LAW_TRAPEZOID;
+}
 // How much harder an S-curve speeds up, at most, than the trapezoid does in
 // the same time, spending r of the time it speeds up for changing how hard.
 static double JerkFactor(double r) {
     return 1 / (1 - max(0.0, min(1.0, r)) / 2);
 }
-static Profile ProfileOf(double T, double ta, double r = 0) {
+static Profile ProfileOf(double T, double ta, double r = 0, int law = 0) {
     Profile p;
     p.T = T;
+    p.law = (law > 0 && law < Group::LAW_COUNT) ? law : Group::LAW_TRAPEZOID;
+    if(p.law != Group::LAW_TRAPEZOID) {
+        double cv, ca;
+        LawPeaks(p.law, &cv, &ca);
+        p.ta = T / 2;
+        p.vmax = cv / T;
+        p.a = ca / (T * T);
+        p.tj = p.j = 0;
+        return p;
+    }
     p.ta = max(0.0, min(ta, T / 2));
     p.vmax = 1 / (T - p.ta);
     r = max(0.0, min(1.0, r));
@@ -65,7 +206,7 @@ static Profile ProfileOf(double T, double ta, double r = 0) {
 }
 // The profile of a move, as it's timed.
 static Profile ProfileOfMove(const SolveSpaceUI::PoseMoveTiming &m) {
-    return ProfileOf(m.time, m.accel, m.jerk);
+    return ProfileOf(m.time, m.accel, m.jerk, m.law);
 }
 // Speeding up from rest, tau into it: how far, how fast, how hard.
 static void SpeedingUp(const Profile &p, double tau, double *s, double *sd, double *sdd) {
@@ -88,6 +229,13 @@ static void SpeedingUp(const Profile &p, double tau, double *s, double *sd, doub
 }
 static void ProfileAt(const Profile &p, double tau, double *s, double *sd, double *sdd) {
     tau = max(0.0, min(p.T, tau));
+    if(p.law != Group::LAW_TRAPEZOID) {
+        double f1, f2;
+        LawAt(p.law, (p.T > 0) ? tau / p.T : 0, s, &f1, &f2);
+        *sd = (p.T > 0) ? f1 / p.T : 0;
+        *sdd = (p.T > 0) ? f2 / (p.T * p.T) : 0;
+        return;
+    }
     if(tau < p.ta) {
         SpeedingUp(p, tau, s, sd, sdd);
     } else if(tau <= p.T - p.ta) {
@@ -104,6 +252,16 @@ static void ProfileAt(const Profile &p, double tau, double *s, double *sd, doubl
 // halving the time either side, as S only goes on.
 static double ProfileTimeAtS(const Profile &p, double s) {
     s = max(0.0, min(1.0, s));
+    // By a law, all the way.
+    if(p.law != Group::LAW_TRAPEZOID) {
+        double lo = 0, hi = p.T;
+        for(int i = 0; i < 60; i++) {
+            double mid = (lo + hi) / 2, at, sd, sdd;
+            ProfileAt(p, mid, &at, &sd, &sdd);
+            if(at < s) lo = mid; else hi = mid;
+        }
+        return (lo + hi) / 2;
+    }
     double sa = p.vmax * p.ta / 2;
     if(p.ta > 0 && (s < sa || s > 1 - sa)) {
         double lo = (s < sa) ? 0 : p.T - p.ta, hi = (s < sa) ? p.ta : p.T;
@@ -399,10 +557,37 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
         }
         // As an S-curve, if it is one, which speeds up harder at most than
         // the trapezoid in the same time, so as if limited by less.
-        m.jerk = max(0.0, min(1.0, g->poseJerk[to]));
+        m.law = LawOf(g, to);
+        m.jerk = (m.law == Group::LAW_TRAPEZOID) ? max(0.0, min(1.0, g->poseJerk[to])) : 0;
         A /= JerkFactor(m.jerk);
         bool typed = (g->poseTime[to] > 0);
-        if(typed) {
+        if(m.law != Group::LAW_TRAPEZOID) {
+            // By a law, which goes at most cv of the move per its time, and
+            // speeds up at most ca per its time squared: as quick as both
+            // allow, speeding up for half of it and slowing down for the rest.
+            double cv, ca;
+            LawPeaks(m.law, &cv, &ca);
+            double bySpeed = std::isfinite(V) ? cv / V : 0,
+                   byAccel = std::isfinite(A) ? sqrt(ca / A) : 0;
+            if(typed) {
+                m.time = g->poseTime[to];
+                m.why = MOVE_TIME_TYPED;
+            } else if(bySpeed <= 0 && byAccel <= 0) {
+                m.time = 1;
+                m.why = MOVE_TIME_DEFAULT;
+            } else if(bySpeed >= byAccel) {
+                m.time = bySpeed;
+                m.why = MOVE_TIME_SPEED;
+                m.limitedBy = byV;
+                m.limitedByPoint = byVPoint;
+            } else {
+                m.time = byAccel;
+                m.why = MOVE_TIME_ACCEL;
+                m.limitedBy = byA;
+                m.limitedByPoint = byAPoint;
+            }
+            m.accel = m.time / 2;
+        } else if(typed) {
             m.time = g->poseTime[to];
             double f = (g->poseAccel[to] > 0) ? g->poseAccel[to] : DEFAULT_ACCEL;
             m.accel = min(0.5, f) * m.time;
@@ -567,6 +752,21 @@ static bool IsJointMove(int to) {
 // value in the pose before to that in the pose after in proportion, as in a
 // move by the joints, as quick as their limits allow; or as typed.
 static double JointRampOf(const Group *g, int to) {
+    int law = LawOf(g, to);
+    if(law != Group::LAW_TRAPEZOID) {
+        // By a law, half of its time.
+        if(g->poseTime[to] > 0) return g->poseTime[to] / 2;
+        double cv, ca, T = 0;
+        LawPeaks(law, &cv, &ca);
+        for(hConstraint hc : SS.poseTiming.joints) {
+            Constraint *c = SK.GetConstraint(hc);
+            double d = fabs(c->poseValue[to] - c->poseValue[to - 1]);
+            if(d < 1e-12) continue;
+            if(c->maxSpeed > 0) T = max(T, cv * d / c->maxSpeed);
+            if(c->maxAccel > 0) T = max(T, sqrt(ca * d / c->maxAccel));
+        }
+        return ((T > 0) ? T : 1) / 2;
+    }
     if(g->poseTime[to] > 0) {
         double f = (g->poseAccel[to] > 0) ? g->poseAccel[to] : DEFAULT_ACCEL;
         return min(0.5, f) * g->poseTime[to];
@@ -643,6 +843,8 @@ bool SolveSpaceUI::PosePointPeakCanBeSet(hGroup hg, int to, hEntity point) {
     if(!g || tm.group != hg || to < 1 || to >= g->PoseCount() || g->poseTime[to] <= 0) {
         return false;
     }
+    // Not by a law, which has no time to speed up for of its own to set.
+    if(LawOf(g, to) != Group::LAW_TRAPEZOID) return false;
     auto at = std::find(tm.points.begin(), tm.points.end(), point);
     size_t i = at - tm.points.begin();
     if(at == tm.points.end() || i >= tm.pointValues.size()) return false;
@@ -741,6 +943,7 @@ bool SolveSpaceUI::PosePeakCanBeSet(hGroup hg, int to, hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!g || !c || c->group != hg || to < 1 || to >= g->PoseCount()) return false;
     if(g->poseTime[to] <= 0 || !c->HasAllPoses()) return false;
+    if(LawOf(g, to) != Group::LAW_TRAPEZOID) return false;
     if(c->TimedStateIn(to) != Constraint::POSE_DRIVES) return false;
     // As taught, one that didn't change may differ by as little as solving
     // leaves.

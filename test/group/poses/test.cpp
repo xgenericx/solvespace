@@ -4319,6 +4319,140 @@ TEST_CASE(near_singular_flagged) {
     SS.poseWalk.singularBelow = 0.1;
 }
 
+// The cam laws: each a shape of its own for all of the move, from rest to
+// rest, starting and ending at S of 0 and 1, half way at half time; going as
+// fast and speeding up as hard as its formula says; timed as quick as the
+// limits allow, the one that its peaks meet, which then meets it; chosen in
+// the motion window's shape column, by name, or a number for an S-curve; and
+// saved.
+TEST_CASE(cam_laws) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    // Typed, two seconds, to see each shape.
+    G()->poseTime[1] = 2;
+    struct Law { int law; double at4, cv, ca; };
+    const double A = 8 * PI / (PI + 2);
+    const Law laws[] = {
+        { Group::LAW_CYCLOIDAL, 0.25 - 1 / (2 * PI), 2, 2 * PI },
+        { Group::LAW_HARMONIC, (1 - cos(PI / 4)) / 2, PI / 2, PI * PI / 2 },
+        { Group::LAW_MODIFIED_SINE, (2 + PI / 4 - 2.25 * sin(PI / 3 + PI / 3)) / (4 + PI),
+          4 * PI / (4 + PI), 4 * PI * PI / (4 + PI) },
+        { Group::LAW_MODIFIED_TRAPEZOID, NAN, 2, A },
+        { Group::LAW_345, 10.0 / 64 - 15.0 / 256 + 6.0 / 1024, 1.875, 10 / sqrt(3.0) },
+        { Group::LAW_4567, 35.0 / 256 - 84.0 / 1024 + 70.0 / 4096 - 20.0 / 16384, 2.1875, NAN },
+    };
+    for(const Law &l : laws) {
+        G()->poseLaw[1] = l.law;
+        Retime();
+        CHECK_TRUE(SS.PoseTimingReady(hg));
+        const auto &m = SS.poseTiming.moves[0];
+        CHECK_TRUE(m.law == l.law);
+        CHECK_EQ_EPS(m.time, 2);
+        double sd, sdd;
+        CHECK_EQ_EPS(SS.PoseSAtTime(hg, 0, &sd, &sdd), 0);
+        CHECK_EQ_EPS(sd, 0);
+        CHECK_EQ_EPS(SS.PoseSAtTime(hg, 2, &sd, &sdd), 1);
+        CHECK_EQ_EPS(sd, 0);
+        CHECK_EQ_EPS(SS.PoseSAtTime(hg, 1, &sd, &sdd), 0.5);
+        // At its fastest half way, as fast as its peak.
+        CHECK_TRUE(fabs(sd - l.cv / 2) < 1e-4);
+        if(std::isfinite(l.at4)) CHECK_TRUE(fabs(SS.PoseSAtTime(hg, 0.5) - l.at4) < 1e-9);
+        // How fast it goes is how fast S changes, and how hard, how fast that
+        // does, through all of the move.
+        double worst = 0, most = 0;
+        for(int i = 1; i < 200; i++) {
+            double t = 2.0 * i / 200, h = 1e-5, a, b, sdA, sdB;
+            a = SS.PoseSAtTime(hg, t - h, &sdA);
+            b = SS.PoseSAtTime(hg, t + h, &sdB);
+            SS.PoseSAtTime(hg, t, &sd, &sdd);
+            worst = max(worst, fabs((b - a) / (2 * h) - sd));
+            worst = max(worst, fabs((sdB - sdA) / (2 * h) - sdd) / 10);
+            most = max(most, fabs(sdd));
+        }
+        CHECK_TRUE(worst < 1e-4);
+        if(std::isfinite(l.ca)) CHECK_TRUE(fabs(most - l.ca / 4) < 2e-3 * l.ca);
+        // The shoulder's peaks, as the law's, over its 70 degrees.
+        size_t i = std::find(SS.poseTiming.dims.begin(), SS.poseTiming.dims.end(),
+                             arm.shoulderAngle) - SS.poseTiming.dims.begin();
+        CHECK_TRUE(i < m.peakSpeed.size());
+        CHECK_TRUE(fabs(m.peakSpeed[i] - 70 * l.cv / 2) < 1e-6 * 70 * l.cv);
+    }
+
+    // Auto, as quick as the limits allow: cycloidal at 10 degrees a second and
+    // 20 a second squared goes twice as fast at most as on average, so 70
+    // degrees takes 14 s, which meets the speed limit, not the acceleration's.
+    G()->poseTime[1] = 0;
+    G()->poseLaw[1] = Group::LAW_CYCLOIDAL;
+    Get(arm.shoulderAngle)->maxSpeed = 10;
+    Get(arm.shoulderAngle)->maxAccel = 20;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    {
+        const auto &m = SS.poseTiming.moves[0];
+        CHECK_EQ_EPS(m.time, 14);
+        CHECK_TRUE(m.why == SolveSpaceUI::MOVE_TIME_SPEED && m.limitedBy == arm.shoulderAngle);
+        size_t i = std::find(SS.poseTiming.dims.begin(), SS.poseTiming.dims.end(),
+                             arm.shoulderAngle) - SS.poseTiming.dims.begin();
+        CHECK_TRUE(fabs(m.peakSpeed[i] - 10) < 1e-6);
+        CHECK_TRUE(m.peakAccel[i] <= 20);
+    }
+    // And 3-4-5 with only the acceleration limited, which then meets it.
+    Get(arm.shoulderAngle)->maxSpeed = 0;
+    G()->poseLaw[1] = Group::LAW_345;
+    Retime();
+    {
+        const auto &m = SS.poseTiming.moves[0];
+        CHECK_TRUE(fabs(m.time - sqrt(70 * (10 / sqrt(3.0)) / 20)) < 1e-6);
+        CHECK_TRUE(m.why == SolveSpaceUI::MOVE_TIME_ACCEL);
+        size_t i = std::find(SS.poseTiming.dims.begin(), SS.poseTiming.dims.end(),
+                             arm.shoulderAngle) - SS.poseTiming.dims.begin();
+        CHECK_TRUE(fabs(m.peakAccel[i] - 20) < 1e-3);
+    }
+    // No peak of a law can be set by how long it speeds up for, which it
+    // hasn't, of its own.
+    G()->poseTime[1] = 3;
+    Retime();
+    CHECK_FALSE(SS.PosePeakCanBeSet(hg, 1, arm.shoulderAngle));
+
+    // In the motion window, by name.
+    {
+        WindowsShown shownWindows;
+        SS.MW.Show();
+        CHECK_TRUE(FindRow(&SS.MW, "shape") >= 0);
+        int r = FindRow(&SS.MW, "3-4-5");
+        CHECK_TRUE(r >= 0);
+        CHECK_TRUE(Click(&SS.MW, r, "3-4-5"));
+        CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::POSE_JERK);
+        SS.MW.EditControlDone("modified sine");
+        CHECK_TRUE(G()->poseLaw[1] == Group::LAW_MODIFIED_SINE);
+        CHECK_TRUE(MotionWindow::EditJerk(hg, 1, "min snap"));
+        CHECK_TRUE(G()->poseLaw[1] == Group::LAW_4567);
+        CHECK_TRUE(MotionWindow::EditJerk(hg, 1, "Cycloidal"));
+        CHECK_TRUE(G()->poseLaw[1] == Group::LAW_CYCLOIDAL);
+        CHECK_TRUE(MotionWindow::EditJerk(hg, 1, "0.5"));
+        CHECK_TRUE(G()->poseLaw[1] == Group::LAW_TRAPEZOID);
+        CHECK_EQ_EPS(G()->poseJerk[1], 0.5);
+        CHECK_TRUE(G()->PoseShapeName(1) == "S-curve 0.5");
+        CHECK_TRUE(MotionWindow::EditJerk(hg, 1, "s-curve"));
+        CHECK_EQ_EPS(G()->poseJerk[1], 1);
+        CHECK_FALSE(MotionWindow::EditJerk(hg, 1, "wobbly"));
+        CHECK_TRUE(MotionWindow::EditJerk(hg, 1, "harmonic"));
+    }
+
+    // Saved, and kept with its move as a pose is put before it.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "laws.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_TRUE(G()->poseLaw[1] == Group::LAW_HARMONIC);
+    StubUndoMenus();
+    SS.InsertPose(SS.GW.activeGroup, 0);
+    CHECK_TRUE(G()->poseLaw[2] == Group::LAW_HARMONIC && G()->poseLaw[0] == 0);
+}
+
 // A clearance watched through the moves: what it measures at each step, as
 // walked; and where it's less than the least it may be, the moves are shown
 // going past it.
