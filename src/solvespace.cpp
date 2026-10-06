@@ -126,7 +126,6 @@ void SolveSpaceUI::Init() {
     showToolbar = settings->ThawBool("ShowToolbar", true);
     // Show the motion window
     GW.showMotionWindow = settings->ThawBool("ShowMotionWindow", false);
-    GW.showToolbox = settings->ThawBool("ShowToolbox", false);
     snapToImage = settings->ThawBool("SnapToImage", true);
     fitImageRotates = settings->ThawBool("FitImageRotates", true);
     // Recent files menus
@@ -167,11 +166,6 @@ void SolveSpaceUI::Init() {
             MW.window->ThawPosition(settings, "MotionWindow");
             MW.window->SetVisible(GW.showMotionWindow);
             MW.Show();
-        }
-        if(TB.window) {
-            TB.window->ThawPosition(settings, "ToolboxWindow");
-            TB.window->SetVisible(GW.showToolbox);
-            TB.Show();
         }
         GW.window->Focus();
 
@@ -230,8 +224,6 @@ void SolveSpaceUI::Exit() {
     TW.window->FreezePosition(settings, "TextWindow");
     if(MW.window) MW.window->FreezePosition(settings, "MotionWindow");
     settings->FreezeBool("ShowMotionWindow", GW.showMotionWindow);
-    if(TB.window) TB.window->FreezePosition(settings, "ToolboxWindow");
-    settings->FreezeBool("ShowToolbox", GW.showToolbox);
     settings->FreezeBool("SnapToImage", snapToImage);
     settings->FreezeBool("FitImageRotates", fitImageRotates);
 
@@ -352,17 +344,18 @@ void SolveSpaceUI::Refresh() {
         scheduledGenerateAll = false;
         GenerateAll(Generate::DIRTY, /*andFindFree=*/false, /*genForBBox=*/false);   
     }
-    // The motion tools show what either does, as the dimensions watched.
-    bool showTB = scheduledShowTW || scheduledShowMW;
+    // The motion window's tabs but its timing show what the property browser
+    // does too, as the dimensions watched; its timing, with its plots, only
+    // what's asked for it, as it takes longer.
+    bool showMW = scheduledShowMW || (scheduledShowTW && MW.tab != MotionWindow::TAB_TIMING);
     if(scheduledShowTW) {
         scheduledShowTW = false;
         TW.Show();
     }
-    if(scheduledShowMW) {
+    if(showMW) {
         scheduledShowMW = false;
         MW.Show();
     }
-    if(showTB) TB.Show();
 }
 
 // Refresh once events have been processed. Asked for again before then, it's
@@ -607,7 +600,6 @@ void SolveSpaceUI::AfterNewFile() {
     GW.Init();
     TW.Init();
     MW.Init();
-    TB.Init();
 
     unsaved = false;
 
@@ -745,7 +737,6 @@ void SolveSpaceUI::UpdateWindowTitles() {
 
     TW.window->SetTitle(C_("title", "Property Browser"));
     if(MW.window) MW.window->SetTitle(C_("title", "Motion"));
-    if(TB.window) TB.window->SetTitle(C_("title", "Motion Tools"));
 }
 
 void SolveSpaceUI::MenuFile(Command id) {
@@ -1254,7 +1245,6 @@ void SolveSpaceUI::Clear() {
     }
     TW.window = NULL;
     MW.window = NULL;
-    TB.window = NULL;
     GW.openRecentMenu = NULL;
     GW.linkRecentMenu = NULL;
     GW.showGridMenuItem = NULL;
@@ -1265,7 +1255,6 @@ void SolveSpaceUI::Clear() {
     GW.showToolbarMenuItem = NULL;
     GW.showTextWndMenuItem = NULL;
     GW.showMotionWndMenuItem = NULL;
-    GW.showToolboxMenuItem = NULL;
     GW.fullScreenMenuItem = NULL;
     GW.unitsMmMenuItem = NULL;
     GW.unitsMetersMenuItem = NULL;

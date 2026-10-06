@@ -490,8 +490,6 @@ public:
     TextWindow                 &TW;
     MotionWindow               *pMW;
     MotionWindow               &MW;
-    ToolboxWindow              *pTB;
-    ToolboxWindow              &TB;
     GraphicsWindow              GW;
 
     // The state for undo/redo
@@ -1259,13 +1257,11 @@ public:
     SolveSpaceUI()
         : pTW(new TextWindow()), TW(*pTW),
           pMW(new MotionWindow()), MW(*pMW),
-          pTB(new ToolboxWindow()), TB(*pTB),
           pSys(new System()), sys(*pSys) {}
 
     ~SolveSpaceUI() {
         delete pTW;
         delete pMW;
-        delete pTB;
         delete pSys;
     }
 };

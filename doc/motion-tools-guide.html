@@ -46,7 +46,7 @@ The pictures come from this build, cropped to the part being described.</p>
 <ol>
   <li><a href="#where">Where everything is</a></li>
   <li><a href="#begin">Before you start: poses, pose mode, a previewed path</a></li>
-  <li><a href="#window">The motion tools window at a glance</a></li>
+  <li><a href="#window">The motion window and its tabs</a></li>
   <li><a href="#watch">Watching a dimension through the moves</a></li>
   <li><a href="#clearance">Measuring a clearance</a></li>
   <li><a href="#design">Design variables</a></li>
@@ -64,111 +64,124 @@ The pictures come from this build, cropped to the part being described.</p>
 <!-- ===================================================================== -->
 <h2 id="where">1. Where everything is</h2>
 
-<p>There are three windows to know about:</p>
+<p>Everything about motion has three ways in:</p>
+<ul>
+  <li>the <b>Motion</b> menu, on the menu bar;</li>
+  <li>the <b>motion window</b>, with four tabs:
+      <b>timing</b>, <b>design</b>, <b>checks</b> and <b>output</b>;</li>
+  <li><b>right-clicking</b> what's selected in the sketch.</li>
+</ul>
+<p>Teaching poses and each dimension's own page stay in the Property Browser,
+as before.</p>
+
+<h3>The Motion menu</h3>
 <table>
-  <tr><th>Window</th><th>What it's for</th><th>How to open it</th></tr>
-  <tr><td><b>Property Browser</b> (the text window)</td>
-      <td>The poses: teach, go to, edit; pose mode; play; the path preview; each
-          dimension's own page.</td>
-      <td>Always there. <span class="menu">View &gt; Show Text Window</span> if hidden.</td></tr>
-  <tr><td><b>Motion window</b></td>
-      <td>How the moves go in time: each move's time and shape, the dimensions'
-          speeds and accelerations, and plots.</td>
-      <td><span class="link">[motion]</span> on the pose row, or
-          <span class="menu">View &gt; Show Motion Window</span> (<kbd>Shift</kbd>+<kbd>Tab</kbd>).</td></tr>
-  <tr><td><b>Motion tools</b></td>
-      <td>Everything in this guide: watched dimensions, design variables, sweeps,
-          near-singular checks, exports, overlays.</td>
-      <td><span class="link">[tools]</span> on the pose row, or
-          <span class="menu">View &gt; Show Motion Tools</span>.</td></tr>
+  <tr><th>Menu item</th><th>Shortcut</th><th>Does</th></tr>
+  <tr><td><span class="menu">Toggle Pose Mode</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd></td>
+      <td>the dimensions move with S between the poses, or not</td></tr>
+  <tr><td><span class="menu">Teach New Pose</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd></td>
+      <td>records the dimensions as they are as a new pose</td></tr>
+  <tr><td><span class="menu">Re-teach This Pose</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></td>
+      <td>records them into the pose that S is at</td></tr>
+  <tr><td><span class="menu">Preview Pose Paths</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></td>
+      <td>draws the paths of the selected points, and the mechanism at every step</td></tr>
+  <tr><td><span class="menu">Play / Stop</span>, <span class="menu">Step Back</span>, <span class="menu">Step Forward</span></td><td>&ndash;</td>
+      <td>plays the moves, or steps along them</td></tr>
+  <tr><td><span class="menu">Watch Selected Dimensions</span></td><td>&ndash;</td>
+      <td>see <a href="#watch">section 4</a></td></tr>
+  <tr><td><span class="menu">Make Selected Design Variables</span></td><td>&ndash;</td>
+      <td>see <a href="#design">section 6</a></td></tr>
+  <tr><td><span class="menu">Measure Clearance</span></td><td>&ndash;</td>
+      <td>see <a href="#clearance">section 5</a>; also in the Constrain menu</td></tr>
+  <tr><td><span class="menu">Timing...</span>, <span class="menu">Design...</span>,
+          <span class="menu">Checks...</span>, <span class="menu">Output...</span></td><td>&ndash;</td>
+      <td>open the motion window at that tab</td></tr>
+  <tr><td><span class="menu">Paths as Splines</span></td><td>&ndash;</td>
+      <td>see <a href="#splines">section 11</a></td></tr>
+  <tr><td><span class="menu">Motion Tools Guide</span></td><td>&ndash;</td>
+      <td>this page; also in the Help menu, and <span class="link">[guide]</span> in the motion window</td></tr>
 </table>
 
+<h3>Right-clicking what's selected</h3>
+<table>
+  <tr><th>Selected</th><th>Right-click offers</th></tr>
+  <tr><td>a dimension</td><td><span class="menu">Watch Through the Moves</span>;
+      <span class="menu">Make Design Variable</span>, if it can be one</td></tr>
+  <tr><td>two points, lines, arcs, circles or splines</td><td><span class="menu">Measure Clearance</span></td></tr>
+  <tr><td>points or lines, in pose mode</td><td><span class="menu">Preview Paths</span></td></tr>
+</table>
+
+<h3>In the Property Browser</h3>
 <figure><img src="docs/guide_pose_row.png" alt="The pose row in the Property Browser">
-<figcaption>The Property Browser's home screen, with pose mode on. The play row has
-<span class="link">[motion]</span> and <span class="link">[tools]</span> at its
-right end. Below it is the <b>path preview</b> checkbox.</figcaption></figure>
+<figcaption>The home screen, with pose mode on: the poses, the play row with
+<span class="link">[motion]</span> at its right end (it opens the motion window),
+and the <b>path preview</b> checkbox.</figcaption></figure>
 
-<p>The menu items you'll use:</p>
-<table>
-  <tr><th>Menu item</th><th>Shortcut</th></tr>
-  <tr><td><span class="menu">Analyze &gt; Teach New Pose</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd></td></tr>
-  <tr><td><span class="menu">Analyze &gt; Re-teach This Pose</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></td></tr>
-  <tr><td><span class="menu">Analyze &gt; Toggle Pose Mode</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd></td></tr>
-  <tr><td><span class="menu">Analyze &gt; Preview Pose Paths</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></td></tr>
-  <tr><td><span class="menu">Constrain &gt; Measure Clearance</span></td><td>&ndash;</td></tr>
-  <tr><td><span class="menu">View &gt; Show Motion Window</span></td><td><kbd>Shift</kbd>+<kbd>Tab</kbd></td></tr>
-  <tr><td><span class="menu">View &gt; Show Motion Tools</span></td><td>&ndash;</td></tr>
-  <tr><td><span class="menu">View &gt; Bring Windows into View</span></td><td>&ndash; (if a window is off screen)</td></tr>
-  <tr><td><span class="menu">Help &gt; Motion Tools Guide</span> (this page; also
-      <span class="link">[guide]</span> at the top of the motion tools)</td><td>&ndash;</td></tr>
-</table>
-
-<p>In all three windows, <b>blue text is a link</b>: click it to do what it
-says, or to type a new value. White is worked out, gray doesn't apply, and red
-is past a limit.</p>
+<p>In all of these, <b>blue text is a link</b>: click it to do what it says, or
+to type a new value. White is worked out, gray doesn't apply, and red is past a
+limit. Hover over a row of the motion window to see what it is.</p>
 
 <!-- ===================================================================== -->
 <h2 id="begin">2. Before you start: poses, pose mode, a previewed path</h2>
 
 <p>The tools work on the <b>active group</b>, the one you're drawing in. It
-needs <b>two or more poses</b> and <b>pose mode</b> on. Until then the motion
-tools window just says how to begin:</p>
+needs <b>two or more poses</b> and <b>pose mode</b> on. Until then, each tab of
+the motion window says how to begin:</p>
 
-<figure><img src="docs/guide_tools_empty.png" alt="The motion tools before there are poses">
-<figcaption>The motion tools, before the group has poses.</figcaption></figure>
+<figure><img src="docs/guide_tabs_empty.png" alt="The motion window before there are poses">
+<figcaption>The motion window, before the group has poses.</figcaption></figure>
 
 <ol class="steps">
   <li>Draw the mechanism and dimension it, for example an arm with a joint angle
       at each joint and a length on each link.</li>
   <li>Set its dimensions for the first position, then teach it:
-      <span class="menu">Analyze &gt; Teach New Pose</span>
+      <span class="menu">Motion &gt; Teach New Pose</span>
       (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>), or
       <span class="link">[teach first pose]</span> on the home screen. That's pose A.</li>
   <li>Change the dimensions for the next position (double-click a dimension to
       type its value) and teach again: pose B. Repeat for as many poses as you
       want.</li>
-  <li>Turn on pose mode: <span class="menu">Analyze &gt; Toggle Pose Mode</span>
+  <li>Turn on pose mode: <span class="menu">Motion &gt; Toggle Pose Mode</span>
       (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>), or the <b>pose mode</b>
       checkbox on the home screen. The dimensions now move with S, from A
       (S&nbsp;=&nbsp;0) to B (S&nbsp;=&nbsp;1) and on.</li>
   <li><b>Pick the point to follow.</b> Select the point whose path you care
-      about (for an arm, its tip), then turn on <b>path preview</b>
-      (the checkbox under the play row, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>).
-      Its path is drawn through every step of the moves. Sweeps, the G-code
-      export and the paths-as-splines tool all use the points previewed this way.</li>
-  <li>Click <span class="link">[tools]</span> on the play row to open the motion tools.</li>
+      about (for an arm, its tip), then <span class="menu">Motion &gt; Preview
+      Pose Paths</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>), or
+      right-click it, <span class="menu">Preview Paths</span>. Its path is drawn
+      through every step of the moves. Sweeps, the G-code export and the
+      paths as splines all use the points previewed this way.</li>
+  <li>Open the motion window: <span class="link">[motion]</span> on the play
+      row, or a tab from the <span class="menu">Motion</span> menu.</li>
 </ol>
 
 <p class="note">If a tool says <i>"preview the paths of some points first"</i>,
 do step 5. Selecting a line instead of a point previews both of its ends.</p>
 
 <!-- ===================================================================== -->
-<h2 id="window">3. The motion tools window at a glance</h2>
+<h2 id="window">3. The motion window and its tabs</h2>
 
-<figure><img src="docs/motion_tools.png" alt="The motion tools window">
-<figcaption>The motion tools, for an arm with a watched clearance, its upper arm
-a design variable that has been swept, and the path of its tip previewed.</figcaption></figure>
+<p>Its top row names the group and has the four tabs. The one shown is
+highlighted; click another to switch.</p>
+<table>
+  <tr><th>Tab</th><th>What's on it</th></tr>
+  <tr><td><b>timing</b></td><td>play, step and the time; the <b>moves</b> table,
+      with each move's time, shape (<a href="#laws">section 9</a>), blend and
+      what set its time; the dimensions' limits and peaks; the plots</td></tr>
+  <tr><td><b>design</b></td><td>the design variables (<a href="#design">section 6</a>),
+      and sweeping one (<a href="#sweep">section 7</a>)</td></tr>
+  <tr><td><b>checks</b></td><td>watched dimensions (<a href="#watch">4</a>),
+      near singular (<a href="#singular">8</a>), and the clearance between
+      sweeps (<a href="#sweepgap">10</a>)</td></tr>
+  <tr><td><b>output</b></td><td>the table and plots, the exports for a
+      controller (<a href="#export">12</a>), and the paths as splines
+      (<a href="#splines">11</a>)</td></tr>
+</table>
+<p>Under every tab, <b>drawn over the sketch</b> lists what the tools have drawn
+(<a href="#overlays">section 13</a>).</p>
 
-<p>From top to bottom:</p>
-<ol>
-  <li><b>watched</b>: the dimensions you're watching, with what each is now and the
-      least and most it reaches in the moves, and when (<a href="#watch">section 4</a>).</li>
-  <li><b>design variables</b>: the dimensions of the mechanism the tools may vary
-      (<a href="#design">section 6</a>).</li>
-  <li><b>sweep</b>: one design variable tried at several values, with the paths drawn
-      over the sketch (<a href="#sweep">section 7</a>). Until a design variable
-      is marked, this row only says to mark one.</li>
-  <li><b>moves</b>: each move's shape (trapezoid, S-curve or a cam law), its
-      time and what set it (<a href="#laws">section 9</a>).</li>
-  <li><b>near singular</b>: how near each move comes to a singular position
-      (<a href="#singular">section 8</a>).</li>
-  <li><b>export</b>: the table and plots; the paths as splines; the moves for a
-      controller (<a href="#splines">10</a>, <a href="#export">11</a>).</li>
-  <li><b>drawn over the sketch</b>: what the tools have drawn, to show, hide or
-      remove (<a href="#overlays">section 12</a>).</li>
-</ol>
-<p>It updates by itself whenever the moves are walked again, for example after
-you change a dimension or a pose.</p>
+<figure><img src="docs/tab_checks.png" alt="The checks tab">
+<figcaption>The checks tab, for an arm with a watched clearance.</figcaption></figure>
 
 <!-- ===================================================================== -->
 <h2 id="watch">4. Watching a dimension through the moves</h2>
@@ -176,7 +189,7 @@ you change a dimension or a pose.</p>
 <p>Any dimension can be watched, including a reference one that only measures,
 such as the distance from a tip to an obstacle or a transmission angle.
 Watching changes nothing in the moves. You get the least and most it reaches,
-and when; it's also plotted in the motion window with its speed and
+and when; it's also plotted on the timing tab with its speed and
 acceleration, and exported with the table.</p>
 
 <ol class="steps">
@@ -184,12 +197,14 @@ acceleration, and exported with the table.</p>
       dimension list on the home screen. For something to measure that isn't
       dimensioned yet, add a dimension and make it a reference (the
       <b>reference</b> checkbox on its page), so it only measures.</li>
-  <li>In the motion tools, click <span class="link">[watch selected]</span>.<br>
-      <i>Or</i>, on the dimension's own page (click the dimension), tick
-      <b>watch through the moves, in the motion window</b>.</li>
-  <li>Read its row: <b>now</b> is its value where S is now; <b>least in the
-      moves</b> and <b>most</b> are its extremes over every move, with the time
-      each happens. Either one turns red if it's past the dimension's limits.</li>
+  <li>Right-click, <span class="menu">Watch Through the Moves</span>; or
+      <span class="menu">Motion &gt; Watch Selected Dimensions</span>; or
+      <span class="link">[watch selected]</span> on the checks tab; or tick
+      <b>watch through the moves</b> on the dimension's page.</li>
+  <li>Read its row on the checks tab: <b>now</b> is its value where S is now;
+      <b>least in the moves</b> and <b>most</b> are its extremes over every move,
+      with the time each happens. Either turns red if it's past the dimension's
+      limits.</li>
   <li>To stop watching it, click <span class="link">[unwatch]</span> at the end of its row.</li>
 </ol>
 
@@ -210,19 +225,17 @@ The path is then drawn red wherever it's past them, and sweeps report
 <!-- ===================================================================== -->
 <h2 id="clearance">5. Measuring a clearance</h2>
 
-<p>A <b>clearance</b> is a new kind of dimension: the least distance between
-any two things. Each can be a point, line, arc, circle or spline. It only
-measures, so it never moves anything, and it follows the mechanism as it
-moves.</p>
+<p>A <b>clearance</b> is a kind of dimension: the least distance between any
+two things. Each can be a point, line, arc, circle or spline. It only measures,
+so it never moves anything, and it follows the mechanism as it moves.</p>
 
 <ol class="steps">
-  <li>Select the two things, for example a link and an obstacle (hold
-      <kbd>Shift</kbd> or just click both).</li>
-  <li>In the motion tools, click
-      <span class="link">[measure clearance between the two selected]</span>. This
-      makes the clearance <i>and</i> watches it.<br>
-      <i>Or</i> use <span class="menu">Constrain &gt; Measure Clearance</span>, which
-      makes it without watching it.</li>
+  <li>Select the two things, for example a link and an obstacle.</li>
+  <li>Right-click, <span class="menu">Measure Clearance</span>; or
+      <span class="menu">Motion</span> (or <span class="menu">Constrain</span>)
+      <span class="menu">&gt; Measure Clearance</span>. Or, on the checks tab,
+      <span class="link">[measure clearance between the two selected]</span>,
+      which also watches it.</li>
   <li>It's drawn between the two nearest places, with its value and REF.</li>
   <li>To be warned where they come too close, click the clearance and set its
       <b>least</b> limit on its page (for example 2 mm). The path then turns red
@@ -247,22 +260,23 @@ the mechanism, so it can't also be a design variable. Clearances and
 dimensions that follow a joint angle can't be either.</p>
 
 <ol class="steps">
-  <li>Select the dimension(s), then click <span class="link">[mark selected]</span>
-      in the <b>design variables</b> section.<br>
-      <i>Or</i> tick <b>a design variable, for the motion tools to vary</b> on its page.</li>
-  <li>Its row shows its <b>value</b> and the <b>range</b> it will be swept over:
-      its limits, if it has both, or else a fifth either way, which is shown as
-      "(no limits)". To choose the range, give it least and most limits on its
-      page.</li>
+  <li>Select the dimension(s), then right-click, <span class="menu">Make Design
+      Variable</span>; or <span class="menu">Motion &gt; Make Selected Design
+      Variables</span>; or <span class="link">[mark selected]</span> on the
+      design tab; or tick <b>a design variable</b> on its page.</li>
+  <li>Its row on the design tab shows its <b>value</b> and the <b>range</b> it
+      will be swept over: its limits, if it has both, or else a fifth either
+      way, which is shown as "(no limits)". To choose the range, give it least
+      and most limits on its page.</li>
   <li>Click <span class="link">[change]</span> to type a new value. It's set
       everywhere, at every pose too, so the moves are walked again with it.
       <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.</li>
   <li><span class="link">[unmark]</span> takes it off the list.</li>
 </ol>
 
-<figure><img src="docs/guide_tools_design.png" alt="Design variables and a sweep">
-<figcaption>The upper arm's length as a design variable, and a sweep of it from 8 to
-12 mm in five values.</figcaption></figure>
+<figure><img src="docs/tab_design.png" alt="The design tab">
+<figcaption>The design tab: the upper arm's length as a design variable, and a sweep
+of it from 8 to 12 mm in five values.</figcaption></figure>
 
 <!-- ===================================================================== -->
 <h2 id="sweep">7. Sweeping a design variable</h2>
@@ -275,7 +289,8 @@ red, and each value is listed with how it went.</p>
 <ol class="steps">
   <li>Make sure a point's path is previewed (<a href="#begin">section 2, step 5</a>);
       that's the path the sweep draws.</li>
-  <li>Mark at least one design variable (<a href="#design">section 6</a>).</li>
+  <li>Mark at least one design variable (<a href="#design">section 6</a>). Until
+      then, the design tab's sweep row just says to.</li>
   <li>In the <b>sweep</b> row:
     <ul>
       <li><span class="link">[other]</span> picks which design variable, if you
@@ -314,39 +329,38 @@ don't matter.</p>
 <ol class="steps">
   <li>Nothing to turn on: it's found each time the moves are walked.</li>
   <li>Where a move comes near, its path is drawn <b style="color:#e08800">orange</b>.</li>
-  <li>The <b>near singular</b> section lists, for each move, the <b>least</b>
-      (1 is as usual, 0 is singular) and <b>at</b>, the time. Moves under the
-      threshold say <b>near singular</b>.</li>
-  <li>The motion window's moves table also puts a <b>near singular</b> row under
+  <li>The checks tab's <b>near singular</b> section lists, for each move, the
+      <b>least</b> (1 is as usual, 0 is singular) and <b>at</b>, the time.
+      Moves under the threshold say <b>near singular</b>.</li>
+  <li>The timing tab's moves table also puts a <b>near singular</b> row under
       such a move.</li>
   <li>Click the threshold (0.1 to start) to change it. Type <code>never</code>
       (or 0) to turn the check off.</li>
 </ol>
 
-<figure><img src="docs/guide_tools_checks.png" alt="Near singular, in the motion tools">
+<figure><img src="docs/guide_tools_checks.png" alt="Near singular, on the checks tab">
 <figcaption>Each move's least, against usual, and when.</figcaption></figure>
 <div class="pair">
 <figure><img src="docs/near_singular.png" alt="A path near singular">
 <figcaption>An arm driven by its tip until it's nearly straight. The paths of the tip
 and elbow turn orange at the end.</figcaption></figure>
-<figure><img src="docs/near_singular_moves.png" alt="Near singular in the motion window">
-<figcaption>The same move in the motion window.</figcaption></figure>
+<figure><img src="docs/near_singular_moves.png" alt="Near singular on the timing tab">
+<figcaption>The same move on the timing tab.</figcaption></figure>
 </div>
 
 <!-- ===================================================================== -->
 <h2 id="laws">9. The shape of a move: trapezoid, S-curve and cam laws</h2>
 
 <p>Each move speeds up from rest and slows down to rest at the next pose. Its
-<b>shape</b> says how. It's set in the <b>moves</b> section of the motion
-tools, or in the <b>shape</b> column of the motion window's moves table
-(<span class="link">[motion]</span> on the pose row); both do the same.</p>
+<b>shape</b> says how. It's set in the <b>shape</b> column of the timing tab's
+moves table.</p>
 
-<figure><img src="docs/guide_tools_moves.png" alt="The moves, in the motion tools">
-<figcaption>The moves section of the motion tools. Click a shape to change it.</figcaption></figure>
+<figure><img src="docs/guide_timing_moves.png" alt="The moves, on the timing tab">
+<figcaption>The timing tab's moves table. Click a shape to change it.</figcaption></figure>
 
 <ol class="steps">
-  <li>Find the move in the motion tools' <b>moves</b> section, or in the motion
-      window's moves table.</li>
+  <li>Open the timing tab (<span class="menu">Motion &gt; Timing...</span>) and
+      find the move.</li>
   <li>Click its <b>shape</b> and type one of:
     <ul>
       <li><code>trapezoid</code> (the default): speeds up evenly, goes steadily,
@@ -378,7 +392,7 @@ tools, or in the <b>shape</b> column of the motion window's moves table
 </table>
 
 <div class="pair">
-<figure><img src="docs/cam_law_moves.png" alt="The shape column">
+<figure><img src="docs/cam_law_moves.png" alt="A cam law in the moves table">
 <figcaption>A move by the cycloidal law. <b>speeds up</b> shows "-", since the law
 decides that.</figcaption></figure>
 </div>
@@ -387,7 +401,7 @@ decides that.</figcaption></figure>
 sine wave.</figcaption></figure>
 
 <!-- ===================================================================== -->
-<h2 id="sweepgap">9b. Clearance between two groups' sweeps</h2>
+<h2 id="sweepgap">10. Clearance between two groups' sweeps</h2>
 
 <p>This finds how close two groups ever come, each over all of its own moves:
 the space one group's lines and curves sweep through, against the space
@@ -397,7 +411,7 @@ second arm does, or none, as a fixed guard or frame doesn't, and then it
 counts as it is.</p>
 
 <ol class="steps">
-  <li>In the motion tools, find <b>clearance between sweeps</b>. It names the
+  <li>On the checks tab, find <b>clearance between sweeps</b>. It names the
       other group; <span class="link">[other]</span> picks another one, and
       groups that move come first.</li>
   <li>Click <span class="link">[find]</span>. Each group is walked through its
@@ -406,7 +420,7 @@ counts as it is.</p>
       each group is there, as S and the move, plus the time for this group.</li>
   <li>Both sweeps are drawn faintly over the sketch, this group's in blue and
       the other's in orange, with the least gap as a red line between the two
-      nearest places. Hide or remove them under <b>drawn over the sketch</b>.</li>
+      nearest places.</li>
   <li>Tick <b>the gap under the mouse</b>, then hover between the two sweeps. A
       yellow line shows the shortest straight line from this group's sweep to
       the other's that passes through the mouse, with its length. That's the gap
@@ -422,7 +436,7 @@ solids. Each group is walked as the other is now: if one group is built on
 the other, its sweep is for the other where it stands.</p>
 
 <!-- ===================================================================== -->
-<h2 id="splines">10. The paths as splines</h2>
+<h2 id="splines">11. The paths as splines</h2>
 
 <p>This turns the path of each previewed point into real geometry, for
 designing what goes around the motion: a cam slot, a guard, a cut-out, or a
@@ -430,8 +444,9 @@ drawing to dimension.</p>
 
 <ol class="steps">
   <li>Preview the path of the point(s) you want (<a href="#begin">section 2, step 5</a>).</li>
-  <li>In the motion tools' <b>export</b> row, click
-      <span class="link">[paths as splines, in a sketch of their own]</span>.</li>
+  <li><span class="menu">Motion &gt; Paths as Splines</span>, or
+      <span class="link">[paths as splines, in a sketch of their own]</span> on
+      the output tab.</li>
   <li>A new group called <b>paths</b> is made after your mechanism's group, and
       becomes the active group. In it, each move's path is a chain of splines
       through every step of the walk, in the mechanism's workplane if it has one.</li>
@@ -446,12 +461,13 @@ drawing to dimension.</p>
 <figcaption>The arm's tip path as splines, in the new "paths" group.</figcaption></figure>
 
 <!-- ===================================================================== -->
-<h2 id="export">11. Exporting for a controller</h2>
+<h2 id="export">12. Exporting for a controller</h2>
 
-<figure><img src="docs/guide_tools_export.png" alt="The export rows">
-<figcaption>The export rows, and below them what's drawn over the sketch.</figcaption></figure>
+<figure><img src="docs/tab_output.png" alt="The output tab">
+<figcaption>The output tab.</figcaption></figure>
 
 <ol class="steps">
+  <li>Open the output tab (<span class="menu">Motion &gt; Output...</span>).</li>
   <li>The interval: click <b>every 0.01 s</b> to type how often to sample the
       moves, from 0.0001 s to 10 s (0.008 s is a UR arm's 125 Hz). The samples
       are evenly spaced in time, as a controller that's given a position each
@@ -492,37 +508,38 @@ handles, such as <code>c003-angle</code>, so give them aliases like
 <code>JT1</code> and <code>JT2</code> for tidy exports.</p>
 
 <!-- ===================================================================== -->
-<h2 id="overlays">12. What's drawn over the sketch</h2>
+<h2 id="overlays">13. What's drawn over the sketch</h2>
 
-<p>Sweeps draw their paths as an overlay, on top of the path preview. The
-<b>drawn over the sketch</b> section at the bottom of the motion tools lists
-each overlay:</p>
+<p>Sweeps and the clearance between sweeps draw over the sketch, on top of
+the path preview. The <b>drawn over the sketch</b> section, at the bottom of
+every tab of the motion window, lists each such drawing:</p>
 <ul>
   <li>click its checkbox to hide it or show it again;</li>
   <li><span class="link">[remove]</span> deletes it.</li>
 </ul>
-<p>Overlays aren't saved with the file, and opening another file clears them.</p>
+<p>These drawings aren't saved with the file, and opening another file clears them.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">13. If something doesn't show</h2>
+<h2 id="trouble">14. If something doesn't show</h2>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>
+  <tr><td>Each tab only lists four steps to begin</td>
+      <td>The active group has fewer than two poses, or pose mode is off. Activate
+          the mechanism's group, then follow <a href="#begin">section 2</a>.</td></tr>
   <tr><td>No sweep to run</td>
       <td>The sweep row appears once a design variable is marked
           (<a href="#design">section 6</a>).</td></tr>
-  <tr><td>The motion tools only list four steps to begin</td>
-      <td>The active group has fewer than two poses, or pose mode is off. Activate
-          the mechanism's group, then follow <a href="#begin">section 2</a>.</td></tr>
   <tr><td>"preview the paths of some points first"</td>
-      <td>Select a point, then tick <b>path preview</b> under the play row
-          (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>).</td></tr>
-  <tr><td><span class="link">[mark selected]</span> says the dimensions can't be design variables</td>
+      <td>Select a point, then <span class="menu">Motion &gt; Preview Pose Paths</span>
+          (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>), or right-click it.</td></tr>
+  <tr><td><span class="menu">Make Design Variable</span> isn't offered, or says the
+          dimensions can't be design variables</td>
       <td>They change between poses (they move the mechanism), or they're
           references. Pick a dimension that's the same at every pose, such as a link length.</td></tr>
   <tr><td>The <b>near singular</b> section says "not walked yet"</td>
       <td>The moves are walked after any change. Move S (drag along the path, or
-          <span class="link">[step &gt;]</span>) or change something, and it fills in.</td></tr>
+          <span class="menu">Motion &gt; Step Forward</span>) or change something, and it fills in.</td></tr>
   <tr><td>Most of a sweep's rows say <b>can't be solved</b></td>
       <td>Some move can't be made at those values; for example, the arm can't
           reach where a pose's tip position was taught. Sweep a narrower range.</td></tr>

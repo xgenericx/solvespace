@@ -28,6 +28,7 @@ struct MenuEntry {
 #define mGrp  (&Group::MenuGroup)
 #define mAna  (&SolveSpaceUI::MenuAnalyze)
 #define mHelp (&SolveSpaceUI::MenuHelp)
+#define mMot  (&MotionWindow::MenuMotion)
 #define SHIFT_MASK 0x100
 #define CTRL_MASK  0x200
 #define FN_MASK    0x400
@@ -106,7 +107,6 @@ const MenuEntry Menu[] = {
 { 1, N_("Show &Toolbar"),               Command::SHOW_TOOLBAR,     C|'\t',  KC, mView  },
 { 1, N_("Show Property Bro&wser"),      Command::SHOW_TEXT_WND,    '\t',    KC, mView  },
 { 1, N_("Show &Motion Window"),         Command::SHOW_MOTION_WND,  S|'\t',  KC, mView  },
-{ 1, N_("Show Motion T&ools"),          Command::SHOW_TOOLBOX_WND, 0,       KC, mView  },
 { 1, N_("&Bring Windows into View"),    Command::WINDOWS_INTO_VIEW, 0,      KN, mView  },
 { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Full Screen"),                Command::FULL_SCREEN,      C|F|11,  KC, mView  },
@@ -188,10 +188,28 @@ const MenuEntry Menu[] = {
 { 1, N_("&Trace Point"),                Command::TRACE_PT,         C|S|'t', KN, mAna   },
 { 1, N_("&Stop Tracing..."),            Command::STOP_TRACING,     C|S|'s', KN, mAna   },
 { 1, N_("Step &Dimension..."),          Command::STEP_DIM,         C|S|'d', KN, mAna   },
+
+{ 0, N_("&Motion"),                     Command::NONE,             0,       KN, mMot   },
 { 1, N_("Toggle P&ose Mode"),           Command::POSE_MODE,        C|S|'m', KN, mAna   },
 { 1, N_("Teach New Pos&e"),             Command::POSE_TEACH_NEW,   C|S|'j', KN, mAna   },
 { 1, N_("Re-teach This Pose"),          Command::POSE_RETEACH,     C|S|'k', KN, mAna   },
 { 1, N_("Preview Pose Pat&hs"),         Command::POSE_PATH_PREVIEW, C|S|'r', KN, mAna  },
+{ 1, NULL,                              Command::NONE,             0,       KN, NULL   },
+{ 1, N_("&Play / Stop"),                Command::MOTION_PLAY,      0,       KN, mMot   },
+{ 1, N_("Step &Back"),                  Command::MOTION_STEP_BACK, 0,       KN, mMot   },
+{ 1, N_("Step &Forward"),               Command::MOTION_STEP_FORWARD, 0,    KN, mMot   },
+{ 1, NULL,                              Command::NONE,             0,       KN, NULL   },
+{ 1, N_("&Watch Selected Dimensions"),  Command::MOTION_WATCH,     0,       KN, mMot   },
+{ 1, N_("Make Selected &Design Variables"), Command::MOTION_DESIGN_VAR, 0,  KN, mMot   },
+{ 1, N_("Measure C&learance"),          Command::CLEARANCE,        0,       KN, mCon   },
+{ 1, NULL,                              Command::NONE,             0,       KN, NULL   },
+{ 1, N_("&Timing..."),                  Command::MOTION_TIMING,    0,       KN, mMot   },
+{ 1, N_("Desi&gn..."),                  Command::MOTION_DESIGN,    0,       KN, mMot   },
+{ 1, N_("&Checks..."),                  Command::MOTION_CHECKS,    0,       KN, mMot   },
+{ 1, N_("O&utput..."),                  Command::MOTION_OUTPUT,    0,       KN, mMot   },
+{ 1, N_("Paths as &Splines"),           Command::MOTION_SPLINES,   0,       KN, mMot   },
+{ 1, NULL,                              Command::NONE,             0,       KN, NULL   },
+{ 1, N_("Motion Tools &Guide"),         Command::MOTION_TOOLS_GUIDE, 0,     KN, mHelp  },
 
 { 0, N_("&Help"),                       Command::NONE,             0,       KN, mHelp  },
 { 1, N_("&Language"),                   Command::LOCALE,           0,       KN, mHelp  },
@@ -344,8 +362,6 @@ void GraphicsWindow::PopulateMainMenu() {
                 showTextWndMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::SHOW_MOTION_WND) {
                 showMotionWndMenuItem = menuItem;
-            } else if(Menu[i].cmd == Command::SHOW_TOOLBOX_WND) {
-                showToolboxMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::FULL_SCREEN) {
                 fullScreenMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::UNITS_MM) {
@@ -935,19 +951,12 @@ void GraphicsWindow::MenuView(Command id) {
             SS.MW.Show();
             break;
 
-        case Command::SHOW_TOOLBOX_WND:
-            SS.GW.showToolbox = !SS.GW.showToolbox;
-            SS.GW.EnsureValidActives();
-            SS.TB.Show();
-            break;
-
         case Command::WINDOWS_INTO_VIEW:
-            // The property browser, the motion window and the motion tools,
-            // back inside this one, on its screen, one above the other.
+            // The property browser and the motion window, back inside this
+            // one, on its screen, one above the other.
             if(SS.GW.window) {
                 if(SS.TW.window) SS.TW.window->BringIntoView(SS.GW.window.get(), 0);
                 if(SS.MW.window) SS.MW.window->BringIntoView(SS.GW.window.get(), 0.45);
-                if(SS.TB.window) SS.TB.window->BringIntoView(SS.GW.window.get(), 0.7);
             }
             break;
 
@@ -1060,8 +1069,6 @@ void GraphicsWindow::EnsureValidActives() {
     showTextWndMenuItem->SetActive(SS.GW.showTextWindow);
     if(SS.MW.window) SS.MW.window->SetVisible(SS.GW.showMotionWindow);
     showMotionWndMenuItem->SetActive(SS.GW.showMotionWindow);
-    if(SS.TB.window) SS.TB.window->SetVisible(SS.GW.showToolbox);
-    if(showToolboxMenuItem) showToolboxMenuItem->SetActive(SS.GW.showToolbox);
 
     showGridMenuItem->SetActive(SS.GW.showSnapGrid);
     if(snapToImageMenuItem) snapToImageMenuItem->SetActive(SS.snapToImage);

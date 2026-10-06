@@ -110,7 +110,6 @@ enum class Command : uint32_t {
     SHOW_TOOLBAR,
     SHOW_TEXT_WND,
     SHOW_MOTION_WND,
-    SHOW_TOOLBOX_WND,
     WINDOWS_INTO_VIEW,
     UNITS_INCHES,
     UNITS_FEET_INCHES,
@@ -201,6 +200,17 @@ enum class Command : uint32_t {
     POSE_TEACH_NEW,
     POSE_RETEACH,
     POSE_PATH_PREVIEW,
+    // Motion
+    MOTION_PLAY,
+    MOTION_STEP_BACK,
+    MOTION_STEP_FORWARD,
+    MOTION_WATCH,
+    MOTION_DESIGN_VAR,
+    MOTION_TIMING,
+    MOTION_DESIGN,
+    MOTION_CHECKS,
+    MOTION_OUTPUT,
+    MOTION_SPLINES,
     // Help
     LOCALE,
     WEBSITE,
@@ -607,7 +617,6 @@ public:
     static void ScreenPoseChangeTime(int link, uint32_t v);
     static void ScreenPoseChangeSpeed(int link, uint32_t v);
     static void ScreenShowMotion(int link, uint32_t v);
-    static void ScreenShowTools(int link, uint32_t v);
     static void ScreenFollowPoint(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 
@@ -762,45 +771,29 @@ public:
     static void ScreenChangePointLimit(int link, uint32_t v);
     static void ScreenChangePointPeak(int link, uint32_t v);
     static void ScreenExport(int link, uint32_t v);
-};
 
-// The motion tools, for the active group's moves, so that the motion window
-// stays about their timing: the dimensions watched through the moves, and
-// the least and most each is in them; what the tools have drawn over the
-// sketch, shown or hidden; and exporting the moves.
-class ToolboxWindow : public TextGridWindow {
-public:
-    void Init();
-    void Show();
-    void ShowTools();
-    void Paint();
-    void MouseEvent(bool isClick, bool leftDown, double x, double y);
-    void MouseLeave();
-    void EditAt(int col, const std::string &str);
-    void EditControlDone(std::string s);
-
-    struct {
-        TextWindow::Edit    meaning;
-        hGroup              group;
-        hConstraint         constraint;
-        int                 i;
-    } edit;
-    hGroup                  group;
-    // All that's shown, as a number, to draw it again only if it's changed.
-    uint64_t ShownPrint() const;
-    uint64_t shownPrint = 0;
-
+    // Its tabs: the timing, as above; the design variables, and sweeping
+    // them; checks on the moves; and what's made of them. See motiontabs.cpp.
+    enum { TAB_TIMING = 0, TAB_DESIGN = 1, TAB_CHECKS = 2, TAB_OUTPUT = 3 };
+    int tab = TAB_TIMING;
+    void ShowTabs(Group *g);
+    bool ShowHowToBegin(Group *g);
     void ShowDesign(hGroup hg);
-    void ShowChecks(hGroup hg);
-    void ShowMoves(hGroup hg);
+    void ShowWatched(hGroup hg);
+    void ShowNearSingular(hGroup hg);
     void ShowSweepGap(hGroup hg);
+    void ShowOutput(hGroup hg);
+    void ShowOverlays();
+    bool EditTabDone(const std::string &s);
+    static void ShowTab(int tab);
+    static void MenuMotion(Command id);
+    static void ScreenTab(int link, uint32_t v);
     static void ScreenSweepGapOther(int link, uint32_t v);
     static void ScreenSweepGapFind(int link, uint32_t v);
     static void ScreenSweepGapMouse(int link, uint32_t v);
     static void ScreenSweepGapClear(int link, uint32_t v);
     static void ScreenSweepClear(int link, uint32_t v);
     static void ScreenGuide(int link, uint32_t v);
-    static void ScreenChangeShape(int link, uint32_t v);
     static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenPathsAsSplines(int link, uint32_t v);
     static void ScreenChangeExportEvery(int link, uint32_t v);
@@ -852,7 +845,6 @@ public:
     Platform::MenuItemRef showToolbarMenuItem;
     Platform::MenuItemRef showTextWndMenuItem;
     Platform::MenuItemRef showMotionWndMenuItem;
-    Platform::MenuItemRef showToolboxMenuItem;
     Platform::MenuItemRef fullScreenMenuItem;
 
     Platform::MenuItemRef unitsMmMenuItem;
@@ -1160,7 +1152,6 @@ public:
 
     bool    showTextWindow;
     bool    showMotionWindow;
-    bool    showToolbox;
     bool    showShaded;
     bool    showEdges;
     bool    showOutlines;

@@ -33,6 +33,36 @@ discussion. Re-rank as priorities change.
 
 ---
 
+## Where things are (UI map, 3.2.eric4)
+
+Each feature has one home; other entry points only link to it. New features go
+where this says, and get a line here.
+
+| Feature | Home | Also from |
+|---|---|---|
+| Poses: teach, re-teach, edit, insert, delete, links, aliases | Property Browser, the group's poses | Motion menu (teach, re-teach) |
+| Pose mode, path preview | Property Browser pose row | Motion menu; right-click a point or line (preview) |
+| Play / step / loop / speed | Motion window, timing tab | Property Browser pose row; Motion menu |
+| Move time, speeds up, shape (laws), blend, freedom, near-singular row | Timing tab, moves table | — |
+| Limits on speed and acceleration, peaks | Timing tab, dimensions table | — |
+| Plots | Timing tab | — |
+| Watch a dimension | Checks tab, watched | Dimension page checkbox; right-click; Motion menu |
+| Clearance (the dimension) | Constrain menu | Motion menu; right-click two things; checks tab button |
+| Near singular | Checks tab | orange paths; timing tab row |
+| Clearance between sweeps, gap under the mouse | Checks tab | — |
+| Design variables | Design tab | Dimension page checkbox; right-click; Motion menu |
+| Sweep | Design tab | — |
+| Table and plots export, controller exports | Output tab | Motion menu (opens the tab) |
+| Paths as splines | Output tab | Motion menu |
+| Overlays (drawn over the sketch) | Bottom of every motion window tab | — |
+| The guide | Help menu | Motion menu; `[guide]` on the motion window |
+
+Rules: every section shows even when empty, with one line saying how to start;
+each row of the motion window has a hover tip; tabs and menus open the same
+places.
+
+---
+
 ## H. Shared infrastructure (enablers)
 
 Many ideas below need the same few pieces. Building these first makes the rest

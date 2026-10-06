@@ -180,7 +180,32 @@ void MotionWindow::Show() {
     totalTime = 0;
     nowTime = 0;
 
-    ShowMotion();
+    // Which group's motion, and the tabs; then the tab shown, once there are
+    // moves to show, or else how to make them. And under each, what the
+    // tools have drawn over the sketch.
+    Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    group = g ? g->h : hGroup{};
+    Printf(false, "");
+    ShowTabs(g);
+    if(!ShowHowToBegin(g)) {
+        switch(tab) {
+            case TAB_DESIGN:
+                ShowDesign(g->h);
+                break;
+            case TAB_CHECKS:
+                ShowWatched(g->h);
+                ShowNearSingular(g->h);
+                ShowSweepGap(g->h);
+                break;
+            case TAB_OUTPUT:
+                ShowOutput(g->h);
+                break;
+            default:
+                ShowMotion();
+                break;
+        }
+    }
+    ShowOverlays();
 
     Printf(false, "");
     // Drawn again only if that's changed what's shown; as at each step of a
@@ -236,14 +261,7 @@ uint64_t MotionWindow::ShownPrint() const {
 
 void MotionWindow::ShowMotion() {
     Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
-    group = g ? g->h : hGroup{};
-    Printf(false, "");
-    if(!g || g->PoseCount() < 2 || !g->PoseModeActive()) {
-        Printf(false, "%Ft motion%E");
-        Printf(false, "   %Fg(of the active group, in pose mode, once it has two poses or "
-                      "more)%E");
-        return;
-    }
+    if(!g || g->PoseCount() < 2 || !g->PoseModeActive()) return;
     hGroup hg = g->h;
     int n = g->PoseCount();
     MOVE_COLS = 12;
@@ -256,7 +274,6 @@ void MotionWindow::ShowMotion() {
     // when anything's changed, as they were last walked, till they are again,
     // as after a drag.
     if(tm.group != hg || (int)tm.moves.size() != n - 1) {
-        Printf(false, "%Ft motion%E of %s", g->DescriptionString().c_str());
         Printf(false, "   %Fg(not timed yet)%E");
         return;
     }
@@ -266,7 +283,6 @@ void MotionWindow::ShowMotion() {
     // Each pose at the time it's reached, or where it's blended past, half way
     // through the blend.
     if(tm.start.size() != tm.moves.size() || (int)tm.blend.size() != n) {
-        Printf(false, "%Ft motion%E of %s", g->DescriptionString().c_str());
         Printf(false, "   %Fg(not timed yet)%E");
         return;
     }
@@ -281,9 +297,7 @@ void MotionWindow::ShowMotion() {
     double speed = (SS.posePlay.speed > 0) ? SS.posePlay.speed : 1;
     std::string speedText = ssprintf("%.3gx", speed), nowText = ssprintf("%.3f s", nowTime),
                 totalText = ssprintf("%.4g s", totalTime), sText = ssprintf("%.3f", g->poseS);
-    Printf(false, "%Ft motion%E of %s   %Fl%Ll%D%f[export table and plots]%E",
-           g->DescriptionString().c_str(), hg.v, &ScreenExport);
-    Printf(false, "%Bd   %Fl%L<%D%f[< step]%E  %Fl%Ly%D%f[%s]%E  %Fl%L>%D%f[step >]%E   "
+    Printf(true, "%Bd   %Fl%L<%D%f[< step]%E  %Fl%Ly%D%f[%s]%E  %Fl%L>%D%f[step >]%E   "
                   "%Fl%Ll%D%f%s%E loop   speed %s %Fl%Ls%D%f[change]%E   "
                   "at %Fl%Lt%D%f%s%E of %s   S %s",
            hg.v, &TextWindow::ScreenPoseStep, hg.v, &TextWindow::ScreenPosePlay,
@@ -1538,10 +1552,13 @@ void MotionWindow::EditControlDone(std::string s) {
         }
 
         default:
+            // Or one of the other tabs'.
+            EditTabDone(s);
             break;
     }
     SS.GW.Invalidate();
     SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
 
     HideEditControl();
     edit.meaning = Edit::NOTHING;

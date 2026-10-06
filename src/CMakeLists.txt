@@ -155,7 +155,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         textwin.cpp
         motionwin.cpp
         motiontools.cpp
-        toolbox.cpp
+        motiontabs.cpp
         toolbar.cpp
         ttf.cpp
         undoredo.cpp

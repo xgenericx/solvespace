@@ -787,6 +787,41 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
                 });
             }
         }
+        // And what the motion tools can do with it: watch dimensions through
+        // the moves, or make them design variables; measure the clearance
+        // between two things; preview the paths of points.
+        bool watchable = false, designable = false;
+        for(hConstraint hc : gs.constraint) {
+            Constraint *c = SK.constraint.FindByIdNoOops(hc);
+            if(!c) continue;
+            if(c->CanBeWatched() && !c->watched) watchable = true;
+            if(c->CanBeDesignVariable() && !c->designVar) designable = true;
+        }
+        Group *active = SK.group.FindByIdNoOops(activeGroup);
+        bool clearance = (gs.n == 2 && gs.constraints == 0),
+             paths = active && active->PoseModeActive() && gs.points + gs.entities > 0 &&
+                     gs.constraints == 0;
+        if(watchable || designable || clearance || paths) menu->AddSeparator();
+        if(watchable) {
+            menu->AddItem(_("Watch Through the Moves"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_WATCH); });
+        }
+        if(designable) {
+            menu->AddItem(_("Make Design Variable"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_DESIGN_VAR); });
+        }
+        if(clearance) {
+            menu->AddItem(_("Measure Clearance"),
+                []() { Constraint::MenuConstrain(Command::CLEARANCE); });
+        }
+        if(paths) {
+            // Of these, instead of any previewed already.
+            menu->AddItem(_("Preview Paths"), [this]() {
+                if(SS.posePreview.group == activeGroup) SS.TogglePosePreview(activeGroup);
+                SS.TogglePosePreview(activeGroup);
+            });
+        }
+
         menu->AddSeparator();
         if(LockedInWorkplane()) {
             menu->AddItem(_("Cut"),

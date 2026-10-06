@@ -225,18 +225,15 @@ public:
     WindowsShown() {
         SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
         SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
-        SS.TB.canvas = std::make_shared<CairoPixmapRenderer>();
     }
     ~WindowsShown() {
         SS.TW.canvas = nullptr;
         SS.MW.canvas = nullptr;
-        SS.TB.canvas = nullptr;
         SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
         SS.TW.scrollPos = 0;
         SS.MW.scrollPos = 0;
-        SS.TB.scrollPos = 0;
+        SS.MW.tab = MotionWindow::TAB_TIMING;
         SS.GW.showMotionWindow = false;
-        SS.GW.showToolbox = false;
     }
 };
 
@@ -558,9 +555,9 @@ TEST_CASE(docs_motion_tools) {
     CHECK_LOAD("workplane.slvs");
     Clean();
     WindowsShown shown;
-    // Before there are poses: how to begin.
-    SS.GW.showToolbox = true;
-    ShootRows(&SS.TB, "guide_tools_empty.png", "", "", 760);
+    // Before there are poses: how to begin, on every tab.
+    SS.GW.showMotionWindow = true;
+    ShootRows(&SS.MW, "guide_tabs_empty.png", "", "", 760);
     Arm arm = PosedArm();
     hGroup hg = SS.GW.activeGroup;
     // Where the motion window and the motion tools are opened from.
@@ -599,14 +596,19 @@ TEST_CASE(docs_motion_tools) {
     Regenerate();
     View(-2, 10, 14);
     ShootGraphics("sweep_paths.png", 640, 520);
-    SS.GW.showToolbox = true;
-    ShootRows(&SS.TB, "motion_tools.png", "motion tools", "", 900);
-    // Each part of it, for the guide.
-    ShootRows(&SS.TB, "guide_tools_watched.png", "watched", "design variables", 900);
-    ShootRows(&SS.TB, "guide_tools_design.png", "design variables", " moves ", 900);
-    ShootRows(&SS.TB, "guide_tools_moves.png", " moves ", "near singular", 900);
-    ShootRows(&SS.TB, "guide_tools_checks.png", "near singular", "export", 900);
-    ShootRows(&SS.TB, "guide_tools_export.png", "export", "", 900);
+    // The motion window's tabs, each; and each part of them, for the guide.
+    SS.GW.showMotionWindow = true;
+    SS.MW.tab = MotionWindow::TAB_TIMING;
+    ShootRows(&SS.MW, "guide_timing_moves.png", "motion of", "dimensions", 1120);
+    SS.MW.tab = MotionWindow::TAB_DESIGN;
+    ShootRows(&SS.MW, "tab_design.png", "motion of", "", 900);
+    SS.MW.tab = MotionWindow::TAB_CHECKS;
+    ShootRows(&SS.MW, "tab_checks.png", "motion of", "", 900);
+    ShootRows(&SS.MW, "guide_tools_watched.png", " watched", "near singular", 900);
+    ShootRows(&SS.MW, "guide_tools_checks.png", "near singular", "clearance between", 900);
+    SS.MW.tab = MotionWindow::TAB_OUTPUT;
+    ShootRows(&SS.MW, "tab_output.png", "motion of", "", 900);
+    SS.MW.tab = MotionWindow::TAB_TIMING;
     // A dimension's page, where it's watched, or made a design variable.
     Select({ arm.upperLength }, {});
     ShootRows(&SS.TW, "guide_dimension_page.png", "", "", 620);

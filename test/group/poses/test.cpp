@@ -2088,21 +2088,17 @@ public:
     WindowsShown() {
         SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
         SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
-        SS.TB.canvas = std::make_shared<CairoPixmapRenderer>();
     }
     ~WindowsShown() {
         SS.TW.canvas = nullptr;
         SS.MW.canvas = nullptr;
-        SS.TB.canvas = nullptr;
         SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
         SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
         SS.MW.edit.meaning = TextWindow::Edit::NOTHING;
-        SS.TB.edit.meaning = TextWindow::Edit::NOTHING;
         SS.TW.scrollPos = 0;
         SS.MW.scrollPos = 0;
-        SS.TB.scrollPos = 0;
+        SS.MW.tab = MotionWindow::TAB_TIMING;
         SS.GW.showMotionWindow = false;
-        SS.GW.showToolbox = false;
         SS.posePlay.speed = 0;
     }
 };
@@ -2135,8 +2131,6 @@ static bool ClickAt(TextGridWindow *w, int r, int c) {
     item.f(item.link, item.data);
     if(w == &SS.TW) {
         SS.TW.Show();
-    } else if(w == &SS.TB) {
-        SS.TB.Show();
     } else {
         SS.MW.Show();
     }
@@ -4134,9 +4128,10 @@ TEST_CASE(toolbox_watched_and_overlays) {
     SS.MarkGroupDirty(hg);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     WindowsShown shownWindows;
-    ToolboxWindow *tb = &SS.TB;
+    MotionWindow *tb = &SS.MW;
+    tb->tab = MotionWindow::TAB_CHECKS;
     tb->Show();
-    CHECK_TRUE(FindRow(tb, "motion tools") >= 0);
+    CHECK_TRUE(FindRow(tb, "[timing] [design]") >= 0);
     CHECK_TRUE(FindRow(tb, "(none: select dimensions") >= 0);
     std::string handle = ssprintf("   c%03x-", reach.v);
     CHECK_TRUE(FindRow(tb, handle) < 0);
@@ -4196,7 +4191,8 @@ TEST_CASE(design_variable_swept) {
     Arm arm = WalkedArm();
     hGroup hg = SS.GW.activeGroup;
     WindowsShown shownWindows;
-    ToolboxWindow *tb = &SS.TB;
+    MotionWindow *tb = &SS.MW;
+    tb->tab = MotionWindow::TAB_DESIGN;
     CHECK_TRUE(Get(arm.upperLength)->CanBeDesignVariable());
     CHECK_FALSE(Get(arm.tipX)->CanBeDesignVariable());
     CHECK_FALSE(Get(arm.shoulderAngle)->CanBeDesignVariable());
@@ -4303,17 +4299,22 @@ TEST_CASE(near_singular_flagged) {
     CHECK_TRUE(flags[steps - k0] == SolveSpaceUI::POSE_SAMPLE_NEAR_SINGULAR);
     {
         WindowsShown shownWindows;
-        SS.TB.Show();
-        int below = FindRow(&SS.TB, "near singular below");
+        SS.MW.tab = MotionWindow::TAB_CHECKS;
+        SS.MW.Show();
+        int below = FindRow(&SS.MW, "near singular below");
         CHECK_TRUE(below >= 0);
-        int r = FindRow(&SS.TB, G()->PoseMoveName(0), below);
-        CHECK_TRUE(r >= 0 && RowText(&SS.TB, r).find("near singular") != std::string::npos);
+        int r = FindRow(&SS.MW, G()->PoseMoveName(0), below);
+        CHECK_TRUE(r >= 0 && RowText(&SS.MW, r).find("near singular") != std::string::npos);
+        // And in the timing, under the move.
+        SS.MW.tab = MotionWindow::TAB_TIMING;
         SS.MW.Show();
         CHECK_TRUE(FindRow(&SS.MW, "near singular") >= 0);
         // Turned off.
-        CHECK_TRUE(Click(&SS.TB, FindRow(&SS.TB, "near singular below"), "0.1"));
-        CHECK_TRUE(SS.TB.edit.meaning == TextWindow::Edit::SINGULAR_BELOW);
-        SS.TB.EditControlDone("never");
+        SS.MW.tab = MotionWindow::TAB_CHECKS;
+        SS.MW.Show();
+        CHECK_TRUE(Click(&SS.MW, FindRow(&SS.MW, "near singular below"), "0.1"));
+        CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::SINGULAR_BELOW);
+        SS.MW.EditControlDone("never");
     }
     CHECK_FALSE(SS.PoseNearSingularIn(0));
     for(int f : SS.posePreview.flags) CHECK_TRUE(f != SolveSpaceUI::POSE_SAMPLE_NEAR_SINGULAR);
@@ -4566,48 +4567,75 @@ TEST_CASE(trajectory_formats) {
     CHECK_TRUE(why.find("timed") != std::string::npos);
 }
 
-// In the motion tools too, each move's shape, changed there as in the motion
-// window; and the sweep's row, before there's anything to sweep, saying how.
-TEST_CASE(toolbox_moves_and_sweep_hint) {
+// The motion window's tabs: each shown by its link, or from the Motion menu,
+// which also opens the window there; before there are moves, each says how
+// to begin. The design tab's sweep row, before there's anything to sweep,
+// says how; and the guide, from any.
+TEST_CASE(motion_window_tabs) {
     CHECK_LOAD("workplane.slvs");
+    WindowsShown shownWindows;
+    MotionWindow *mw = &SS.MW;
+    for(int t : { MotionWindow::TAB_TIMING, MotionWindow::TAB_DESIGN, MotionWindow::TAB_CHECKS,
+                  MotionWindow::TAB_OUTPUT }) {
+        mw->tab = t;
+        mw->Show();
+        CHECK_TRUE(FindRow(mw, "to begin, in the group of the mechanism") >= 0);
+        CHECK_TRUE(FindRow(mw, "Motion > Teach New Pose") >= 0);
+    }
     WalkedArm();
     hGroup hg = SS.GW.activeGroup;
-    WindowsShown shownWindows;
-    ToolboxWindow *tb = &SS.TB;
-    tb->Show();
-    CHECK_TRUE(FindRow(tb, "mark a design variable above") >= 0);
-    int r = FindRow(tb, G()->PoseMoveName(1));
-    CHECK_TRUE(r >= 0 && RowText(tb, r).find("trapezoid") != std::string::npos);
-    CHECK_TRUE(Click(tb, r, "trapezoid"));
-    CHECK_TRUE(tb->edit.meaning == TextWindow::Edit::POSE_JERK && tb->edit.i == 2);
-    tb->EditControlDone("modified sine");
-    CHECK_TRUE(G()->poseLaw[2] == Group::LAW_MODIFIED_SINE);
-    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
-    tb->Show();
-    r = FindRow(tb, G()->PoseMoveName(1));
-    CHECK_TRUE(RowText(tb, r).find("modified sine") != std::string::npos);
-    CHECK_TRUE(SS.poseTiming.moves[1].law == Group::LAW_MODIFIED_SINE);
+    mw->tab = MotionWindow::TAB_TIMING;
+    mw->Show();
+    CHECK_TRUE(FindRow(mw, " moves") >= 0 && FindRow(mw, " plots") >= 0);
+    int r = FindRow(mw, "[design]");
+    CHECK_TRUE(Click(mw, r, "[design]"));
+    CHECK_TRUE(mw->tab == MotionWindow::TAB_DESIGN);
+    CHECK_TRUE(FindRow(mw, "mark a design variable above") >= 0);
+    CHECK_TRUE(FindRow(mw, " plots") < 0);
+    CHECK_TRUE(Click(mw, FindRow(mw, "[checks]"), "[checks]"));
+    CHECK_TRUE(FindRow(mw, "near singular below") >= 0 && FindRow(mw, " watched") >= 0);
+    CHECK_TRUE(FindRow(mw, "clearance between sweeps") >= 0);
+    CHECK_TRUE(Click(mw, FindRow(mw, "[output]"), "[output]"));
+    CHECK_TRUE(FindRow(mw, "[ROS trajectory]") >= 0 && FindRow(mw, "[paths as splines") >= 0);
+    // From the Motion menu.
+    MotionWindow::MenuMotion(Command::MOTION_TIMING);
+    CHECK_TRUE(mw->tab == MotionWindow::TAB_TIMING && SS.GW.showMotionWindow);
+    MotionWindow::MenuMotion(Command::MOTION_CHECKS);
+    CHECK_TRUE(mw->tab == MotionWindow::TAB_CHECKS);
 
     // The guide, beside the program, or for a build, in the source.
-    CHECK_TRUE(FindRow(tb, "[guide]") >= 0);
+    CHECK_TRUE(FindRow(mw, "[guide]") >= 0);
     Platform::Path guide = SS.MotionToolsGuide();
     CHECK_TRUE(!guide.IsEmpty() && Platform::FileExists(guide));
 
-    // A sweep's results, cleared; and the gap between sweeps, too.
+    // Watched and made design variables from the menu, from what's selected.
     Arm arm = {};
     for(const Constraint &c : SK.constraint) {
         if(c.group == hg && c.type == Constraint::Type::PT_PT_DISTANCE && !arm.upperLength.v) {
             arm.upperLength = c.h;
         }
     }
-    Get(arm.upperLength)->designVar = 1;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.upperLength);
+    MotionWindow::MenuMotion(Command::MOTION_DESIGN_VAR);
+    CHECK_TRUE(Get(arm.upperLength)->designVar);
+    SS.GW.MakeSelected(arm.upperLength);
+    MotionWindow::MenuMotion(Command::MOTION_WATCH);
+    CHECK_TRUE(Get(arm.upperLength)->watched);
+
+    // A sweep's results, cleared.
     CHECK_TRUE(SS.StartDesignSweep(arm.upperLength, 10, 11, 2));
     while(SS.StepDesignSweep()) {}
-    tb->Show();
-    r = FindRow(tb, " sweep ");
-    CHECK_TRUE(Click(tb, r, "[clear]"));
+    mw->tab = MotionWindow::TAB_DESIGN;
+    mw->Show();
+    r = FindRow(mw, " sweep ");
+    CHECK_TRUE(Click(mw, r, "[clear]"));
     CHECK_TRUE(SS.designSweep.runs.empty() && SS.GW.overlays.empty());
-    CHECK_TRUE(RowText(tb, FindRow(tb, " sweep ")).find("[clear]") == std::string::npos);
+    CHECK_TRUE(RowText(mw, FindRow(mw, " sweep ")).find("[clear]") == std::string::npos);
+    // And the moves stepped and played from the menu.
+    double s0 = G()->poseS;
+    MotionWindow::MenuMotion(Command::MOTION_STEP_FORWARD);
+    CHECK_TRUE(G()->poseS > s0);
 }
 
 // A link turning about a pivot, from a fixed stub, with a joint angle.
@@ -4728,21 +4756,22 @@ TEST_CASE(sweeps_clearance) {
     // And in the motion tools, with the other group; changed after, out of date.
     {
         WindowsShown shownWindows;
-        SS.TB.Show();
-        CHECK_TRUE(FindRow(&SS.TB, "clearance between sweeps") >= 0);
-        int r = FindRow(&SS.TB, "least gap");
+        SS.MW.tab = MotionWindow::TAB_CHECKS;
+        SS.MW.Show();
+        CHECK_TRUE(FindRow(&SS.MW, "clearance between sweeps") >= 0);
+        int r = FindRow(&SS.MW, "least gap");
         CHECK_TRUE(r >= 0 &&
-                   RowText(&SS.TB, r).find(SS.MmToString(gap.least, true)) != std::string::npos);
+                   RowText(&SS.MW, r).find(SS.MmToString(gap.least, true)) != std::string::npos);
         SetValue(turnA, Get(turnA)->valA + 1);
         SS.MarkGroupDirty(a);
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-        SS.TB.Show();
-        CHECK_TRUE(FindRow(&SS.TB, "find it again") >= 0);
+        SS.MW.Show();
+        CHECK_TRUE(FindRow(&SS.MW, "find it again") >= 0);
         // And cleared.
-        r = FindRow(&SS.TB, "[find]");
-        CHECK_TRUE(Click(&SS.TB, r, "[clear]"));
+        r = FindRow(&SS.MW, "[find]");
+        CHECK_TRUE(Click(&SS.MW, r, "[clear]"));
         CHECK_TRUE(!SS.sweepGap.found && SS.GW.FindOverlay("clearance between sweeps") == NULL);
-        CHECK_TRUE(FindRow(&SS.TB, "(click find") >= 0);
+        CHECK_TRUE(FindRow(&SS.MW, "(click find") >= 0);
     }
 }
 
