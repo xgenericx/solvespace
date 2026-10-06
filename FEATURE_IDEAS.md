@@ -93,6 +93,15 @@ mechanism following.
 - **Even speed:** arc-length reparametrization from a per-curve length table, so equal steps of S are equal distances.
 - **Multi-segment splines:** `PlacesOnCurves` and segment handling already exist for points on cubics.
 - **UI:** in the constraint's page, "drives the move along the curve", with states like other drivers.
+- **Pressure test (2026-10-06, prototype on branch `proto/a1a2`, worktree `C:/Dev/ss_wt/proto-a1a2`, commit 2ee22190, `pressure_a*` tests):**
+  - The test was an arm's tip on a locked spline with uneven segments (2.6, 8.1 and 2.1 mm), driven across all three. Its `PT_ON_CUBIC` curve parameter t was taught per pose and driven by an extra equation `t − ValueExpr()`, the on-curve equations always kept.
+  - It solves with 0 dof and the tip stays on the curve (worst 6e-15). Crossing segments works through `PlacesWentOff`.
+  - t linear in S gives steps 9.5× apart in length along the curve. Driving by length, from a cached per-curve length table evaluated at the S being solved, makes them even (1.00×). One polynomial in S can't stand in for that: degree 9 still misses by 0.09 mm, since t(L) bends where segments join.
+  - Cost: walks are ~12× slower per step (3.7–4.5 ms against 0.3 ms for 21 steps), every step solved in full, because `System::Solve` turns off the `SolveAgain` fast path whenever any point is on a spline.
+  - To get that back, `SolveAgain` would change two parameters (S and a fixed target-t parameter, refreshed per step) and fall back to a full solve if a point leaves its segment.
+  - The motion window would show the driver as length along the curve, in mm, not t.
+  - Not yet tried: the curve in an earlier group.
+  - Estimate: 1–1.5 days, plus ~1 day for the fast path.
 
 ### A2. Smooth paths through several poses (via poses) — V5 E3
 Instead of straight-line moves with blends, drivers follow a C¹/C² spline
@@ -101,6 +110,12 @@ through a run of poses, with continuous speed through the middle ones.
 - **Per pose:** "stop" (as now) or "pass through".
 - **Timing:** a pass-through pose has nonzero speed. The time law spans the run, not each move; see A3, or keep per-move times with matched end speeds.
 - **Blends:** become optional, since pass-through is the smooth alternative.
+- **Pressure test (2026-10-06, same prototype):** Catmull-Rom / Hermite drive in `ValueExpr` and `ValueAtPose`, five poses by the joints.
+  - The path's turn at the middle poses fell from 19.9°/6.9°/1.3° to 1.0°/2.3°/1.3°, no more than between ordinary steps. It still passes through every pose exactly, and walks cost the same.
+  - `UpdatePoseTiming` assumes a driver's peak is its change times the profile's top speed; smoothed, the real peak is up to 1.54× that. Smoothed drivers must be timed like free dimensions, from the walk's values.
+  - A joint reversing at a via pose overshoots slightly (0.02°). Monotone tangents (Fritsch–Carlson) would stop it.
+  - Timing A→E without stopping: stopping at each pose (now) takes 6.0 s. One trapezoid in S over the whole span is slower, 6.6 s, because the elbow reverses at B and must slow there. Time-optimal along the smooth path takes 4.23 s, stopping only at A and E; 5.69 s if it stops at each pose too. So a run of moves joined by via poses should share one span profile, found by A3, with each move's profile a window of it (through `ProfileOfMove`, `TimePoseBlends`/`start[k]`, `WhenAt`, `PoseSAlong`, `PoseTimeAtS`, `PoseCurves`), and no blends at via poses.
+  - Estimate: ~1 day for the Hermite drive with a via/stop flag per pose; ~2 days for span timing, on top of A3.
 
 ### A3. Fastest timing along the whole path (time-optimal) — V4 E3
 - **What:** given the path in S, find s(t) that's as fast as possible subject to every driver's and point's speed and acceleration limits, across moves and through pass-through poses.
