@@ -2088,16 +2088,21 @@ public:
     WindowsShown() {
         SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
         SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
+        SS.TB.canvas = std::make_shared<CairoPixmapRenderer>();
     }
     ~WindowsShown() {
         SS.TW.canvas = nullptr;
         SS.MW.canvas = nullptr;
+        SS.TB.canvas = nullptr;
         SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
         SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
         SS.MW.edit.meaning = TextWindow::Edit::NOTHING;
+        SS.TB.edit.meaning = TextWindow::Edit::NOTHING;
         SS.TW.scrollPos = 0;
         SS.MW.scrollPos = 0;
+        SS.TB.scrollPos = 0;
         SS.GW.showMotionWindow = false;
+        SS.GW.showToolbox = false;
         SS.posePlay.speed = 0;
     }
 };
@@ -2130,6 +2135,8 @@ static bool ClickAt(TextGridWindow *w, int r, int c) {
     item.f(item.link, item.data);
     if(w == &SS.TW) {
         SS.TW.Show();
+    } else if(w == &SS.TB) {
+        SS.TB.Show();
     } else {
         SS.MW.Show();
     }
@@ -4111,6 +4118,73 @@ TEST_CASE(watched_dimension) {
     CHECK_TRUE(SS.LoadFromFile(path));
     SS.AfterNewFile();
     CHECK_TRUE(Get(reach)->watched);
+}
+
+// The motion tools: the dimensions watched, each with the least and most it is
+// in the moves; watched from what's selected, and not, there; and what's
+// drawn over the sketch, hidden, shown and removed there.
+TEST_CASE(toolbox_watched_and_overlays) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    hEntity base = arm.baseLine.request().entity(1);
+    hConstraint reach = AddConstraint(Constraint::Type::PT_PT_DISTANCE, base, arm.tip, {}, {},
+                                      1);
+    Get(reach)->reference = true;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    WindowsShown shownWindows;
+    ToolboxWindow *tb = &SS.TB;
+    tb->Show();
+    CHECK_TRUE(FindRow(tb, "motion tools") >= 0);
+    CHECK_TRUE(FindRow(tb, "(none: select dimensions") >= 0);
+    std::string handle = ssprintf("   c%03x-", reach.v);
+    CHECK_TRUE(FindRow(tb, handle) < 0);
+
+    // Watched from what's selected.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(reach);
+    CHECK_TRUE(Click(tb, FindRow(tb, "[watch selected]"), "[watch selected]"));
+    CHECK_TRUE(Get(reach)->watched);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    tb->Show();
+    int r = FindRow(tb, handle);
+    CHECK_TRUE(r >= 0);
+    // With the least it is in the moves, as walked.
+    const auto &tm = SS.poseTiming;
+    size_t i = std::find(tm.dims.begin(), tm.dims.end(), reach) - tm.dims.begin();
+    CHECK_TRUE(i < tm.values.size());
+    double least = *std::min_element(tm.values[i].begin(), tm.values[i].end());
+    std::string shown = SS.MmToString(least, /*editable=*/true);
+    CHECK_TRUE(RowText(tb, r).find(shown) != std::string::npos);
+    CHECK_TRUE(Click(tb, r, "[unwatch]"));
+    CHECK_FALSE(Get(reach)->watched);
+
+    // A clearance, measured between the two selected, watched.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(base);
+    SS.GW.MakeSelected(arm.tip);
+    CHECK_TRUE(Click(tb, FindRow(tb, "[measure clearance"), "[measure clearance"));
+    hConstraint gap = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::CLEARANCE) gap = c.h;
+    }
+    CHECK_TRUE(gap.v != 0 && Get(gap)->watched);
+
+    // What's drawn over the sketch.
+    RgbaColor red = RgbaColor::FromFloat(1, 0, 0);
+    SS.GW.SetOverlay("sweep of things", { { { Vector::From(0, 0, 0), Vector::From(1, 1, 0) },
+                                            red, 1 } });
+    tb->Show();
+    r = FindRow(tb, "sweep of things");
+    CHECK_TRUE(r >= 0);
+    CHECK_TRUE(ClickAt(tb, r, 3));
+    CHECK_FALSE(SS.GW.FindOverlay("sweep of things")->shown);
+    CHECK_TRUE(ClickAt(tb, r, 3));
+    CHECK_TRUE(SS.GW.FindOverlay("sweep of things")->shown);
+    CHECK_TRUE(Click(tb, r, "[remove]"));
+    CHECK_TRUE(SS.GW.overlays.empty());
+    CHECK_TRUE(FindRow(tb, "sweep of things") < 0);
 }
 
 // A clearance watched through the moves: what it measures at each step, as

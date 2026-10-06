@@ -46,6 +46,7 @@ motion window stays about timing and plots.
 - **Long jobs:** sweeps, optimization, workspace scans and checks run time-sliced from a timer, as walks are now, so the UI never blocks.
 - **Results:** shown as overlays in the graphics window (its own cached batch, like the preview's). Anything that changes the sketch goes through `[apply]`, with `UndoRemember()` first.
 - **Saving:** tool settings save with the group, as new `Group.tool*` keys in `file.cpp` (or a small "study" record per group).
+- **Status (3.2.eric4):** `ToolboxWindow` (`SS.TB`, `src/toolbox.cpp`), View → Show Motion Tools, or `[tools]` on the group's pose row; position and shown-ness saved in the settings like the motion window's. Refreshed whenever the property browser or the motion window is. Sections so far: watched dimensions (with least / most in the moves and when, red past their limits, `[watch selected]`, `[measure clearance between the two selected]`, `[unwatch]`), export, and what's drawn over the sketch (show / hide / remove each overlay). Further tools add sections.
 
 ### H2. Probes: measure anything along the motion — V5 E2
 A probe is a measured quantity sampled at every step of the walk and plotted or

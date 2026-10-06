@@ -110,6 +110,7 @@ enum class Command : uint32_t {
     SHOW_TOOLBAR,
     SHOW_TEXT_WND,
     SHOW_MOTION_WND,
+    SHOW_TOOLBOX_WND,
     WINDOWS_INTO_VIEW,
     UNITS_INCHES,
     UNITS_FEET_INCHES,
@@ -597,6 +598,7 @@ public:
     static void ScreenPoseChangeTime(int link, uint32_t v);
     static void ScreenPoseChangeSpeed(int link, uint32_t v);
     static void ScreenShowMotion(int link, uint32_t v);
+    static void ScreenShowTools(int link, uint32_t v);
     static void ScreenFollowPoint(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
 
@@ -753,6 +755,39 @@ public:
     static void ScreenExport(int link, uint32_t v);
 };
 
+// The motion tools, for the active group's moves, so that the motion window
+// stays about their timing: the dimensions watched through the moves, and
+// the least and most each is in them; what the tools have drawn over the
+// sketch, shown or hidden; and exporting the moves.
+class ToolboxWindow : public TextGridWindow {
+public:
+    void Init();
+    void Show();
+    void ShowTools();
+    void Paint();
+    void MouseEvent(bool isClick, bool leftDown, double x, double y);
+    void MouseLeave();
+    void EditAt(int col, const std::string &str);
+    void EditControlDone(std::string s);
+
+    struct {
+        TextWindow::Edit    meaning;
+        hGroup              group;
+        hConstraint         constraint;
+        int                 i;
+    } edit;
+    hGroup                  group;
+    // All that's shown, as a number, to draw it again only if it's changed.
+    uint64_t ShownPrint() const;
+    uint64_t shownPrint = 0;
+
+    static void ScreenWatchSelected(int link, uint32_t v);
+    static void ScreenClearanceSelected(int link, uint32_t v);
+    static void ScreenUnwatch(int link, uint32_t v);
+    static void ScreenShowOverlay(int link, uint32_t v);
+    static void ScreenRemoveOverlay(int link, uint32_t v);
+};
+
 class GraphicsWindow {
 public:
     void Init();
@@ -784,6 +819,7 @@ public:
     Platform::MenuItemRef showToolbarMenuItem;
     Platform::MenuItemRef showTextWndMenuItem;
     Platform::MenuItemRef showMotionWndMenuItem;
+    Platform::MenuItemRef showToolboxMenuItem;
     Platform::MenuItemRef fullScreenMenuItem;
 
     Platform::MenuItemRef unitsMmMenuItem;
@@ -1091,6 +1127,7 @@ public:
 
     bool    showTextWindow;
     bool    showMotionWindow;
+    bool    showToolbox;
     bool    showShaded;
     bool    showEdges;
     bool    showOutlines;

@@ -375,7 +375,7 @@ std::shared_ptr<Pixmap> Test::RenderTextGrid(TextGridWindow *w, int width) {
     std::shared_ptr<ViewportCanvas> was = w->canvas;
     w->canvas = canvas;
     w->scrollPos = 0;
-    if(w == &SS.MW) SS.MW.Show(); else SS.TW.Show();
+    if(w == &SS.MW) SS.MW.Show(); else if(w == &SS.TB) SS.TB.Show(); else SS.TW.Show();
     int height = RowTop(w, std::max(0, w->rows - 1)) + TextGridWindow::LINE_HEIGHT + 8;
     w->halfRows = height/(TextGridWindow::LINE_HEIGHT/2);
 

@@ -106,6 +106,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Show &Toolbar"),               Command::SHOW_TOOLBAR,     C|'\t',  KC, mView  },
 { 1, N_("Show Property Bro&wser"),      Command::SHOW_TEXT_WND,    '\t',    KC, mView  },
 { 1, N_("Show &Motion Window"),         Command::SHOW_MOTION_WND,  S|'\t',  KC, mView  },
+{ 1, N_("Show Motion T&ools"),          Command::SHOW_TOOLBOX_WND, 0,       KC, mView  },
 { 1, N_("&Bring Windows into View"),    Command::WINDOWS_INTO_VIEW, 0,      KN, mView  },
 { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Full Screen"),                Command::FULL_SCREEN,      C|F|11,  KC, mView  },
@@ -342,6 +343,8 @@ void GraphicsWindow::PopulateMainMenu() {
                 showTextWndMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::SHOW_MOTION_WND) {
                 showMotionWndMenuItem = menuItem;
+            } else if(Menu[i].cmd == Command::SHOW_TOOLBOX_WND) {
+                showToolboxMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::FULL_SCREEN) {
                 fullScreenMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::UNITS_MM) {
@@ -931,12 +934,19 @@ void GraphicsWindow::MenuView(Command id) {
             SS.MW.Show();
             break;
 
+        case Command::SHOW_TOOLBOX_WND:
+            SS.GW.showToolbox = !SS.GW.showToolbox;
+            SS.GW.EnsureValidActives();
+            SS.TB.Show();
+            break;
+
         case Command::WINDOWS_INTO_VIEW:
-            // The property browser and the motion window, back inside this
-            // one, on its screen, one above the other.
+            // The property browser, the motion window and the motion tools,
+            // back inside this one, on its screen, one above the other.
             if(SS.GW.window) {
                 if(SS.TW.window) SS.TW.window->BringIntoView(SS.GW.window.get(), 0);
                 if(SS.MW.window) SS.MW.window->BringIntoView(SS.GW.window.get(), 0.45);
+                if(SS.TB.window) SS.TB.window->BringIntoView(SS.GW.window.get(), 0.7);
             }
             break;
 
@@ -1049,6 +1059,8 @@ void GraphicsWindow::EnsureValidActives() {
     showTextWndMenuItem->SetActive(SS.GW.showTextWindow);
     if(SS.MW.window) SS.MW.window->SetVisible(SS.GW.showMotionWindow);
     showMotionWndMenuItem->SetActive(SS.GW.showMotionWindow);
+    if(SS.TB.window) SS.TB.window->SetVisible(SS.GW.showToolbox);
+    if(showToolboxMenuItem) showToolboxMenuItem->SetActive(SS.GW.showToolbox);
 
     showGridMenuItem->SetActive(SS.GW.showSnapGrid);
     if(snapToImageMenuItem) snapToImageMenuItem->SetActive(SS.snapToImage);

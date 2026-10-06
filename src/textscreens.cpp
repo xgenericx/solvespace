@@ -405,6 +405,14 @@ void TextWindow::ScreenShowMotion(int link, uint32_t v) {
     SS.MW.Show();
     if(shown && SS.MW.window) SS.MW.window->Focus();
 }
+// And the motion tools.
+void TextWindow::ScreenShowTools(int link, uint32_t v) {
+    bool shown = SS.GW.showToolbox;
+    SS.GW.showToolbox = true;
+    SS.GW.EnsureValidActives();
+    SS.TB.Show();
+    if(shown && SS.TB.window) SS.TB.window->Focus();
+}
 
 // Step a dimension down or up, by its spinners.
 void TextWindow::ScreenNudgeConstraint(int link, uint32_t v) {
@@ -616,12 +624,12 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                 totalText = timed ? ssprintf("%.3g s in all", total) : std::string();
     Printf(false, "%Ba   %Fl%L<%D%f[< step]%E  %Fl%Ly%D%f[%s]%E  %Fl%L>%D%f[step >]%E   "
                   "%Fl%Ll%D%f%s%E loop   speed %s %Fl%Ls%D%f[change]%E   %Fg%s%E  "
-                  "%Fl%Lj%D%f[motion]%E",
+                  "%Fl%Lj%D%f[motion]%E %Fl%Lj%D%f[tools]%E",
            hg.v, &ScreenPoseStep, hg.v, &ScreenPosePlay, playing ? "stop" : "play",
            hg.v, &ScreenPoseStep,
            hg.v, &ScreenPoseLoop, SS.posePlay.loop ? CHECK_TRUE : CHECK_FALSE,
            speedText.c_str(), hg.v, &ScreenPoseChangeSpeed, totalText.c_str(),
-           hg.v, &ScreenShowMotion);
+           hg.v, &ScreenShowMotion, hg.v, &ScreenShowTools);
     Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E in each move   %Fl%Ll%D%f%s%E "
                   "path preview",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
