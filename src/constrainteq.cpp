@@ -383,6 +383,16 @@ int ConstraintBase::PoseStateIn(int to) const {
     return (poseHeld & bit) ? POSE_HELD : POSE_FREE;
 }
 
+// Whether it can be watched through the moves: anything with a value.
+bool ConstraintBase::CanBeWatched() const {
+    return HasLabel() && type != Type::COMMENT;
+}
+
+int ConstraintBase::TimedStateIn(int to) const {
+    if(!HasAllPoses()) return POSE_FREE;
+    return PoseStateIn(to);
+}
+
 // And in the move that its drivers are chosen for now.
 int ConstraintBase::PoseStateInChosenMove() const {
     return PoseStateIn(PoseDriversTo());

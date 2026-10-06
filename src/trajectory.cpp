@@ -147,8 +147,8 @@ static bool NaturalLess(const std::string &a, const std::string &b) {
     return (a.size() - i) < (b.size() - j);
 }
 
-// The dimensions that drive any of the group's moves: those with aliases
-// first, alphanumerically, then the rest, as they were made. Everything
+// The dimensions that drive any of the group's moves, and those watched: those
+// with aliases first, alphanumerically, then the rest, as they were made. Everything
 // listed by them is in this order: the motion window's tables and plots, and
 // what's exported.
 static std::vector<hConstraint> CapturedAsMade(hGroup hg);
@@ -168,13 +168,13 @@ static std::vector<hConstraint> CapturedAsMade(hGroup hg) {
     if(!g || g->PoseCount() < 2) return dims;
     int n = g->PoseCount();
     for(const Constraint &c : SK.constraint) {
-        if(c.group != hg || !c.HasAllPoses()) continue;
-        for(int to = 1; to < n; to++) {
-            if(c.PoseStateIn(to) == Constraint::POSE_DRIVES) {
-                dims.push_back(c.h);
-                break;
-            }
+        if(c.group != hg) continue;
+        // And those watched, though they drive none.
+        bool any = c.watched && c.CanBeWatched();
+        for(int to = 1; to < n && !any && c.HasAllPoses(); to++) {
+            any = (c.TimedStateIn(to) == Constraint::POSE_DRIVES);
         }
+        if(any) dims.push_back(c.h);
     }
     return dims;
 }
@@ -370,7 +370,7 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
         hEntity byVPoint = {}, byAPoint = {};
         for(hConstraint hc : poseTiming.dims) {
             Constraint *c = SK.GetConstraint(hc);
-            if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+            if(c->TimedStateIn(to) != Constraint::POSE_DRIVES) continue;
             double d = fabs(c->poseValue[to] - c->poseValue[k]);
             if(d < 1e-12) continue;
             if(c->maxSpeed > 0 && c->maxSpeed / d < V) {
@@ -447,7 +447,7 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
         auto peaks = [&](size_t i, double *pv, double *pa) {
             *pv = *pa = 0;
             Constraint *c = SK.GetConstraint(poseTiming.dims[i]);
-            int state = c->PoseStateIn(to);
+            int state = c->TimedStateIn(to);
             Profile p = ProfileOfMove(m);
             if(state == Constraint::POSE_DRIVES) {
                 double d = fabs(c->poseValue[to] - c->poseValue[k]);
@@ -556,7 +556,7 @@ static bool IsJointMove(int to) {
     bool any = false;
     for(hConstraint hc : SS.poseTiming.dims) {
         Constraint *c = SK.GetConstraint(hc);
-        if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+        if(c->TimedStateIn(to) != Constraint::POSE_DRIVES) continue;
         if(PlacesAPoint(hc)) return false;
         any = true;
     }
@@ -607,7 +607,7 @@ void SolveSpaceUI::TimePoseBlends(Group *g) {
     for(int to = 1; to < n; to++) {
         if(!IsJointMove(to)) continue;
         for(hConstraint hc : tm.dims) {
-            if(SK.GetConstraint(hc)->PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+            if(SK.GetConstraint(hc)->TimedStateIn(to) != Constraint::POSE_DRIVES) continue;
             if(std::find(tm.joints.begin(), tm.joints.end(), hc) == tm.joints.end()) {
                 tm.joints.push_back(hc);
             }
@@ -741,7 +741,7 @@ bool SolveSpaceUI::PosePeakCanBeSet(hGroup hg, int to, hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!g || !c || c->group != hg || to < 1 || to >= g->PoseCount()) return false;
     if(g->poseTime[to] <= 0 || !c->HasAllPoses()) return false;
-    if(c->PoseStateIn(to) != Constraint::POSE_DRIVES) return false;
+    if(c->TimedStateIn(to) != Constraint::POSE_DRIVES) return false;
     // As taught, one that didn't change may differ by as little as solving
     // leaves.
     double from = c->poseValue[to - 1];
@@ -926,7 +926,7 @@ double SolveSpaceUI::PoseSAtTime(hGroup hg, double t, double *sDot, double *sDot
 static double ValueAlong(size_t i, int k, double s) {
     const auto &tm = SS.poseTiming;
     Constraint *c = SK.GetConstraint(tm.dims[i]);
-    if(c->PoseStateIn(k + 1) == Constraint::POSE_DRIVES) {
+    if(c->TimedStateIn(k + 1) == Constraint::POSE_DRIVES) {
         return c->poseValue[k] + s * (c->poseValue[k + 1] - c->poseValue[k]);
     }
     if(i >= tm.values.size()) return NAN;
@@ -1207,7 +1207,7 @@ static void JointAlong(size_t ji, int k, double tau, const std::vector<double> *
     ProfileAt(ProfileOfMove(m), tau, &s, &sd, &sdd);
     hConstraint hc = tm.joints[ji];
     Constraint *c = SK.GetConstraint(hc);
-    if(c->PoseStateIn(k + 1) == Constraint::POSE_DRIVES) {
+    if(c->TimedStateIn(k + 1) == Constraint::POSE_DRIVES) {
         double delta = c->poseValue[k + 1] - c->poseValue[k];
         *v = c->poseValue[k] + delta * s;
         *v1 = delta * sd;
@@ -1390,7 +1390,7 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
     for(size_t d = 0; d < dims; d++) {
         Constraint *c = SK.GetConstraint(tr.dims[d]);
         auto drives = [&](size_t i) {
-            return when[i].next < 0 && c->PoseStateIn(tr.move[i] + 1) == Constraint::POSE_DRIVES;
+            return when[i].next < 0 && c->TimedStateIn(tr.move[i] + 1) == Constraint::POSE_DRIVES;
         };
         for(size_t i = 0; i < count; i++) {
             int k = tr.move[i], to = k + 1;
@@ -1507,7 +1507,7 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::PoseCurves(hGroup hg, const std::vect
         for(size_t d = 0; d < dims; d++) {
             Constraint *c = SK.constraint.FindByIdNoOops(tr.dims[d]);
             if(!c) continue;
-            if(c->PoseStateIn(to) == Constraint::POSE_DRIVES) {
+            if(c->TimedStateIn(to) == Constraint::POSE_DRIVES) {
                 double from = c->poseValue[k], delta = c->poseValue[to] - from;
                 at.value[d] = from + delta * s;
                 at.speed[d] = delta * sd;

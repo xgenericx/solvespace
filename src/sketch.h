@@ -920,6 +920,15 @@ public:
     // Which it's held at, as against a stop, by the solve, since otherwise it
     // would go past it; for the solve, not saved.
     int         limitHeld;
+    // Whether it's watched through the moves between poses: listed and
+    // plotted in the motion window, with how fast it changes, as what drives
+    // them is, though it may only measure, as a clearance or a transmission
+    // angle does; and shown where it goes past its limits.
+    int         watched;
+    bool CanBeWatched() const;
+    // What it does in the move to pose to, as the moves are timed: as chosen
+    // for that move, if it takes part in the moves; or, watched only, free.
+    int TimedStateIn(int to) const;
 
     // Whether it can have limits: a dimension; and whether a solve can hold
     // it at one: it has one, and doesn't follow a joint angle, which goes as
@@ -948,7 +957,7 @@ public:
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
             poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld &&
-            maxSpeed == c.maxSpeed && maxAccel == c.maxAccel;
+            maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched;
     }
 
     bool HasLabel() const;

@@ -3917,6 +3917,68 @@ TEST_CASE(walked_quickly_as_in_full) {
 // shows what they sweep; as many as the steps, as those change. And the
 // preview drawn in its two parts, the moves being edited and the rest, is
 // just all of it.
+// A dimension watched through the moves, though it only measures: timed,
+// plotted and listed in the motion window as what drives them is, without
+// changing how long any takes; and saved.
+TEST_CASE(watched_dimension) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    WindowsShown shown;
+    // How far the tip reaches from the base's far end, which is fixed.
+    hEntity base = arm.baseLine.request().entity(1);
+    Vector from = PointAt(base);
+    hConstraint reach = AddConstraint(Constraint::Type::PT_PT_DISTANCE, base, arm.tip, {}, {},
+                                      1);
+    Get(reach)->reference = true;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    std::vector<double> times;
+    for(const auto &m : SS.poseTiming.moves) times.push_back(m.time);
+    const auto &dims = SS.poseTiming.dims;
+    CHECK_TRUE(std::find(dims.begin(), dims.end(), reach) == dims.end());
+
+    Get(reach)->watched = 1;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    size_t i = std::find(tm.dims.begin(), tm.dims.end(), reach) - tm.dims.begin();
+    CHECK_TRUE(i < tm.dims.size() && i < tm.values.size());
+    // It only measures, in every move, and no move takes any longer.
+    for(int to = 1; to < G()->PoseCount(); to++) {
+        CHECK_TRUE(Get(reach)->TimedStateIn(to) == Constraint::POSE_FREE);
+    }
+    CHECK_TRUE(tm.moves.size() == times.size());
+    for(size_t k = 0; k < times.size(); k++) CHECK_EQ_EPS(tm.moves[k].time, times[k]);
+    // At each step, how far the tip is from the base, as walked.
+    const auto &walk = SS.poseWalk;
+    size_t tipAt = std::find(walk.points.begin(), walk.points.end(), arm.tip) - walk.points.begin();
+    CHECK_TRUE(tipAt < walk.points.size());
+    int steps = tm.steps;
+    for(int k : { 0, steps / 2, steps, 2 * steps + 3 }) {
+        double expect = walk.pointsAt[tipAt][k].Minus(from).Magnitude();
+        CHECK_EQ_EPS(tm.values[i][k], expect);
+    }
+    // Plotted, and listed.
+    double total = tm.start.back() + tm.moves.back().time;
+    SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, { 0.25 * total, 0.75 * total });
+    CHECK_TRUE(tr.solved && tr.value.size() == tm.dims.size());
+    CHECK_TRUE(std::isfinite(tr.value[i][0]) && std::isfinite(tr.speed[i][0]));
+    CHECK_TRUE(fabs(tr.value[i][0] - tr.value[i][1]) > 1e-3);
+    // By its handle, as its name is in whatever language another test left.
+    SS.MW.Show();
+    CHECK_TRUE(FindRow(&SS.MW, ssprintf("   c%03x-", reach.v)) >= 0);
+
+    // Saved, and opened again, it's still watched.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "watched.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_TRUE(Get(reach)->watched);
+}
+
 TEST_CASE(ghost_frames_at_every_step) {
     CHECK_LOAD("workplane.slvs");
     WalkedArm();

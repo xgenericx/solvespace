@@ -495,6 +495,7 @@ public:
 
     // when we're describing a constraint
     static void ScreenConstraintToggleReference(int link, uint32_t v);
+    static void ScreenConstraintToggleWatched(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);

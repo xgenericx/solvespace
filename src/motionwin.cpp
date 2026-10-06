@@ -494,8 +494,8 @@ void MotionWindow::ShowMotion() {
     // goes, and speeds up or slows down, in the move and in any.
     const auto &move = tm.moves[chosen];
     std::string moveName = "in " + SK.GetGroup(hg)->PoseMoveName(chosen);
-    Printf(true, "%Ft dimensions%E  %Fg(that drive any move: their limits, and how fast each "
-                 "goes, and speeds up)%E");
+    Printf(true, "%Ft dimensions%E  %Fg(that drive any move, or are watched: their limits, "
+                 "and how fast each goes, and speeds up)%E");
     Printf(false, "%Ft%s%s%sin any move%E",
            std::string(3 + NAME_COLS + 2 * RATE_COLS, ' ').c_str(), moveName.c_str(),
            Pad(moveName, 2 * RATE_COLS).c_str());
@@ -506,7 +506,7 @@ void MotionWindow::ShowMotion() {
     for(size_t i = 0; i < tm.dims.size(); i++) {
         Constraint *c = SK.constraint.FindByIdNoOops(tm.dims[i]);
         if(!c) continue;
-        int to = chosen + 1, state = c->PoseStateIn(to);
+        int to = chosen + 1, state = c->TimedStateIn(to);
         bool settable = SS.PosePeakCanBeSet(hg, to, c->h);
         double pv = move.peakSpeed[i], pa = move.peakAccel[i],
                av = tm.peakSpeed[i], aa = tm.peakAccel[i];

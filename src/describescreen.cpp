@@ -64,6 +64,18 @@ void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+// Watched through the moves, or not; which walks them again, to measure it.
+void TextWindow::ScreenConstraintToggleWatched(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c) return;
+    SS.UndoRemember();
+    c = SK.GetConstraint(hConstraint{ v });
+    c->watched = c->watched ? 0 : 1;
+    SS.MarkGroupDirty(c->group);
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+}
+
 void TextWindow::ScreenChangeConstraintAlias(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -697,6 +709,12 @@ void TextWindow::DescribeSelection() {
                            name, set, v, &ScreenChangeConstraintLimit);
                 }
             }
+        }
+        // And whether it's watched through the moves between poses.
+        if(c->CanBeWatched()) {
+            Printf(true, "  %Fd%f%D%Ll%s  watch through the moves, in the motion window",
+                   &ScreenConstraintToggleWatched, gs.constraint[0].v,
+                   c->watched ? CHECK_TRUE : CHECK_FALSE);
         }
 
         if(c->IsProjectible()) {
