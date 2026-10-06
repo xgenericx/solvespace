@@ -1949,6 +1949,28 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
         if(!c || c->group != hg || o.pose < -1 || o.pose >= g->PoseCount()) return false;
         if(!std::isfinite(o.value)) return false;
     }
+    // Moves that aren't the group's own, as another motion set's, while its own
+    // don't move, as with too few poses or out of pose mode, have none of the
+    // parameters that only moves are solved with: S, and the joint angles'
+    // own. Those, for as long as they're walked.
+    std::vector<hParam> added;
+    if(approach) {
+        ParamList need = {};
+        Group::AddParam(&need, g->PoseSParam(), g->poseS);
+        for(Constraint &c : SK.constraint) {
+            if(c.group == hg) c.Generate(&need);
+        }
+        for(Param &p : need) {
+            if(SK.param.FindByIdNoOops(p.h)) continue;
+            Param q = {};
+            q.h = p.h;
+            q.val = p.val;
+            SK.param.Add(&q);
+            added.push_back(p.h);
+        }
+        need.Clear();
+        g = SK.GetGroup(hg);
+    }
     // Into the moves as they are from the sketch as it is, as if going into
     // pose mode, from where the group is now: for moves it isn't in, as
     // another motion set's, so that it gets into them the same way, its joints
@@ -2007,6 +2029,12 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
         sys.canSolveAgain = false;
         g = SK.GetGroup(hg);
         g->poseMode = 1;
+        // The joint angles' own, added, from where they've been put.
+        for(Constraint &c : SK.constraint) {
+            if(c.group != hg || !c.JointAngleHasParam()) continue;
+            if(std::find(added.begin(), added.end(), c.valP) == added.end()) continue;
+            if(Param *p = SK.param.FindByIdNoOops(c.valP)) p->val = c.valA;
+        }
     }
     auto putApproachBack = [&]() {
         auto &a = approached;
@@ -2112,6 +2140,7 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
         for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = was.poseValue[i];
     }
     putApproachBack();
+    for(hParam hp : added) SK.param.RemoveById(hp);
     if((g = SK.group.FindByIdNoOops(hg)) != NULL) {
         g->poseEditDrag = editDrag;
         g->poseSFree = sFree;

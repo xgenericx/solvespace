@@ -4916,6 +4916,32 @@ TEST_CASE(other_motion_sets_shown) {
     // And hidden.
     MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
     CHECK_TRUE(!SS.otherMotionSets.shown && SS.GW.FindOverlay("motion set main") == NULL);
+
+    // With the group's own a new one, with no poses, so with none of what
+    // only moves are solved with, S and the joints' own: the others walked
+    // all the same, with those for as long as it takes, and gone after.
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/false));
+    CHECK_FALSE(G()->PoseModeActive());
+    CHECK_TRUE(SK.param.FindByIdNoOops(G()->PoseSParam()) == NULL);
+    int paramCount = SK.param.n;
+    MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
+    CHECK_TRUE(SS.otherMotionSets.overlays.size() == 2);
+    o = SS.GW.FindOverlay("motion set main");
+    CHECK_TRUE(o != NULL);
+    fromA = false;
+    for(const auto &line : o->lines) {
+        if(line.width > 2) fromA = fromA || Near(line.points.front(), Reach(30, 45, 10, 8));
+    }
+    CHECK_TRUE(fromA);
+    CHECK_TRUE(SK.param.n == paramCount && SK.param.FindByIdNoOops(G()->PoseSParam()) == NULL);
+    // And so for the sweep of every set, out of pose mode too.
+    SS.SetPoseMode(hg, false);
+    std::vector<SolveSpaceUI::SweptPiece> pieces;
+    int sweptSteps;
+    bool moved;
+    CHECK_TRUE(SS.SweepOfEverySet(hg, &pieces, &sweptSteps, &moved));
+    CHECK_TRUE(moved && SK.param.n == paramCount);
+    SS.HideOtherMotionSets();
 }
 
 // A design variable swept in every motion set: each value walked in each, its
