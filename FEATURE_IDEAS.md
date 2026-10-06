@@ -1,0 +1,408 @@
+# Feature ideas: motion and trajectory synthesis
+
+Goal: easy synthesis and tweaking of arbitrary motions and trajectories of
+arbitrary mechanisms and robots, in this SolveSpace fork (3.2.ericN).
+
+Each idea has an ID, a rough **value** (V, 1–5, for that goal) and **effort**
+(E, 1–5, given what exists), what it depends on, and how it could be built
+into SolveSpace. The ROI ranking at the end is a starting point for
+discussion. Re-rank as priorities change.
+
+---
+
+## What exists to build on
+
+| Piece | Where |
+|---|---|
+| Poses A–T (20), moves between them, S as a solver parameter, steps per move | `Group::pose*` in `sketch.h`; `pose.cpp` |
+| Per-move drive / hold / free state of each dimension; linear interpolation in S | `ConstraintBase::ValueExpr`, `poseFree`/`poseHeld` in `constrainteq.cpp` |
+| Joint angles with turn counting; joint followers (ratio and offset) | `jointAngle`, `jointLeader`/`jointRatio`/`jointOffset`; `CountJointTurns` in `generate.cpp` |
+| Dimension limits, flagged when defeated and held during drags | `limits`, `limitMin`, `limitMax`, `limitHeld`; `SolveGroupOnce` |
+| Timing: typed or auto from speed/acceleration limits, ramps, S-curve smoothing, blends at poses | `PoseMoveTiming`, `poseTiming`, `TimePoseBlends`, `ProfileOf` in `trajectory.cpp` |
+| Point speed/acceleration limits and followed points | `Group::PointMotion` |
+| The walk: the group solved along every move, cached per step, sliced over frames | `WalkPoseMoves`, `walkCache`, `UpdatePoseWalk` in `pose.cpp` |
+| Fast re-solving along a move (tape, auto-diff Jacobian, kept QR) | `System::SolveAgain`, `ExprTape`, `ExprJacobian`, `KeptQR` |
+| Path preview: ghost frames at every step, point paths, flags (failed, mismatch, past limit, extrapolated) | `posePreview`, `DrawPosePreview` |
+| Motion window: moves/dimensions/points tables, value/speed/accel plots, scrub, play/step/loop | `motionwin.cpp` |
+| Trajectory sampling and CSV/SVG export | `SamplePoseTrajectory`, `PoseCurves`, `ExportPoseTrajectory` |
+| Drag along a path; drag S; edit a pose by dragging; linked poses; pose page; aliases | `mouse.cpp`, `textscreens.cpp` |
+| Points on splines (curve parameter as a solver parameter, with segments) | `ConstraintBase::OnCurve`, `PlacesOnCurves` |
+| Image fit and snap-to-image | `imagefit.cpp`, `FitImageToSketch` |
+| Headless rendering (Cairo) for pictures | test harness, `feature_docs` |
+| Python bindings of the solver library | `python/` (upstream slvs) |
+
+---
+
+## H. Shared infrastructure (enablers)
+
+Many ideas below need the same few pieces. Building these first makes the rest
+cheap.
+
+### H1. Toolbox window ("Motion tools") — V4 E2
+A home for generate / synthesize / check / analyze / export tools, so the
+motion window stays about timing and plots.
+- **How:** a new `TextGridWindow` subclass like `MotionWindow` (`Platform::Window::Kind::TOOL`), toggled from the View menu and from links on the group and motion pages. Sections: Generate, Synthesize, Check, Analyze, Export.
+- **Tool rows:** each tool is a row of settings (blue links that edit in place, as in the motion window), then `[run]` / `[stop]`, a progress row, and a one-line result.
+- **Long jobs:** sweeps, optimization, workspace scans and checks run time-sliced from a timer, as walks are now, so the UI never blocks.
+- **Results:** shown as overlays in the graphics window (its own cached batch, like the preview's). Anything that changes the sketch goes through `[apply]`, with `UndoRemember()` first.
+- **Saving:** tool settings save with the group, as new `Group.tool*` keys in `file.cpp` (or a small "study" record per group).
+
+### H2. Probes: measure anything along the motion — V5 E2
+A probe is a measured quantity sampled at every step of the walk and plotted or
+checked like the drivers are:
+- a reference dimension;
+- a point's x, y, z;
+- the distance between two entities;
+- the angle between two lines;
+- an expression of those.
+- **How:** generalize `captured` / `capturedAt` in `WalkPoseMoves` into a list of probes, each with an evaluator `double Evaluate()` reading the solved sketch.
+- **Caching:** results cache per step in `walkCache`, so only re-solved steps are re-measured. Timing then gives each probe's speed and acceleration by the same finite differences used for drivers (`UpdatePoseTiming`).
+- **Used by:** watch list (C1), clearance (C2), transmission angle (C7), heat maps (C9), and optimizer objectives (B2).
+
+### H3. Bodies: rigid links with outlines and mass — V4 E3
+- **What:** group entities into named bodies, each with a closed outline (an existing loop of lines and arcs, or picked entities) and optional mass, centroid and inertia (from the outline's area and a density, or typed).
+- **Auto-proposal:** find connected rigid sets with SolveSpace's dof analysis: entities whose relative positions are fixed, with no free relative dof.
+- **How:** stored as a group-level list (`Group::bodies`), each a list of `hEntity` plus properties, saved in the file.
+- **Used by:** collisions (C3), swept envelope (C4), dynamics (C11), path planning (A8).
+
+### H4. Walk with overrides: evaluate what-ifs — V5 E2
+Run a walk with some dimension values, pose values or timings overridden,
+without touching the sketch or the shown preview. Return the samples: probes,
+point paths, flags and timing.
+- **How:** factor `WalkPoseMoves` so its outputs go to a result struct, not `posePreview` / `poseWalk`, and apply overrides inside its existing `saved` / `putSolvedBack` bracket.
+- **Scheduling:** time-sliced, one walk per slice or less, cached by fingerprint like the walk cache.
+- **Used by:** design sweeps (B4), optimizer (B2), sensitivity (B5), Monte Carlo (C12), auto-blend (A6), workspace (C5).
+
+### H5. Overlay layers in the graphics window — V3 E1
+- **What:** extra cached batches drawn after the preview: sweep families, workspace clouds, collision markers, vectors, heat-mapped paths. Each can be toggled.
+- **How:** the same pattern as `previewCanvas` / `previewEditedCanvas`, a list of `(BatchCanvas, visible, dirty)`.
+
+---
+
+## A. Path generation
+
+### A1. Follow a sketch curve — V5 E3 (needs: none; better with H1)
+A move in which a chosen point travels along a line, arc, circle or spline
+from its place at one pose to its place at the next, with the rest of the
+mechanism following.
+- **How:** a point-on-curve constraint (`PT_ON_LINE`, `PT_ON_CIRCLE`, `PT_ON_CUBIC`) gets a pose-able curve parameter. Its parameter (`OnCurve::param`) gets an equation `t = t_k + (S−k)(t_{k+1} − t_k)` in moves where it drives. `t_k` is recorded per pose like `poseValue`, in a new `poseParamValue` array on the constraint.
+- **Even speed:** arc-length reparametrization from a per-curve length table, so equal steps of S are equal distances.
+- **Multi-segment splines:** `PlacesOnCurves` and segment handling already exist for points on cubics.
+- **UI:** in the constraint's page, "drives the move along the curve", with states like other drivers.
+
+### A2. Smooth paths through several poses (via poses) — V5 E3
+Instead of straight-line moves with blends, drivers follow a C¹/C² spline
+through a run of poses, with continuous speed through the middle ones.
+- **How:** in `ValueExpr`, replace the linear `p_k + (S−k)(p_{k+1} − p_k)` with a cubic Hermite in local `u = S−k`, `h00 p_k + h10 m_k + h01 p_{k+1} + h11 m_{k+1}`. Tangents `m` come from neighbours (Catmull-Rom or a natural spline solved per driver). It's still a polynomial in the S parameter, so the solver, walk and AD all just work.
+- **Per pose:** "stop" (as now) or "pass through".
+- **Timing:** a pass-through pose has nonzero speed. The time law spans the run, not each move; see A3, or keep per-move times with matched end speeds.
+- **Blends:** become optional, since pass-through is the smooth alternative.
+
+### A3. Fastest timing along the whole path (time-optimal) — V4 E3
+- **What:** given the path in S, find s(t) that's as fast as possible subject to every driver's and point's speed and acceleration limits, across moves and through pass-through poses.
+- **How:** the classic phase-plane method (forward / backward integration of max acceleration, or TOPP-RA's reachability analysis). It runs on the walk's samples of dq/ds and d²q/ds², which `poseTiming.values` already gives per step.
+- **Output:** a table s(t) replacing per-move trapezoids for timing. `PoseWhenAt`, playback, plots and export read from it.
+- **UI:** timing mode "fastest along path", per group or per run of moves.
+
+### A4. Minimum-jerk / minimum-snap profiles — V3 E1
+- **What:** 5th / 7th order polynomial time laws per move, rest to rest.
+- **How:** part of A5.
+
+### A5. Motion laws library — V4 E2
+Per move, a choice of time law:
+- trapezoid (now), S-curve (now);
+- cycloidal, modified trapezoid, modified sine;
+- 3-4-5 and 4-5-6-7 polynomials;
+- min-jerk.
+- **How:** `ProfileOf` in `trajectory.cpp` becomes a switch on `Group::poseLaw[MAX_POSES]` (new, saved), each law a normalized position / velocity / acceleration / jerk function.
+- **Timing from limits:** use each law's peak coefficients (Cv, Ca), so "auto" stays correct.
+- **UI:** a "law" column in the moves table, or a choice in the "smooth" cell.
+
+### A6. Automatic blends within limits — V3 E2 (needs: H4 helpful)
+- **What:** "auto" as a blend value: the largest blend at each pose whose `blendWindows` peaks stay within limits and whose `blendMiss` stays under a tolerance.
+- **How:** bisection on the blend fraction with `TimePoseBlends` / `SolvePoseBlends` per trial. A few trials per pose, cached.
+- **UI:** "auto" in the "blend at next" column, with the chosen value shown greyed.
+
+### A7. Reach a target (IK poses) — V3 E1–2
+- **What:** place a target point, or pick a point, and "teach pose here". The mechanism is solved with its tip coincident to the target, joints free.
+- **Branch choice:** offer the other one by seeding from a mirrored configuration (negated joint angles) and solving again.
+- **How:** a temporary `POINTS_COINCIDENT`, solve, `TeachPose`, remove it. This is the same machinery as edit-drag, which is already IK by dragging.
+
+### A8. Collision-free path planning — V3 E5 (needs: H3, C3)
+- **What:** an RRT-Connect or PRM in joint space between two poses, avoiding body–body and body–obstacle collisions. The result is shortcut-smoothed, then turned into via poses (A2) and timed (A3).
+- **How:** each sample sets the joints as drivers and solves (the walk's solve machinery), then a collision check (C3). It's heavy, so run it time-sliced in the toolbox.
+
+### A9. Poses from a desired path — V4 E2 (needs: A1 or A7)
+- **What:** draw a curve, or trace one with image fit, as the path a point should follow. Generate either one follow-the-curve move (A1), or N poses by IK along it (A7), as a smooth run (A2).
+- **Spacing:** by arc length or by curvature.
+
+---
+
+## B. Mechanism synthesis (choosing dimensions)
+
+### B1. Design variables — V5 E1
+- **What:** mark dimensions as design variables, with a range: their limits, or a separate range.
+- **How:** a flag on `Constraint`, saved, with a row on the constraint page and in the toolbox. Design variables are only changed by synthesis tools and sweeps, never by motion.
+
+### B2. Optimizer — V5 E4 (needs: B1, H2, H4)
+- **Objectives** (weighted sum):
+  - path error of a point to a target curve or point set;
+  - peak acceleration or jerk;
+  - cycle time;
+  - minimum transmission angle;
+  - minimum clearance;
+  - pass-through error at precision points.
+- **Constraints:**
+  - every move solvable;
+  - no "arrives differently";
+  - limits respected;
+  - clearance at least d.
+- **How:** Nelder-Mead to start; it needs no gradients, and a walk costs 30–50 ms. Then Levenberg-Marquardt with gradients by finite differences of walks, or exactly through the solver (dx/dp = −J_x⁻¹ J_p at each step, using the AD Jacobian), for fast convergence.
+- **Scheduling:** time-sliced, with a live preview of the best-so-far, `[stop]`, and `[apply]` (undoable).
+
+### B3. Classic four-bar synthesis — V3 E3
+- **Burmester:** 2/3/4/5 precision positions, giving candidate ground and moving pivots (circle-point and center-point curves).
+- **Freudenstein:** function generation, input-output angle pairs.
+- **Path generation:** coupler point through 3–5 points.
+- **How:** closed-form or small root-finding solvers, a list of candidates in the toolbox, and the chosen one generated as a new sketch (requests and constraints) in a new group.
+
+### B4. Design sweeps (families of paths) — V4 E2 (needs: H4, H5)
+- **What:** vary one design variable across N values, walk each, and overlay the resulting paths color-ramped, with the value under the cursor shown. Click one to apply it.
+- **How:** N walks with overrides, drawn as an overlay layer.
+
+### B5. Sensitivity — V3 E2–3 (needs: H4 or solver derivatives)
+- **What:** how much each design dimension moves each followed point's path, as a table (mm per unit, max over path) or arrows on the path.
+- **How:** implicit differentiation per sample (dx/dp = −J_x⁻¹ J_p, J from the AD Jacobian, J_p from ∂equations/∂dimension value), or central differences of two walks.
+
+### B6. Fit a linkage to a traced curve — V4 E1 (needs: B2, image fit)
+- **What:** target points from an image-fit trace or a sketch curve become the B2 path-error objective.
+
+---
+
+## C. Analysis along the motion
+
+### C1. Watch list — V4 E1–2 (needs: H2)
+- **What:** any probe plotted in the motion window, with value, speed and acceleration rows like drivers, plus optional limits and red over-limit marks.
+- **How:** probes added to `poseTiming` alongside `dims`, and plotted by the existing `PlotRow` code.
+
+### C2. Clearance — V4 E2 (needs: H2)
+- **What:** minimum distance between two picked entities, or two bodies, over the motion. Plotted, with the closest step marked in the graphics window and red where below a threshold.
+- **How:** distance evaluators for point / line / arc / circle / cubic pairs, sampled per step.
+
+### C3. Collisions and interference — V4 E3 (needs: H3)
+- **What:** at each step, intersect bodies' outlines with each other and with obstacles. Flag colliding steps (a new `POSE_SAMPLE_COLLIDES`, drawn red) and the colliding bodies.
+- **How:** `SPolygon` / `SBezier` intersection code in `polygon.cpp` / `srf`, with bounding boxes first. Cached per step like the frames.
+
+### C4. Swept envelope as geometry — V3 E3 (needs: H3)
+- **What:** the union of a body's outlines over all steps, offset optionally by a clearance, made into sketch entities or exported as DXF / SVG, for housings, guards and clearance cuts.
+- **How:** polygon union with `SPolygon` booleans, then simplification.
+
+### C5. Workspace map — V3 E2 (needs: H4)
+- **What:** sample the joints across their limits in a grid, or randomly; solve each; plot the reachable positions of the tip as a cloud or hull overlay, with the current path on top.
+- **How:** time-sliced solves with joints set as drivers, drawn as an overlay (H5).
+
+### C6. Singularity warnings — V4 E2
+- **What:** at each step, a measure of nearness to a singular configuration: the smallest R diagonal from the rank QR, or a condition estimate. Plotted, with near-singular steps marked orange on the path.
+- **How:** `TestRank` already factors the Jacobian per step. Record `min|R_ii| / max|R_ii|` in the walk cache per step.
+
+### C7. Linkage quality — V3 E1 (needs: C1)
+- **What:** transmission angle and pressure angle as watched angle probes, and mechanical advantage as the ratio of input and output speeds (from probe speeds), with presets in the toolbox.
+
+### C8. Velocity and acceleration vectors, instant centers — V3 E2
+- **What:** at the current S or time, arrows for chosen points' velocity and acceleration (from timing and the walk's samples), and instant centers of chosen links (from two points' velocities).
+- **How:** an overlay in `DrawPosePreview(cached=false)`.
+
+### C9. Heat-mapped paths — V3 E1
+- **What:** color each path segment by speed, acceleration or a probe's value, with a legend.
+- **How:** per-step values from timing, and strokes binned by color in `DrawPosePreview`.
+
+### C10. Static loads — V3 E3
+- **What:** a force (and torque) applied at a point or body. Joint torques by τ = Jᵀ F at each step, plotted per joint.
+- **How:** the point's Jacobian with respect to the joint parameters, by implicit differentiation as in B5.
+
+### C11. Dynamics (inverse dynamics, motor sizing) — V4 E4 (needs: H3, C10)
+- **What:** with masses and inertias per body, and gravity, the joint torques and powers along the timed trajectory (virtual power, using velocities and accelerations from timing). RMS and peak torque per actuator.
+- **Motor limits:** a torque-speed curve as a limit, with red where exceeded.
+
+### C12. Tolerance Monte Carlo — V2 E3 (needs: H4)
+- **What:** tolerances on dimensions (new fields). N randomized walks give an envelope band around each followed path, and spreads of key probes.
+
+### C13. Cycle summary — V2 E1
+- **What:** cycle time, dwell share, and per-actuator duty and RMS speed, in the motion window header.
+
+---
+
+## D. Editing poses and timing
+
+### D1. Timeline editor — V4 E3
+- **What:** a horizontal track in the motion window with poses as keyframes: drag a boundary to retime a move (sets `poseTime`), with dwell bars (D2) and blend overlaps drawn.
+- **How:** builds on the plot scrub code (`PlotTimeAt`, `ScrubTo`).
+
+### D2. Dwell at poses — V3 E1–2
+- **What:** a hold time at each pose, `Group::poseDwell[MAX_POSES]`, saved.
+- **How:** timing inserts the intervals (`PoseWhenAt`, `start[]`), so plots go flat and playback waits. It's exclusive with blending at that pose.
+
+### D3. Expressions in poses — V3 E2–3
+- **What:** a pose value written as an expression of other pose values or named parameters (B = A + 10°, `stroke/2`).
+- **How:** stored per constraint per pose as text, evaluated with `Expr::From` on change, recorded into `poseValue`, re-evaluated on dependencies, and shown in the pose page.
+
+### D4. Drag a path to bend it — V4 E2
+- **What:** drag a point on a previewed path. A pose is inserted at that S (`InsertPose`) and edit-dragged, so the path bends through the dragged point.
+- **How:** composes `StartDraggingAlongPath`, `InsertPose` and the edit-drag shaping. With A2 the result stays smooth.
+
+### D5. Pose operations — V3 E2
+- **What:** reverse a sequence, mirror values about a pose, and close the loop: a cyclic flag that adds a move from the last pose back to the first, with blending across the wrap. Copy and paste a pose's values.
+- **How:** operations on `poseValue` arrays and pose metadata (`InsertPose` / `DeletePose` patterns).
+
+### D6. Several sequences per group — V4 E4
+- **What:** poses as a library, with named sequences (programs) listing pose ids, each with its own timing, blends and preview. Linked poses already show the reuse.
+- **How:** a data model change, with moves keyed by (sequence, index) and `poseTime` etc. per sequence. A big change; do it after the core tools.
+
+### D7. Branch lock — V3 E3
+- **What:** keep a configuration branch (elbow up or down) per move. Detect flips with a sign test (the orientation of joint triangles, or the sign of a chosen angle) and flag them, or force the solve to the branch by seeding.
+- **How:** "arrives differently" already detects mismatches at poses. Extend it to per-step sign tracking.
+
+### D8. Motion capture from video — V3 E3
+- **What:** an image sequence or video as a backdrop with a frame index; image fit run per frame to capture a pose per frame (or every Nth), giving poses or a follow path.
+- **How:** an image request with a frame list, and `FitImageToSketch` per frame (time-sliced).
+
+### D9. Units for timing — V1 E1
+- **What:** milliseconds, radians, and per-joint display units.
+
+### D10. Copy poses between groups or files — V2 E2
+
+---
+
+## E. Coupled and multi-mechanism motion
+
+### E1. Shared timeline across groups — V3 E4
+- **What:** several pose groups on one timeline, each with an offset or start trigger. Playback and export cover them together.
+- **How:** walk and timing per group (each walk is per group now), and a coordinator for time.
+
+### E2. Profile following (electronic cams and gears) — V3 E2
+- **What:** a follower's value as a function of its leader: a table or spline, not just a ratio and offset.
+- **How:** `ValueExpr` for followers becomes a piecewise cubic Expr in the leader's value, with the profile stored per constraint.
+
+### E3. Cam design from follower motion — V3 E3 (needs: E2 or poses)
+- **What:** generate the cam outline (pitch curve and offset profile) from the follower's motion against cam angle, as a spline entity, with pressure angle and undercut checks.
+
+### E4. More couplings (rack and pinion, screw, belt) — V2 E1
+- **What:** follower presets, with linear dimensions following angles (mm per degree) and named presets for common couplings.
+- **How:** check whether followers already accept distances; if so this is mostly UI.
+
+### E5. Gear geometry — V2 E3
+- **What:** involute tooth outlines generated for gear-ratio couplings, as splines.
+
+---
+
+## F. Export and integration
+
+### F1. Trajectory export formats — V4 E1–2 each
+- **Formats:**
+  - JSON for ROS `JointTrajectory`;
+  - CSV variants (by time, or by S);
+  - Arduino and servo arrays;
+  - G-code for followed points;
+  - robot languages: KUKA KRL, ABB RAPID, UR script.
+- **How:** writers over `SamplePoseTrajectory`, alongside `ExportPoseTrajectory`, chosen in the toolbox's Export section.
+
+### F2. Animation export — V3 E2
+- **What:** GIF, MP4 (through ffmpeg if present, or a PNG sequence) or animated SVG (SMIL) of the motion.
+- **How:** render frames at timeline samples, with the Cairo renderer used for the docs pictures, or with `ReadFrame`.
+
+### F3. Paths as geometry — V4 E1–2
+- **What:** a followed point's path (walk samples) made into a spline request in a new group, for slots, guides, cams and clearance.
+- **How:** a cubic fit through the samples, reducing points to a tolerance.
+
+### F4. Imports — V3 E2 (CSV) / E4 (URDF, DH)
+- **CSV:** a joint trajectory, with a pose taught per row (or every Nth) of driver values.
+- **URDF / DH:** generate a planar or 3D robot sketch from link lengths and joint axes.
+
+### F5. Live hardware — V4 E3
+- **Out:** stream driver values over serial or UDP during playback or scrubbing (new platform serial support for Windows, Linux and macOS).
+- **In:** read encoder values into dimensions, then teach (a teach pendant).
+
+### F6. Scripting — V3 E3
+- **What:** pose, walk and timing APIs exposed to Python, either extending the upstream `python/` slvs bindings with a pose module, or as `solvespace-cli` commands (`walk`, `export-trajectory`, `optimize`) for batch studies.
+
+---
+
+## G. 3D
+
+### G1. 3D motion — V3 E3–4
+- **What exists:** poses and walks work in 3D groups (`test/group/in_3d`).
+- **To add:**
+  - path previews drawn and checked in 3D;
+  - end-effector orientation drivers interpolated by slerp (quaternion drivers, not per-component linear);
+  - 6-axis arm presets;
+  - swept volumes (from C4 in 3D, through mesh unions).
+
+---
+
+## ROI ranking (for discussion)
+
+ROI is roughly value per effort, with enablers credited for what they unlock.
+
+| Rank | ID | Idea | V | E | Notes |
+|---|---|---|---|---|---|
+| 1 | H2 + C1 | Probes and watch list | 5 | 2 | unlocks C2, C6, C7, C9, B2 |
+| 2 | A5 (+A4) | Motion laws library | 4 | 2 | self-contained, in `trajectory.cpp` |
+| 3 | F3 | Paths as geometry | 4 | 1–2 | samples exist; spline fit |
+| 4 | B1 | Design variables | 5 | 1 | tiny; prerequisite for synthesis |
+| 5 | H4 | Walk with overrides | 5 | 2 | unlocks B2, B4, B5, C5, C12, A6 |
+| 6 | B4 | Design sweeps | 4 | 2 | needs H4, H5 |
+| 7 | C6 | Singularity warnings | 4 | 2 | rank QR already per step |
+| 8 | C2 | Clearance | 4 | 2 | needs H2 |
+| 9 | H1 | Toolbox window | 4 | 2 | the place for everything below |
+| 10 | F1 | Export formats | 4 | 1–2 | one writer at a time |
+| 11 | C9 | Heat-mapped paths | 3 | 1 | |
+| 12 | D2 | Dwell at poses | 3 | 1–2 | |
+| 13 | A7 | Reach a target | 3 | 1–2 | |
+| 14 | D4 | Drag a path to bend it | 4 | 2 | |
+| 15 | A9 | Poses from a desired path | 4 | 2 | needs A1 or A7 |
+| 16 | C7 | Linkage quality | 3 | 1 | needs C1 |
+| 17 | B2 + B6 | Optimizer, fit to traced curve | 5 | 4 | big value; needs B1, H2, H4 |
+| 18 | A1 | Follow a sketch curve | 5 | 3 | |
+| 19 | A2 | Smooth paths through poses | 5 | 3 | |
+| 20 | A6 | Auto blends | 3 | 2 | |
+| 21 | A3 | Fastest timing along path | 4 | 3 | pairs with A2 |
+| 22 | D1 | Timeline editor | 4 | 3 | |
+| 23 | E2 | Profile following | 3 | 2 | |
+| 24 | C8 | Vectors, instant centers | 3 | 2 | |
+| 25 | F2 | Animation export | 3 | 2 | |
+| 26 | B5 | Sensitivity | 3 | 2–3 | |
+| 27 | D5 | Pose operations, closed loops | 3 | 2 | |
+| 28 | C5 | Workspace map | 3 | 2 | needs H4, H5 |
+| 29 | H3 | Bodies | 4 | 3 | unlocks C3, C4, C11, A8 |
+| 30 | C3 | Collisions | 4 | 3 | needs H3 |
+| 31 | F5 | Live hardware | 4 | 3 | |
+| 32 | C11 | Dynamics, motor sizing | 4 | 4 | needs H3 |
+| 33 | D3 | Expressions in poses | 3 | 2–3 | |
+| 34 | B3 | Four-bar synthesis | 3 | 3 | |
+| 35 | D7 | Branch lock | 3 | 3 | |
+| 36 | C4 | Swept envelope | 3 | 3 | needs H3 |
+| 37 | C10 | Static loads | 3 | 3 | |
+| 38 | E3 | Cam design | 3 | 3 | |
+| 39 | D8 | Motion capture from video | 3 | 3 | |
+| 40 | F4 | Imports | 3 | 2–4 | |
+| 41 | F6 | Scripting | 3 | 3 | |
+| 42 | G1 | 3D motion | 3 | 3–4 | |
+| 43 | D6 | Several sequences | 4 | 4 | data model change |
+| 44 | E1 | Shared timeline across groups | 3 | 4 | |
+| 45 | E4 | More couplings | 2 | 1 | maybe mostly UI |
+| 46 | C13 | Cycle summary | 2 | 1 | |
+| 47 | C12 | Tolerance Monte Carlo | 2 | 3 | |
+| 48 | D10 | Copy poses across groups or files | 2 | 2 | |
+| 49 | E5 | Gear geometry | 2 | 3 | |
+| 50 | D9 | Units for timing | 1 | 1 | |
+| 51 | A8 | Collision-free planning | 3 | 5 | needs H3, C3 |
+| — | H5 | Overlay layers | 3 | 1 | build alongside B4, C5, C8 |
+
+### A possible order
+
+1. **Foundations:** H2 probes, H4 walk with overrides, H5 overlays, H1 toolbox skeleton.
+2. **Quick wins:** C1 watch list, A5 motion laws, F3 paths as geometry, C6 singularities, C2 clearance, C9 heat maps, D2 dwell, F1 one or two exporters.
+3. **Synthesis:** B1 design variables, then B4 sweeps, then B2 optimizer (Nelder-Mead first), then B6 fit to traced curve.
+4. **Path generation:** A1 follow a curve, then A2 through poses, then A3 fastest timing, with A9 and D4 on top.
+5. **Physical:** H3 bodies, then C3 collisions and C4 envelopes, then C11 dynamics; F5 hardware when there's a rig to drive.
+6. **Later:** D6 sequences, E1 multi-group, G1 3D, A8 planning, the rest.
