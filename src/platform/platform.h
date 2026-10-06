@@ -35,6 +35,8 @@ public:
 
     static Path From(std::string raw);
     static Path CurrentDirectory();
+    // The running program itself; empty where that can't be found.
+    static Path Executable();
 
     void Clear() { raw.clear(); }
 

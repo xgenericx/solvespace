@@ -1213,8 +1213,35 @@ PACKAGE_VERSION, 2026);
             Platform::OpenInBrowser(GIT_HASH_URL);
             break;
 
+        case Command::MOTION_TOOLS_GUIDE:
+            SS.OpenMotionToolsGuide();
+            break;
+
         default: ssassert(false, "Unexpected menu ID");
     }
+}
+
+// The guide to the motion tools: beside the program, as a release has it; or
+// in the source, for a build of it, two folders up.
+Platform::Path SolveSpaceUI::MotionToolsGuide() {
+    Platform::Path exe = Platform::Path::Executable();
+    if(exe.IsEmpty()) return exe;
+    for(const Platform::Path &path :
+            { exe.Parent().Join("Motion tools guide.html"),
+              exe.Parent().Parent().Parent().Join("doc").Join("motion-tools-guide.html") }) {
+        if(Platform::FileExists(path)) return path;
+    }
+    return Platform::Path::From("");
+}
+
+void SolveSpaceUI::OpenMotionToolsGuide() {
+    Platform::Path guide = MotionToolsGuide();
+    if(guide.IsEmpty()) {
+        Error(_("The guide to the motion tools, \"Motion tools guide.html\", isn't beside "
+                "SolveSpace; it comes with the release, with \"What's new.html\"."));
+        return;
+    }
+    Platform::OpenInBrowser(guide.raw);
 }
 
 void SolveSpaceUI::Clear() {

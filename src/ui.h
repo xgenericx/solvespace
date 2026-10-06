@@ -204,6 +204,7 @@ enum class Command : uint32_t {
     // Help
     LOCALE,
     WEBSITE,
+    MOTION_TOOLS_GUIDE,
     GITHUB,
     ABOUT,
 };
@@ -796,6 +797,9 @@ public:
     static void ScreenSweepGapOther(int link, uint32_t v);
     static void ScreenSweepGapFind(int link, uint32_t v);
     static void ScreenSweepGapMouse(int link, uint32_t v);
+    static void ScreenSweepGapClear(int link, uint32_t v);
+    static void ScreenSweepClear(int link, uint32_t v);
+    static void ScreenGuide(int link, uint32_t v);
     static void ScreenChangeShape(int link, uint32_t v);
     static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenPathsAsSplines(int link, uint32_t v);

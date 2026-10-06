@@ -127,7 +127,7 @@ void ToolboxWindow::ShowTools() {
     if(!g || g->PoseCount() < 2 || !g->PoseModeActive()) {
         // Nothing to show yet; but how to begin.
         Printf(false, "%Ft motion tools%E  %Fg(for the moves between the poses of the active "
-                      "group)%E");
+                      "group)%E  %Fl%Ll%f[guide]%E", &ScreenGuide);
         Printf(true, "   to begin, in the group of the mechanism:");
         Printf(false, "   1. set its dimensions for the first pose, and teach it: "
                       "%FlAnalyze > Teach New Pose%E");
@@ -144,7 +144,8 @@ void ToolboxWindow::ShowTools() {
         }
     } else {
         hGroup hg = g->h;
-        Printf(false, "%Ft motion tools%E for %s", g->DescriptionString().c_str());
+        Printf(false, "%Ft motion tools%E for %s   %Fl%Ll%f[guide]%E",
+               g->DescriptionString().c_str(), &ScreenGuide);
 
         // The dimensions watched, and what each does through the moves.
         Printf(true, "%Ft watched%E   %Fl%Ll%f[watch selected]%E   "
@@ -293,11 +294,13 @@ void ToolboxWindow::ShowDesign(hGroup hg) {
     std::string name = var->DescriptionString(), from = ValueOf(var, sw.from),
                 to = ValueOf(var, sw.to);
     std::vector<hEntity> points = SS.FollowedPoints(hg);
+    bool anyRuns = (sw.group == hg && !sw.runs.empty() && !sw.running);
     Printf(true, "%Ft sweep%E %s %Fl%Ll%f[other]%E from %Fl%Ll%f%s%E to %Fl%Ll%f%s%E, "
-                 "%Fl%Ll%f%d%E values   %Fl%Ll%f[%s]%E",
+                 "%Fl%Ll%f%d%E values   %Fl%Ll%f[%s]%E %Fl%Lc%f%s%E",
            name.c_str(), &ScreenSweepOther, &ScreenSweepFrom, from.c_str(),
            &ScreenSweepTo, to.c_str(), &ScreenSweepCount, sw.count,
-           &ScreenSweepRun, sw.running ? "stop" : "run");
+           &ScreenSweepRun, sw.running ? "stop" : "run",
+           anyRuns ? &ScreenSweepClear : NULL, anyRuns ? "[clear]" : "");
     if(points.empty()) {
         Printf(false, "   %Fg(preview the paths of some points, to see how each value "
                       "would move them)%E");
@@ -443,9 +446,11 @@ void ToolboxWindow::ShowSweepGap(hGroup hg) {
     if(std::find(others.begin(), others.end(), gap.other) == others.end()) gap.other = others[0];
     Group *o = SK.GetGroup(gap.other);
     std::string name = o->DescriptionString();
-    Printf(false, "   with %s %Fl%Ll%f[other]%E   %Fl%Ll%f[find]%E   "
+    bool shown = gap.found && gap.group == hg;
+    Printf(false, "   with %s %Fl%Ll%f[other]%E   %Fl%Ll%f[find]%E %Fl%Lc%f%s%E   "
                   "%Fl%Ll%f%s%E the gap under the mouse",
            name.c_str(), &ScreenSweepGapOther, &ScreenSweepGapFind,
+           shown ? &ScreenSweepGapClear : NULL, shown ? "[clear]" : "",
            &ScreenSweepGapMouse, gap.underMouse ? CHECK_TRUE : CHECK_FALSE);
     if(!o->PoseModeActive()) {
         Printf(false, "   %Fg(%s isn't in pose mode with two poses or more, so as it is)%E",
@@ -491,6 +496,20 @@ void ToolboxWindow::ScreenSweepGapOther(int link, uint32_t v) {
 
 void ToolboxWindow::ScreenSweepGapFind(int link, uint32_t v) {
     SS.FindSweepGap(SS.sweepGap.other);
+}
+
+void ToolboxWindow::ScreenSweepGapClear(int link, uint32_t v) {
+    SS.ClearSweepGap();
+    SS.GW.Invalidate();
+}
+
+void ToolboxWindow::ScreenSweepClear(int link, uint32_t v) {
+    SS.ClearDesignSweep();
+    SS.GW.Invalidate();
+}
+
+void ToolboxWindow::ScreenGuide(int link, uint32_t v) {
+    SS.OpenMotionToolsGuide();
 }
 
 void ToolboxWindow::ScreenSweepGapMouse(int link, uint32_t v) {

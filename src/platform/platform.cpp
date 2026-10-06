@@ -152,6 +152,24 @@ Path Path::CurrentDirectory() {
 #endif
 }
 
+Path Path::Executable() {
+#if defined(WIN32)
+    std::wstring rawW(32768, L'\0');
+    DWORD length = GetModuleFileNameW(NULL, &rawW[0], (DWORD)rawW.size());
+    if(length == 0 || length >= rawW.size()) return From("");
+    rawW.resize(length);
+    return From(Narrow(rawW));
+#elif defined(__linux__)
+    char *raw = realpath("/proc/self/exe", NULL);
+    if(!raw) return From("");
+    Path path = From(raw);
+    free(raw);
+    return path;
+#else
+    return From("");
+#endif
+}
+
 std::string Path::FileName() const {
     std::string fileName = raw;
     size_t slash = fileName.rfind(SEPARATOR);

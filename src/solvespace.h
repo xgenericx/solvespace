@@ -1029,6 +1029,9 @@ public:
     std::vector<hEntity> FollowedPoints(hGroup hg);
     // Their paths made into splines, in a sketch of their own after the group.
     bool MakePathsIntoSplines(hGroup hg);
+    // The guide to them, if it can be found, and opened.
+    Platform::Path MotionToolsGuide();
+    void OpenMotionToolsGuide();
     // The space a group sweeps through, all of its moves: its lines and curves,
     // as short lines, at each step of the walk, for one in pose mode; or as
     // they are, for one that isn't. Each with the step it's at, or -1 for one

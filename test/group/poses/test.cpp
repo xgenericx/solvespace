@@ -4587,7 +4587,27 @@ TEST_CASE(toolbox_moves_and_sweep_hint) {
     r = FindRow(tb, G()->PoseMoveName(1));
     CHECK_TRUE(RowText(tb, r).find("modified sine") != std::string::npos);
     CHECK_TRUE(SS.poseTiming.moves[1].law == Group::LAW_MODIFIED_SINE);
-    (void)hg;
+
+    // The guide, beside the program, or for a build, in the source.
+    CHECK_TRUE(FindRow(tb, "[guide]") >= 0);
+    Platform::Path guide = SS.MotionToolsGuide();
+    CHECK_TRUE(!guide.IsEmpty() && Platform::FileExists(guide));
+
+    // A sweep's results, cleared; and the gap between sweeps, too.
+    Arm arm = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.type == Constraint::Type::PT_PT_DISTANCE && !arm.upperLength.v) {
+            arm.upperLength = c.h;
+        }
+    }
+    Get(arm.upperLength)->designVar = 1;
+    CHECK_TRUE(SS.StartDesignSweep(arm.upperLength, 10, 11, 2));
+    while(SS.StepDesignSweep()) {}
+    tb->Show();
+    r = FindRow(tb, " sweep ");
+    CHECK_TRUE(Click(tb, r, "[clear]"));
+    CHECK_TRUE(SS.designSweep.runs.empty() && SS.GW.overlays.empty());
+    CHECK_TRUE(RowText(tb, FindRow(tb, " sweep ")).find("[clear]") == std::string::npos);
 }
 
 // A link turning about a pivot, from a fixed stub, with a joint angle.
@@ -4718,6 +4738,11 @@ TEST_CASE(sweeps_clearance) {
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
         SS.TB.Show();
         CHECK_TRUE(FindRow(&SS.TB, "find it again") >= 0);
+        // And cleared.
+        r = FindRow(&SS.TB, "[find]");
+        CHECK_TRUE(Click(&SS.TB, r, "[clear]"));
+        CHECK_TRUE(!SS.sweepGap.found && SS.GW.FindOverlay("clearance between sweeps") == NULL);
+        CHECK_TRUE(FindRow(&SS.TB, "(click find") >= 0);
     }
 }
 

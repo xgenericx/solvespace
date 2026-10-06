@@ -25,3 +25,5 @@ solvespace.egg-info/
 dist/
 .DS_Store
 *.slvs~
+/test/**/*.out.slvs
+/doc/docs/
