@@ -983,6 +983,12 @@ public:
     int         designVar;
     bool CanBeDesignVariable() const;
     void DesignRange(double now, double *lo, double *hi) const;
+    // Whether a signed distance, which can be negative, is shown and typed
+    // with its sign, as a position along a rail is, through zero; rather than
+    // as how much, keeping the sign it has, as one usually is.
+    int         signedValue;
+    bool IsSignedDistance() const;
+    bool ShowsSign() const { return signedValue && IsSignedDistance(); }
     // The least distance between two things, as a clearance measures, and
     // the nearest places on each; not finite if either isn't a point or a
     // curve.
@@ -1019,7 +1025,7 @@ public:
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
             poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld &&
             maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
-            designVar == c.designVar;
+            designVar == c.designVar && signedValue == c.signedValue;
     }
 
     bool HasLabel() const;

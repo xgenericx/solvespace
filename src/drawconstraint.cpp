@@ -26,8 +26,10 @@ std::string Constraint::Label(bool marked) const {
         }
     } else {
         // valA has units of distance. A signed one that follows a joint angle
-        // is shown with its sign, since that changes as the joint turns.
-        result = SS.MmToStringSI((JointLeader() && ValueCanBeNegative()) ? valA : fabs(valA));
+        // is shown with its sign, since that changes as the joint turns; and
+        // one made to show it.
+        bool sign = (JointLeader() && ValueCanBeNegative()) || ShowsSign();
+        result = SS.MmToStringSI(sign ? valA : fabs(valA));
     }
     // Past its most, or its least, as nothing could hold it there: as when the
     // rest sets what it measures, or a move takes it past.

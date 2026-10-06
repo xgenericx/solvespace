@@ -694,8 +694,9 @@ bool SolveSpaceUI::MovePoseTo(hGroup hg, double s1) {
         double to = c.ValueAtPose(s1);
         if(!c.ValueCanBeNegative() && to <= LENGTH_EPS) {
             Error(_("At S = %.3f, %s would be %s, but what it measures can't be zero or "
-                    "negative."),
-                  s1, c.DescriptionString().c_str(), ValueString(c, to).c_str());
+                    "negative.%s"),
+                  s1, c.DescriptionString().c_str(), ValueString(c, to).c_str(),
+                  HowToMakeSigned(c.h).c_str());
             return false;
         }
         if(c.IsJointAngle()) {

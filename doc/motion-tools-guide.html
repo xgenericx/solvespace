@@ -92,6 +92,8 @@ as before.</p>
       <td>see <a href="#watch">section 4</a></td></tr>
   <tr><td><span class="menu">Make Selected Design Variables</span></td><td>&ndash;</td>
       <td>see <a href="#design">section 6</a></td></tr>
+  <tr><td><span class="menu">Make Distance Signed Along Its Line</span></td><td>&ndash;</td>
+      <td>see <a href="#signed">rail positions</a>, in section 2</td></tr>
   <tr><td><span class="menu">Measure Clearance</span></td><td>&ndash;</td>
       <td>see <a href="#clearance">section 5</a>; also in the Constrain menu</td></tr>
   <tr><td><span class="menu">New Motion Set</span>, <span class="menu">Copy Motion Set</span>,
@@ -111,7 +113,9 @@ as before.</p>
 <table>
   <tr><th>Selected</th><th>Right-click offers</th></tr>
   <tr><td>a dimension</td><td><span class="menu">Watch Through the Moves</span>;
-      <span class="menu">Make Design Variable</span>, if it can be one</td></tr>
+      <span class="menu">Make Design Variable</span>, if it can be one;
+      <span class="menu">Make Signed Along Its Line</span>, for a distance between two
+      points where one is on a line</td></tr>
   <tr><td>two points, lines, arcs, circles or splines</td><td><span class="menu">Measure Clearance</span></td></tr>
   <tr><td>points or lines, in pose mode</td><td><span class="menu">Preview Paths</span></td></tr>
 </table>
@@ -165,6 +169,31 @@ the motion window says how to begin:</p>
 
 <p class="note">If a tool says <i>"preview the paths of some points first"</i>,
 do step 5. Selecting a line instead of a point previews both of its ends.</p>
+
+<h3 id="signed">Positions along a rail: signed distances</h3>
+<p>A distance between two points measures how far apart they are, so it can't
+be 0 and can't go negative. Moving to a pose where it would be is refused with
+<i>"what it measures can't be zero or negative"</i>. That's wrong for a
+carriage on a rail, whose position should go through 0 and past it. Make it a
+<b>signed</b> distance along the rail instead:</p>
+<ol class="steps">
+  <li>Right-click the distance and choose <span class="menu">Make Signed Along Its
+      Line</span>. It's offered when one of its points is constrained to be on a
+      line, the rail. If not, select the distance and the rail line, then
+      <span class="menu">Motion &gt; Make Distance Signed Along Its Line</span>.
+      The dimension's page also has <span class="link">[make it signed, along its
+      line]</span>.</li>
+  <li>It becomes a projected distance along the rail, measured the way that's
+      positive now, so the values you see don't change. Every pose's value, in
+      every motion set, is converted, along with its drive, hold and free choices,
+      its limits, alias and watching. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.</li>
+  <li>Now type any value at a pose: <code>0</code>, or <code>-500</code> for 500
+      past the reference point. The label shows the sign.</li>
+</ol>
+<p>Any signed distance (point to line, point to plane, projected) has a
+<b>signed</b> checkbox on its page. Ticked, it's shown and typed with its sign;
+unticked, it's shown as a size and keeps the side it's on when you type, as in
+plain SolveSpace.</p>
 
 <!-- ===================================================================== -->
 <h2 id="window">3. The motion window and its tabs</h2>
@@ -610,6 +639,10 @@ only each group's own set.</p>
           dimensions can't be design variables</td>
       <td>They change between poses (they move the mechanism), or they're
           references. Pick a dimension that's the same at every pose, such as a link length.</td></tr>
+  <tr><td>"what it measures can't be zero or negative", for a rail position</td>
+      <td>Make the distance signed along its rail: right-click it,
+          <span class="menu">Make Signed Along Its Line</span>
+          (<a href="#signed">section 2</a>).</td></tr>
   <tr><td>The <b>near singular</b> section says "not walked yet"</td>
       <td>The moves are walked after any change. Move S (drag along the path, or
           <span class="menu">Motion &gt; Step Forward</span>) or change something, and it fills in.</td></tr>

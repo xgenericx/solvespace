@@ -87,6 +87,24 @@ void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+// s to show its sign, or not; m to make how far apart two points are a signed
+// distance along the line one of them is on.
+void TextWindow::ScreenConstraintSigned(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+    if(link == 'm') {
+        SS.MakeDistanceSigned(hc);
+        return;
+    }
+    if(!c->IsSignedDistance()) return;
+    SS.UndoRemember();
+    c = SK.GetConstraint(hc);
+    c->signedValue = c->signedValue ? 0 : 1;
+    SS.GW.Invalidate();
+    SS.ScheduleShowTW();
+}
+
 void TextWindow::ScreenChangeConstraintAlias(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -734,6 +752,17 @@ void TextWindow::DescribeSelection() {
             Printf(false, "  %Fd%f%D%Ll%s  a design variable, for the motion tools to vary",
                    &ScreenConstraintToggleDesignVar, gs.constraint[0].v,
                    c->designVar ? CHECK_TRUE : CHECK_FALSE);
+        }
+        // And whether it's shown and typed with its sign, as a position along
+        // a rail; or, for how far apart two points are, made that.
+        if(c->IsSignedDistance()) {
+            Printf(false, "  %Fd%f%D%Ls%s  signed: shown and typed with its sign, through zero",
+                   &ScreenConstraintSigned, gs.constraint[0].v,
+                   c->signedValue ? CHECK_TRUE : CHECK_FALSE);
+        } else if(SS.RailOfDistance(c->h).v) {
+            Printf(false, "  %Fl%f%D%Lm[make it signed, along its line]%E  "
+                          "%Fd(so it can be zero, or past, as a position along a rail)%E",
+                   &ScreenConstraintSigned, gs.constraint[0].v);
         }
 
         if(c->IsProjectible()) {

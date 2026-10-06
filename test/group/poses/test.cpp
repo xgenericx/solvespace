@@ -5043,6 +5043,156 @@ TEST_CASE(motion_sets_swept) {
     CHECK_TRUE(G()->activeMotionSet == 0 && Solved());
 }
 
+// A carriage on a rail along x, at height y, fixed, its position how far its
+// foot is from a fixed point at the origin: as a distance between the two,
+// which can't be zero, nor go past to the other side.
+struct Carriage {
+    hEntity foot, origin;
+    hRequest rail;
+    hConstraint position;
+};
+static Carriage MakeCarriage(double x, double y) {
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Carriage k = {};
+    k.rail = AddLine(Vector::From(-20, y, 0), Vector::From(20, y, 0));
+    hRequest post = AddLine(Vector::From(0, 0, 0), Vector::From(0, -5, 0));
+    for(hRequest hr : { k.rail, post }) {
+        for(int i : { 1, 2 }) {
+            Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, hr.entity(i),
+                                  Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+        }
+    }
+    hRequest carriage = AddLine(Vector::From(x, y, 0), Vector::From(x, y + 3, 0));
+    k.foot = carriage.entity(1);
+    k.origin = post.entity(1);
+    AddConstraint(Constraint::Type::PT_ON_LINE, k.foot, {}, k.rail.entity(0), {}, 0);
+    AddConstraint(Constraint::Type::VERTICAL, {}, {}, carriage.entity(0), {}, 0);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, carriage.entity(1), carriage.entity(2), {},
+                  {}, 3);
+    k.position = AddConstraint(Constraint::Type::PT_PT_DISTANCE, k.foot, k.origin, {}, {},
+                               sqrt(x * x + y * y));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return k;
+}
+
+// Made a signed distance along the rail, the carriage can go to zero and on
+// past it, typed with its sign; at every pose of every motion set, as it was,
+// and on the side that it was, so that what it shows now doesn't change.
+TEST_CASE(distance_made_signed_along_its_rail) {
+    CHECK_LOAD("workplane.slvs");
+    Carriage k = MakeCarriage(10, 0);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(Solved() && G()->solved.dof == 0);
+    SS.TeachPose(hg, 0);
+    SetValue(k.position, 4);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_EQ_EPS(PointAt(k.foot).x, 4);
+    // How far apart: not to zero, which is refused, as it was.
+    Get(k.position)->ApplyEditedValue("0");
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.StopPoseEdit(hg);
+    CHECK_EQ_EPS(Get(k.position)->poseValue[1], 4);
+    CHECK_TRUE(SS.HowToMakeSigned(k.position).find("Make Signed Along Its Line") !=
+               std::string::npos);
+    // Another motion set, to 6 instead.
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    SS.SetPoseMode(hg, false);
+    SetValue(k.position, 6);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+
+    CHECK_TRUE(SS.RailOfDistance(k.position) == k.rail.entity(0));
+    CHECK_TRUE(SS.MakeDistanceSigned(k.position));
+    Constraint *c = Get(k.position);
+    CHECK_TRUE(c->type == Constraint::Type::PROJ_PT_DISTANCE && c->signedValue &&
+               c->entityA == k.rail.entity(0) && c->ShowsSign());
+    CHECK_EQ_EPS(c->valA, 10);
+    CHECK_EQ_EPS(c->poseValue[0], 10);
+    CHECK_EQ_EPS(c->poseValue[1], 4);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(PointAt(k.foot).x, 10);
+    for(const auto &d : G()->motionSets[1].dimensions) {
+        if(d.constraint != k.position.v) continue;
+        CHECK_EQ_EPS(d.poseValue[0], 10);
+        CHECK_EQ_EPS(d.poseValue[1], 6);
+    }
+
+    // To zero, at B, and on past it, as typed.
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_EQ_EPS(PointAt(k.foot).x, 4);
+    Get(k.position)->ApplyEditedValue("0");
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.StopPoseEdit(hg);
+    CHECK_EQ_EPS(Get(k.position)->poseValue[1], 0);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(PointAt(k.foot).x, 0);
+    Get(k.position)->ApplyEditedValue("-3");
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.StopPoseEdit(hg);
+    CHECK_EQ_EPS(Get(k.position)->poseValue[1], -3);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_EQ_EPS(PointAt(k.foot).x, -3);
+    CHECK_TRUE(Get(k.position)->Label().find("-3") != std::string::npos);
+    CHECK_EQ_EPS(std::stod(Get(k.position)->EditValueString()), -3);
+    // The other set as it was made.
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_EQ_EPS(PointAt(k.foot).x, 6);
+
+    // Saved so, and loaded.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "signed.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    c = Get(k.position);
+    CHECK_TRUE(c->type == Constraint::Type::PROJ_PT_DISTANCE && c->ShowsSign());
+
+    // Not made signed again; and shown as how much, as usual, if asked, from
+    // its page, and with its sign again.
+    StubUndoMenus();
+    CHECK_FALSE(SS.MakeDistanceSigned(k.position));
+    TextWindow::ScreenConstraintSigned('s', k.position.v);
+    CHECK_FALSE(Get(k.position)->ShowsSign());
+    CHECK_TRUE(Get(k.position)->Label().find("-") == std::string::npos);
+    TextWindow::ScreenConstraintSigned('s', k.position.v);
+    CHECK_TRUE(Get(k.position)->ShowsSign());
+}
+
+// With the rail off the point it's measured from: along the rail, from
+// where that point is across it, at each pose as walked there.
+TEST_CASE(distance_made_signed_off_its_rail) {
+    CHECK_LOAD("workplane.slvs");
+    Carriage k = MakeCarriage(10, 2);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(k.position, sqrt(16.0 + 4));
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(SS.MakeDistanceSigned(k.position));
+    Constraint *c = Get(k.position);
+    CHECK_EQ_EPS(c->poseValue[0], 10);
+    CHECK_EQ_EPS(c->poseValue[1], 4);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_EQ_EPS(PointAt(k.foot).x, 4);
+    CHECK_EQ_EPS(PointAt(k.foot).y, 2);
+    // And undone, as it was.
+    SS.UndoUndo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Get(k.position)->type == Constraint::Type::PT_PT_DISTANCE);
+}
+
 // In the property browser, above the poses: the sets, each to make the
 // group's own, and new ones; and with just the one, a line to make others.
 TEST_CASE(motion_sets_listed) {

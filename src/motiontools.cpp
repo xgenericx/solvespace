@@ -216,6 +216,177 @@ static hRequest AddPathSpline(const std::vector<Vector> &through, Vector startHa
 }
 
 //-----------------------------------------------------------------------------
+// A distance between two points made a signed one, along the line that one of
+// them slides on, as a position along a rail is: so that it can be zero, and
+// go on past, to the other side, which how far apart they are can't.
+//-----------------------------------------------------------------------------
+
+// The line it's along: the one given, or one that either of its points is
+// constrained to be on.
+hEntity SolveSpaceUI::RailOfDistance(hConstraint hc, hEntity line) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->type != Constraint::Type::PT_PT_DISTANCE || c->JointLeader()) {
+        return Entity::NO_ENTITY;
+    }
+    if(Entity *e = SK.entity.FindByIdNoOops(line)) {
+        return (e->type == Entity::Type::LINE_SEGMENT) ? e->h : Entity::NO_ENTITY;
+    }
+    for(const Constraint &o : SK.constraint) {
+        if(o.type != Constraint::Type::PT_ON_LINE) continue;
+        if(o.ptA != c->ptA && o.ptA != c->ptB) continue;
+        Entity *e = SK.entity.FindByIdNoOops(o.entityA);
+        if(e && e->type == Entity::Type::LINE_SEGMENT) return e->h;
+    }
+    return Entity::NO_ENTITY;
+}
+
+// What to do instead, for one that's asked to be zero or negative, which how
+// far apart two points are can't be; or nothing, for anything else.
+std::string SolveSpaceUI::HowToMakeSigned(hConstraint hc) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->type != Constraint::Type::PT_PT_DISTANCE || c->JointLeader()) return "";
+    if(RailOfDistance(hc).v) {
+        return _(" To let it be zero or past, as a position along a rail, make it signed: "
+                 "right-click it, Make Signed Along Its Line.");
+    }
+    return _(" To let it be zero or past, as a position along a rail, make it signed: select "
+             "it and the line it moves along, then Motion > Make Distance Signed Along Its "
+             "Line.");
+}
+
+// From its first point to its second, along the line, as a projected
+// distance is; at each pose of each motion set, from how far apart they were
+// taught there, on the side they are now, or, for a line off the other point,
+// as walked there. Its limits likewise; and then shown and typed with its
+// sign.
+bool SolveSpaceUI::MakeDistanceSigned(hConstraint hc, hEntity line) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->type != Constraint::Type::PT_PT_DISTANCE || c->JointLeader()) {
+        Error(_("Choose a distance between two points, to measure along a line instead, "
+                "with its sign."));
+        return false;
+    }
+    line = RailOfDistance(hc, line);
+    if(!line.v) {
+        Error(_("Neither of its points is constrained to be on a line, to measure it along; "
+                "select the line that it moves along too."));
+        return false;
+    }
+    hGroup hg = c->group;
+    Entity *l = SK.GetEntity(line);
+    hEntity pa = c->ptA, pb = c->ptB, l0 = l->point[0], l1 = l->point[1];
+    // The line's way, as its vector is, which the projected distance is along:
+    // from its second point to its first.
+    auto along = [](Vector a, Vector b, Vector p0, Vector p1) {
+        Vector d = p0.Minus(p1);
+        double m = d.Magnitude();
+        if(m < LENGTH_EPS) return (double)NAN;
+        return b.Minus(a).Dot(d.ScaledBy(1 / m));
+    };
+    auto now = [](hEntity he) { return SK.GetEntity(he)->PointGetNum(); };
+    double s = along(now(pa), now(pb), now(l0), now(l1));
+    if(!std::isfinite(s)) {
+        Error(_("The line it would be measured along has no length."));
+        return false;
+    }
+    // How far the line passes from the other point, which, as that slides
+    // along it, is the same; and so, from how far apart they are, how far
+    // along, on one side or the other.
+    double d = c->MeasuredValue(), sign = (s < 0) ? -1 : 1;
+    double offset2 = max(0.0, d * d - s * s);
+    bool offRail = sqrt(offset2) > 1e3 * LENGTH_EPS;
+    auto fromApart = [&](double v, double side) {
+        return side * sqrt(max(0.0, v * v - offset2));
+    };
+
+    Group *g = SK.GetGroup(hg);
+    int sets = g->MotionSetCount(), own = g->motionSets.empty() ? 0 : g->activeMotionSet;
+    std::vector<std::vector<double>> values(sets);
+    for(int i = 0; i < sets; i++) {
+        g = SK.GetGroup(hg);
+        const double *apart = NULL;
+        int taught = 0;
+        if(i == own) {
+            apart = SK.GetConstraint(hc)->poseValue;
+            taught = SK.GetConstraint(hc)->poseTaught;
+        } else {
+            for(const Group::MotionSetDimension &md : g->motionSets[i].dimensions) {
+                if(md.constraint != hc.v) continue;
+                apart = md.poseValue;
+                taught = md.poseTaught;
+            }
+        }
+        if(!apart) continue;
+        std::vector<double> kept(apart, apart + Group::MAX_POSES);
+        int poses = 0, of = (i == own) ? g->posesTaught : g->motionSets[i].posesTaught;
+        while(poses < Group::MAX_POSES && (of & (1 << poses))) poses++;
+        // Each pose's value its own, how far apart it was taught; only which
+        // side, with the line off the other point, where the point may pass
+        // across from it, from the walk: just before the pose, in the move
+        // that arrives there, since the one leaving may not be the same there
+        // if this is free in it.
+        PoseWalkResult r;
+        bool walked = offRail && poses >= 2 && WalkMotionSet(hg, i, {}, &r);
+        auto at = [&](hEntity he, int k) {
+            const std::vector<Vector> *path = walked ? r.PathOf(he) : NULL;
+            if(!path) return now(he);
+            if(k < 0 || k >= (int)path->size()) return Vector::From(NAN, NAN, NAN);
+            return (*path)[k];
+        };
+        values[i].assign(Group::MAX_POSES, 0);
+        for(int j = 0; j < Group::MAX_POSES; j++) {
+            if(!(taught & (1 << j))) {
+                values[i][j] = kept[j];
+                continue;
+            }
+            double side = sign;
+            if(walked && j < poses) {
+                int k = (j == 0) ? min(1, (poses - 1) * r.steps) : j * r.steps - 1;
+                double v = along(at(pa, k), at(pb, k), at(l0, k), at(l1, k));
+                if(std::isfinite(v) && fabs(v) > 1e3 * LENGTH_EPS) side = (v < 0) ? -1 : 1;
+            }
+            values[i][j] = fromApart(kept[j], side);
+        }
+    }
+
+    // Measured the way that it's positive now, so that what it shows doesn't
+    // change: from the second point to the first, if that's the way.
+    double flip = (s < 0) ? -1 : 1;
+    UndoRemember();
+    c = SK.GetConstraint(hc);
+    c->type = Constraint::Type::PROJ_PT_DISTANCE;
+    c->entityA = line;
+    c->signedValue = 1;
+    if(flip < 0) std::swap(c->ptA, c->ptB);
+    c->valA = flip * s;
+    for(int i = 0; i < sets; i++) {
+        for(double &v : values[i]) v *= flip;
+    }
+    if(!values[own].empty()) {
+        for(int j = 0; j < Group::MAX_POSES; j++) c->poseValue[j] = values[own][j];
+    }
+    g = SK.GetGroup(hg);
+    for(int i = 0; i < (int)g->motionSets.size(); i++) {
+        if(i == own || values[i].empty()) continue;
+        for(Group::MotionSetDimension &md : g->motionSets[i].dimensions) {
+            if(md.constraint != hc.v) continue;
+            for(int j = 0; j < Group::MAX_POSES; j++) md.poseValue[j] = values[i][j];
+        }
+    }
+    // Its limits on how far apart they may be, as how far along, on the side
+    // it's on.
+    if(c->limits & Constraint::LIMIT_MIN) c->limitMin = flip * fromApart(c->limitMin, sign);
+    if(c->limits & Constraint::LIMIT_MAX) c->limitMax = flip * fromApart(c->limitMax, sign);
+    ForgetPoseWalkCache();
+    poseWalk.dirty = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    ScheduleShowTW();
+    ScheduleShowMW();
+    return true;
+}
+
+//-----------------------------------------------------------------------------
 // The space a group sweeps through, and the gap between two such.
 //-----------------------------------------------------------------------------
 

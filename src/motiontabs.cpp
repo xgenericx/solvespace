@@ -814,6 +814,24 @@ void MotionWindow::MenuMotion(Command id) {
         case Command::MOTION_SPLINES:
             if(moving()) SS.MakePathsIntoSplines(g->h);
             break;
+        case Command::MOTION_MAKE_SIGNED: {
+            // The distance selected, and the line it's along, if that's too.
+            SS.GW.GroupSelection();
+            const auto &gs = SS.GW.gs;
+            hConstraint hc = {};
+            for(hConstraint c : gs.constraint) {
+                Constraint *k = SK.constraint.FindByIdNoOops(c);
+                if(k && k->type == Constraint::Type::PT_PT_DISTANCE) hc = c;
+            }
+            hEntity line = (gs.lineSegments == 1) ? gs.entity[0] : Entity::NO_ENTITY;
+            if(!hc.v) {
+                Error(_("Select a distance between two points first, and, if neither point is "
+                        "constrained to be on a line, the line it's along."));
+                break;
+            }
+            if(SS.MakeDistanceSigned(hc, line)) SS.GW.ClearSelection();
+            break;
+        }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
             if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);

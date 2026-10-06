@@ -790,18 +790,24 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         // And what the motion tools can do with it: watch dimensions through
         // the moves, or make them design variables; measure the clearance
         // between two things; preview the paths of points.
-        bool watchable = false, designable = false;
+        bool watchable = false, designable = false, signable = false;
+        hEntity line = (gs.lineSegments == 1) ? gs.entity[0] : Entity::NO_ENTITY;
         for(hConstraint hc : gs.constraint) {
             Constraint *c = SK.constraint.FindByIdNoOops(hc);
             if(!c) continue;
             if(c->CanBeWatched() && !c->watched) watchable = true;
             if(c->CanBeDesignVariable() && !c->designVar) designable = true;
+            if(gs.constraints == 1 && SS.RailOfDistance(hc, line).v) signable = true;
         }
         Group *active = SK.group.FindByIdNoOops(activeGroup);
         bool clearance = (gs.n == 2 && gs.constraints == 0),
              paths = active && active->PoseModeActive() && gs.points + gs.entities > 0 &&
                      gs.constraints == 0;
-        if(watchable || designable || clearance || paths) menu->AddSeparator();
+        if(watchable || designable || signable || clearance || paths) menu->AddSeparator();
+        if(signable) {
+            menu->AddItem(_("Make Signed Along Its Line"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_MAKE_SIGNED); });
+        }
         if(watchable) {
             menu->AddItem(_("Watch Through the Moves"),
                 []() { MotionWindow::MenuMotion(Command::MOTION_WATCH); });
@@ -1511,8 +1517,9 @@ std::string Constraint::EditValueString() const {
         return ssprintf("%.6g, %.6g", jointRatio / scale, jointOffset / scale);
     }
 
-    // A joint angle is signed; everything else is edited as a magnitude.
-    double value = jointAngle ? valA : fabs(valA);
+    // A joint angle is signed, and so is a signed distance made to show its
+    // sign; everything else is edited as a magnitude.
+    double value = (jointAngle || ShowsSign()) ? valA : fabs(valA);
 
     // If displayed as radius, also edit as radius.
     if(type == Type::DIAMETER && other)
@@ -1558,9 +1565,12 @@ void Constraint::SetValueFromExpr(Expr *e) {
         case Type::ARC_LINE_DIFFERENCE: {
             // The sign is not displayed to the user, but this is a signed
             // distance internally. To flip the sign, the user enters a
-            // negative distance.
+            // negative distance. Unless it's shown with its sign, when it's
+            // just as typed.
             bool wasNeg = (valA < 0);
-            if(wasNeg) {
+            if(ShowsSign()) {
+                valA = SS.ExprToMm(e);
+            } else if(wasNeg) {
                 valA = -SS.ExprToMm(e);
             } else {
                 valA = SS.ExprToMm(e);
@@ -1641,7 +1651,7 @@ bool Constraint::Nudge(int direction) {
             break;
         default:
             // As it's edited: in the units shown, and as a radius, if shown so.
-            value = fabs(valA) / SS.MmPerUnit();
+            value = (ShowsSign() ? valA : fabs(valA)) / SS.MmPerUnit();
             if(type == Type::DIAMETER && other) value /= 2;
             step = SS.nudgeLength / SS.MmPerUnit();
             break;
@@ -1722,6 +1732,16 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
         return true;
     };
     if(JointLeader() && refuse(this, FollowedValue())) return false;
+    // And one taking part in poses, which would be refused when moved to,
+    // isn't put there: how far apart two points are can't be zero.
+    if(!JointLeader() && poseTaught != 0 && !ValueCanBeNegative() && valA <= LENGTH_EPS) {
+        std::string what = ValueIsDistance() ? SS.MmToString(valA, true)
+                                             : ssprintf("%.6g", valA);
+        Error(_("This would make %s %s, but what it measures can't be zero or negative.%s"),
+              DescriptionString().c_str(), what.c_str(), SS.HowToMakeSigned(h).c_str());
+        valA = valA0;
+        return false;
+    }
     if(isJoint) {
         double theta = FollowedValue();
         for(const Constraint &c : SK.constraint) {

@@ -215,6 +215,7 @@ enum class Command : uint32_t {
     MOTION_SET_COPY,
     MOTION_SET_NEXT,
     MOTION_SET_OTHERS,
+    MOTION_MAKE_SIGNED,
     // Help
     LOCALE,
     WEBSITE,
@@ -522,6 +523,7 @@ public:
     static void ScreenConstraintToggleReference(int link, uint32_t v);
     static void ScreenConstraintToggleWatched(int link, uint32_t v);
     static void ScreenConstraintToggleDesignVar(int link, uint32_t v);
+    static void ScreenConstraintSigned(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);

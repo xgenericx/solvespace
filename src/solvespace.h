@@ -1037,6 +1037,12 @@ public:
     std::vector<hEntity> FollowedPoints(hGroup hg);
     // Their paths made into splines, in a sketch of their own after the group.
     bool MakePathsIntoSplines(hGroup hg);
+    // A distance between two points made a signed one along the line that one
+    // of them slides on, as a position along a rail, through zero; with that
+    // line, or none if it can't be.
+    hEntity RailOfDistance(hConstraint hc, hEntity line = Entity::NO_ENTITY);
+    bool MakeDistanceSigned(hConstraint hc, hEntity line = Entity::NO_ENTITY);
+    std::string HowToMakeSigned(hConstraint hc);
     // The guide to them, if it can be found, and opened.
     Platform::Path MotionToolsGuide();
     void OpenMotionToolsGuide();

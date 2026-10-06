@@ -473,6 +473,13 @@ bool ConstraintBase::CanBeHeldAtLimit() const {
 
 // What can be negative is limited with its sign: a joint angle, and a signed
 // distance; what can't, nor a plain angle, by how much it is.
+bool ConstraintBase::IsSignedDistance() const {
+    if(JointLeader()) return false;
+    return (type == Type::PT_LINE_DISTANCE && workplane != Entity::FREE_IN_3D) ||
+           type == Type::PT_PLANE_DISTANCE || type == Type::PT_FACE_DISTANCE ||
+           type == Type::PROJ_PT_DISTANCE;
+}
+
 double ConstraintBase::AsLimited(double value) const {
     bool sign = IsJointAngle() ||
                 (type == Type::PT_LINE_DISTANCE && workplane != Entity::FREE_IN_3D) ||
