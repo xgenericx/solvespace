@@ -848,6 +848,10 @@ public:
         CUBIC_LINE_NORMAL      = 222,
         CUBIC_CIRCLE_TANGENT   = 223,
         CUBIC_CUBIC_TANGENT    = 224,
+        // The least distance between two things, each a point, or a line,
+        // circle, arc or cubic: what's left between them, nothing where they
+        // touch or cross. It only measures.
+        CLEARANCE              = 230,
         COMMENT                = 1000
     };
 
@@ -926,6 +930,10 @@ public:
     // angle does; and shown where it goes past its limits.
     int         watched;
     bool CanBeWatched() const;
+    // The least distance between two things, as a clearance measures, and
+    // the nearest places on each; not finite if either isn't a point or a
+    // curve.
+    static double ClearanceBetween(hEntity a, hEntity b, Vector *pa = NULL, Vector *pb = NULL);
     // What it does in the move to pose to, as the moves are timed: as chosen
     // for that move, if it takes part in the moves; or, watched only, free.
     int TimedStateIn(int to) const;

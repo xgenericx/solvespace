@@ -226,9 +226,11 @@ bool SolveSpaceUI::SetConstraintLimit(hConstraint hc, int which, const std::stri
                   c->DescriptionString().c_str(), with.LimitsString().c_str());
             return false;
         }
-        // Not to make it jump to them: what it is now must be within them.
+        // Not to make it jump to them: what it is now must be within them. A
+        // clearance only measures, so can't jump; its limits only show when
+        // it's past them, which it may be now.
         double now = c->MeasuredValue();
-        if(!with.LimitsAllow(now)) {
+        if(c->type != Constraint::Type::CLEARANCE && !with.LimitsAllow(now)) {
             Error(_("%s is %s now, which is outside %s; move it within them first."),
                   c->DescriptionString().c_str(), c->LimitValueString(now).c_str(),
                   with.LimitsString().c_str());

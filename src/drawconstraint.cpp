@@ -808,6 +808,18 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
             return;
         }
 
+        case Type::CLEARANCE: {
+            // Between the nearest places on the two, as a distance between
+            // points is drawn.
+            Vector ap, bp;
+            if(!std::isfinite(ClearanceBetween(entityA, entityB, &ap, &bp))) return;
+            Vector ref = ap.Plus(bp).ScaledBy(0.5).Plus(disp.offset);
+            if(refs) refs->push_back(ref);
+            DoLineWithArrows(canvas, hcs, ref, ap, bp, /*onlyOneExt=*/false);
+            DoLabel(canvas, hcs, ref, labelPos, gr, gu);
+            return;
+        }
+
         case Type::PROJ_PT_DISTANCE: {
             Vector ap = SK.GetEntity(ptA)->PointGetNum(),
                    bp = SK.GetEntity(ptB)->PointGetNum(),
@@ -1721,6 +1733,7 @@ bool Constraint::HasLabel() const {
         case Type::ARC_LINE_DIFFERENCE:
         case Type::DIAMETER:
         case Type::ANGLE:
+        case Type::CLEARANCE:
             return true;
 
         default:

@@ -43,6 +43,108 @@ bool Constraint::IsValidAlias(const std::string &alias, std::string *why) {
     return true;
 }
 
+// A point, or a curve, as a run of pieces, each from 0 to 1, as one run from
+// 0 to how many pieces there are.
+namespace {
+struct Along {
+    bool                point = false;
+    Vector              p;
+    std::vector<SBezier> pieces;
+    double Length() const { return point ? 0 : (double)pieces.size(); }
+    Vector At(double u) const {
+        if(point) return p;
+        int i = max(0, min((int)pieces.size() - 1, (int)floor(u)));
+        return pieces[i].PointAt(max(0.0, min(1.0, u - i)));
+    }
+};
+}
+static bool AlongOf(hEntity he, Along *along) {
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    if(!e) return false;
+    if(e->IsPoint()) {
+        along->point = true;
+        along->p = e->PointGetNum();
+        return true;
+    }
+    SBezierList sbl = {};
+    e->GenerateBezierCurves(&sbl);
+    for(const SBezier &sb : sbl.l) along->pieces.push_back(sb);
+    sbl.Clear();
+    return !along->pieces.empty();
+}
+
+double ConstraintBase::ClearanceBetween(hEntity ha, hEntity hb, Vector *pa, Vector *pb) {
+    Along a, b;
+    if(!AlongOf(ha, &a) || !AlongOf(hb, &b)) return NAN;
+    // The nearest of many places along each.
+    const int EACH = 24;
+    auto places = [&](const Along &c) {
+        std::vector<double> u;
+        if(c.point) return std::vector<double>{ 0 };
+        int n = (int)(c.Length() * EACH);
+        for(int i = 0; i <= n; i++) u.push_back(c.Length() * i / n);
+        return u;
+    };
+    std::vector<double> ua = places(a), ub = places(b);
+    std::vector<Vector> at, bt;
+    for(double u : ua) at.push_back(a.At(u));
+    for(double u : ub) bt.push_back(b.At(u));
+    size_t ia = 0, ib = 0;
+    double best = VERY_POSITIVE;
+    for(size_t i = 0; i < at.size(); i++) {
+        for(size_t j = 0; j < bt.size(); j++) {
+            double d = at[i].Minus(bt[j]).MagSquared();
+            if(d < best) {
+                best = d;
+                ia = i;
+                ib = j;
+            }
+        }
+    }
+    // Then nearer again, along both at once: each step as far along each as
+    // takes the one place to the other, by the way each goes there, damped
+    // where that doesn't get nearer; which finds where they cross exactly.
+    double u = ua[ia], v = ub[ib];
+    auto gap = [&](double x, double y) { return a.At(x).Minus(b.At(y)); };
+    auto along = [](const Along &c, double x) {
+        if(c.point) return Vector::From(0, 0, 0);
+        const double h = 1e-6;
+        double lo = max(0.0, x - h), hi = min(c.Length(), x + h);
+        return c.At(hi).Minus(c.At(lo)).ScaledBy(1 / (hi - lo));
+    };
+    double damping = 1e-3;
+    for(int i = 0; i < 100; i++) {
+        Vector r = gap(u, v);
+        double f = r.MagSquared();
+        if(f < 1e-30) break;
+        Vector du = along(a, u), dv = along(b, v).ScaledBy(-1);
+        double aa = du.Dot(du), ab = du.Dot(dv), bb = dv.Dot(dv);
+        double ra = -du.Dot(r), rb = -dv.Dot(r);
+        double m = max(aa, bb);
+        if(m <= 0) break;
+        double a11 = aa + damping * m, a22 = bb + damping * m, det = a11 * a22 - ab * ab;
+        if(fabs(det) < 1e-300) {
+            damping *= 10;
+            continue;
+        }
+        double x = u + (ra * a22 - rb * ab) / det, y = v + (rb * a11 - ra * ab) / det;
+        x = max(0.0, min(a.Length(), x));
+        y = max(0.0, min(b.Length(), y));
+        if(gap(x, y).MagSquared() < f) {
+            u = x;
+            v = y;
+            damping = max(1e-12, damping / 4);
+        } else {
+            damping *= 8;
+            if(damping > 1e12) break;
+        }
+    }
+    Vector p = a.At(u), q = b.At(v);
+    if(pa) *pa = p;
+    if(pb) *pb = q;
+    return p.Minus(q).Magnitude();
+}
+
 std::string Constraint::DescriptionString() const {
     if(!alias.empty()) return alias;
     return HandleDescription();
@@ -53,6 +155,7 @@ std::string Constraint::HandleDescription() const {
     switch(type) {
         case Type::POINTS_COINCIDENT:   s = C_("constr-name", "pts-coincident"); break;
         case Type::PT_PT_DISTANCE:      s = C_("constr-name", "pt-pt-distance"); break;
+        case Type::CLEARANCE:           s = C_("constr-name", "clearance"); break;
         case Type::PT_LINE_DISTANCE:    s = C_("constr-name", "pt-line-distance"); break;
         case Type::PT_PLANE_DISTANCE:   s = C_("constr-name", "pt-plane-distance"); break;
         case Type::PT_FACE_DISTANCE:    s = C_("constr-name", "pt-face-distance"); break;
@@ -1123,6 +1226,10 @@ void Constraint::MenuConstrain(Command id) {
                                           POSE_HELD : POSE_FREE);
                     break;
                 }
+                if(c->type == Type::CLEARANCE) {
+                    Error(_("A clearance only measures, so it's always a reference."));
+                    return;
+                }
                 if(c->HasLabel() && c->type != Type::COMMENT) {
                     SS.UndoRemember();
                     (c->reference) = !(c->reference);
@@ -1132,6 +1239,33 @@ void Constraint::MenuConstrain(Command id) {
             }
             Error(_("Must select a constraint with associated label."));
             return;
+
+        case Command::CLEARANCE: {
+            // Between any two points or curves, as many as are selected; drawn
+            // beside the line between their nearest places.
+            std::vector<hEntity> two;
+            for(hEntity he : gs.point) two.push_back(he);
+            for(hEntity he : gs.entity) {
+                Entity *e = SK.GetEntity(he);
+                if(e->IsPoint() || std::find(two.begin(), two.end(), he) != two.end()) continue;
+                two.push_back(he);
+            }
+            if(two.size() != 2 || gs.n != 2 ||
+               !std::isfinite(ConstraintBase::ClearanceBetween(two[0], two[1]))) {
+                Error(_("Bad selection for clearance. This constraint can apply to:\n\n"
+                        "    * two points, line segments, circles, arcs or cubics, in any "
+                        "mix (the least distance between them)\n"));
+                return;
+            }
+            c.type = Type::CLEARANCE;
+            c.entityA = two[0];
+            c.entityB = two[1];
+            c.reference = true;
+            c.ModifyToSatisfy();
+            AddConstraint(&c);
+            newcons.push_back(c);
+            break;
+        }
 
         case Command::ANGLE:
         case Command::REF_ANGLE: {

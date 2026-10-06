@@ -58,6 +58,7 @@ checked like the drivers are:
 - **How:** generalize `captured` / `capturedAt` in `WalkPoseMoves` into a list of probes, each with an evaluator `double Evaluate()` reading the solved sketch.
 - **Caching:** results cache per step in `walkCache`, so only re-solved steps are re-measured. Timing then gives each probe's speed and acceleration by the same finite differences used for drivers (`UpdatePoseTiming`).
 - **Used by:** watch list (C1), clearance (C2), transmission angle (C7), heat maps (C9), and optimizer objectives (B2).
+- **Status (3.2.eric4):** built as *watched* dimensions rather than a separate probe list. Any labelled dimension (a reference one included) can be watched from its page (`Constraint.watched`); watched dimensions join `poseTiming.dims` without driving, so they get values per step, speed and acceleration, plots, export and blends from the existing pipeline. `Constraint::TimedStateIn` keeps them from ever counting as drivers. Distances between curves come as the clearance dimension (C2); a point's x, y, z and expressions are still to do.
 
 ### H3. Bodies: rigid links with outlines and mass — V4 E3
 - **What:** group entities into named bodies, each with a closed outline (an existing loop of lines and arcs, or picked entities) and optional mass, centroid and inertia (from the outline's area and a density, or typed).
@@ -184,10 +185,12 @@ Per move, a choice of time law:
 ### C1. Watch list — V4 E1–2 (needs: H2)
 - **What:** any probe plotted in the motion window, with value, speed and acceleration rows like drivers, plus optional limits and red over-limit marks.
 - **How:** probes added to `poseTiming` alongside `dims`, and plotted by the existing `PlotRow` code.
+- **Status (3.2.eric4):** done with H2's watched dimensions: rows in the motion window's dimensions table, plots, limits flagged past along the path.
 
 ### C2. Clearance — V4 E2 (needs: H2)
 - **What:** minimum distance between two picked entities, or two bodies, over the motion. Plotted, with the closest step marked in the graphics window and red where below a threshold.
 - **How:** distance evaluators for point / line / arc / circle / cubic pairs, sampled per step.
+- **Status (3.2.eric4):** a new reference-only dimension, `Constraint::Type::CLEARANCE` (Constrain → Measure Clearance), between any two points or curves: sampled coarsely along each curve's Béziers, then refined along both at once by damped Gauss-Newton (`ConstraintBase::ClearanceBetween`, in `constraint.cpp` as it needs the curves). Drawn between the two nearest places. Being a dimension it gets aliases, limits (which only check, so may be set past what it is now), watching, plots and past-limit flags on the path for free. Bodies wait on H3.
 
 ### C3. Collisions and interference — V4 E3 (needs: H3)
 - **What:** at each step, intersect bodies' outlines with each other and with obstacles. Flag colliding steps (a new `POSE_SAMPLE_COLLIDES`, drawn red) and the colliding bodies.

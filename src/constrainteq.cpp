@@ -26,6 +26,7 @@ bool ConstraintBase::HasLabel() const {
         case Type::ARC_ARC_DIFFERENCE: 
         case Type::ARC_LINE_DIFFERENCE:
         case Type::ANGLE:
+        case Type::CLEARANCE:
         case Type::COMMENT:
             return true;
 
@@ -68,6 +69,7 @@ bool ConstraintBase::IsProjectible() const {
         case Type::CUBIC_CUBIC_TANGENT:
             return true;
 
+        case Type::CLEARANCE:
         case Type::PT_PLANE_DISTANCE:
         case Type::PT_FACE_DISTANCE:
         case Type::PROJ_PT_DISTANCE:
@@ -317,6 +319,8 @@ Expr *ConstraintBase::ValueExpr() const {
 // only measurements.
 bool ConstraintBase::CanBePosed() const {
     if(!HasLabel() || type == Type::COMMENT) return false;
+    // A clearance only ever measures.
+    if(type == Type::CLEARANCE) return false;
     if(type == Type::ANGLE && jointAngle == 0) return false;
     if(JointLeader()) return false;
     if(Group *g = SK.group.FindByIdNoOops(group)) {
@@ -439,7 +443,8 @@ bool ConstraintBase::CanBeLimited() const {
 }
 
 bool ConstraintBase::CanBeHeldAtLimit() const {
-    return limits != 0 && CanBeLimited() && !JointLeader();
+    // Not a clearance, which has no equation to hold it by.
+    return limits != 0 && CanBeLimited() && !JointLeader() && type != Type::CLEARANCE;
 }
 
 // What can be negative is limited with its sign: a joint angle, and a signed
@@ -578,6 +583,8 @@ void ConstraintBase::ModifyToSatisfy() {
         }
         double c = (a.Dot(b))/(a.Magnitude() * b.Magnitude());
         valA = acos(c)*180/PI;
+    } else if(type == Type::CLEARANCE) {
+        valA = ClearanceBetween(entityA, entityB);
     } else if(type == Type::PT_ON_LINE) {
         EntityBase *eln = SK.GetEntity(entityA);
         EntityBase *ea = SK.GetEntity(eln->point[0]);
@@ -1297,10 +1304,15 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                                        bool forReference) const {
     if(ActsAsReference() && !forReference) return;
 
+    // A clearance only measures, by curves, not by any equation.
+    if(type == Type::CLEARANCE) return;
     Expr *exA = ValueExpr();
     switch(type) {
         case Type::PT_PT_DISTANCE:
             AddEq(l, Distance(workplane, ptA, ptB)->Minus(exA), 0);
+            return;
+
+        case Type::CLEARANCE:
             return;
 
         case Type::PROJ_PT_DISTANCE: {

@@ -1448,6 +1448,7 @@ bool Constraint::ValueIsDistance() const {
 bool Constraint::ValueCanBeNegative() const {
     switch(type) {
         case Type::PT_PT_DISTANCE:
+        case Type::CLEARANCE:
         case Type::DIAMETER:
         case Type::LENGTH_RATIO:
         case Type::ARC_ARC_LEN_RATIO:

@@ -168,6 +168,7 @@ enum class Command : uint32_t {
     REF_DISTANCE,
     ANGLE,
     REF_ANGLE,
+    CLEARANCE,
     OTHER_ANGLE,
     JOINT_ANGLE,
     REFERENCE,

@@ -3979,6 +3979,56 @@ TEST_CASE(watched_dimension) {
     CHECK_TRUE(Get(reach)->watched);
 }
 
+// A clearance watched through the moves: what it measures at each step, as
+// walked; and where it's less than the least it may be, the moves are shown
+// going past it.
+TEST_CASE(watched_clearance) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    hEntity base = arm.baseLine.request().entity(1);
+    Vector from = PointAt(base);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(base);
+    SS.GW.MakeSelected(arm.tip);
+    Constraint::MenuConstrain(Command::CLEARANCE);
+    SS.GW.ClearSelection();
+    hConstraint gap = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::CLEARANCE) gap = c.h;
+    }
+    CHECK_TRUE(gap.v != 0 && Get(gap)->group == hg);
+    Get(gap)->watched = 1;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    size_t i = std::find(tm.dims.begin(), tm.dims.end(), gap) - tm.dims.begin();
+    CHECK_TRUE(i < tm.dims.size() && i < tm.values.size());
+    const auto &walk = SS.poseWalk;
+    size_t tipAt = std::find(walk.points.begin(), walk.points.end(), arm.tip) - walk.points.begin();
+    CHECK_TRUE(tipAt < walk.points.size());
+    double least = VERY_POSITIVE, most = VERY_NEGATIVE;
+    for(size_t k = 0; k < tm.values[i].size() && k < walk.pointsAt[tipAt].size(); k++) {
+        double expect = walk.pointsAt[tipAt][k].Minus(from).Magnitude();
+        CHECK_EQ_EPS(tm.values[i][k], expect);
+        least = min(least, expect);
+        most = max(most, expect);
+    }
+    CHECK_TRUE(most - least > 1e-3);
+    for(const auto &past : walk.pastLimits) CHECK_TRUE(past.empty());
+
+    // At least half way between, somewhere it's less, and shown.
+    CHECK_TRUE(SS.SetConstraintLimit(gap, Constraint::LIMIT_MIN,
+                                     ssprintf("%.6f", (least + most) / 2)));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    bool shown = false;
+    for(const auto &past : walk.pastLimits) {
+        shown = shown || std::find(past.begin(), past.end(), gap) != past.end();
+    }
+    CHECK_TRUE(shown);
+}
+
 TEST_CASE(ghost_frames_at_every_step) {
     CHECK_LOAD("workplane.slvs");
     WalkedArm();

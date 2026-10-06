@@ -96,6 +96,12 @@ default: Platform::FatalError("bad entity type " + std::to_string(type));
     }
 }
 
+// A clearance, measured by curves, is only in SolveSpace itself, not here,
+// where there are no curves to measure it by.
+double ConstraintBase::ClearanceBetween(hEntity a, hEntity b, Vector *pa, Vector *pb) {
+    return NAN;
+}
+
 static bool Slvs_CanInitiallySatisfy(const ConstraintBase &c) {
     switch(c.type) {
     case ConstraintBase::Type::CUBIC_LINE_TANGENT:
@@ -145,6 +151,7 @@ static bool Slvs_CanInitiallySatisfy(const ConstraintBase &c) {
     case ConstraintBase::Type::SAME_ORIENTATION:
     case ConstraintBase::Type::WHERE_DRAGGED:
     case ConstraintBase::Type::COMMENT:
+    case ConstraintBase::Type::CLEARANCE:
         // Can't initially satisfy these constraints
         return false;
 
