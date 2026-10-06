@@ -484,7 +484,7 @@ TEST_CASE(docs_named_poses) {
     TextWindow::ScreenPoseInfo(0, TextWindow::PoseLink(hg, 3));
     ShootRows(&SS.TW, "pose_page.png", "POSE", "", 620);
     SS.GW.showMotionWindow = true;
-    ShootRows(&SS.MW, "motion_named.png", "moves", "dimensions", 900);
+    ShootRows(&SS.MW, "motion_named.png", "moves", "dimensions", 1120);
     (void)arm;
 }
 
@@ -502,14 +502,14 @@ TEST_CASE(docs_motion_window) {
     SS.MovePoseTo(hg, 1.4);
     Regenerate();
     SS.GW.showMotionWindow = true;
-    ShootRows(&SS.MW, "motion_tables.png", "motion of", "plots", 900);
+    ShootRows(&SS.MW, "motion_tables.png", "motion of", "plots", 1120);
     ShootRows(&SS.MW, "motion_plots.png", "plots", "", 900);
 
     // Along S-curves: acceleration that never jumps.
     for(int to = 1; to <= 3; to++) G()->poseJerk[to] = 1;
     Regenerate();
     ShootRows(&SS.MW, "s_curve_plots.png", "plots", "", 900);
-    ShootRows(&SS.MW, "s_curve_moves.png", "moves", "dimensions", 900);
+    ShootRows(&SS.MW, "s_curve_moves.png", "moves", "dimensions", 1120);
 }
 
 TEST_CASE(docs_blending) {
@@ -542,6 +542,6 @@ TEST_CASE(docs_blending) {
     View(1, 15, 50);
     ShootGraphics("blend_corner.png", 420, 300);
     SS.GW.showMotionWindow = true;
-    ShootRows(&SS.MW, "blend_moves.png", "moves", "dimensions", 900);
+    ShootRows(&SS.MW, "blend_moves.png", "moves", "dimensions", 1120);
     ShootRows(&SS.MW, "blend_plots.png", "plots", "", 900);
 }
