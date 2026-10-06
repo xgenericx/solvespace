@@ -16,6 +16,12 @@ static std::string Pad(const std::string &str, int cols) {
     return SS.TB.PadToColumns(str + " ", cols).substr(str.size());
 }
 
+// A time, in seconds, short; what's no time at all but for rounding, as 0.
+static std::string Seconds(double t) {
+    if(fabs(t) < 1e-9) t = 0;
+    return ssprintf("%.3g s", t);
+}
+
 // A dimension's value, in its units.
 static std::string ValueOf(const Constraint *c, double v) {
     if(c->type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
@@ -152,7 +158,8 @@ void ToolboxWindow::ShowTools() {
             std::string name = c.DescriptionString();
             double now = c.MeasuredValue();
             std::string least, most;
-            bool past = false;
+            // Each in red if it's past a limit.
+            bool pastLo = false, pastHi = false;
             size_t i = std::find(tm.dims.begin(), tm.dims.end(), c.h) - tm.dims.begin();
             if(timed && i < tm.dims.size() && i < tm.values.size()) {
                 double lo = VERY_POSITIVE, hi = VERY_NEGATIVE;
@@ -162,13 +169,14 @@ void ToolboxWindow::ShowTools() {
                     if(!std::isfinite(y[k])) continue;
                     if(y[k] < lo) { lo = y[k]; loAt = k; }
                     if(y[k] > hi) { hi = y[k]; hiAt = k; }
-                    if(!c.LimitsAllow(y[k])) past = true;
                 }
                 if(loAt >= 0) {
+                    pastLo = !c.LimitsAllow(lo);
+                    pastHi = !c.LimitsAllow(hi);
                     double tLo = SS.PoseTimeAtS(hg, (double)loAt / tm.steps),
                            tHi = SS.PoseTimeAtS(hg, (double)hiAt / tm.steps);
-                    least = ValueOf(&c, lo) + ssprintf(" at %.3g s", tLo);
-                    most = ValueOf(&c, hi) + ssprintf(" at %.3g s", tHi);
+                    least = ValueOf(&c, lo) + " at " + Seconds(tLo);
+                    most = ValueOf(&c, hi) + " at " + Seconds(tHi);
                 }
             }
             std::string nowText = ValueOf(&c, now);
@@ -176,9 +184,9 @@ void ToolboxWindow::ShowTools() {
                    (shown & 1) ? 'd' : 'a',
                    name.c_str(), Pad(name, NAME_COLS).c_str(),
                    nowText.c_str(), Pad(nowText, VALUE_COLS).c_str(),
-                   past ? (int)'x' : (int)'s', least.empty() ? "-" : least.c_str(),
+                   pastLo ? (int)'x' : (int)'s', least.empty() ? "-" : least.c_str(),
                    Pad(least.empty() ? "-" : least, VALUE_COLS + 10).c_str(),
-                   past ? (int)'x' : (int)'s', most.empty() ? "-" : most.c_str(),
+                   pastHi ? (int)'x' : (int)'s', most.empty() ? "-" : most.c_str(),
                    c.h.v, &ScreenUnwatch);
             shown++;
         }
@@ -322,8 +330,7 @@ void ToolboxWindow::ShowChecks(hGroup hg) {
         std::string move = g->PoseMoveName(m),
                     value = std::isfinite(least) ? ssprintf("%.3g", least) : std::string("-"),
                     when = (at >= 0 && SS.poseTiming.steps > 0)
-                        ? ssprintf("%.3g s", SS.PoseTimeAtS(hg, (double)at /
-                                                                SS.poseTiming.steps))
+                        ? Seconds(SS.PoseTimeAtS(hg, (double)at / SS.poseTiming.steps))
                         : std::string();
         bool near = SS.PoseNearSingularIn(m);
         Printf(false, "%Bp   %s%s%Fp%s%E%s%s%Fp%s%E", (m & 1) ? 'd' : 'a',

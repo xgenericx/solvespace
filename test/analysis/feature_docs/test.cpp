@@ -225,14 +225,18 @@ public:
     WindowsShown() {
         SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
         SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
+        SS.TB.canvas = std::make_shared<CairoPixmapRenderer>();
     }
     ~WindowsShown() {
         SS.TW.canvas = nullptr;
         SS.MW.canvas = nullptr;
+        SS.TB.canvas = nullptr;
         SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
         SS.TW.scrollPos = 0;
         SS.MW.scrollPos = 0;
+        SS.TB.scrollPos = 0;
         SS.GW.showMotionWindow = false;
+        SS.GW.showToolbox = false;
     }
 };
 
@@ -544,4 +548,92 @@ TEST_CASE(docs_blending) {
     SS.GW.showMotionWindow = true;
     ShootRows(&SS.MW, "blend_moves.png", "moves", "dimensions", 1120);
     ShootRows(&SS.MW, "blend_plots.png", "plots", "", 900);
+}
+
+// The motion tools: a clearance watched, the upper arm a design variable,
+// swept, its paths drawn over the sketch; how near singular each move comes;
+// and the exports.
+TEST_CASE(docs_motion_tools) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    Arm arm = PosedArm();
+    hGroup hg = SS.GW.activeGroup;
+    // How near the tip comes to a post by the base.
+    hRequest post = AddCircle(Vector::From(-6, 6, 0), 1.5);
+    for(int i : { 1 }) Lock(post.entity(i));
+    AddConstraint(Constraint::Type::DIAMETER, {}, {}, post.entity(0), {}, 3);
+    Regenerate();
+    Select({}, { post.entity(0), arm.link2.entity(0) });
+    Constraint::MenuConstrain(Command::CLEARANCE);
+    SS.GW.ClearSelection();
+    hConstraint gap = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::CLEARANCE) gap = c.h;
+    }
+    Get(gap)->watched = 1;
+    Get(gap)->limits = Constraint::LIMIT_MIN;
+    Get(gap)->limitMin = 2;
+    Get(arm.upperLength)->designVar = 1;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    SS.MovePoseTo(hg, 1.4);
+    Regenerate();
+    View(-2, 8, 16);
+    ShootGraphics("clearance.png", 640, 460);
+
+    // Swept, from 8 to 12, five values.
+    SS.StartDesignSweep(arm.upperLength, 8, 12, 5);
+    while(SS.StepDesignSweep()) {}
+    SS.designSweep.from = 8;
+    SS.designSweep.to = 12;
+    Regenerate();
+    View(-2, 10, 14);
+    ShootGraphics("sweep_paths.png", 640, 520);
+    SS.GW.showToolbox = true;
+    ShootRows(&SS.TB, "motion_tools.png", "motion tools", "", 900);
+    (void)arm;
+}
+
+// An arm reaching out straight, as its tip drives it: near singular there,
+// orange; and the moves by cam laws.
+TEST_CASE(docs_near_singular_and_laws) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    Arm arm = MakeArm(30, 90, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.elbowAngle, 2);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0.5);
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+        SetState(hc, Constraint::POSE_FREE);
+    }
+    for(hConstraint hc : { arm.tipX, arm.tipY }) SetState(hc, Constraint::POSE_DRIVES);
+    SS.MovePoseTo(hg, 0);
+    Regenerate();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.GW.MakeSelected(arm.elbow);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    Regenerate();
+    View(6, 8, 22);
+    ShootGraphics("near_singular.png", 560, 420);
+    SS.GW.showMotionWindow = true;
+    ShootRows(&SS.MW, "near_singular_moves.png", "moves", "dimensions", 1120);
+
+    // By the cycloidal law, the tip's x and y in the plots.
+    G()->poseLaw[1] = Group::LAW_CYCLOIDAL;
+    G()->poseTime[1] = 2;
+    Regenerate();
+    ShootRows(&SS.MW, "cam_law_moves.png", "moves", "dimensions", 1120);
+    ShootRows(&SS.MW, "cam_law_plots.png", "plots", "", 900);
 }

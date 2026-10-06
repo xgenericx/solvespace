@@ -482,9 +482,10 @@ void MotionWindow::ShowMotion() {
         // straight, where its joints turn far for a little of its tip's way.
         if(walked && SS.PoseNearSingularIn(k)) {
             int at = walk.leastConditionAt[k];
-            std::string when = (at >= 0 && tm.steps > 0)
-                ? ssprintf(", at %.3g s", SS.PoseTimeAtS(hg, (double)at / tm.steps))
-                : std::string();
+            double t = (at >= 0 && tm.steps > 0) ? SS.PoseTimeAtS(hg, (double)at / tm.steps)
+                                                 : NAN;
+            if(fabs(t) < 1e-9) t = 0;
+            std::string when = std::isfinite(t) ? ssprintf(", at %.3g s", t) : std::string();
             std::string against = ssprintf("%.2g", walk.leastCondition[k]);
             Printf(false, "%Bp     %Fmnear singular%s, %s of usual%E",
                    here ? 'i' : ((k & 1) ? 'd' : 'a'), when.c_str(), against.c_str());
