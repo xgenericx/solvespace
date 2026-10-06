@@ -791,6 +791,8 @@ public:
 
     void ShowDesign(hGroup hg);
     void ShowChecks(hGroup hg);
+    void ShowMoves(hGroup hg);
+    static void ScreenChangeShape(int link, uint32_t v);
     static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenPathsAsSplines(int link, uint32_t v);
     static void ScreenChangeExportEvery(int link, uint32_t v);

@@ -206,6 +206,7 @@ void ToolboxWindow::ShowTools() {
         }
 
         ShowDesign(hg);
+        ShowMoves(hg);
         ShowChecks(hg);
 
         // Exporting what the moves do; and the paths, as geometry.
@@ -252,6 +253,9 @@ void ToolboxWindow::ShowDesign(hGroup hg) {
     if(vars.empty()) {
         Printf(false, "   %Fg(none: select the dimensions of the mechanism, as its links' "
                       "lengths, to vary)%E");
+        // And the sweep, once there is one.
+        Printf(true, "%Ft sweep%E  %Fg(mark a design variable above, to try it at several "
+                     "values and see the paths each makes)%E");
         return;
     }
     std::string header = "   " + PadToColumns("dimension", NAME_COLS) +
@@ -317,6 +321,56 @@ void ToolboxWindow::ShowDesign(hGroup hg) {
     if(ofThis && sw.running) {
         Printf(false, "   %Fg(walking %d of %d)%E", (int)sw.runs.size() + 1, sw.count);
     }
+}
+
+// How each move speeds up and slows down, its shape, as in the motion window's
+// moves, which has the rest of their timing: a trapezoid, an S-curve, or a cam
+// law; and how long it takes, and what set that.
+void ToolboxWindow::ShowMoves(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    const auto &tm = SS.poseTiming;
+    int n = g->PoseCount();
+    Printf(true, "%Ft moves%E  %Fg(click a shape to change it: trapezoid, S-curve, cycloidal, "
+                 "harmonic, modified sine, ...)%E");
+    bool timed = (tm.group == hg && (int)tm.moves.size() == n - 1);
+    int moveCols = 14;
+    for(int k = 0; k + 1 < n; k++) moveCols = max(moveCols, (int)g->PoseMoveName(k).size() + 2);
+    std::string header = "   " + PadToColumns("move", moveCols) + PadToColumns("shape", 21) +
+                         PadToColumns("time", 12) + "set by";
+    Printf(false, "%Fg%s%E", header.c_str());
+    for(int k = 0; k + 1 < n; k++) {
+        int to = k + 1;
+        std::string move = g->PoseMoveName(k), shape = g->PoseShapeName(to), time, why;
+        if(timed) {
+            const SolveSpaceUI::PoseMoveTiming &m = tm.moves[k];
+            time = ssprintf("%.4g s", m.time);
+            Constraint *by = SK.constraint.FindByIdNoOops(m.limitedBy);
+            std::string byName = m.limitedByPoint.v ? std::string("a point's limit")
+                               : by ? by->DescriptionString() : std::string("?");
+            switch(m.why) {
+                case SolveSpaceUI::MOVE_TIME_TYPED:   why = "typed"; break;
+                case SolveSpaceUI::MOVE_TIME_DEFAULT: why = "no limits, so a second"; break;
+                case SolveSpaceUI::MOVE_TIME_SPEED:   why = "the speed limit of " + byName; break;
+                case SolveSpaceUI::MOVE_TIME_ACCEL:   why = "the acceleration limit of " + byName;
+                                                      break;
+            }
+        }
+        Printf(false, "%Bp   %s%s%Fl%Ll%D%f%s%E%s%Fd%s%E%s%Fg%s%E", (k & 1) ? 'd' : 'a',
+               move.c_str(), Pad(move, moveCols).c_str(),
+               TextWindow::PoseLink(hg, to), &ScreenChangeShape, shape.c_str(),
+               Pad(shape, 21).c_str(), time.c_str(), Pad(time, 12).c_str(), why.c_str());
+    }
+}
+
+void ToolboxWindow::ScreenChangeShape(int link, uint32_t v) {
+    hGroup hg = TextWindow::PoseLinkGroup(v);
+    int i = TextWindow::PoseLinkIndex(v);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    SS.TB.EditAt(17, g->PoseShapeName(i));
+    SS.TB.edit.meaning = TextWindow::Edit::POSE_JERK;
+    SS.TB.edit.group = hg;
+    SS.TB.edit.i = i;
 }
 
 // How near singular each move comes: at a singular position, as of an arm
@@ -647,6 +701,9 @@ void ToolboxWindow::EditControlDone(std::string s) {
             sw.count = n;
             break;
         }
+        case TextWindow::Edit::POSE_JERK:
+            MotionWindow::EditJerk(edit.group, edit.i, s);
+            break;
         case TextWindow::Edit::EXPORT_EVERY: {
             Expr *e = Expr::From(s, /*popUpError=*/true);
             if(!e) break;

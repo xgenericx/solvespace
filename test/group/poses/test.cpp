@@ -4304,8 +4304,9 @@ TEST_CASE(near_singular_flagged) {
     {
         WindowsShown shownWindows;
         SS.TB.Show();
-        CHECK_TRUE(FindRow(&SS.TB, "near singular below") >= 0);
-        int r = FindRow(&SS.TB, G()->PoseMoveName(0));
+        int below = FindRow(&SS.TB, "near singular below");
+        CHECK_TRUE(below >= 0);
+        int r = FindRow(&SS.TB, G()->PoseMoveName(0), below);
         CHECK_TRUE(r >= 0 && RowText(&SS.TB, r).find("near singular") != std::string::npos);
         SS.MW.Show();
         CHECK_TRUE(FindRow(&SS.MW, "near singular") >= 0);
@@ -4563,6 +4564,30 @@ TEST_CASE(trajectory_formats) {
     SS.SetPoseMode(hg, false);
     CHECK_TRUE(SS.PoseTrajectoryText(hg, Format::ROS_JSON, 0.01, &why).empty());
     CHECK_TRUE(why.find("timed") != std::string::npos);
+}
+
+// In the motion tools too, each move's shape, changed there as in the motion
+// window; and the sweep's row, before there's anything to sweep, saying how.
+TEST_CASE(toolbox_moves_and_sweep_hint) {
+    CHECK_LOAD("workplane.slvs");
+    WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    WindowsShown shownWindows;
+    ToolboxWindow *tb = &SS.TB;
+    tb->Show();
+    CHECK_TRUE(FindRow(tb, "mark a design variable above") >= 0);
+    int r = FindRow(tb, G()->PoseMoveName(1));
+    CHECK_TRUE(r >= 0 && RowText(tb, r).find("trapezoid") != std::string::npos);
+    CHECK_TRUE(Click(tb, r, "trapezoid"));
+    CHECK_TRUE(tb->edit.meaning == TextWindow::Edit::POSE_JERK && tb->edit.i == 2);
+    tb->EditControlDone("modified sine");
+    CHECK_TRUE(G()->poseLaw[2] == Group::LAW_MODIFIED_SINE);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    tb->Show();
+    r = FindRow(tb, G()->PoseMoveName(1));
+    CHECK_TRUE(RowText(tb, r).find("modified sine") != std::string::npos);
+    CHECK_TRUE(SS.poseTiming.moves[1].law == Group::LAW_MODIFIED_SINE);
+    (void)hg;
 }
 
 // A clearance watched through the moves: what it measures at each step, as

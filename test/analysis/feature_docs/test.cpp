@@ -603,7 +603,8 @@ TEST_CASE(docs_motion_tools) {
     ShootRows(&SS.TB, "motion_tools.png", "motion tools", "", 900);
     // Each part of it, for the guide.
     ShootRows(&SS.TB, "guide_tools_watched.png", "watched", "design variables", 900);
-    ShootRows(&SS.TB, "guide_tools_design.png", "design variables", "near singular", 900);
+    ShootRows(&SS.TB, "guide_tools_design.png", "design variables", " moves ", 900);
+    ShootRows(&SS.TB, "guide_tools_moves.png", " moves ", "near singular", 900);
     ShootRows(&SS.TB, "guide_tools_checks.png", "near singular", "export", 900);
     ShootRows(&SS.TB, "guide_tools_export.png", "export", "", 900);
     // A dimension's page, where it's watched, or made a design variable.

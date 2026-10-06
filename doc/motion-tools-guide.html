@@ -153,7 +153,10 @@ a design variable that has been swept, and the path of its tip previewed.</figca
   <li><b>design variables</b>: the dimensions of the mechanism the tools may vary
       (<a href="#design">section 6</a>).</li>
   <li><b>sweep</b>: one design variable tried at several values, with the paths drawn
-      over the sketch (<a href="#sweep">section 7</a>).</li>
+      over the sketch (<a href="#sweep">section 7</a>). Until a design variable
+      is marked, this row only says to mark one.</li>
+  <li><b>moves</b>: each move's shape (trapezoid, S-curve or a cam law), its
+      time and what set it (<a href="#laws">section 9</a>).</li>
   <li><b>near singular</b>: how near each move comes to a singular position
       (<a href="#singular">section 8</a>).</li>
   <li><b>export</b>: the table and plots; the paths as splines; the moves for a
@@ -329,13 +332,18 @@ and elbow turn orange at the end.</figcaption></figure>
 <!-- ===================================================================== -->
 <h2 id="laws">9. The shape of a move: trapezoid, S-curve and cam laws</h2>
 
-<p>This is in the <b>motion window</b> (<span class="link">[motion]</span> on
-the pose row), not the motion tools. Each move speeds up from rest and slows
-down to rest at the next pose. Its <b>shape</b> says how.</p>
+<p>Each move speeds up from rest and slows down to rest at the next pose. Its
+<b>shape</b> says how. It's set in the <b>moves</b> section of the motion
+tools, or in the <b>shape</b> column of the motion window's moves table
+(<span class="link">[motion]</span> on the pose row); both do the same.</p>
+
+<figure><img src="docs/guide_tools_moves.png" alt="The moves, in the motion tools">
+<figcaption>The moves section of the motion tools. Click a shape to change it.</figcaption></figure>
 
 <ol class="steps">
-  <li>Open the motion window and find the <b>moves</b> table.</li>
-  <li>Click the move's entry in the <b>shape</b> column and type one of:
+  <li>Find the move in the motion tools' <b>moves</b> section, or in the motion
+      window's moves table.</li>
+  <li>Click its <b>shape</b> and type one of:
     <ul>
       <li><code>trapezoid</code> (the default): speeds up evenly, goes steadily,
           slows evenly. How long it speeds up for is in the <b>speeds up</b>
@@ -461,6 +469,9 @@ each overlay:</p>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>
+  <tr><td>No sweep to run</td>
+      <td>The sweep row appears once a design variable is marked
+          (<a href="#design">section 6</a>).</td></tr>
   <tr><td>The motion tools only list four steps to begin</td>
       <td>The active group has fewer than two poses, or pose mode is off. Activate
           the mechanism's group, then follow <a href="#begin">section 2</a>.</td></tr>
