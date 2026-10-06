@@ -837,6 +837,101 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     }
 }
 
+GraphicsWindow::Overlay *GraphicsWindow::FindOverlay(const std::string &name) {
+    for(Overlay &o : overlays) {
+        if(o.name == name) return &o;
+    }
+    return NULL;
+}
+
+// Made if there's none of that name yet, and shown; or what it draws changed.
+void GraphicsWindow::SetOverlay(const std::string &name, std::vector<OverlayLine> lines,
+                                std::vector<OverlayMark> marks) {
+    Overlay *o = FindOverlay(name);
+    if(!o) {
+        overlays.emplace_back();
+        o = &overlays.back();
+        o->name = name;
+        o->shown = true;
+    }
+    o->lines = std::move(lines);
+    o->marks = std::move(marks);
+    o->dirty = true;
+    Invalidate();
+}
+
+void GraphicsWindow::ShowOverlay(const std::string &name, bool shown) {
+    Overlay *o = FindOverlay(name);
+    if(!o || o->shown == shown) return;
+    o->shown = shown;
+    Invalidate();
+}
+
+void GraphicsWindow::RemoveOverlay(const std::string &name) {
+    for(size_t i = 0; i < overlays.size(); i++) {
+        if(overlays[i].name != name) continue;
+        overlays.erase(overlays.begin() + i);
+        Invalidate();
+        return;
+    }
+}
+
+// In front of the path preview, and of everything but the dimensions.
+static Canvas::hStroke OverlayStroke(Canvas *canvas, RgbaColor color, double width) {
+    Canvas::Stroke stroke = {};
+    stroke.layer = Canvas::Layer::FRONT;
+    stroke.zIndex = 4;
+    stroke.unit = Canvas::Unit::PX;
+    stroke.width = width;
+    stroke.color = color;
+    return canvas->GetStroke(stroke);
+}
+
+static void DrawOverlayLines(Canvas *canvas, const GraphicsWindow::Overlay &o) {
+    for(const GraphicsWindow::OverlayLine &line : o.lines) {
+        Canvas::hStroke hcs = OverlayStroke(canvas, line.color, line.width);
+        for(size_t j = 1; j < line.points.size(); j++) {
+            canvas->DrawLine(line.points[j - 1], line.points[j], hcs);
+        }
+    }
+}
+
+// The lines, which are the same however they're viewed, so cached; and then,
+// unless only the lines are wanted, the marks, which are sized on the screen.
+void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
+    for(Overlay &o : overlays) {
+        if(!o.shown) continue;
+        if(cached) {
+            DrawOverlayLines(canvas, o);
+            continue;
+        }
+        if(o.batch == NULL && this->canvas != NULL) {
+            o.batch = this->canvas->CreateBatch();
+            o.dirty = true;
+        }
+        if(o.batch != NULL) {
+            if(o.dirty) {
+                o.batch->Clear();
+                DrawOverlayLines(&*o.batch, o);
+                o.batch->Finalize();
+                o.dirty = false;
+            }
+            o.batch->Draw();
+        } else {
+            DrawOverlayLines(canvas, o);
+        }
+        if(o.marks.empty()) continue;
+        const Camera &camera = canvas->GetCamera();
+        Vector tu = camera.projRight.Plus(camera.projUp).WithMagnitude(5 / camera.scale),
+               tv = camera.projRight.Minus(camera.projUp).WithMagnitude(5 / camera.scale);
+        for(const OverlayMark &mark : o.marks) {
+            Canvas::hStroke hcs = OverlayStroke(canvas, mark.color, 2);
+            canvas->DrawLine(mark.at.Minus(tu), mark.at.Plus(tu), hcs);
+            canvas->DrawLine(mark.at.Minus(tv), mark.at.Plus(tv), hcs);
+        }
+    }
+}
+
 void GraphicsWindow::Draw(Canvas *canvas) {
     const Camera &camera = canvas->GetCamera();
 
@@ -928,6 +1023,9 @@ void GraphicsWindow::Draw(Canvas *canvas) {
         DrawPosePreview(canvas, /*cached=*/true);
     }
     DrawPosePreview(canvas, /*cached=*/false);
+
+    // And over that, what the motion tools found.
+    DrawOverlays(canvas, /*cached=*/false);
 
     // How the last fit of an image to the sketch went.
     DrawImageFit(canvas);

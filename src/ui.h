@@ -807,6 +807,35 @@ public:
     bool previewDirty, previewEditedDirty;
     enum class PreviewPart { ALL, STILL, EDITED };
 
+    // Drawn over the sketch by the motion tools, as the family of paths a
+    // sweep finds: each overlay named, shown or hidden, its lines in the
+    // sketch's own coordinates drawn in a batch of its own, again only when
+    // they change; and places marked with a cross, sized on the screen.
+    struct OverlayLine {
+        std::vector<Vector> points;
+        RgbaColor           color;
+        double              width;
+    };
+    struct OverlayMark {
+        Vector              at;
+        RgbaColor           color;
+    };
+    struct Overlay {
+        std::string                  name;
+        bool                         shown;
+        std::vector<OverlayLine>     lines;
+        std::vector<OverlayMark>     marks;
+        std::shared_ptr<BatchCanvas> batch;
+        bool                         dirty;
+    };
+    std::vector<Overlay> overlays;
+    Overlay *FindOverlay(const std::string &name);
+    void SetOverlay(const std::string &name, std::vector<OverlayLine> lines,
+                    std::vector<OverlayMark> marks = {});
+    void ShowOverlay(const std::string &name, bool shown);
+    void RemoveOverlay(const std::string &name);
+    void DrawOverlays(Canvas *canvas, bool cached);
+
     // These parameters define the map from 2d screen coordinates to the
     // coordinates of the 3d sketch points. We will use an axonometric
     // projection.

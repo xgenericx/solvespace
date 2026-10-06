@@ -929,6 +929,37 @@ public:
     // Whether the preview's sample j is in a move into or out of the pose
     // being edited, which editing it changes.
     bool PoseSampleEdited(size_t j);
+    // What the moves of the active group would be, were some dimensions
+    // otherwise: with pose -1, each that value everywhere, at every pose too;
+    // or with a pose given, its value there. All
+    // that walking them finds, for each move, and of each of the group's
+    // points, where it is at each step from the first pose to the last; and
+    // as the moves would be timed, the dimensions timed, and their values at
+    // each step, and how long the moves would take, all of them, blended.
+    struct PoseOverride {
+        hConstraint c;
+        int         pose;
+        double      value;
+    };
+    struct PoseWalkResult {
+        bool                                    walked;
+        bool                                    solved;
+        int                                     steps;
+        std::vector<int>                        segmentDof, segmentSolved, mismatch;
+        std::vector<std::vector<hConstraint>>   pastLimits;
+        std::vector<hEntity>                    points;
+        std::vector<std::vector<Vector>>        pointsAt;
+        std::vector<hConstraint>                dims;
+        std::vector<std::vector<double>>        values;
+        std::vector<PoseMoveTiming>             moves;
+        double                                  time;
+        const std::vector<Vector> *PathOf(hEntity point) const;
+        bool PastAnyLimit() const;
+    };
+    // Without changing the sketch, or what's shown of its moves; false if the
+    // group can't be walked, or a dimension given isn't one of it.
+    bool WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &overrides,
+                      PoseWalkResult *result);
     // The last fit of an image to the sketch over it, shown in the text
     // window, and drawn over the sketch while it is.
     struct {

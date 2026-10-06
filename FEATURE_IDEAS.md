@@ -73,10 +73,12 @@ point paths, flags and timing.
 - **How:** factor `WalkPoseMoves` so its outputs go to a result struct, not `posePreview` / `poseWalk`, and apply overrides inside its existing `saved` / `putSolvedBack` bracket.
 - **Scheduling:** time-sliced, one walk per slice or less, cached by fingerprint like the walk cache.
 - **Used by:** design sweeps (B4), optimizer (B2), sensitivity (B5), Monte Carlo (C12), auto-blend (A6), workspace (C5).
+- **Status (3.2.eric4):** `SolveSpaceUI::WalkPoseWith(hg, overrides, &result)` in `pose.cpp`. Each override is a dimension and a value, everywhere (pose -1, its own value and every pose's) or at one pose. It sets those, walks the whole of the moves from scratch with the walk cache, preview, walk and timing set aside, collects each move's dof / solved / mismatch / past-limit dimensions, every group point's place at every step, the timed dimensions' values and the moves' timing and total time, then puts all of it and the values back. Not sliced yet: one call is one whole walk (tens of ms on the triamp sketch), so callers slice by walks. Overriding timings is still to do.
 
 ### H5. Overlay layers in the graphics window — V3 E1
 - **What:** extra cached batches drawn after the preview: sweep families, workspace clouds, collision markers, vectors, heat-mapped paths. Each can be toggled.
 - **How:** the same pattern as `previewCanvas` / `previewEditedCanvas`, a list of `(BatchCanvas, visible, dirty)`.
+- **Status (3.2.eric4):** `GraphicsWindow::overlays`, set by name with `SetOverlay(name, lines, marks)` (polylines with a colour and pixel width; marks drawn as screen-sized crosses), `ShowOverlay`, `RemoveOverlay`, `FindOverlay`. Each overlay's lines are cached in a batch of their own, rebuilt only when set again; cleared when a file is opened.
 
 ---
 

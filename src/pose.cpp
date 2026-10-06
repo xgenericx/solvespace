@@ -1820,6 +1820,109 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     }
 }
 
+const std::vector<Vector> *SolveSpaceUI::PoseWalkResult::PathOf(hEntity point) const {
+    for(size_t i = 0; i < points.size() && i < pointsAt.size(); i++) {
+        if(points[i] == point) return &pointsAt[i];
+    }
+    return NULL;
+}
+
+bool SolveSpaceUI::PoseWalkResult::PastAnyLimit() const {
+    for(const auto &past : pastLimits) {
+        if(!past.empty()) return true;
+    }
+    return false;
+}
+
+// Walked as it is, but with those values, from the start: what was found of
+// the moves as they are isn't to be used, nor what's found now kept, nor shown.
+// Then everything as it was, the values too.
+bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &overrides,
+                                PoseWalkResult *result) {
+    *result = {};
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || hg != GW.activeGroup || !g->PoseModeActive()) return false;
+    for(const PoseOverride &o : overrides) {
+        Constraint *c = SK.constraint.FindByIdNoOops(o.c);
+        if(!c || c->group != hg || o.pose < -1 || o.pose >= g->PoseCount()) return false;
+        if(!std::isfinite(o.value)) return false;
+    }
+    std::vector<Constraint> valuesWere;
+    for(const PoseOverride &o : overrides) {
+        bool kept = false;
+        for(const Constraint &c : valuesWere) kept = kept || c.h == o.c;
+        if(!kept) valuesWere.push_back(*SK.GetConstraint(o.c));
+    }
+    // Its own value, everywhere: at every pose too, if it has them.
+    for(const PoseOverride &o : overrides) {
+        Constraint *c = SK.GetConstraint(o.c);
+        if(o.pose < 0) {
+            c->valA = o.value;
+            for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = o.value;
+        } else {
+            c->poseValue[o.pose] = o.value;
+        }
+    }
+
+    auto shownPreview = std::move(posePreview);
+    auto shownWalk = poseWalk;
+    auto shownTiming = poseTiming;
+    WalkCache shownCache = std::move(walkCache);
+    bool previewDirty = GW.previewDirty, previewEditedDirty = GW.previewEditedDirty;
+    bool editDrag = g->poseEditDrag, sFree = g->poseSFree;
+
+    posePreview = {};
+    walkCache = {};
+    poseWalk.dirty = true;
+    poseWalk.inProgress = false;
+    poseWalk.walking = true;
+    sys.jacobianByAD = poseWalk.byAD;
+    WalkPoseMoves(/*budget=*/0);
+    sys.jacobianByAD = false;
+    poseWalk.walking = false;
+    sys.canSolveAgain = false;
+
+    PoseWalkResult &r = *result;
+    r.walked = (poseWalk.group == hg);
+    if(r.walked) {
+        r.steps = SK.GetGroup(hg)->PoseSteps();
+        r.segmentDof = poseWalk.segmentDof;
+        r.segmentSolved = poseWalk.segmentSolved;
+        r.mismatch = poseWalk.mismatch;
+        r.pastLimits = poseWalk.pastLimits;
+        r.points = poseWalk.points;
+        r.pointsAt = std::move(poseWalk.pointsAt);
+        r.solved = true;
+        for(int ok : r.segmentSolved) r.solved = r.solved && ok;
+        const auto &tm = poseTiming;
+        if(tm.group == hg) {
+            r.dims = tm.dims;
+            r.values = tm.values;
+            r.moves = tm.moves;
+            if(!tm.start.empty() && tm.start.size() == tm.moves.size()) {
+                r.time = tm.start.back() + tm.moves.back().time;
+            }
+        }
+    }
+
+    posePreview = std::move(shownPreview);
+    poseWalk = std::move(shownWalk);
+    poseTiming = std::move(shownTiming);
+    walkCache = std::move(shownCache);
+    GW.previewDirty = previewDirty;
+    GW.previewEditedDirty = previewEditedDirty;
+    for(const Constraint &was : valuesWere) {
+        Constraint *c = SK.GetConstraint(was.h);
+        c->valA = was.valA;
+        for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = was.poseValue[i];
+    }
+    if((g = SK.group.FindByIdNoOops(hg)) != NULL) {
+        g->poseEditDrag = editDrag;
+        g->poseSFree = sFree;
+    }
+    return r.walked;
+}
+
 static bool Finite(Vector v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }

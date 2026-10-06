@@ -3426,6 +3426,34 @@ TEST_CASE(path_preview_cached) {
     CHECK_TRUE(cached.lines > 0);
 }
 
+// What the motion tools draw over the sketch: each overlay by name, drawn
+// unless hidden, changed in place, and gone when removed or another file is
+// opened.
+TEST_CASE(overlays) {
+    CHECK_LOAD("workplane.slvs");
+    auto drawn = [] {
+        CachedLines cached;
+        SS.GW.DrawOverlays(&cached, /*cached=*/true);
+        return cached.lines;
+    };
+    RgbaColor red = RgbaColor::FromFloat(1, 0, 0);
+    Vector a = Vector::From(0, 0, 0), b = Vector::From(10, 0, 0), c = Vector::From(10, 10, 0);
+    SS.GW.SetOverlay("sweep", { { { a, b, c }, red, 2 }, { { a, c }, red, 1 } }, { { b, red } });
+    SS.GW.SetOverlay("other", { { { a, b }, red, 1 } });
+    CHECK_TRUE(drawn() == 4);
+    SS.GW.ShowOverlay("sweep", false);
+    CHECK_TRUE(drawn() == 1);
+    SS.GW.ShowOverlay("sweep", true);
+    SS.GW.SetOverlay("sweep", { { { a, b }, red, 2 } });
+    CHECK_TRUE(drawn() == 2);
+    CHECK_TRUE(SS.GW.FindOverlay("sweep")->dirty && SS.GW.FindOverlay("sweep")->marks.empty());
+    SS.GW.RemoveOverlay("other");
+    CHECK_TRUE(SS.GW.FindOverlay("other") == NULL);
+    CHECK_TRUE(drawn() == 1);
+    CHECK_LOAD("workplane.slvs");
+    CHECK_TRUE(SS.GW.overlays.empty());
+}
+
 // Drawing a circle in a pose group, with its paths previewed and its page
 // shown, then cancelling it with Esc, which undoes it: the page is shown
 // again before the sketch is generated from what the undo restored, while
@@ -3911,6 +3939,112 @@ TEST_CASE(walked_quickly_as_in_full) {
     CHECK_LOAD("workplane.slvs");
     WalkedArm();
     CheckWalkedQuicklyAsInFull(helper);
+}
+
+// The moves walked as they would be with some dimensions otherwise, without
+// changing the sketch or what's shown of its moves: as they are, with none;
+// with a longer upper arm, everywhere, the elbow further out, the tip where
+// it was, as that drives; and with the tip elsewhere at one pose, there.
+TEST_CASE(walked_with_overrides) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const std::vector<hEntity> points = SS.poseWalk.points;
+    const std::vector<std::vector<Vector>> pointsAt = SS.poseWalk.pointsAt;
+    const std::vector<std::vector<Vector>> paths = SS.posePreview.paths;
+    const size_t frames = SS.posePreview.frames.size();
+    const std::vector<std::vector<double>> values = SS.poseTiming.values;
+    const std::vector<hConstraint> dims = SS.poseTiming.dims;
+    std::vector<double> params;
+    for(const Param &p : SK.param) params.push_back(p.val);
+    const Constraint upperWas = *Get(arm.upperLength), tipXWas = *Get(arm.tipX);
+    const double s = G()->poseS;
+    Vector shoulder = PointAt(arm.shoulder);
+    auto unchanged = [&] {
+        CHECK_TRUE(SS.poseWalk.points == points && SS.poseWalk.pointsAt.size() == pointsAt.size());
+        for(size_t i = 0; i < pointsAt.size(); i++) {
+            for(size_t k = 0; k < pointsAt[i].size(); k++) {
+                CHECK_TRUE(SS.poseWalk.pointsAt[i][k].Equals(pointsAt[i][k]));
+            }
+        }
+        CHECK_TRUE(SS.posePreview.paths.size() == paths.size());
+        for(size_t i = 0; i < paths.size(); i++) {
+            for(size_t k = 0; k < paths[i].size(); k++) {
+                CHECK_TRUE(SS.posePreview.paths[i][k].Equals(paths[i][k]));
+            }
+        }
+        CHECK_TRUE(SS.posePreview.frames.size() == frames);
+        CHECK_TRUE(SS.poseTiming.values == values && SS.poseTiming.dims == dims);
+        size_t i = 0;
+        for(const Param &p : SK.param) CHECK_TRUE(p.val == params[i++]);
+        CHECK_TRUE(Get(arm.upperLength)->Equals(upperWas) && Get(arm.tipX)->Equals(tipXWas));
+        CHECK_TRUE(G()->poseS == s);
+    };
+
+    SolveSpaceUI::PoseWalkResult same;
+    CHECK_TRUE(SS.WalkPoseWith(hg, {}, &same));
+    unchanged();
+    CHECK_TRUE(same.solved && !same.PastAnyLimit() && same.points == points);
+    CHECK_TRUE(same.dims == dims && same.values.size() == values.size());
+    CHECK_TRUE(same.time > 0);
+    for(size_t i = 0; i < pointsAt.size(); i++) {
+        for(size_t k = 0; k < pointsAt[i].size(); k++) {
+            CHECK_TRUE(same.pointsAt[i][k].Minus(pointsAt[i][k]).Magnitude() < 1e3 * LENGTH_EPS);
+        }
+    }
+
+    SolveSpaceUI::PoseWalkResult longer;
+    CHECK_TRUE(SS.WalkPoseWith(hg, { { arm.upperLength, -1, 11 } }, &longer));
+    unchanged();
+    CHECK_TRUE(longer.solved);
+    const std::vector<Vector> *elbow = longer.PathOf(arm.elbow), *tip = longer.PathOf(arm.tip),
+                              *tipWas = same.PathOf(arm.tip), *elbowWas = same.PathOf(arm.elbow);
+    CHECK_TRUE(elbow && tip && tipWas && elbowWas);
+    double moved = 0;
+    for(size_t k = 0; k < elbow->size(); k++) {
+        CHECK_EQ_EPS((*elbow)[k].Minus(shoulder).Magnitude(), 11);
+        moved = max(moved, (*elbow)[k].Minus((*elbowWas)[k]).Magnitude());
+    }
+    CHECK_TRUE(moved > 0.5);
+    // In the move the tip drives, the middle one, where it was.
+    int steps = longer.steps;
+    for(int k = 2 * steps + 1; k < 3 * steps; k++) {
+        CHECK_TRUE((*tip)[k].Minus((*tipWas)[k]).Magnitude() < 1e-6);
+    }
+
+    SolveSpaceUI::PoseWalkResult elsewhere;
+    CHECK_TRUE(SS.WalkPoseWith(hg, { { arm.tipX, 2, tipXWas.poseValue[2] + 1 } }, &elsewhere));
+    unchanged();
+    int at = 2 * elsewhere.steps;
+    tip = elsewhere.PathOf(arm.tip);
+    CHECK_TRUE(elsewhere.solved && tip);
+    CHECK_EQ_EPS((*tip)[at].x, (*tipWas)[at].x + 1);
+    CHECK_EQ_EPS((*tip)[0].x, (*tipWas)[0].x);
+
+    // Not of the group, or no pose of it, it can't be.
+    SolveSpaceUI::PoseWalkResult refused;
+    CHECK_FALSE(SS.WalkPoseWith(hg, { { arm.tipX, 7, 0 } }, &refused));
+    CHECK_FALSE(SS.WalkPoseWith(hg, { { hConstraint{ 0xfffff }, -1, 0 } }, &refused));
+    unchanged();
+
+    // And just as the moves are when it's so.
+    Constraint *c = Get(arm.upperLength);
+    c->valA = 11;
+    for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = 11;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(SS.poseWalk.points == longer.points);
+    double worst = 0;
+    for(size_t i = 0; i < longer.pointsAt.size(); i++) {
+        for(size_t k = 0; k < longer.pointsAt[i].size(); k++) {
+            worst = max(worst, SS.poseWalk.pointsAt[i][k].Minus(longer.pointsAt[i][k]).Magnitude());
+        }
+    }
+    CHECK_TRUE(worst < 1e3 * LENGTH_EPS);
+    CHECK_TRUE(SS.poseTiming.dims == longer.dims);
+    CHECK_EQ_EPS(SS.poseTiming.start.back() + SS.poseTiming.moves.back().time, longer.time);
 }
 
 // The group's lines and curves are drawn at every step of the moves, which

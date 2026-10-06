@@ -440,6 +440,8 @@ void GraphicsWindow::Init() {
     dimSolidModel = true;
     context.active = false;
     toolbarHovered = Command::NONE;
+    // What the tools drew over the last file is nothing to do with this one.
+    overlays.clear();
 
     if(!window) {
         window = Platform::CreateWindow();
@@ -456,6 +458,10 @@ void GraphicsWindow::Init() {
                 previewCanvas = NULL;
                 previewEditedCanvas = NULL;
                 previewDirty = true;
+                for(Overlay &o : overlays) {
+                    o.batch = NULL;
+                    o.dirty = true;
+                }
             };
             window->onRender = std::bind(&GraphicsWindow::Paint, this);
             window->onKeyboardEvent = std::bind(&GraphicsWindow::KeyboardEvent, this, _1);
