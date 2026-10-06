@@ -294,8 +294,95 @@ double ConstraintBase::FollowedValue() const {
 // one that it follows from a joint angle, or, driving a move between its
 // group's poses, the one it has at the group's S, going in proportion from
 // its value in the pose that the move is from to that in the one it goes to.
+bool ConstraintBase::curveByLength = false;
+bool ConstraintBase::smoothThroughPoses = false;
+
+// PROTOTYPE (A2): the tangent at pose i, per unit of S, Catmull-Rom; none at
+// the first and last.
+static double PoseTangent(const ConstraintBase *c, int i, int n) {
+    if(i <= 0 || i >= n - 1) return 0;
+    return (c->poseValue[i + 1] - c->poseValue[i - 1]) / 2;
+}
+static void HermiteWeights(double t, double *h00, double *h10, double *h01, double *h11) {
+    double t2 = t * t, t3 = t2 * t;
+    *h00 = 2 * t3 - 3 * t2 + 1;
+    *h10 = t3 - 2 * t2 + t;
+    *h01 = -2 * t3 + 3 * t2;
+    *h11 = t3 - t2;
+}
+
+// PROTOTYPE (A1): length along a spline from t = 0, from a table of it at
+// fine steps of t, kept for as long as the spline is where it was.
+struct LengthTable {
+    hEntity             curve;
+    std::vector<Vector> at;
+    std::vector<double> t, L;
+};
+static const LengthTable &LengthsOf(const EntityBase *cubic) {
+    static LengthTable table;
+    int n = cubic->CubicSegments();
+    std::vector<Vector> at;
+    for(int k = 0; k <= n; k++) at.push_back(cubic->CubicAtNum(k));
+    for(int k = 0; k < n; k++) at.push_back(cubic->CubicAtNum(k + 0.5, 1));
+    bool same = table.curve == cubic->h && table.at.size() == at.size();
+    for(size_t i = 0; same && i < at.size(); i++) same = table.at[i].Equals(at[i], 1e-12);
+    if(same) return table;
+    table.curve = cubic->h;
+    table.at = at;
+    table.t.clear();
+    table.L.clear();
+    const int PER = 256;
+    double sum = 0;
+    Vector before = cubic->CubicAtNum(0);
+    for(int i = 0; i <= n * PER; i++) {
+        double t = (double)i / PER;
+        Vector p = cubic->CubicAtNum(t);
+        sum += p.Minus(before).Magnitude();
+        before = p;
+        table.t.push_back(t);
+        table.L.push_back(sum);
+    }
+    return table;
+}
+static double CurveLengthTo(const EntityBase *cubic, double t) {
+    const LengthTable &lt = LengthsOf(cubic);
+    t = max(0.0, min(lt.t.back(), t));
+    size_t i = std::upper_bound(lt.t.begin(), lt.t.end(), t) - lt.t.begin();
+    if(i == 0) return 0;
+    if(i >= lt.t.size()) return lt.L.back();
+    double f = (t - lt.t[i - 1]) / (lt.t[i] - lt.t[i - 1]);
+    return lt.L[i - 1] + f * (lt.L[i] - lt.L[i - 1]);
+}
+static double CurveTAtLength(const EntityBase *cubic, double L, double lo, double hi) {
+    const LengthTable &lt = LengthsOf(cubic);
+    L = max(0.0, min(lt.L.back(), L));
+    size_t i = std::upper_bound(lt.L.begin(), lt.L.end(), L) - lt.L.begin();
+    if(i == 0) return 0;
+    if(i >= lt.L.size()) return lt.t.back();
+    double f = (L - lt.L[i - 1]) / (lt.L[i] - lt.L[i - 1]);
+    return lt.t[i - 1] + f * (lt.t[i] - lt.t[i - 1]);
+}
+
 Expr *ConstraintBase::ValueExpr() const {
     if(limitHeld) return Expr::From(LimitHeldValue());
+    if(FollowsCurve() && curveByLength && IsPoseDriver()) {
+        // At the S being solved for, which is solved alone, so fixed: the t
+        // as far along by length as S is between the poses' t; and how fast
+        // that changes, so as near for an S near it.
+        Group *g = SK.GetGroup(group);
+        double s0 = PoseSValue();
+        int k = g->PoseSegment(s0);
+        EntityBase *cubic = SK.GetEntity(entityA);
+        double L0 = CurveLengthTo(cubic, poseValue[k]), L1 = CurveLengthTo(cubic, poseValue[k + 1]);
+        double lo = min(poseValue[k], poseValue[k + 1]) - 1,
+               hi = max(poseValue[k], poseValue[k + 1]) + 1;
+        auto tAt = [&](double s) {
+            return CurveTAtLength(cubic, L0 + (s - k) * (L1 - L0), lo, hi);
+        };
+        double t0 = tAt(s0), h = 1e-5, dt = (tAt(s0 + h) - tAt(s0 - h)) / (2 * h);
+        Expr *ds = Expr::From(g->PoseSParam())->Minus(Expr::From(s0));
+        return Expr::From(t0)->Plus(ds->Times(Expr::From(dt)));
+    }
     if(ConstraintBase *leader = JointLeader()) {
         Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
                                                    : Expr::From(leader->valA);
@@ -307,6 +394,17 @@ Expr *ConstraintBase::ValueExpr() const {
         Group *g = SK.GetGroup(group);
         int k = g->PoseSegment(PoseSValue());
         Expr *t = Expr::From(g->PoseSParam())->Minus(Expr::From((double)k));
+        if(smoothThroughPoses) {
+            int n = g->PoseCount();
+            Expr *t2 = t->Times(t), *t3 = t2->Times(t);
+            double m0 = PoseTangent(this, k, n), m1 = PoseTangent(this, k + 1, n);
+            double v0 = poseValue[k], v1 = poseValue[k + 1];
+            // v0 h00 + m0 h10 + v1 h01 + m1 h11, gathered by powers of t.
+            double c3 = 2 * v0 + m0 - 2 * v1 + m1, c2 = -3 * v0 - 2 * m0 + 3 * v1 - m1,
+                   c1 = m0, c0 = v0;
+            return Expr::From(c0)->Plus(t->Times(Expr::From(c1)))
+                ->Plus(t2->Times(Expr::From(c2)))->Plus(t3->Times(Expr::From(c3)));
+        }
         return Expr::From(poseValue[k])->Plus(
                t->Times(Expr::From(poseValue[k + 1] - poseValue[k])));
     }
@@ -318,6 +416,7 @@ Expr *ConstraintBase::ValueExpr() const {
 // to its mirror image on the way; nor one in a group where all of them are
 // only measurements.
 bool ConstraintBase::CanBePosed() const {
+    if(FollowsCurve()) return true;
     if(!HasLabel() || type == Type::COMMENT) return false;
     // A clearance only ever measures.
     if(type == Type::CLEARANCE) return false;
@@ -535,7 +634,15 @@ double ConstraintBase::ValueAtPose(double s) const {
         return jointRatio * leader->ValueAtPose(s) + jointOffset;
     }
     if(IsPosed()) {
-        int k = SK.GetGroup(group)->PoseSegment(s);
+        Group *g = SK.GetGroup(group);
+        int k = g->PoseSegment(s);
+        if(smoothThroughPoses) {
+            double h00, h10, h01, h11;
+            HermiteWeights(s - k, &h00, &h10, &h01, &h11);
+            int n = g->PoseCount();
+            return h00 * poseValue[k] + h10 * PoseTangent(this, k, n) +
+                   h01 * poseValue[k + 1] + h11 * PoseTangent(this, k + 1, n);
+        }
         return poseValue[k] + (s - k) * (poseValue[k + 1] - poseValue[k]);
     }
     return IsJointAngle() ? JointAngleValue() : valA;
@@ -609,6 +716,8 @@ void ConstraintBase::ModifyToSatisfy() {
         valA = acos(c)*180/PI;
     } else if(type == Type::CLEARANCE) {
         valA = ClearanceBetween(entityA, entityB);
+    } else if(FollowsCurve()) {
+        valA = ParamValueNow(ParamAt(0), valA);
     } else if(type == Type::PT_ON_LINE) {
         EntityBase *eln = SK.GetEntity(entityA);
         EntityBase *ea = SK.GetEntity(eln->point[0]);
@@ -1326,7 +1435,9 @@ void ConstraintBase::Generate(ParamList *l) {
 
 void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                                        bool forReference) const {
-    if(ActsAsReference() && !forReference) return;
+    // PROTOTYPE (A1): a place on a spline stays on it, whether its parameter
+    // drives the move or not.
+    if(ActsAsReference() && !forReference && !FollowsCurve()) return;
 
     // A clearance only measures, by curves, not by any equation.
     if(type == Type::CLEARANCE) return;
@@ -2132,6 +2243,10 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             ExprVector on = cubic->CubicAtExprs(Expr::From(t), k, 0, workplane);
             ExprVector pt = SK.GetEntity(ptA)->PointGetExprsInWorkplane(workplane);
             AddEq(l, on.Minus(pt));
+            // PROTOTYPE (A1): and where along it, driven by S.
+            if(FollowsCurve() && !forReference && IsPoseDriver()) {
+                AddEq(l, Expr::From(t)->Minus(exA), 3);
+            }
             return;
         }
 
