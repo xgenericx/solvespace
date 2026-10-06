@@ -53,6 +53,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#sweep">Sweeping a design variable</a></li>
   <li><a href="#singular">Near singular positions</a></li>
   <li><a href="#laws">The shape of a move: trapezoid, S-curve and cam laws</a></li>
+  <li><a href="#sweepgap">Clearance between two groups' sweeps</a></li>
   <li><a href="#splines">The paths as splines</a></li>
   <li><a href="#export">Exporting for a controller</a></li>
   <li><a href="#overlays">What's drawn over the sketch</a></li>
@@ -381,6 +382,40 @@ decides that.</figcaption></figure>
 <figure><img src="docs/cam_law_plots.png" alt="Plots of a cycloidal move">
 <figcaption>Its plots: speed rises and falls as a sine, and acceleration is one whole
 sine wave.</figcaption></figure>
+
+<!-- ===================================================================== -->
+<h2 id="sweepgap">9b. Clearance between two groups' sweeps</h2>
+
+<p>This finds how close two groups ever come, each over all of its own moves:
+the space one group's lines and curves sweep through, against the space
+another's do. It doesn't matter when each passes through, so a gap here is
+safe whatever the timing. The other group can have poses of its own, as a
+second arm does, or none, as a fixed guard or frame doesn't, and then it
+counts as it is.</p>
+
+<ol class="steps">
+  <li>In the motion tools, find <b>clearance between sweeps</b>. It names the
+      other group; <span class="link">[other]</span> picks another one, and
+      groups that move come first.</li>
+  <li>Click <span class="link">[find]</span>. Each group is walked through its
+      moves, and the least gap between the two sweeps is found.</li>
+  <li>Read the result: the <b>least gap</b> (red if the sweeps cross), and when
+      each group is there, as S and the move, plus the time for this group.</li>
+  <li>Both sweeps are drawn faintly over the sketch, this group's in blue and
+      the other's in orange, with the least gap as a red line between the two
+      nearest places. Hide or remove them under <b>drawn over the sketch</b>.</li>
+  <li>Tick <b>the gap under the mouse</b>, then hover between the two sweeps. A
+      yellow line shows the shortest straight line from this group's sweep to
+      the other's that passes through the mouse, with its length. That's the gap
+      at that spot. It's measured in this group's workplane, or in the plane of
+      the screen for a 3D sketch.</li>
+  <li>After the moves change, the section says <i>find it again</i>; click
+      <span class="link">[find]</span> to update it.</li>
+</ol>
+
+<p class="note">Only lines and curves count, not construction geometry or
+solids. Each group is walked as the other is now: if one group is built on
+the other, its sweep is for the other where it stands.</p>
 
 <!-- ===================================================================== -->
 <h2 id="splines">10. The paths as splines</h2>

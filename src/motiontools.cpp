@@ -198,6 +198,482 @@ static hRequest AddPathSpline(const std::vector<Vector> &through, Vector startHa
     return r.h;
 }
 
+//-----------------------------------------------------------------------------
+// The space a group sweeps through, and the gap between two such.
+//-----------------------------------------------------------------------------
+
+// An entity's lines and curves, as short lines.
+static std::vector<std::pair<Vector, Vector>> PiecesNow(hEntity he) {
+    std::vector<std::pair<Vector, Vector>> pieces;
+    SBezierList sbl = {};
+    SK.GetEntity(he)->GenerateBezierCurves(&sbl);
+    for(int i = 0; i < sbl.l.n; i++) {
+        List<Vector> lv = {};
+        sbl.l[i].MakePwlInto(&lv);
+        for(int k = 1; k < lv.n; k++) pieces.push_back({ lv[k - 1], lv[k] });
+        lv.Clear();
+    }
+    sbl.Clear();
+    return pieces;
+}
+
+bool SolveSpaceUI::SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps,
+                                bool *moved) {
+    pieces->clear();
+    *steps = 0;
+    *moved = false;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    // Not what's only there to construct the rest.
+    std::vector<hEntity> curves;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || e.construction) continue;
+        if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) continue;
+        curves.push_back(e.h);
+    }
+    if(curves.empty()) return false;
+    if(!g->PoseModeActive()) {
+        for(hEntity he : curves) {
+            for(const auto &p : PiecesNow(he)) pieces->push_back({ p.first, p.second, -1 });
+        }
+        return true;
+    }
+    // Walked as it is, as if it were the active group, with what's swept
+    // kept at each step.
+    int st = g->PoseSteps(), lastK = (g->PoseCount() - 1) * st;
+    hGroup was = GW.activeGroup;
+    GW.activeGroup = hg;
+    sweepCollect.on = true;
+    sweepCollect.curves = curves;
+    sweepCollect.at.assign(lastK + 1, {});
+    PoseWalkResult r;
+    bool walked = WalkPoseWith(hg, {}, &r);
+    GW.activeGroup = was;
+    auto at = std::move(sweepCollect.at);
+    sweepCollect.on = false;
+    sweepCollect.curves.clear();
+    sweepCollect.at.clear();
+    if(!walked) return false;
+    // Each curve at each step it was solved at; or once, if it doesn't move.
+    int first = -1;
+    for(int k = 0; k <= lastK && first < 0; k++) {
+        if(at[k].size() == curves.size()) first = k;
+    }
+    if(first < 0) return false;
+    for(size_t i = 0; i < curves.size(); i++) {
+        const auto &start = at[first][i];
+        bool moves = false;
+        for(int k = first + 1; k <= lastK && !moves; k++) {
+            if(at[k].size() != curves.size()) continue;
+            const auto &now = at[k][i];
+            if(now.size() != start.size()) {
+                moves = true;
+                break;
+            }
+            for(size_t j = 0; j < now.size() && !moves; j++) {
+                moves = now[j].first.Minus(start[j].first).Magnitude() > 1e3 * LENGTH_EPS ||
+                        now[j].second.Minus(start[j].second).Magnitude() > 1e3 * LENGTH_EPS;
+            }
+        }
+        if(!moves) {
+            for(const auto &p : start) pieces->push_back({ p.first, p.second, -1 });
+            continue;
+        }
+        for(int k = first; k <= lastK; k++) {
+            if(at[k].size() != curves.size()) continue;
+            for(const auto &p : at[k][i]) pieces->push_back({ p.first, p.second, k });
+        }
+    }
+    *steps = st;
+    *moved = true;
+    return true;
+}
+
+namespace {
+// The short lines of a sweep in a tree of boxes, each round those within it,
+// to find what's nearest without trying each against each.
+struct SegmentTree {
+    struct Node {
+        Vector lo, hi;
+        int    left = -1, right = -1, first = 0, count = 0;
+    };
+    std::vector<Node>                                nodes;
+    std::vector<int>                                 order;
+    const std::vector<SolveSpaceUI::SweptPiece>     *pieces = NULL;
+
+    void Build(const std::vector<SolveSpaceUI::SweptPiece> &p) {
+        pieces = &p;
+        order.resize(p.size());
+        for(size_t i = 0; i < p.size(); i++) order[i] = (int)i;
+        nodes.clear();
+        if(!p.empty()) Make(0, (int)p.size());
+    }
+    int Make(int first, int count) {
+        Node nd;
+        nd.lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
+        nd.hi = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE);
+        for(int i = first; i < first + count; i++) {
+            const SolveSpaceUI::SweptPiece &s = (*pieces)[order[i]];
+            for(const Vector &v : { s.a, s.b }) {
+                nd.lo = Vector::From(min(nd.lo.x, v.x), min(nd.lo.y, v.y), min(nd.lo.z, v.z));
+                nd.hi = Vector::From(max(nd.hi.x, v.x), max(nd.hi.y, v.y), max(nd.hi.z, v.z));
+            }
+        }
+        int me = (int)nodes.size();
+        nodes.push_back(nd);
+        if(count <= 8) {
+            nodes[me].first = first;
+            nodes[me].count = count;
+            return me;
+        }
+        Vector size = nd.hi.Minus(nd.lo);
+        int axis = (size.x >= size.y && size.x >= size.z) ? 0 : (size.y >= size.z) ? 1 : 2;
+        auto mid = [&](int i) {
+            const SolveSpaceUI::SweptPiece &s = (*pieces)[i];
+            return s.a.Plus(s.b).Element(axis);
+        };
+        std::nth_element(order.begin() + first, order.begin() + first + count / 2,
+                         order.begin() + first + count,
+                         [&](int a, int b) { return mid(a) < mid(b); });
+        int l = Make(first, count / 2), r = Make(first + count / 2, count - count / 2);
+        nodes[me].left = l;
+        nodes[me].right = r;
+        return me;
+    }
+};
+
+double BoxGap(const SegmentTree::Node &a, const SegmentTree::Node &b) {
+    double sum = 0;
+    for(int i = 0; i < 3; i++) {
+        double d = max(0.0, max(b.lo.Element(i) - a.hi.Element(i),
+                                a.lo.Element(i) - b.hi.Element(i)));
+        sum += d * d;
+    }
+    return sqrt(sum);
+}
+
+// The nearest places on two short lines, and how far apart they are.
+double SegmentGap(Vector p1, Vector q1, Vector p2, Vector q2, Vector *c1, Vector *c2) {
+    Vector d1 = q1.Minus(p1), d2 = q2.Minus(p2), r = p1.Minus(p2);
+    double a = d1.Dot(d1), e = d2.Dot(d2), f = d2.Dot(r);
+    auto clamp = [](double x) { return max(0.0, min(1.0, x)); };
+    double s, t;
+    if(a <= 1e-24 && e <= 1e-24) {
+        s = t = 0;
+    } else if(a <= 1e-24) {
+        s = 0;
+        t = clamp(f / e);
+    } else {
+        double c = d1.Dot(r);
+        if(e <= 1e-24) {
+            t = 0;
+            s = clamp(-c / a);
+        } else {
+            double b = d1.Dot(d2), denom = a * e - b * b;
+            s = (denom > 1e-14 * a * e) ? clamp((b * f - c * e) / denom) : 0;
+            t = (b * s + f) / e;
+            if(t < 0) {
+                t = 0;
+                s = clamp(-c / a);
+            } else if(t > 1) {
+                t = 1;
+                s = clamp((b - c) / a);
+            }
+        }
+    }
+    *c1 = p1.Plus(d1.ScaledBy(s));
+    *c2 = p2.Plus(d2.ScaledBy(t));
+    return c1->Minus(*c2).Magnitude();
+}
+
+// The least gap between all of one and all of the other: pairs of boxes
+// further apart than the least found so far are left.
+double LeastGap(const SegmentTree &A, const SegmentTree &B, int *ia, int *ib,
+                Vector *ca, Vector *cb) {
+    double best = VERY_POSITIVE;
+    *ia = *ib = -1;
+    if(A.nodes.empty() || B.nodes.empty()) return best;
+    std::vector<std::pair<int, int>> stack = { { 0, 0 } };
+    while(!stack.empty()) {
+        std::pair<int, int> at = stack.back();
+        stack.pop_back();
+        const SegmentTree::Node &x = A.nodes[at.first], &y = B.nodes[at.second];
+        if(BoxGap(x, y) >= best) continue;
+        bool leafX = x.left < 0, leafY = y.left < 0;
+        if(leafX && leafY) {
+            for(int i = x.first; i < x.first + x.count; i++) {
+                const SolveSpaceUI::SweptPiece &p = (*A.pieces)[A.order[i]];
+                for(int j = y.first; j < y.first + y.count; j++) {
+                    const SolveSpaceUI::SweptPiece &q = (*B.pieces)[B.order[j]];
+                    Vector c1, c2;
+                    double d = SegmentGap(p.a, p.b, q.a, q.b, &c1, &c2);
+                    if(d < best) {
+                        best = d;
+                        *ia = A.order[i];
+                        *ib = B.order[j];
+                        *ca = c1;
+                        *cb = c2;
+                    }
+                }
+            }
+            continue;
+        }
+        // The bigger of the two split, the nearer half tried first.
+        Vector sx = x.hi.Minus(x.lo), sy = y.hi.Minus(y.lo);
+        bool splitX = leafY || (!leafX && sx.MagSquared() >= sy.MagSquared());
+        std::pair<int, int> one, two;
+        if(splitX) {
+            one = { x.left, at.second };
+            two = { x.right, at.second };
+        } else {
+            one = { at.first, y.left };
+            two = { at.first, y.right };
+        }
+        double d1 = BoxGap(A.nodes[one.first], B.nodes[one.second]),
+               d2 = BoxGap(A.nodes[two.first], B.nodes[two.second]);
+        if(d1 > d2) std::swap(one, two);
+        stack.push_back(two);
+        stack.push_back(one);
+    }
+    return best;
+}
+
+// How far along a ray, in the plane, from (px, py) in the direction
+// (dx, dy), until it meets one of the short lines; or very far.
+double RayHit(const SegmentTree &T, double px, double py, double dx, double dy) {
+    double best = VERY_POSITIVE;
+    if(T.nodes.empty()) return best;
+    std::vector<int> stack = { 0 };
+    while(!stack.empty()) {
+        const SegmentTree::Node &n = T.nodes[stack.back()];
+        stack.pop_back();
+        double t0 = 0, t1 = best;
+        bool miss = false;
+        for(int i = 0; i < 2 && !miss; i++) {
+            // A little wider, for what's on its edge but for rounding.
+            double grow = 1e-9 * (1 + fabs(n.lo.Element(i)) + fabs(n.hi.Element(i)));
+            double p = (i == 0) ? px : py, d = (i == 0) ? dx : dy,
+                   lo = n.lo.Element(i) - grow, hi = n.hi.Element(i) + grow;
+            if(fabs(d) < 1e-15) {
+                if(p < lo || p > hi) miss = true;
+                continue;
+            }
+            double a = (lo - p) / d, b = (hi - p) / d;
+            if(a > b) std::swap(a, b);
+            t0 = max(t0, a);
+            t1 = min(t1, b);
+            if(t0 > t1) miss = true;
+        }
+        if(miss) continue;
+        if(n.left >= 0) {
+            stack.push_back(n.left);
+            stack.push_back(n.right);
+            continue;
+        }
+        for(int i = n.first; i < n.first + n.count; i++) {
+            const SolveSpaceUI::SweptPiece &s = (*T.pieces)[T.order[i]];
+            double ex = s.b.x - s.a.x, ey = s.b.y - s.a.y, denom = dx * ey - dy * ex;
+            double wx = s.a.x - px, wy = s.a.y - py, len = sqrt(ex * ex + ey * ey);
+            if(fabs(denom) <= 1e-12 * len) {
+                // Along the ray itself: met at its nearer end, ahead.
+                if(fabs(wx * dy - wy * dx) > 1e-9 * (1 + len)) continue;
+                double ta = wx * dx + wy * dy, tb = (s.b.x - px) * dx + (s.b.y - py) * dy;
+                double near = min(ta, tb), far = max(ta, tb);
+                if(far <= 1e-9) continue;
+                double t = (near > 1e-9) ? near : 1e-9;
+                if(t < best) best = t;
+                continue;
+            }
+            double t = (wx * ey - wy * ex) / denom, u = (wx * dy - wy * dx) / denom;
+            if(t > 1e-9 && u >= 0 && u <= 1 && t < best) best = t;
+        }
+    }
+    return best;
+}
+
+// The sweeps as found, in trees: as they are, for the least gap; and laid
+// flat in the plane the gap at the mouse is measured in.
+SegmentTree mineTree, theirsTree, mineFlat, theirsFlat;
+std::vector<SolveSpaceUI::SweptPiece> mineFlatPieces, theirsFlatPieces;
+Vector flatOrigin, flatU, flatV;
+bool flatInWorkplane = false;
+}
+
+void SolveSpaceUI::ClearSweepGap() {
+    if(!sweepGap.overlay.empty()) GW.RemoveOverlay(sweepGap.overlay);
+    hGroup other = sweepGap.other;
+    sweepGap = {};
+    sweepGap.other = other;
+    mineTree = theirsTree = mineFlat = theirsFlat = SegmentTree();
+    mineFlatPieces.clear();
+    theirsFlatPieces.clear();
+}
+
+// Laid flat in the active group's workplane, if it has one, or else the plane
+// of the screen, as it's seen now.
+static void LayFlat() {
+    auto &gap = SS.sweepGap;
+    flatInWorkplane = false;
+    Group *g = SK.group.FindByIdNoOops(gap.group);
+    Entity *w = g ? SK.entity.FindByIdNoOops(g->activeWorkplane) : NULL;
+    if(w && w->IsWorkplane()) {
+        flatOrigin = w->WorkplaneGetOffset();
+        Quaternion q = w->Normal()->NormalGetNum();
+        flatU = q.RotationU();
+        flatV = q.RotationV();
+        flatInWorkplane = true;
+    } else {
+        flatOrigin = SS.GW.offset.ScaledBy(-1);
+        flatU = SS.GW.projRight;
+        flatV = SS.GW.projUp;
+    }
+    auto flat = [](const std::vector<SolveSpaceUI::SweptPiece> &from,
+                   std::vector<SolveSpaceUI::SweptPiece> *to) {
+        to->clear();
+        for(const SolveSpaceUI::SweptPiece &p : from) {
+            Vector a = p.a.Minus(flatOrigin), b = p.b.Minus(flatOrigin);
+            to->push_back({ Vector::From(a.Dot(flatU), a.Dot(flatV), 0),
+                            Vector::From(b.Dot(flatU), b.Dot(flatV), 0), p.step });
+        }
+    };
+    flat(gap.mine, &mineFlatPieces);
+    flat(gap.theirs, &theirsFlatPieces);
+    mineFlat.Build(mineFlatPieces);
+    theirsFlat.Build(theirsFlatPieces);
+}
+
+bool SolveSpaceUI::FindSweepGap(hGroup other) {
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    Group *o = SK.group.FindByIdNoOops(other);
+    if(!g || !o || o->h == g->h) {
+        Error(_("Choose another group to find the clearance to."));
+        return false;
+    }
+    bool underMouse = sweepGap.underMouse;
+    ClearSweepGap();
+    sweepGap.underMouse = underMouse;
+    sweepGap.group = g->h;
+    sweepGap.other = other;
+    if(!SweepOfGroup(g->h, &sweepGap.mine, &sweepGap.mySteps, &sweepGap.myMoved) ||
+       !SweepOfGroup(other, &sweepGap.theirs, &sweepGap.theirSteps, &sweepGap.theirMoved)) {
+        Error(_("Both groups need lines or curves, and those in pose mode moves that can be "
+                "walked."));
+        return false;
+    }
+    mineTree.Build(sweepGap.mine);
+    theirsTree.Build(sweepGap.theirs);
+    int ia, ib;
+    sweepGap.least = LeastGap(mineTree, theirsTree, &ia, &ib, &sweepGap.at, &sweepGap.to);
+    if(ia < 0 || ib < 0) return false;
+    sweepGap.atStep = sweepGap.mine[ia].step;
+    sweepGap.toStep = sweepGap.theirs[ib].step;
+    sweepGap.found = true;
+    LayFlat();
+
+    // Drawn over the sketch: both sweeps, faintly, as lines joined end to end
+    // where they meet; and the least gap, in red.
+    std::vector<GraphicsWindow::OverlayLine> lines;
+    auto add = [&](const std::vector<SweptPiece> &pieces, RgbaColor color) {
+        GraphicsWindow::OverlayLine line = { {}, color, 1 };
+        for(const SweptPiece &p : pieces) {
+            if(!line.points.empty() && line.points.back().Equals(p.a)) {
+                line.points.push_back(p.b);
+                continue;
+            }
+            if(line.points.size() > 1) lines.push_back(line);
+            line.points = { p.a, p.b };
+        }
+        if(line.points.size() > 1) lines.push_back(line);
+    };
+    add(sweepGap.mine, RgbaColor::FromFloat(0.3f, 0.8f, 1.0f, 0.25f));
+    add(sweepGap.theirs, RgbaColor::FromFloat(1.0f, 0.6f, 0.2f, 0.35f));
+    RgbaColor red = RgbaColor::FromFloat(1.0f, 0.15f, 0.15f);
+    lines.push_back({ { sweepGap.at, sweepGap.to }, red, 2.5 });
+    sweepGap.overlay = "clearance between sweeps";
+    GW.SetOverlay(sweepGap.overlay, std::move(lines), { { sweepGap.at, red }, { sweepGap.to, red } });
+    ScheduleShowTW();
+    return true;
+}
+
+// Along each way through p, from where it first meets the one sweep to where
+// it first meets the other, the other way: the shortest of those, found among
+// many ways round, then nearer between the two either side of the best.
+bool SolveSpaceUI::SweepGapThrough(Vector p, Vector *from, Vector *to, double *length) {
+    if(!sweepGap.found || mineFlat.nodes.empty() || theirsFlat.nodes.empty()) return false;
+    Vector d = p.Minus(flatOrigin);
+    double px = d.Dot(flatU), py = d.Dot(flatV);
+    auto across = [&](double th, double *ta, double *tb) {
+        double dx = cos(th), dy = sin(th);
+        *ta = RayHit(mineFlat, px, py, dx, dy);
+        *tb = RayHit(theirsFlat, px, py, -dx, -dy);
+        return *ta + *tb;
+    };
+    const int WAYS = 360;
+    double best = VERY_POSITIVE, bestTh = 0, ta, tb;
+    for(int i = 0; i < WAYS; i++) {
+        double th = 2 * PI * i / WAYS, l = across(th, &ta, &tb);
+        if(l < best) {
+            best = l;
+            bestTh = th;
+        }
+    }
+    if(best >= VERY_POSITIVE / 2) return false;
+    double lo = bestTh - 2 * PI / WAYS, hi = bestTh + 2 * PI / WAYS;
+    const double g = (sqrt(5.0) - 1) / 2;
+    double x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo),
+           f1 = across(x1, &ta, &tb), f2 = across(x2, &ta, &tb);
+    for(int i = 0; i < 30; i++) {
+        if(f1 < f2) {
+            hi = x2;
+            x2 = x1;
+            f2 = f1;
+            x1 = hi - g * (hi - lo);
+            f1 = across(x1, &ta, &tb);
+        } else {
+            lo = x1;
+            x1 = x2;
+            f1 = f2;
+            x2 = lo + g * (hi - lo);
+            f2 = across(x2, &ta, &tb);
+        }
+    }
+    double th = (f1 < f2) ? x1 : x2;
+    double l = across(th, &ta, &tb);
+    if(l > best) {
+        th = bestTh;
+        l = across(th, &ta, &tb);
+    }
+    double dx = cos(th), dy = sin(th);
+    auto at = [&](double x, double y) {
+        return flatOrigin.Plus(flatU.ScaledBy(x)).Plus(flatV.ScaledBy(y));
+    };
+    *from = at(px + ta * dx, py + ta * dy);
+    *to = at(px - tb * dx, py - tb * dy);
+    *length = l;
+    return true;
+}
+
+void SolveSpaceUI::UpdateSweepGapAtMouse(Point2d mouse) {
+    auto &gap = sweepGap;
+    bool was = gap.hovering;
+    gap.hovering = false;
+    if(gap.found && gap.underMouse && gap.group == GW.activeGroup) {
+        // Seen otherwise, in 3d, laid flat again as it's seen now.
+        if(!flatInWorkplane && (!flatU.Equals(GW.projRight) || !flatV.Equals(GW.projUp))) {
+            LayFlat();
+        }
+        Vector q = GW.UnProjectPoint(mouse), n = flatU.Cross(flatV),
+               view = GW.projRight.Cross(GW.projUp);
+        bool parallel;
+        Vector p = Vector::AtIntersectionOfPlaneAndLine(n, n.Dot(flatOrigin), q, q.Plus(view),
+                                                        &parallel);
+        if(!parallel) {
+            gap.hovering = SweepGapThrough(p, &gap.chordFrom, &gap.chordTo, &gap.chord);
+        }
+    }
+    if(gap.hovering || was) GW.Invalidate();
+}
+
 std::vector<hConstraint> SolveSpaceUI::PoseExportedJoints(hGroup hg) {
     std::vector<hConstraint> joints, drivers;
     Group *g = SK.group.FindByIdNoOops(hg);

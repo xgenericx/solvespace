@@ -1034,6 +1034,11 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     poseWalk.took = now - started;
     // Till it's done, what the last walk found is what there is.
     poseWalk.deferred = poseWalk.inProgress;
+    // Walked again, as after a change, the gap between sweeps, if found, may
+    // not be as it was.
+    if(!poseWalk.inProgress && sweepGap.found && sweepGap.group == GW.activeGroup) {
+        sweepGap.stale = true;
+    }
     if(poseWalk.dirty && budget > 0) {
         if(!poseWalk.slice) {
             poseWalk.slice = Platform::CreateTimer();
@@ -1403,6 +1408,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
             }
             for(size_t i = 0; i < groupPoints.size(); i++) {
                 poseWalk.pointsAt[i][k] = SK.GetEntity(groupPoints[i])->PointGetNum();
+            }
+            // And, asked for, where those lines and curves are, each as short
+            // lines, for the space that the group sweeps through.
+            auto &sweep = sweepCollect;
+            if(sweep.on && k < (int)sweep.at.size()) {
+                sweep.at[k].clear();
+                for(hEntity he : sweep.curves) sweep.at[k].push_back(piecesOf(he));
             }
         }
     };

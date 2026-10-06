@@ -208,6 +208,7 @@ void ToolboxWindow::ShowTools() {
         ShowDesign(hg);
         ShowMoves(hg);
         ShowChecks(hg);
+        ShowSweepGap(hg);
 
         // Exporting what the moves do; and the paths, as geometry.
         Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E   "
@@ -405,6 +406,100 @@ void ToolboxWindow::ShowChecks(hGroup hg) {
                move.c_str(), Pad(move, 14).c_str(), near ? (int)'m' : (int)'s', value.c_str(),
                Pad(value, 12).c_str(), when.c_str(), (int)'m', near ? "   near singular" : "");
     }
+}
+
+// The groups whose sweeps this group's can be measured against: any other
+// with lines or curves; first those that move between poses.
+static std::vector<hGroup> OtherSweepGroups(hGroup hg) {
+    std::vector<hGroup> moving, still;
+    for(hGroup other : SK.groupOrder) {
+        if(other == hg || other == Group::HGROUP_REFERENCES) continue;
+        bool any = false;
+        for(const Entity &e : SK.entity) {
+            if(e.group != other || e.construction) continue;
+            if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) continue;
+            any = true;
+            break;
+        }
+        if(!any) continue;
+        (SK.GetGroup(other)->PoseModeActive() ? moving : still).push_back(other);
+    }
+    moving.insert(moving.end(), still.begin(), still.end());
+    return moving;
+}
+
+// The least gap between the space this group sweeps through its moves and
+// another group's, through its own, or as it is if it doesn't move; and the
+// gap at the mouse.
+void ToolboxWindow::ShowSweepGap(hGroup hg) {
+    auto &gap = SS.sweepGap;
+    std::vector<hGroup> others = OtherSweepGroups(hg);
+    Printf(true, "%Ft clearance between sweeps%E  %Fg(the space this group's moves sweep "
+                 "through, against another group's)%E");
+    if(others.empty()) {
+        Printf(false, "   %Fg(no other group has lines or curves)%E");
+        return;
+    }
+    if(std::find(others.begin(), others.end(), gap.other) == others.end()) gap.other = others[0];
+    Group *o = SK.GetGroup(gap.other);
+    std::string name = o->DescriptionString();
+    Printf(false, "   with %s %Fl%Ll%f[other]%E   %Fl%Ll%f[find]%E   "
+                  "%Fl%Ll%f%s%E the gap under the mouse",
+           name.c_str(), &ScreenSweepGapOther, &ScreenSweepGapFind,
+           &ScreenSweepGapMouse, gap.underMouse ? CHECK_TRUE : CHECK_FALSE);
+    if(!o->PoseModeActive()) {
+        Printf(false, "   %Fg(%s isn't in pose mode with two poses or more, so as it is)%E",
+               name.c_str());
+    }
+    if(!gap.found || gap.group != hg || gap.other != o->h) {
+        Printf(false, "   %Fg(click find: each group is walked through its moves, and the least "
+                      "gap between their sweeps found)%E");
+        return;
+    }
+    auto when = [&](hGroup of, int step, int steps, bool moved) {
+        Group *g = SK.GetGroup(of);
+        if(!moved || step < 0 || steps <= 0) return std::string("as it is");
+        double s = (double)step / steps;
+        std::string w = ssprintf("at S %.3f, %s", s,
+                                 g->PoseMoveName(g->PoseSegment(s)).c_str());
+        if(of == hg) {
+            double t = SS.PoseTimeAtS(hg, s);
+            if(fabs(t) < 1e-9) t = 0;
+            w += ssprintf(", %.3g s", t);
+        }
+        return w;
+    };
+    std::string least = SS.MmToString(gap.least, /*editable=*/true) + " " + SS.UnitName();
+    bool crossing = gap.least < 1e3 * LENGTH_EPS;
+    Printf(false, "   least gap %Fp%s%E%s", crossing ? (int)'x' : (int)'s', least.c_str(),
+           crossing ? "  (the sweeps cross)" : "");
+    std::string mine = when(hg, gap.atStep, gap.mySteps, gap.myMoved),
+                theirs = when(o->h, gap.toStep, gap.theirSteps, gap.theirMoved);
+    Printf(false, "     this group %s; %s %s", mine.c_str(), name.c_str(), theirs.c_str());
+    if(gap.stale) {
+        Printf(false, "   %Fm(the moves have changed since: find it again)%E");
+    }
+}
+
+void ToolboxWindow::ScreenSweepGapOther(int link, uint32_t v) {
+    std::vector<hGroup> others = OtherSweepGroups(SS.GW.activeGroup);
+    if(others.empty()) return;
+    auto &gap = SS.sweepGap;
+    size_t i = std::find(others.begin(), others.end(), gap.other) - others.begin();
+    gap.other = others[(i + 1) % others.size()];
+}
+
+void ToolboxWindow::ScreenSweepGapFind(int link, uint32_t v) {
+    SS.FindSweepGap(SS.sweepGap.other);
+}
+
+void ToolboxWindow::ScreenSweepGapMouse(int link, uint32_t v) {
+    auto &gap = SS.sweepGap;
+    gap.underMouse = !gap.underMouse;
+    if(!gap.underMouse) gap.hovering = false;
+    // Measured once it's found.
+    if(gap.underMouse && !gap.found) SS.FindSweepGap(gap.other);
+    SS.GW.Invalidate();
 }
 
 void ToolboxWindow::ScreenChangeSingularBelow(int link, uint32_t v) {

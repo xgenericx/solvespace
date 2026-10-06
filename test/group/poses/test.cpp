@@ -4590,6 +4590,137 @@ TEST_CASE(toolbox_moves_and_sweep_hint) {
     (void)hg;
 }
 
+// A link turning about a pivot, from a fixed stub, with a joint angle.
+static hConstraint SwingingLink(Vector pivot, double degrees, double length) {
+    hRequest base = AddLine(pivot.Minus(Vector::From(6, 0, 0)), pivot);
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, base.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    double a = degrees * PI / 180;
+    hRequest link = AddLine(pivot, pivot.Plus(Vector::From(length * cos(a), length * sin(a), 0)));
+    Constraint::ConstrainCoincident(base.entity(2), link.entity(1));
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link.entity(1), link.entity(2), {}, {},
+                  length);
+    hConstraint angle = AddConstraint(Constraint::Type::ANGLE, {}, {}, base.entity(0),
+                                      link.entity(0), 0);
+    Get(angle)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    RunCommand({ angle }, Command::JOINT_ANGLE);
+    return angle;
+}
+
+// The least gap between the space one group's moves sweep through and
+// another's, each a link swinging about its own pivot, each group in pose mode
+// with moves of its own: as found by trying every short line of the one
+// against every one of the other; and the gap at a place on the line between
+// the nearest two, which is that, along it.
+TEST_CASE(sweeps_clearance) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hGroup a = SS.GW.activeGroup;
+    hConstraint turnA = SwingingLink(Vector::From(0, 0, 0), 0, 10);
+    SS.TeachPose(a, 0);
+    SetValue(turnA, Get(turnA)->valA + 90);
+    SS.TeachPose(a, 1);
+    SS.SetPoseMode(a, true);
+    SS.MovePoseTo(a, 0);
+    Retime();
+
+    // The other, after it, in the same workplane.
+    Group ng = {};
+    ng.visible = true;
+    ng.color = RGBi(100, 100, 100);
+    ng.scale = 1;
+    ng.type = Group::Type::DRAWING_3D;
+    ng.name = "other-arm";
+    ng.order = SK.GetGroup(a)->order + 1;
+    ng.activeWorkplane = SK.GetGroup(a)->activeWorkplane;
+    SK.group.AddAndAssignId(&ng);
+    hGroup b = ng.h;
+    SS.GW.activeGroup = b;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetGroup(b)->Activate();
+    hConstraint turnB = SwingingLink(Vector::From(30, 0, 0), 90, 6);
+    SS.TeachPose(b, 0);
+    SetValue(turnB, Get(turnB)->valA + 90);
+    SS.TeachPose(b, 1);
+    SS.SetPoseMode(b, true);
+    SS.MovePoseTo(b, 0);
+    Retime();
+    CHECK_TRUE(SK.GetGroup(b)->PoseModeActive() && Solved());
+
+    SS.GW.activeGroup = a;
+    SK.GetGroup(a)->Activate();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    std::vector<double> params;
+    for(const Param &p : SK.param) params.push_back(p.val);
+    CHECK_TRUE(SS.FindSweepGap(b));
+    const auto &gap = SS.sweepGap;
+    CHECK_TRUE(gap.found && gap.myMoved && gap.theirMoved && !gap.stale);
+    // Each link at each step of its two moves' worth, and its stub once.
+    int steps = SK.GetGroup(a)->PoseSteps();
+    CHECK_TRUE((int)gap.mine.size() == steps + 2 && (int)gap.theirs.size() == steps + 2);
+    // As by trying every pair.
+    double least = VERY_POSITIVE;
+    for(const auto &p : gap.mine) {
+        for(const auto &q : gap.theirs) {
+            Vector d = q.a.Minus(p.a);
+            // Two lines' least distance, from points along each, finely.
+            for(int i = 0; i <= 50; i++) {
+                Vector x = p.a.Plus(p.b.Minus(p.a).ScaledBy(i / 50.0));
+                for(int j = 0; j <= 50; j++) {
+                    Vector y = q.a.Plus(q.b.Minus(q.a).ScaledBy(j / 50.0));
+                    least = min(least, x.Minus(y).Magnitude());
+                }
+            }
+            (void)d;
+        }
+    }
+    CHECK_TRUE(gap.least <= least + 1e-9 && gap.least > least - 0.05);
+    CHECK_EQ_EPS(gap.at.Minus(gap.to).Magnitude(), gap.least);
+    // The sketch as it was.
+    size_t i = 0;
+    for(const Param &p : SK.param) CHECK_TRUE(p.val == params[i++]);
+    CHECK_TRUE(SS.GW.activeGroup == a);
+
+    // Through the middle of the nearest two, the gap there is the least.
+    Vector from, to;
+    double length;
+    Vector mid = gap.at.Plus(gap.to).ScaledBy(0.5);
+    CHECK_TRUE(SS.SweepGapThrough(mid, &from, &to, &length));
+    CHECK_TRUE(fabs(length - gap.least) < 1e-6);
+    CHECK_TRUE(from.Minus(gap.at).Magnitude() < 1e-4 && to.Minus(gap.to).Magnitude() < 1e-4);
+    // Elsewhere, longer, and through it.
+    Vector off = mid.Plus(Vector::From(0, 3, 0));
+    CHECK_TRUE(SS.SweepGapThrough(off, &from, &to, &length));
+    CHECK_TRUE(length >= gap.least - 1e-9);
+    Vector along = to.Minus(from);
+    CHECK_TRUE(along.Cross(off.Minus(from)).Magnitude() < 1e-6 * along.Magnitude());
+    // At the mouse, there.
+    SS.sweepGap.underMouse = true;
+    SS.UpdateSweepGapAtMouse(SS.GW.ProjectPoint(mid));
+    CHECK_TRUE(SS.sweepGap.hovering && fabs(SS.sweepGap.chord - gap.least) < 1e-4);
+
+    // And in the motion tools, with the other group; changed after, out of date.
+    {
+        WindowsShown shownWindows;
+        SS.TB.Show();
+        CHECK_TRUE(FindRow(&SS.TB, "clearance between sweeps") >= 0);
+        int r = FindRow(&SS.TB, "least gap");
+        CHECK_TRUE(r >= 0 &&
+                   RowText(&SS.TB, r).find(SS.MmToString(gap.least, true)) != std::string::npos);
+        SetValue(turnA, Get(turnA)->valA + 1);
+        SS.MarkGroupDirty(a);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        SS.TB.Show();
+        CHECK_TRUE(FindRow(&SS.TB, "find it again") >= 0);
+    }
+}
+
 // A clearance watched through the moves: what it measures at each step, as
 // walked; and where it's less than the least it may be, the moves are shown
 // going past it.
@@ -5281,6 +5412,64 @@ TEST_CASE(pressure_optimizer_cost) {
     if(walks > 0) {
         fprintf(stderr, "%d walks with a design variable 1%% either way: %d solved, %.1f ms "
                 "each on average, the longest %.1f ms\n", walks, solved, total / walks, longest);
+    }
+}
+
+// What finding the gap between the sweeps of a sketch of some size costs, the
+// file of POSE_TIMING_FILE, against each other group with lines or curves;
+// and the gap at the mouse, at places across the view.
+TEST_CASE(pressure_sweeps_clearance_cost) {
+    if(!getenv("PRESSURE_TESTS")) return;
+    const char *file = getenv("POSE_TIMING_FILE");
+    if(!file) return;
+    StubUndoMenus();
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+    SS.AfterNewFile();
+    hGroup hg = {};
+    for(Group &g : SK.group) if(g.poseMode) hg = g.h;
+    CHECK_TRUE(hg.v != 0);
+    SS.GW.activeGroup = hg;
+    SK.GetGroup(hg)->Activate();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    auto now = []() { return std::chrono::steady_clock::now(); };
+    auto ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    for(hGroup other : SK.groupOrder) {
+        if(other == hg || other == Group::HGROUP_REFERENCES) continue;
+        auto t = now();
+        if(!SS.FindSweepGap(other)) continue;
+        double found = ms(t);
+        const auto &gap = SS.sweepGap;
+        // Across the box of both.
+        Vector lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE), hi = lo.ScaledBy(-1);
+        for(const auto *list : { &gap.mine, &gap.theirs }) {
+            for(const auto &p : *list) {
+                lo = Vector::From(min(lo.x, p.a.x), min(lo.y, p.a.y), min(lo.z, p.a.z));
+                hi = Vector::From(max(hi.x, p.a.x), max(hi.y, p.a.y), max(hi.z, p.a.z));
+            }
+        }
+        int tries = 0, through = 0;
+        double longest = 0;
+        t = now();
+        for(int i = 0; i < 10; i++) {
+            for(int j = 0; j < 10; j++) {
+                Vector p = Vector::From(lo.x + (hi.x - lo.x) * (i + 0.5) / 10,
+                                        lo.y + (hi.y - lo.y) * (j + 0.5) / 10,
+                                        lo.z + (hi.z - lo.z) / 2);
+                auto t1 = now();
+                Vector from, to;
+                double length;
+                if(SS.SweepGapThrough(p, &from, &to, &length)) through++;
+                longest = max(longest, ms(t1));
+                tries++;
+            }
+        }
+        fprintf(stderr, "against %s: %d and %d short lines, %s; least gap %.3f mm, found in %.0f ms; "
+                "the gap at the mouse %.2f ms on average, the longest %.2f ms, %d of %d places\n",
+                SK.GetGroup(other)->DescriptionString().c_str(), (int)gap.mine.size(),
+                (int)gap.theirs.size(), gap.theirMoved ? "both walked" : "the other as it is",
+                gap.least, found, ms(t) / tries, longest, through, tries);
     }
 }
 

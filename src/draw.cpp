@@ -1032,8 +1032,33 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     }
     DrawPosePreview(canvas, /*cached=*/false);
 
-    // And over that, what the motion tools found.
+    // And over that, what the motion tools found; and the gap between two
+    // sweeps at the mouse, with how much it is.
     DrawOverlays(canvas, /*cached=*/false);
+    if(SS.sweepGap.hovering) {
+        const auto &gap = SS.sweepGap;
+        Canvas::Stroke stroke = {};
+        stroke.layer = Canvas::Layer::FRONT;
+        stroke.zIndex = 5;
+        stroke.unit = Canvas::Unit::PX;
+        stroke.width = 2;
+        stroke.color = RgbaColor::FromFloat(1.0f, 1.0f, 0.3f);
+        Canvas::hStroke hcs = canvas->GetStroke(stroke);
+        canvas->DrawLine(gap.chordFrom, gap.chordTo, hcs);
+        Vector along = gap.chordTo.Minus(gap.chordFrom), across;
+        Vector n = camera.projRight.Cross(camera.projUp);
+        across = (along.Magnitude() > LENGTH_EPS) ? along.Cross(n).WithMagnitude(6 / camera.scale)
+                                                 : camera.projUp.WithMagnitude(6 / camera.scale);
+        for(const Vector &end : { gap.chordFrom, gap.chordTo }) {
+            canvas->DrawLine(end.Minus(across), end.Plus(across), hcs);
+        }
+        double h = Style::DefaultTextHeight() / camera.scale;
+        std::string text = SS.MmToString(gap.chord, /*editable=*/true) + " " + SS.UnitName();
+        Vector mid = gap.chordFrom.Plus(gap.chordTo).ScaledBy(0.5)
+                         .Plus(camera.projRight.ScaledBy(10 / camera.scale))
+                         .Plus(camera.projUp.ScaledBy(6 / camera.scale));
+        canvas->DrawVectorText(text, h, mid, camera.projRight, camera.projUp, hcs);
+    }
 
     // How the last fit of an image to the sketch went.
     DrawImageFit(canvas);

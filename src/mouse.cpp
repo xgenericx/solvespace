@@ -147,6 +147,10 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
     Point2d mp = Point2d::From(x, y);
     currentMousePosition = mp;
 
+    // The gap between two sweeps where the mouse is, if it's being measured;
+    // not while dragging anything.
+    if(!leftDown && !middleDown && !rightDown) SS.UpdateSweepGapAtMouse(mp);
+
     if(rightDown && orig.mouse.DistanceTo(mp) < 5 && !orig.startedMoving) {
         // Avoid accidentally panning (or rotating if shift is down) if the
         // user wants a context menu.

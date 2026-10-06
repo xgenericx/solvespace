@@ -224,6 +224,12 @@ Per move, a choice of time law:
 - **How:** distance evaluators for point / line / arc / circle / cubic pairs, sampled per step.
 - **Status (3.2.eric4):** a new reference-only dimension, `Constraint::Type::CLEARANCE` (Constrain → Measure Clearance), between any two points or curves: sampled coarsely along each curve's Béziers, then refined along both at once by damped Gauss-Newton (`ConstraintBase::ClearanceBetween`, in `constraint.cpp` as it needs the curves). Drawn between the two nearest places. Being a dimension it gets aliases, limits (which only check, so may be set past what it is now), watching, plots and past-limit flags on the path for free. Bodies wait on H3.
 
+- **Clearance between sweeps (3.2.eric4, asked for 2026-10-06):** the least gap between the space the active group's lines and curves sweep through, over all its moves, and another group's, over its own moves (or as it is, if it doesn't move). It doesn't depend on timing, so a gap here is safe whatever each does when.
+  - Each group is walked by `WalkPoseWith`, with the other group made active for its own walk; a `sweepCollect` hook in the walk's `sample` keeps every non-construction curve's pieces at each step, and static curves once.
+  - The nearest pair is found by dual traversal of two bounding-box trees of segments (`LeastGap` in `motiontools.cpp`). The result is drawn as an overlay (blue and orange sweeps, the least gap in red) and reported with S and the move for each.
+  - "The gap under the mouse": the shortest straight line through the cursor from one sweep to the other, found by casting rays both ways from the cursor through 360 directions, refined by golden section. It works in the active group's workplane, or the screen plane in 3D, and is drawn in yellow with its length.
+  - Not yet: time-synchronized clearance (needs E1); solids and bodies (H3).
+
 ### C3. Collisions and interference — V4 E3 (needs: H3)
 - **What:** at each step, intersect bodies' outlines with each other and with obstacles. Flag colliding steps (a new `POSE_SAMPLE_COLLIDES`, drawn red) and the colliding bodies.
 - **How:** `SPolygon` / `SBezier` intersection code in `polygon.cpp` / `srf`, with bounding boxes first. Cached per step like the frames.

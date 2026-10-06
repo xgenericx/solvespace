@@ -1029,6 +1029,43 @@ public:
     std::vector<hEntity> FollowedPoints(hGroup hg);
     // Their paths made into splines, in a sketch of their own after the group.
     bool MakePathsIntoSplines(hGroup hg);
+    // The space a group sweeps through, all of its moves: its lines and curves,
+    // as short lines, at each step of the walk, for one in pose mode; or as
+    // they are, for one that isn't. Each with the step it's at, or -1 for one
+    // that doesn't move. As the walk finds them, if it's to.
+    struct SweptPiece {
+        Vector a, b;
+        int    step;
+    };
+    struct {
+        bool                                                         on;
+        std::vector<hEntity>                                         curves;
+        std::vector<std::vector<std::vector<std::pair<Vector, Vector>>>> at;
+    } sweepCollect;
+    bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved);
+    // And the least gap between the space the active group sweeps through and
+    // another's: how much, between which places on each, and when, as steps of
+    // their walks. And if asked, the gap at the mouse: along the shortest line
+    // from the one to the other through it, in the active group's workplane,
+    // or the plane of the screen.
+    struct {
+        hGroup                  group, other;
+        bool                    found, stale, myMoved, theirMoved;
+        int                     mySteps, theirSteps;
+        std::vector<SweptPiece> mine, theirs;
+        double                  least;
+        Vector                  at, to;
+        int                     atStep, toStep;
+        bool                    underMouse;
+        bool                    hovering;
+        Vector                  chordFrom, chordTo;
+        double                  chord;
+        std::string             overlay;
+    } sweepGap;
+    bool FindSweepGap(hGroup other);
+    void ClearSweepGap();
+    bool SweepGapThrough(Vector p, Vector *from, Vector *to, double *length);
+    void UpdateSweepGapAtMouse(Point2d mouse);
     // The moves exported for a controller to play, sampled every dt: the
     // joints' positions, speeds and accelerations, as a ROS JointTrajectory,
     // in JSON; their positions as a table in a C header, for an Arduino; as a

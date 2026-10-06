@@ -580,7 +580,10 @@ void SolveSpaceUI::AfterNewFile() {
     ClearPosePreview();
     // and the naked edges
     nakedEdges.Clear();
-    // and any sweep of a design variable
+    // and any sweep of a design variable, or gap between sweeps
+    ClearSweepGap();
+    sweepGap.other = {};
+    sweepGap.underMouse = false;
     ClearDesignSweep();
     designSweep.var = {};
     designSweep.count = 0;

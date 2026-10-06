@@ -792,6 +792,10 @@ public:
     void ShowDesign(hGroup hg);
     void ShowChecks(hGroup hg);
     void ShowMoves(hGroup hg);
+    void ShowSweepGap(hGroup hg);
+    static void ScreenSweepGapOther(int link, uint32_t v);
+    static void ScreenSweepGapFind(int link, uint32_t v);
+    static void ScreenSweepGapMouse(int link, uint32_t v);
     static void ScreenChangeShape(int link, uint32_t v);
     static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenPathsAsSplines(int link, uint32_t v);
