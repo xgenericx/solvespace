@@ -394,6 +394,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.limitMin",      'f',    &(SS.sv.c.limitMin)           },
     { 'c',  "Constraint.limitMax",      'f',    &(SS.sv.c.limitMax)           },
     { 'c',  "Constraint.watched",       'd',    &(SS.sv.c.watched)            },
+    { 'c',  "Constraint.designVar",     'd',    &(SS.sv.c.designVar)          },
     { 'c',  "Constraint.comment",       'S',    &(SS.sv.c.comment)            },
     { 'c',  "Constraint.alias",         'S',    &(SS.sv.c.alias)              },
     { 'c',  "Constraint.disp.offset.x", 'f',    &(SS.sv.c.disp.offset.x)      },

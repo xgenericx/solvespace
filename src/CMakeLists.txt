@@ -154,6 +154,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         textscreens.cpp
         textwin.cpp
         motionwin.cpp
+        motiontools.cpp
         toolbox.cpp
         toolbar.cpp
         ttf.cpp

@@ -930,6 +930,13 @@ public:
     // angle does; and shown where it goes past its limits.
     int         watched;
     bool CanBeWatched() const;
+    // Whether it's a design variable: a dimension of the mechanism, as a
+    // link's length, that the motion tools may vary, as a sweep does, to see
+    // what the moves would be with it otherwise; within its limits, if it has
+    // them, or else a fifth either way.
+    int         designVar;
+    bool CanBeDesignVariable() const;
+    void DesignRange(double now, double *lo, double *hi) const;
     // The least distance between two things, as a clearance measures, and
     // the nearest places on each; not finite if either isn't a point or a
     // curve.
@@ -965,7 +972,8 @@ public:
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
             poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld &&
-            maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched;
+            maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
+            designVar == c.designVar;
     }
 
     bool HasLabel() const;

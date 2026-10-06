@@ -392,6 +392,30 @@ bool ConstraintBase::CanBeWatched() const {
     return HasLabel() && type != Type::COMMENT;
 }
 
+// Whether it can be a design variable: a dimension that sets something, as a
+// link's length does; not one that only measures, nor follows a joint angle,
+// nor moves the group between its poses, having another value at one.
+bool ConstraintBase::CanBeDesignVariable() const {
+    if(!HasLabel() || type == Type::COMMENT || type == Type::CLEARANCE) return false;
+    if(reference || JointLeader()) return false;
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || !HasAllPoses()) return true;
+    int n = g->PoseCount();
+    for(int i = 1; i < n; i++) {
+        if(fabs(poseValue[i] - poseValue[0]) > 1e-9 * (1 + fabs(poseValue[0]))) return false;
+    }
+    return true;
+}
+
+void ConstraintBase::DesignRange(double now, double *lo, double *hi) const {
+    double around = (fabs(now) > LENGTH_EPS) ? fabs(now) / 5 :
+                    (type == Type::ANGLE) ? 10 : 1;
+    *lo = (limits & LIMIT_MIN) ? limitMin : now - around;
+    *hi = (limits & LIMIT_MAX) ? limitMax : now + around;
+    // Of how much, as a length is, never less than none.
+    if(AsLimited(-1) != -1 && type != Type::ANGLE) *lo = max(*lo, 0.0);
+}
+
 int ConstraintBase::TimedStateIn(int to) const {
     if(!HasAllPoses()) return POSE_FREE;
     return PoseStateIn(to);

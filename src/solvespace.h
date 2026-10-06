@@ -962,6 +962,43 @@ public:
     // group can't be walked, or a dimension given isn't one of it.
     bool WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &overrides,
                       PoseWalkResult *result);
+
+    // The motion tools; see motiontools.cpp. A design variable given a value,
+    // everywhere, as at every pose too.
+    bool SetDesignValue(hConstraint hc, double value);
+    // A design variable swept: the moves walked again with it at each of so
+    // many values, evenly from one to another, one walk at a time, from a
+    // timer, so as not to hold anything up; and the paths of the points
+    // followed in each, drawn over the sketch, each walk in a colour of its
+    // own, from blue to red.
+    struct DesignSweepRun {
+        double                              value;
+        bool                                walked, solved, pastLimit;
+        double                              time;
+        std::vector<std::vector<Vector>>    paths;
+    };
+    struct {
+        hGroup                      group;
+        hConstraint                 var;
+        double                      from, to;
+        int                         count;
+        std::vector<hEntity>        points;
+        std::vector<DesignSweepRun> runs;
+        bool                        running;
+        std::string                 overlay;
+        Platform::TimerRef          timer;
+    } designSweep;
+    bool StartDesignSweep(hConstraint var, double from, double to, int count);
+    // One walk more, if there are more to do; true if then there are still.
+    bool StepDesignSweep();
+    void StopDesignSweep();
+    void ClearDesignSweep();
+    void DrawDesignSweep();
+    bool ApplyDesignSweep(size_t run);
+    static RgbaColor SweepColor(size_t i, size_t count);
+    // The points whose paths the tools follow: those previewed, or else
+    // those that the moves are timed by.
+    std::vector<hEntity> FollowedPoints(hGroup hg);
     // The last fit of an image to the sketch over it, shown in the text
     // window, and drawn over the sketch while it is.
     struct {

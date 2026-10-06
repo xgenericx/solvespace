@@ -183,6 +183,8 @@ void ToolboxWindow::ShowTools() {
             shown++;
         }
 
+        ShowDesign(hg);
+
         // Exporting what the moves do.
         Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E",
                hg.v, &MotionWindow::ScreenExport);
@@ -199,6 +201,180 @@ void ToolboxWindow::ShowTools() {
                    (uint32_t)i, &ScreenRemoveOverlay);
         }
     }
+}
+
+// A value typed for a dimension, in its units.
+static bool ValueTyped(const Constraint *c, const std::string &s, double *v) {
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    *v = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval();
+    return std::isfinite(*v);
+}
+
+// The design variables, which the tools may vary, each with its value and
+// the range it's varied over; and sweeping one of them.
+void ToolboxWindow::ShowDesign(hGroup hg) {
+    Printf(true, "%Ft design variables%E   %Fl%Ll%f[mark selected]%E", &ScreenMarkSelected);
+    std::vector<hConstraint> vars;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.designVar && c.CanBeDesignVariable()) vars.push_back(c.h);
+    }
+    if(vars.empty()) {
+        Printf(false, "   %Fg(none: select the dimensions of the mechanism, as its links' "
+                      "lengths, to vary)%E");
+        return;
+    }
+    std::string header = "   " + PadToColumns("dimension", NAME_COLS) +
+                         PadToColumns("value", VALUE_COLS + 9) + "range";
+    Printf(false, "%Fg%s%E", header.c_str());
+    for(size_t i = 0; i < vars.size(); i++) {
+        Constraint *c = SK.GetConstraint(vars[i]);
+        std::string name = c->DescriptionString(), value = ValueOf(c, c->MeasuredValue());
+        double lo, hi;
+        c->DesignRange(c->MeasuredValue(), &lo, &hi);
+        std::string range = ValueOf(c, lo) + " to " + ValueOf(c, hi);
+        if(!(c->limits & Constraint::LIMIT_MIN) || !(c->limits & Constraint::LIMIT_MAX)) {
+            range += " (no limits)";
+        }
+        Printf(false, "%Bp   %s%s%Fd%s%E %Fl%Ll%D%f[change]%E%s%s   %Fl%Ll%D%f[unmark]%E",
+               (i & 1) ? 'd' : 'a', name.c_str(), Pad(name, NAME_COLS).c_str(),
+               value.c_str(), c->h.v, &ScreenChangeDesignValue,
+               Pad(value + " [change]", VALUE_COLS + 9).c_str(), range.c_str(),
+               c->h.v, &ScreenUnmark);
+    }
+
+    // The sweep, of the one chosen, or the first.
+    auto &sw = SS.designSweep;
+    Constraint *var = SK.constraint.FindByIdNoOops(sw.var);
+    if(!var || std::find(vars.begin(), vars.end(), var->h) == vars.end()) {
+        var = SK.GetConstraint(vars[0]);
+        sw.var = var->h;
+        sw.count = 0;
+    }
+    if(sw.count == 0) {
+        var->DesignRange(var->MeasuredValue(), &sw.from, &sw.to);
+        sw.count = 5;
+    }
+    std::string name = var->DescriptionString(), from = ValueOf(var, sw.from),
+                to = ValueOf(var, sw.to);
+    std::vector<hEntity> points = SS.FollowedPoints(hg);
+    Printf(true, "%Ft sweep%E %s %Fl%Ll%f[other]%E from %Fl%Ll%f%s%E to %Fl%Ll%f%s%E, "
+                 "%Fl%Ll%f%d%E values   %Fl%Ll%f[%s]%E",
+           name.c_str(), &ScreenSweepOther, &ScreenSweepFrom, from.c_str(),
+           &ScreenSweepTo, to.c_str(), &ScreenSweepCount, sw.count,
+           &ScreenSweepRun, sw.running ? "stop" : "run");
+    if(points.empty()) {
+        Printf(false, "   %Fg(preview the paths of some points, to see how each value "
+                      "would move them)%E");
+    } else {
+        Printf(false, "   %Fg(the paths of %d point%s, drawn over the sketch, from blue to "
+                      "red)%E", (int)points.size(), points.size() == 1 ? "" : "s");
+    }
+    bool ofThis = (sw.group == hg);
+    for(size_t i = 0; ofThis && i < sw.runs.size(); i++) {
+        const SolveSpaceUI::DesignSweepRun &run = sw.runs[i];
+        RgbaColor color = SolveSpaceUI::SweepColor(i, (size_t)sw.count);
+        std::string value = ValueOf(var, run.value);
+        std::string how = !run.walked ? "not walked" : !run.solved ? "can't be solved" :
+                          run.pastLimit ? "past a limit" : "solved";
+        std::string time = run.walked ? ssprintf("%.4g s", run.time) : std::string();
+        Printf(false, "   %Bz   %Bd %s%s%Fp%s%E%s%s%s   %Fl%Ll%D%f[apply]%E",
+               &color, value.c_str(), Pad(value, VALUE_COLS).c_str(),
+               (how == "solved") ? (int)'s' : (int)'x', how.c_str(),
+               Pad(how, VALUE_COLS).c_str(), time.c_str(), Pad(time, 10).c_str(),
+               (uint32_t)i, &ScreenSweepApply);
+    }
+    if(ofThis && sw.running) {
+        Printf(false, "   %Fg(walking %d of %d)%E", (int)sw.runs.size() + 1, sw.count);
+    }
+}
+
+void ToolboxWindow::ScreenMarkSelected(int link, uint32_t v) {
+    SS.GW.GroupSelection();
+    std::vector<hConstraint> chosen;
+    for(hConstraint hc : SS.GW.gs.constraint) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        if(c && c->CanBeDesignVariable() && !c->designVar) chosen.push_back(hc);
+    }
+    if(chosen.empty()) {
+        Error(_("Select the dimensions of the mechanism to vary first: not those that "
+                "only measure, nor those that move it between its poses."));
+        return;
+    }
+    SS.UndoRemember();
+    for(hConstraint hc : chosen) SK.GetConstraint(hc)->designVar = 1;
+    SS.GW.ClearSelection();
+    SS.ScheduleShowTW();
+}
+
+void ToolboxWindow::ScreenUnmark(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c) return;
+    SS.UndoRemember();
+    SK.GetConstraint(hConstraint{ v })->designVar = 0;
+    SS.ScheduleShowTW();
+}
+
+void ToolboxWindow::ScreenChangeDesignValue(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c) return;
+    double now = c->MeasuredValue();
+    SS.TB.EditAt(3 + NAME_COLS, c->ValueIsDistance() ? SS.MmToString(now, /*editable=*/true)
+                                                      : ssprintf("%.6g", now));
+    SS.TB.edit.meaning = TextWindow::Edit::DESIGN_VALUE;
+    SS.TB.edit.constraint = c->h;
+}
+
+void ToolboxWindow::ScreenSweepOther(int link, uint32_t v) {
+    std::vector<hConstraint> vars;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == SS.GW.activeGroup && c.designVar && c.CanBeDesignVariable()) {
+            vars.push_back(c.h);
+        }
+    }
+    if(vars.empty()) return;
+    auto &sw = SS.designSweep;
+    size_t i = std::find(vars.begin(), vars.end(), sw.var) - vars.begin();
+    sw.var = vars[(i + 1) % vars.size()];
+    sw.count = 0;
+}
+
+void ToolboxWindow::ScreenSweepFrom(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(SS.designSweep.var);
+    if(!c) return;
+    double from = SS.designSweep.from;
+    SS.TB.EditAt(10, c->ValueIsDistance() ? SS.MmToString(from, /*editable=*/true)
+                                           : ssprintf("%.6g", from));
+    SS.TB.edit.meaning = TextWindow::Edit::SWEEP_FROM;
+    SS.TB.edit.constraint = c->h;
+}
+
+void ToolboxWindow::ScreenSweepTo(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(SS.designSweep.var);
+    if(!c) return;
+    double to = SS.designSweep.to;
+    SS.TB.EditAt(10, c->ValueIsDistance() ? SS.MmToString(to, /*editable=*/true)
+                                           : ssprintf("%.6g", to));
+    SS.TB.edit.meaning = TextWindow::Edit::SWEEP_TO;
+    SS.TB.edit.constraint = c->h;
+}
+
+void ToolboxWindow::ScreenSweepCount(int link, uint32_t v) {
+    SS.TB.EditAt(10, ssprintf("%d", SS.designSweep.count));
+    SS.TB.edit.meaning = TextWindow::Edit::SWEEP_COUNT;
+}
+
+void ToolboxWindow::ScreenSweepRun(int link, uint32_t v) {
+    auto &sw = SS.designSweep;
+    if(sw.running) {
+        SS.StopDesignSweep();
+        return;
+    }
+    SS.StartDesignSweep(sw.var, sw.from, sw.to, sw.count);
+}
+
+void ToolboxWindow::ScreenSweepApply(int link, uint32_t v) {
+    SS.ApplyDesignSweep(v);
 }
 
 // Watching the dimensions selected, that can be.
@@ -326,7 +502,33 @@ void ToolboxWindow::EditAt(int col, const std::string &str) {
 }
 
 void ToolboxWindow::EditControlDone(std::string s) {
+    auto &sw = SS.designSweep;
     switch(edit.meaning) {
+        case TextWindow::Edit::DESIGN_VALUE: {
+            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
+            double v;
+            if(c && ValueTyped(c, s, &v)) SS.SetDesignValue(c->h, v);
+            break;
+        }
+        case TextWindow::Edit::SWEEP_FROM:
+        case TextWindow::Edit::SWEEP_TO: {
+            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
+            double v;
+            if(!c || !ValueTyped(c, s, &v)) break;
+            if(edit.meaning == TextWindow::Edit::SWEEP_FROM) sw.from = v; else sw.to = v;
+            break;
+        }
+        case TextWindow::Edit::SWEEP_COUNT: {
+            Expr *e = Expr::From(s, /*popUpError=*/true);
+            if(!e) break;
+            int n = (int)floor(e->Eval() + 0.5);
+            if(n < 2 || n > 50) {
+                Error(_("A sweep is of from 2 to 50 values."));
+                break;
+            }
+            sw.count = n;
+            break;
+        }
         default:
             break;
     }

@@ -147,6 +147,7 @@ Per move, a choice of time law:
 ### B1. Design variables — V5 E1
 - **What:** mark dimensions as design variables, with a range: their limits, or a separate range.
 - **How:** a flag on `Constraint`, saved, with a row on the constraint page and in the toolbox. Design variables are only changed by synthesis tools and sweeps, never by motion.
+- **Status (3.2.eric4):** `Constraint.designVar`, toggled on the dimension's page or by `[mark selected]` in the motion tools. Only for what sets the mechanism (`CanBeDesignVariable`: labelled, not reference, not a clearance or joint follower, the same at every pose). Its range is its limits, or a fifth either way (`DesignRange`). `SetDesignValue` gives it a value everywhere, at every pose too; the toolbox lists each with `[change]`.
 
 ### B2. Optimizer — V5 E4 (needs: B1, H2, H4)
 - **Objectives** (weighted sum):
@@ -173,6 +174,7 @@ Per move, a choice of time law:
 ### B4. Design sweeps (families of paths) — V4 E2 (needs: H4, H5)
 - **What:** vary one design variable across N values, walk each, and overlay the resulting paths color-ramped, with the value under the cursor shown. Click one to apply it.
 - **How:** N walks with overrides, drawn as an overlay layer.
+- **Status (3.2.eric4):** in the motion tools' sweep row: a design variable (`[other]` cycles them), from / to (its range by default), 2–50 values, `[run]` / `[stop]`. `SolveSpaceUI::designSweep`, in `motiontools.cpp`, does one `WalkPoseWith` per timer tick, recording for each value whether it walked, solved, went past a limit, its cycle time, and the paths of the followed points (those previewed, or else those the moves are timed by). They're drawn as the overlay "sweep of …", blue to red, and listed with a colour swatch and `[apply]`. Still to do: the value under the cursor in the graphics window.
 
 ### B5. Sensitivity — V3 E2–3 (needs: H4 or solver derivatives)
 - **What:** how much each design dimension moves each followed point's path, as a table (mm per unit, max over path) or arrows on the path.

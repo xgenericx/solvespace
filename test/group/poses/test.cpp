@@ -4187,6 +4187,88 @@ TEST_CASE(toolbox_watched_and_overlays) {
     CHECK_TRUE(FindRow(tb, "sweep of things") < 0);
 }
 
+// Design variables, marked from what's selected, but only those of the
+// mechanism, not what moves it between poses; given a value there,
+// everywhere; and swept, one walk at a time: the paths of the points followed
+// for each value, as they'd be, drawn over the sketch, and listed, to apply.
+TEST_CASE(design_variable_swept) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    WindowsShown shownWindows;
+    ToolboxWindow *tb = &SS.TB;
+    CHECK_TRUE(Get(arm.upperLength)->CanBeDesignVariable());
+    CHECK_FALSE(Get(arm.tipX)->CanBeDesignVariable());
+    CHECK_FALSE(Get(arm.shoulderAngle)->CanBeDesignVariable());
+    tb->Show();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.upperLength);
+    SS.GW.MakeSelected(arm.tipX);
+    CHECK_TRUE(Click(tb, FindRow(tb, "[mark selected]"), "[mark selected]"));
+    CHECK_TRUE(Get(arm.upperLength)->designVar && !Get(arm.tipX)->designVar);
+    std::string handle = ssprintf("   c%03x-", arm.upperLength.v);
+    int r = FindRow(tb, handle);
+    CHECK_TRUE(r >= 0);
+    // Its range, a fifth either way, with no limits.
+    CHECK_TRUE(RowText(tb, r).find(SS.MmToString(8, true) + " mm to " +
+                                   SS.MmToString(12, true) + " mm") != std::string::npos);
+
+    // Given a value, everywhere.
+    CHECK_TRUE(Click(tb, r, "[change]"));
+    CHECK_TRUE(tb->edit.meaning == TextWindow::Edit::DESIGN_VALUE);
+    tb->EditControlDone("11");
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 11);
+    for(int i = 0; i < G()->PoseCount(); i++) CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[i], 11);
+    CHECK_EQ_EPS(PointAt(arm.elbow).Minus(PointAt(arm.shoulder)).Magnitude(), 11);
+    SS.SetDesignValue(arm.upperLength, 10);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+
+    // Swept, from 9 to 12, four values, following the tip, as previewed. At 9
+    // the arm can't reach where the tip drives it, in the middle move.
+    tb->Show();
+    CHECK_TRUE(FindRow(tb, " sweep ") >= 0);
+    CHECK_TRUE(SS.FollowedPoints(hg) == std::vector<hEntity>{ arm.tip });
+    CHECK_TRUE(SS.StartDesignSweep(arm.upperLength, 9, 12, 4));
+    int walks = 0;
+    while(SS.StepDesignSweep()) walks++;
+    CHECK_TRUE(walks == 3 && !SS.designSweep.running);
+    const auto &runs = SS.designSweep.runs;
+    CHECK_TRUE(runs.size() == 4);
+    CHECK_TRUE(runs[0].walked && !runs[0].solved);
+    for(size_t i = 0; i < runs.size(); i++) {
+        double upper = 9 + (double)i;
+        CHECK_EQ_EPS(runs[i].value, upper);
+        CHECK_TRUE(runs[i].paths.size() == 1 && !runs[i].paths[0].empty());
+        // At pose A, where the joints drive.
+        CHECK_TRUE(Near(runs[i].paths[0][0], Reach(30, 45, upper, 8)));
+        if(i == 0) continue;
+        CHECK_TRUE(runs[i].solved && !runs[i].pastLimit && runs[i].time > 0);
+    }
+    // Drawn, each in its own colour; and the sketch as it was.
+    const GraphicsWindow::Overlay *o = SS.GW.FindOverlay(SS.designSweep.overlay);
+    CHECK_TRUE(o && o->lines.size() >= 4);
+    CHECK_FALSE(o->lines.front().color.Equals(o->lines.back().color));
+    tb->Show();
+    CHECK_TRUE(FindRow(tb, "can't be solved") >= 0);
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 10);
+    // And applied, from its row.
+    tb->Show();
+    r = FindRow(tb, SS.MmToString(11, true) + " mm");
+    r = FindRow(tb, "[apply]", r);
+    CHECK_TRUE(r >= 0 && RowText(tb, r).find(SS.MmToString(11, true)) != std::string::npos);
+    CHECK_TRUE(Click(tb, r, "[apply]"));
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 11);
+
+    // Saved, and opened again, still a design variable.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "design.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_TRUE(Get(arm.upperLength)->designVar && !Get(arm.tipX)->designVar);
+    CHECK_TRUE(SS.designSweep.runs.empty() && SS.GW.overlays.empty());
+}
+
 // A clearance watched through the moves: what it measures at each step, as
 // walked; and where it's less than the least it may be, the moves are shown
 // going past it.

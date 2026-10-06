@@ -448,7 +448,13 @@ public:
         CONSTRAINT_LIMIT_MIN  = 920,
         CONSTRAINT_LIMIT_MAX  = 921,
         POSE_ALIAS            = 922,
-        POSE_LINK             = 923
+        POSE_LINK             = 923,
+        // In the motion tools.
+        DESIGN_VALUE          = 950,
+        SWEEP_FROM            = 951,
+        SWEEP_TO              = 952,
+        SWEEP_COUNT           = 953,
+        SINGULAR_BELOW        = 954
     };
     struct {
         bool        showAgain;
@@ -498,6 +504,7 @@ public:
     // when we're describing a constraint
     static void ScreenConstraintToggleReference(int link, uint32_t v);
     static void ScreenConstraintToggleWatched(int link, uint32_t v);
+    static void ScreenConstraintToggleDesignVar(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);
@@ -781,6 +788,16 @@ public:
     uint64_t ShownPrint() const;
     uint64_t shownPrint = 0;
 
+    void ShowDesign(hGroup hg);
+    static void ScreenMarkSelected(int link, uint32_t v);
+    static void ScreenUnmark(int link, uint32_t v);
+    static void ScreenChangeDesignValue(int link, uint32_t v);
+    static void ScreenSweepOther(int link, uint32_t v);
+    static void ScreenSweepFrom(int link, uint32_t v);
+    static void ScreenSweepTo(int link, uint32_t v);
+    static void ScreenSweepCount(int link, uint32_t v);
+    static void ScreenSweepRun(int link, uint32_t v);
+    static void ScreenSweepApply(int link, uint32_t v);
     static void ScreenWatchSelected(int link, uint32_t v);
     static void ScreenClearanceSelected(int link, uint32_t v);
     static void ScreenUnwatch(int link, uint32_t v);

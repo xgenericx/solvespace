@@ -580,6 +580,10 @@ void SolveSpaceUI::AfterNewFile() {
     ClearPosePreview();
     // and the naked edges
     nakedEdges.Clear();
+    // and any sweep of a design variable
+    ClearDesignSweep();
+    designSweep.var = {};
+    designSweep.count = 0;
 
     // Quit export mode
     justExportedInfo.draw = false;

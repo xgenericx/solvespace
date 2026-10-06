@@ -76,6 +76,17 @@ void TextWindow::ScreenConstraintToggleWatched(int link, uint32_t v) {
     SS.ScheduleShowMW();
 }
 
+// A design variable, for the motion tools to vary, or not; which changes
+// nothing in the sketch.
+void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c || (!c->designVar && !c->CanBeDesignVariable())) return;
+    SS.UndoRemember();
+    c = SK.GetConstraint(hConstraint{ v });
+    c->designVar = c->designVar ? 0 : 1;
+    SS.ScheduleShowTW();
+}
+
 void TextWindow::ScreenChangeConstraintAlias(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -717,6 +728,12 @@ void TextWindow::DescribeSelection() {
             Printf(true, "  %Fd%f%D%Ll%s  watch through the moves, in the motion window",
                    &ScreenConstraintToggleWatched, gs.constraint[0].v,
                    c->watched ? CHECK_TRUE : CHECK_FALSE);
+        }
+        // And whether the motion tools may vary it, as a design variable.
+        if(c->CanBeDesignVariable() || c->designVar) {
+            Printf(false, "  %Fd%f%D%Ll%s  a design variable, for the motion tools to vary",
+                   &ScreenConstraintToggleDesignVar, gs.constraint[0].v,
+                   c->designVar ? CHECK_TRUE : CHECK_FALSE);
         }
 
         if(c->IsProjectible()) {
