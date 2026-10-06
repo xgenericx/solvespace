@@ -4504,6 +4504,67 @@ TEST_CASE(paths_into_splines) {
     CHECK_TRUE(SK.groupOrder.n == groups && SS.GW.activeGroup == hg);
 }
 
+// The moves exported for a controller to play, every hundredth of a second:
+// the joints, the arm's two joint angles, though the tip drives one move, as
+// a ROS trajectory in radians, a C table in degrees, and a URScript; and the
+// path of the tip, followed, as G-code, in the workplane.
+TEST_CASE(trajectory_formats) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    using Format = SolveSpaceUI::TrajectoryFormat;
+    CHECK_TRUE(SS.PoseExportedJoints(hg) ==
+               (std::vector<hConstraint>{ arm.shoulderAngle, arm.elbowAngle }));
+    double total = SS.PoseTimelineLength(hg);
+    int samples = (int)floor(total / 0.01 + 1e-9) + 1;
+    if(total - (samples - 1) * 0.01 > 1e-9 * total) samples++;
+    auto count = [](const std::string &s, const std::string &what) {
+        int n = 0;
+        for(size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) n++;
+        return n;
+    };
+    SolveSpaceUI::PoseTrajectory every = SS.SamplePoseTrajectoryEvery(hg, 0.01, {});
+    CHECK_TRUE(every.solved && (int)every.time.size() == samples);
+    CHECK_EQ_EPS(every.time[1] - every.time[0], 0.01);
+    CHECK_EQ_EPS(every.time.back(), total);
+
+    std::string why;
+    std::string ros = SS.PoseTrajectoryText(hg, Format::ROS_JSON, 0.01, &why);
+    CHECK_TRUE(!ros.empty());
+    std::string names = "\"joint_names\": [\"" + Get(arm.shoulderAngle)->DescriptionString() +
+                        "\", \"" + Get(arm.elbowAngle)->DescriptionString() + "\"]";
+    CHECK_TRUE(ros.find(names) != std::string::npos);
+    CHECK_TRUE(count(ros, "\"positions\"") == samples);
+    CHECK_TRUE(ros.find("{\"positions\": [" + ssprintf("%.9g, %.9g", 30 * PI / 180, 45 * PI / 180) +
+                        "]") != std::string::npos);
+    CHECK_TRUE(ros.find("\"time_from_start\": {\"sec\": 0, \"nanosec\": 10000000}") !=
+               std::string::npos);
+
+    std::string header = SS.PoseTrajectoryText(hg, Format::ARDUINO, 0.01);
+    CHECK_TRUE(header.find(ssprintf("#define TRAJECTORY_SAMPLES %d", samples)) != std::string::npos);
+    CHECK_TRUE(header.find("#define TRAJECTORY_JOINTS 2") != std::string::npos);
+    CHECK_TRUE(header.find("{ 30.000000f, 45.000000f },") != std::string::npos);
+    CHECK_TRUE(count(header, "    { ") == samples);
+
+    std::string ur = SS.PoseTrajectoryText(hg, Format::URSCRIPT, 0.01);
+    CHECK_TRUE(ur.find("movej([0.523599, 0.785398, 0.000000, 0.000000, 0.000000, 0.000000]") !=
+               std::string::npos);
+    CHECK_TRUE(count(ur, "servoj(") == samples - 1);
+    CHECK_TRUE(ur.find("solvespace_moves()\n", ur.size() - 25) != std::string::npos);
+
+    std::string gcode = SS.PoseTrajectoryText(hg, Format::GCODE, 0.01);
+    Vector a = Reach(30, 45, 10, 8);
+    CHECK_TRUE(gcode.find("; In the group's workplane.") != std::string::npos);
+    CHECK_TRUE(gcode.find(ssprintf("G0 X%.4f Y%.4f Z0.0000", a.x, a.y)) != std::string::npos);
+    CHECK_TRUE(count(gcode, "G1 X") == samples - 1);
+    CHECK_TRUE(gcode.compare(gcode.size() - 3, 3, "M2\n") == 0);
+
+    // Not timed, nothing.
+    SS.SetPoseMode(hg, false);
+    CHECK_TRUE(SS.PoseTrajectoryText(hg, Format::ROS_JSON, 0.01, &why).empty());
+    CHECK_TRUE(why.find("timed") != std::string::npos);
+}
+
 // A clearance watched through the moves: what it measures at each step, as
 // walked; and where it's less than the least it may be, the moves are shown
 // going past it.

@@ -845,6 +845,9 @@ public:
         std::vector<std::vector<double>>    pointTravel;
         std::vector<std::vector<double>>    pointSpeed;
         std::vector<std::vector<double>>    pointAccel;
+        // And where each of the points tracked, if any, is.
+        std::vector<hEntity>                tracked;
+        std::vector<std::vector<Vector>>    trackedWhere;
         bool                                solved;
     };
     std::vector<hConstraint> PoseCapturedDimensions(hGroup hg);
@@ -864,6 +867,10 @@ public:
     double PoseSAtTime(hGroup hg, double t, double *sDot = NULL, double *sDotDot = NULL);
     double PoseTimeAtS(hGroup hg, double s, bool walk = true);
     PoseTrajectory SamplePoseTrajectory(hGroup hg, double rate);
+    PoseTrajectory SamplePoseTrajectoryEvery(hGroup hg, double dt,
+                                             const std::vector<hEntity> &tracked);
+    PoseTrajectory SolvePoseTrajectoryAt(hGroup hg, const std::vector<double> &times,
+                                         const std::vector<hEntity> &tracked);
     PoseTrajectory PoseCurves(hGroup hg, const std::vector<double> &times);
     bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg);
     // What walking the active group along its moves found: for each move,
@@ -1022,6 +1029,19 @@ public:
     std::vector<hEntity> FollowedPoints(hGroup hg);
     // Their paths made into splines, in a sketch of their own after the group.
     bool MakePathsIntoSplines(hGroup hg);
+    // The moves exported for a controller to play, sampled every dt: the
+    // joints' positions, speeds and accelerations, as a ROS JointTrajectory,
+    // in JSON; their positions as a table in a C header, for an Arduino; as a
+    // URScript of servoj, for a UR arm; or the path of the first point
+    // followed as G-code. The joints are the joint angles, if any drive the
+    // moves, or else all that do. Empty, with why, if it can't be.
+    enum class TrajectoryFormat { ROS_JSON, ARDUINO, URSCRIPT, GCODE };
+    std::vector<hConstraint> PoseExportedJoints(hGroup hg);
+    std::string PoseTrajectoryText(hGroup hg, TrajectoryFormat format, double dt,
+                                   std::string *why = NULL);
+    bool ExportPoseTrajectoryAs(hGroup hg, TrajectoryFormat format, double dt,
+                                const Platform::Path &path);
+    double exportEvery = 0.01;
     // The last fit of an image to the sketch over it, shown in the text
     // window, and drawn over the sketch while it is.
     struct {

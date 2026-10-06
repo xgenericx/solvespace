@@ -454,7 +454,8 @@ public:
         SWEEP_FROM            = 951,
         SWEEP_TO              = 952,
         SWEEP_COUNT           = 953,
-        SINGULAR_BELOW        = 954
+        SINGULAR_BELOW        = 954,
+        EXPORT_EVERY          = 955
     };
     struct {
         bool        showAgain;
@@ -792,6 +793,8 @@ public:
     void ShowChecks(hGroup hg);
     static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenPathsAsSplines(int link, uint32_t v);
+    static void ScreenChangeExportEvery(int link, uint32_t v);
+    static void ScreenExportAs(int link, uint32_t v);
     static void ScreenMarkSelected(int link, uint32_t v);
     static void ScreenUnmark(int link, uint32_t v);
     static void ScreenChangeDesignValue(int link, uint32_t v);

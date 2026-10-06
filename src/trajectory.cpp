@@ -1507,6 +1507,53 @@ double SolveSpaceUI::PoseTimeNow(hGroup hg) {
 // accelerations of those driving the move are as the profile says; of the
 // others, from their values at the samples either side.
 SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, double rate) {
+    if(!PoseTimingReady(hg)) {
+        PoseTrajectory tr = {};
+        tr.solved = false;
+        return tr;
+    }
+    // Each move, from where it starts, but where it's blended with the one
+    // before, from where that one has stopped, which the samples of that one
+    // go to.
+    const std::vector<PoseMoveTiming> &moves = poseTiming.moves;
+    std::vector<double> times;
+    for(size_t k = 0; k < moves.size(); k++) {
+        int count = max(10, (int)ceil(moves[k].time * rate));
+        double overlap = (k > 0) ? poseTiming.blend[k] : 0;
+        for(int j = (k == 0) ? 0 : 1; j <= count; j++) {
+            double tau = moves[k].time * j / count;
+            if(k > 0 && tau <= overlap) continue;
+            times.push_back(poseTiming.start[k] + tau);
+        }
+    }
+    return SolvePoseTrajectoryAt(hg, times, {});
+}
+
+// Or every dt, evenly, from the first pose to the last, as a controller
+// that's given a position at each tick of its clock wants it.
+SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectoryEvery(
+        hGroup hg, double dt, const std::vector<hEntity> &tracked) {
+    if(!PoseTimingReady(hg) || !(dt > 0)) {
+        PoseTrajectory tr = {};
+        tr.solved = false;
+        return tr;
+    }
+    double total = PoseTimelineLength(hg);
+    int count = (int)floor(total / dt + 1e-9);
+    std::vector<double> times;
+    for(int i = 0; i <= count; i++) times.push_back(i * dt);
+    // Ending where the moves do.
+    if(total - count * dt > 1e-9 * max(1.0, total)) times.push_back(total);
+    return SolvePoseTrajectoryAt(hg, times, tracked);
+}
+
+// Solved at each of these times: from the one nearest where the group is,
+// outward, each from the last, as the moves would be made; then everything
+// put back as it was. The speeds and accelerations of those driving the move
+// are as the profile says; of the others, from their values at the samples
+// either side. And where each of the points tracked is, at each.
+SolveSpaceUI::PoseTrajectory SolveSpaceUI::SolvePoseTrajectoryAt(
+        hGroup hg, const std::vector<double> &times, const std::vector<hEntity> &tracked) {
     PoseTrajectory tr = {};
     tr.solved = true;
     if(!PoseTimingReady(hg)) {
@@ -1514,24 +1561,16 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
         return tr;
     }
     tr.dims = poseTiming.dims;
-    std::vector<PoseMoveTiming> moves = poseTiming.moves;
-    // Each move, from where it starts, but where it's blended with the one
-    // before, from where that one has stopped, which the samples of that one
-    // go to.
     std::vector<PoseWhen> when;
-    for(size_t k = 0; k < moves.size(); k++) {
-        int count = max(10, (int)ceil(moves[k].time * rate));
-        double overlap = (k > 0) ? poseTiming.blend[k] : 0;
-        for(int j = (k == 0) ? 0 : 1; j <= count; j++) {
-            double tau = moves[k].time * j / count;
-            if(k > 0 && tau <= overlap) continue;
-            PoseWhen w = WhenAt(poseTiming.start[k] + tau);
-            tr.time.push_back(poseTiming.start[k] + tau);
-            tr.s.push_back(w.s);
-            tr.move.push_back((w.next >= 0 && w.blend >= 0.5) ? w.next : w.move);
-            when.push_back(w);
-        }
+    for(double t : times) {
+        PoseWhen w = WhenAt(t);
+        tr.time.push_back(t);
+        tr.s.push_back(w.s);
+        tr.move.push_back((w.next >= 0 && w.blend >= 0.5) ? w.next : w.move);
+        when.push_back(w);
     }
+    tr.tracked = tracked;
+    tr.trackedWhere.assign(tracked.size(), std::vector<Vector>(tr.time.size()));
     size_t count = tr.time.size(), dims = tr.dims.size();
     tr.value.assign(dims, std::vector<double>(count, 0));
     tr.speed.assign(dims, std::vector<double>(count, 0));
@@ -1569,6 +1608,10 @@ SolveSpaceUI::PoseTrajectory SolveSpaceUI::SamplePoseTrajectory(hGroup hg, doubl
         }
         for(size_t d = 0; d < points; d++) {
             where[d][i] = SK.GetEntity(tr.points[d])->PointGetNum();
+        }
+        for(size_t d = 0; d < tr.tracked.size(); d++) {
+            Entity *e = SK.entity.FindByIdNoOops(tr.tracked[d]);
+            tr.trackedWhere[d][i] = e ? e->PointGetNum() : Vector::From(NAN, NAN, NAN);
         }
     };
     size_t nearest = 0;

@@ -316,6 +316,13 @@ Per move, a choice of time law:
   - G-code for followed points;
   - robot languages: KUKA KRL, ABB RAPID, UR script.
 - **How:** writers over `SamplePoseTrajectory`, alongside `ExportPoseTrajectory`, chosen in the toolbox's Export section.
+- **Status (3.2.eric4):** `SolveSpaceUI::PoseTrajectoryText` / `ExportPoseTrajectoryAs`, a row in the motion tools ("for a controller, every 0.01 s"):
+  - ROS `trajectory_msgs/JointTrajectory` as JSON: SI units, positions, velocities and accelerations, `time_from_start` as sec / nanosec.
+  - An Arduino / C header: a `PROGMEM` float table in degrees and mm, with `TRAJECTORY_DT`.
+  - A URScript: `movej` to the start, then `servoj` per sample, six joints, padded with zeros.
+  - G-code of the first followed point's path: G21 / G90, in the group's workplane if it has one, with the feed from its speed.
+  - The joints exported are the joint angles that drive any move, or else every driver.
+  - Sampled evenly in time by the new `SamplePoseTrajectoryEvery`, which solves at each sample, as `SamplePoseTrajectory` does (now both go through `SolvePoseTrajectoryAt`, which also tracks any points asked for).
 
 ### F2. Animation export — V3 E2
 - **What:** GIF, MP4 (through ffmpeg if present, or a PNG sequence) or animated SVG (SMIL) of the motion.

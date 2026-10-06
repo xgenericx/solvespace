@@ -198,6 +198,238 @@ static hRequest AddPathSpline(const std::vector<Vector> &through, Vector startHa
     return r.h;
 }
 
+std::vector<hConstraint> SolveSpaceUI::PoseExportedJoints(hGroup hg) {
+    std::vector<hConstraint> joints, drivers;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || poseTiming.group != hg) return joints;
+    int n = g->PoseCount();
+    for(hConstraint hc : poseTiming.dims) {
+        Constraint *c = SK.GetConstraint(hc);
+        bool drives = false;
+        for(int to = 1; to < n && !drives; to++) {
+            drives = (c->TimedStateIn(to) == Constraint::POSE_DRIVES);
+        }
+        if(!drives) continue;
+        drivers.push_back(hc);
+        if(c->IsJointAngle()) joints.push_back(hc);
+    }
+    return joints.empty() ? drivers : joints;
+}
+
+// A joint's name: its alias, if it has one, or as it's described.
+static std::string JointName(hConstraint hc) {
+    Constraint *c = SK.GetConstraint(hc);
+    return c->alias.empty() ? c->DescriptionString() : c->alias;
+}
+
+// Its value, speed or acceleration in SI units, as a robot's are, radians and
+// metres; or in degrees and millimetres, as a hobby servo's are.
+static double InSI(const Constraint *c, double v) {
+    if(c->type == Constraint::Type::ANGLE) return v * PI / 180;
+    if(c->ValueIsDistance()) return v / 1000;
+    return v;
+}
+static const char *UnitSI(const Constraint *c) {
+    if(c->type == Constraint::Type::ANGLE) return "rad";
+    if(c->ValueIsDistance()) return "m";
+    return "";
+}
+static const char *UnitPlain(const Constraint *c) {
+    if(c->type == Constraint::Type::ANGLE) return "degrees";
+    if(c->ValueIsDistance()) return "mm";
+    return "";
+}
+
+std::string SolveSpaceUI::PoseTrajectoryText(hGroup hg, TrajectoryFormat format, double dt,
+                                             std::string *why) {
+    std::string unused;
+    if(!why) why = &unused;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PoseModeActive() || !PoseTimingReady(hg)) {
+        *why = "the moves aren't timed: turn on pose mode, with two poses or more";
+        return "";
+    }
+    if(!(dt > 0)) {
+        *why = "the time between samples must be more than zero";
+        return "";
+    }
+    std::vector<hConstraint> joints = PoseExportedJoints(hg);
+    std::vector<hEntity> tracked;
+    if(format == TrajectoryFormat::GCODE) {
+        std::vector<hEntity> followed = FollowedPoints(hg);
+        if(followed.empty()) {
+            *why = "no point is followed: preview the path of the one to export";
+            return "";
+        }
+        tracked.push_back(followed[0]);
+    } else if(joints.empty()) {
+        *why = "nothing drives the moves";
+        return "";
+    }
+    PoseTrajectory tr = SamplePoseTrajectoryEvery(hg, dt, tracked);
+    if(!tr.solved || tr.time.empty()) {
+        *why = "the moves can't be solved all the way";
+        return "";
+    }
+    // Of each joint, which of the dimensions sampled it is.
+    std::vector<size_t> of;
+    for(hConstraint hc : joints) {
+        of.push_back(std::find(tr.dims.begin(), tr.dims.end(), hc) - tr.dims.begin());
+    }
+    size_t count = tr.time.size();
+    std::string source = saveFile.IsEmpty() ? std::string("an unsaved sketch")
+                                            : saveFile.FileName();
+    std::string about = ssprintf("from %s, group %s, every %.6g s, %d samples, %.6g s in all",
+                                 source.c_str(), g->DescriptionString().c_str(), dt,
+                                 (int)count, tr.time.back());
+    std::string out;
+    switch(format) {
+        case TrajectoryFormat::ROS_JSON: {
+            // A trajectory_msgs/JointTrajectory, in SI units.
+            out += "{\n  \"joint_names\": [";
+            for(size_t j = 0; j < joints.size(); j++) {
+                out += ssprintf("%s\"%s\"", j ? ", " : "", JointName(joints[j]).c_str());
+            }
+            out += "],\n  \"points\": [\n";
+            for(size_t i = 0; i < count; i++) {
+                std::string pos, vel, acc;
+                for(size_t j = 0; j < joints.size(); j++) {
+                    const Constraint *c = SK.GetConstraint(joints[j]);
+                    const char *sep = j ? ", " : "";
+                    pos += ssprintf("%s%.9g", sep, InSI(c, tr.value[of[j]][i]) + 0.0);
+                    vel += ssprintf("%s%.9g", sep, InSI(c, tr.speed[of[j]][i]) + 0.0);
+                    acc += ssprintf("%s%.9g", sep, InSI(c, tr.accel[of[j]][i]) + 0.0);
+                }
+                double t = tr.time[i];
+                long long sec = (long long)floor(t);
+                long long nsec = (long long)llround((t - sec) * 1e9);
+                if(nsec >= 1000000000) {
+                    sec++;
+                    nsec -= 1000000000;
+                }
+                out += ssprintf("    {\"positions\": [%s], \"velocities\": [%s], "
+                                "\"accelerations\": [%s], "
+                                "\"time_from_start\": {\"sec\": %lld, \"nanosec\": %lld}}%s\n",
+                                pos.c_str(), vel.c_str(), acc.c_str(), sec, nsec,
+                                (i + 1 < count) ? "," : "");
+            }
+            out += "  ]\n}\n";
+            break;
+        }
+
+        case TrajectoryFormat::ARDUINO: {
+            out += "// The moves of a SolveSpace sketch, " + about + ".\n";
+            out += "// Each row is where the joints are at a sample, in order:\n";
+            for(hConstraint hc : joints) {
+                const Constraint *c = SK.GetConstraint(hc);
+                std::string unit = UnitPlain(c);
+                out += "//   " + JointName(hc) + (unit.empty() ? "" : ", in " + unit) + "\n";
+            }
+            out += "#pragma once\n"
+                   "#if defined(__AVR__)\n#include <avr/pgmspace.h>\n#else\n#define PROGMEM\n"
+                   "#endif\n\n";
+            out += ssprintf("#define TRAJECTORY_SAMPLES %d\n#define TRAJECTORY_JOINTS %d\n",
+                            (int)count, (int)joints.size());
+            out += ssprintf("static const float TRAJECTORY_DT = %.9gf; // seconds\n\n", dt);
+            out += "static const float trajectory[TRAJECTORY_SAMPLES][TRAJECTORY_JOINTS] "
+                   "PROGMEM = {\n";
+            for(size_t i = 0; i < count; i++) {
+                out += "    { ";
+                for(size_t j = 0; j < joints.size(); j++) {
+                    out += ssprintf("%s%.6ff", j ? ", " : "", tr.value[of[j]][i] + 0.0);
+                }
+                out += ssprintf(" }%s\n", (i + 1 < count) ? "," : "");
+            }
+            out += "};\n";
+            break;
+        }
+
+        case TrajectoryFormat::URSCRIPT: {
+            // Six joints, as a UR arm has; those there aren't, at zero.
+            out += "# The moves of a SolveSpace sketch, " + about + ".\n";
+            out += "# Joints, in radians:";
+            for(size_t j = 0; j < 6; j++) {
+                out += (j < joints.size()) ? " " + JointName(joints[j]) : std::string(" 0");
+                out += (j < 5) ? "," : "\n";
+            }
+            if(joints.size() > 6) {
+                out += ssprintf("# (of %d joints, only the first six)\n", (int)joints.size());
+            }
+            auto q = [&](size_t i) {
+                std::string s = "[";
+                for(size_t j = 0; j < 6; j++) {
+                    double v = (j < joints.size())
+                        ? InSI(SK.GetConstraint(joints[j]), tr.value[of[j]][i]) : 0;
+                    s += ssprintf("%s%.6f", j ? ", " : "", v + 0.0);
+                }
+                return s + "]";
+            };
+            out += "def solvespace_moves():\n";
+            out += "  movej(" + q(0) + ", a=1.0, v=0.5)\n";
+            for(size_t i = 1; i < count; i++) {
+                out += "  servoj(" + q(i) +
+                       ssprintf(", t=%.6g, lookahead_time=0.1, gain=300)\n",
+                                tr.time[i] - tr.time[i - 1]);
+            }
+            out += "  stopj(2.0)\nend\nsolvespace_moves()\n";
+            break;
+        }
+
+        case TrajectoryFormat::GCODE: {
+            // In the group's workplane, if it has one, or else as in 3d; in
+            // millimetres, at the speed the point goes.
+            Entity *w = SK.entity.FindByIdNoOops(g->activeWorkplane);
+            bool planar = w && w->IsWorkplane();
+            Vector origin = Vector::From(0, 0, 0), u = Vector::From(1, 0, 0),
+                   v = Vector::From(0, 1, 0), nn = Vector::From(0, 0, 1);
+            if(planar) {
+                origin = w->WorkplaneGetOffset();
+                Quaternion qw = w->Normal()->NormalGetNum();
+                u = qw.RotationU();
+                v = qw.RotationV();
+                nn = qw.RotationN();
+            }
+            auto at = [&](size_t i) {
+                Vector p = tr.trackedWhere[0][i].Minus(origin);
+                return Vector::From(p.Dot(u), p.Dot(v), p.Dot(nn));
+            };
+            out += "; The path of " + PosePointName(tracked[0], {}) +
+                   " through the moves of a SolveSpace sketch,\n; " + about + ".\n";
+            out += planar ? "; In the group's workplane.\n" : "; In 3d.\n";
+            out += "G21 ; millimetres\nG90 ; absolute\n";
+            Vector p0 = at(0);
+            out += ssprintf("G0 X%.4f Y%.4f Z%.4f\n", p0.x + 0.0, p0.y + 0.0, p0.z + 0.0);
+            for(size_t i = 1; i < count; i++) {
+                Vector p = at(i), before = at(i - 1);
+                double step = tr.time[i] - tr.time[i - 1];
+                double feed = (step > 0) ? p.Minus(before).Magnitude() / step * 60 : 0;
+                // Not standing still, which is no feed at all.
+                feed = max(feed, 1.0);
+                out += ssprintf("G1 X%.4f Y%.4f Z%.4f F%.1f\n", p.x + 0.0, p.y + 0.0,
+                                p.z + 0.0, feed);
+            }
+            out += "M2\n";
+            break;
+        }
+    }
+    return out;
+}
+
+bool SolveSpaceUI::ExportPoseTrajectoryAs(hGroup hg, TrajectoryFormat format, double dt,
+                                          const Platform::Path &path) {
+    std::string why;
+    std::string text = PoseTrajectoryText(hg, format, dt, &why);
+    if(text.empty()) {
+        Error(_("Couldn't export the moves: %s."), why.c_str());
+        return false;
+    }
+    if(!Platform::WriteFile(path, text)) {
+        Error(_("Couldn't write to '%s'."), path.raw.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool SolveSpaceUI::MakePathsIntoSplines(hGroup hg) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PoseModeActive()) {

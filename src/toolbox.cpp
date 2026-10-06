@@ -190,6 +190,12 @@ void ToolboxWindow::ShowTools() {
         Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E   "
                      "%Fl%Ll%D%f[paths as splines, in a sketch of their own]%E",
                hg.v, &MotionWindow::ScreenExport, hg.v, &ScreenPathsAsSplines);
+        std::string every = ssprintf("%.6g s", SS.exportEvery);
+        Printf(false, "   for a controller, every %Fl%Ll%f%s%E:  %Fl%Lr%D%f[ROS trajectory]%E  "
+                      "%Fl%La%D%f[Arduino header]%E  %Fl%Lu%D%f[URScript]%E  "
+                      "%Fl%Lg%D%f[G-code of the path]%E",
+               &ScreenChangeExportEvery, every.c_str(), hg.v, &ScreenExportAs,
+               hg.v, &ScreenExportAs, hg.v, &ScreenExportAs, hg.v, &ScreenExportAs);
     }
 
     // What the tools have drawn over the sketch.
@@ -423,6 +429,51 @@ void ToolboxWindow::ScreenPathsAsSplines(int link, uint32_t v) {
     SS.MakePathsIntoSplines(hGroup{ v });
 }
 
+void ToolboxWindow::ScreenChangeExportEvery(int link, uint32_t v) {
+    SS.TB.EditAt(24, ssprintf("%.6g", SS.exportEvery));
+    SS.TB.edit.meaning = TextWindow::Edit::EXPORT_EVERY;
+}
+
+// The moves exported in a format for a controller, to a file chosen.
+void ToolboxWindow::ScreenExportAs(int link, uint32_t v) {
+    using Format = SolveSpaceUI::TrajectoryFormat;
+    Format format;
+    std::vector<Platform::FileFilter> filters;
+    std::string suffix;
+    switch(link) {
+        case 'r':
+            format = Format::ROS_JSON;
+            filters = { { "ROS JointTrajectory (JSON)", { "json" } } };
+            suffix = "-trajectory";
+            break;
+        case 'a':
+            format = Format::ARDUINO;
+            filters = { { "C header", { "h" } } };
+            suffix = "-trajectory";
+            break;
+        case 'u':
+            format = Format::URSCRIPT;
+            filters = { { "URScript", { "script" } } };
+            suffix = "-moves";
+            break;
+        default:
+            format = Format::GCODE;
+            filters = { { "G-code", { "nc", "gcode", "ngc" } } };
+            suffix = "-path";
+            break;
+    }
+    Platform::SettingsRef settings = Platform::GetSettings();
+    Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
+    dialog->AddFilters(filters);
+    dialog->ThawChoices(settings, "PoseTrajectoryAs");
+    if(!SS.saveFile.IsEmpty()) {
+        dialog->SuggestFilename(SS.saveFile.Parent().Join(SS.saveFile.FileStem() + suffix));
+    }
+    if(!dialog->RunModal()) return;
+    dialog->FreezeChoices(settings, "PoseTrajectoryAs");
+    SS.ExportPoseTrajectoryAs(hGroup{ v }, format, SS.exportEvery, dialog->GetFilename());
+}
+
 // Watching the dimensions selected, that can be.
 void ToolboxWindow::ScreenWatchSelected(int link, uint32_t v) {
     SS.GW.GroupSelection();
@@ -573,6 +624,17 @@ void ToolboxWindow::EditControlDone(std::string s) {
                 break;
             }
             sw.count = n;
+            break;
+        }
+        case TextWindow::Edit::EXPORT_EVERY: {
+            Expr *e = Expr::From(s, /*popUpError=*/true);
+            if(!e) break;
+            double dt = e->Eval();
+            if(!(dt >= 1e-4 && dt <= 10)) {
+                Error(_("Sample the moves every 0.0001 s to 10 s."));
+                break;
+            }
+            SS.exportEvery = dt;
             break;
         }
         case TextWindow::Edit::SINGULAR_BELOW: {
