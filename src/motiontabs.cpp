@@ -58,6 +58,10 @@ static const char *TabName(int tab) {
 // links; and the guide.
 void MotionWindow::ShowTabs(Group *g) {
     std::string of = g ? " of " + g->DescriptionString() : std::string();
+    // And which of its motion sets, if it has more than the one.
+    if(g && g->MotionSetCount() > 1) {
+        of += ", set " + g->MotionSetName(g->activeMotionSet);
+    }
     // The one shown in white on a background of its own, as a tab in front.
     auto bg = [&](int t) { return (t == tab) ? (int)'i' : (int)'d'; };
     auto color = [&](int t) { return (t == tab) ? (int)'d' : (int)'l'; };
@@ -218,6 +222,12 @@ void MotionWindow::ShowDesign(hGroup hg) {
     AddTip(0, MAX_COLS, "the moves walked again with the design variable at each of so many "
                         "values, from one to the other: other picks which; click a value to "
                         "type it");
+    Group *g = SK.GetGroup(hg);
+    if(g->MotionSetCount() > 1) {
+        Printf(false, "   %Fl%Ll%f%s%E in every motion set  %Fg(a value works only if every "
+                      "set's moves do; the time is of them all)%E",
+               &ScreenSweepEverySet, sw.everySet ? CHECK_TRUE : CHECK_FALSE);
+    }
     if(points.empty()) {
         Printf(false, "   %Fg(preview the paths of some points, to see how each value "
                       "would move them)%E");
@@ -338,6 +348,13 @@ void MotionWindow::ScreenSweepApply(int link, uint32_t v) {
 
 void MotionWindow::ScreenSweepClear(int link, uint32_t v) {
     SS.ClearDesignSweep();
+    SS.GW.Invalidate();
+}
+
+// What was found of the one, or the others, isn't of the other.
+void MotionWindow::ScreenSweepEverySet(int link, uint32_t v) {
+    SS.ClearDesignSweep();
+    SS.designSweep.everySet = !SS.designSweep.everySet;
     SS.GW.Invalidate();
 }
 
@@ -550,6 +567,11 @@ void MotionWindow::ShowSweepGap(hGroup hg) {
     AddTip(0, MAX_COLS, "other picks the group; find walks both and finds the least gap; with "
                         "the gap under the mouse, hovering between the two sweeps shows the "
                         "shortest line from one to the other through the mouse");
+    if(SK.GetGroup(hg)->MotionSetCount() > 1 || o->MotionSetCount() > 1) {
+        Printf(false, "   %Fl%Ll%f%s%E every motion set of each  %Fg(all of their moves, "
+                      "not just each group's own)%E",
+               &ScreenSweepGapEverySet, gap.everySet ? CHECK_TRUE : CHECK_FALSE);
+    }
     if(!o->PoseModeActive()) {
         Printf(false, "   %Fg(%s isn't in pose mode with two poses or more, so as it is)%E",
                name.c_str());
@@ -559,21 +581,25 @@ void MotionWindow::ShowSweepGap(hGroup hg) {
                       "gap between their sweeps found)%E");
         return;
     }
-    auto when = [&](hGroup of, int step, int steps, bool moved) {
+    // Where in the moves: of the set it's in, which the moves' names are of,
+    // if not the group's own; that one is timed.
+    auto when = [&](hGroup of, int step, int steps, bool moved, int set) {
         Group *g = SK.GetGroup(of);
         if(!moved || step < 0 || steps <= 0) return std::string("as it is");
         double s = (double)step / steps;
-        std::string w = ssprintf("at S %.3f, %s", s,
-                                 g->PoseMoveName(g->PoseSegment(s)).c_str());
-        if(of == hg) w += ", " + Seconds(SS.PoseTimeAtS(hg, s));
+        bool own = (set < 0 || g->motionSets.empty() || set == g->activeMotionSet);
+        std::string w = ssprintf("at S %.3f", s);
+        if(g->MotionSetCount() > 1 && set >= 0) w += ", in set " + g->MotionSetName(set);
+        if(own) w += ", " + g->PoseMoveName(g->PoseSegment(s));
+        if(own && of == hg) w += ", " + Seconds(SS.PoseTimeAtS(hg, s));
         return w;
     };
     std::string least = SS.MmToString(gap.least, /*editable=*/true) + " " + SS.UnitName();
     bool crossing = gap.least < 1e3 * LENGTH_EPS;
     Printf(false, "   least gap %Fp%s%E%s", crossing ? (int)'x' : (int)'s', least.c_str(),
            crossing ? "  (the sweeps cross)" : "");
-    std::string mine = when(hg, gap.atStep, gap.mySteps, gap.myMoved),
-                theirs = when(o->h, gap.toStep, gap.theirSteps, gap.theirMoved);
+    std::string mine = when(hg, gap.atStep, gap.mySteps, gap.myMoved, gap.atSet),
+                theirs = when(o->h, gap.toStep, gap.theirSteps, gap.theirMoved, gap.toSet);
     Printf(false, "     this group %s; %s %s", mine.c_str(), name.c_str(), theirs.c_str());
     if(gap.stale) {
         Printf(false, "   %Fm(the moves have changed since: find it again)%E");
@@ -594,6 +620,15 @@ void MotionWindow::ScreenSweepGapFind(int link, uint32_t v) {
 
 void MotionWindow::ScreenSweepGapClear(int link, uint32_t v) {
     SS.ClearSweepGap();
+    SS.GW.Invalidate();
+}
+
+// Found again, if it was, as now asked.
+void MotionWindow::ScreenSweepGapEverySet(int link, uint32_t v) {
+    auto &gap = SS.sweepGap;
+    bool found = gap.found;
+    gap.everySet = !gap.everySet;
+    if(found) SS.FindSweepGap(gap.other);
     SS.GW.Invalidate();
 }
 
@@ -778,6 +813,28 @@ void MotionWindow::MenuMotion(Command id) {
         case Command::MOTION_OUTPUT: ShowTab(TAB_OUTPUT); break;
         case Command::MOTION_SPLINES:
             if(moving()) SS.MakePathsIntoSplines(g->h);
+            break;
+        case Command::MOTION_SET_NEW:
+        case Command::MOTION_SET_COPY:
+            if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);
+            break;
+        case Command::MOTION_SET_NEXT:
+            if(!g || g->MotionSetCount() < 2) {
+                Error(_("The active group has just the one motion set; make another with "
+                        "Motion > New Motion Set."));
+                break;
+            }
+            SS.SwitchMotionSet(g->h, (g->activeMotionSet + 1) % g->MotionSetCount());
+            break;
+        case Command::MOTION_SET_OTHERS:
+            if(!g) break;
+            if(SS.otherMotionSets.shown && SS.otherMotionSets.group == g->h) {
+                SS.HideOtherMotionSets();
+            } else {
+                SS.ShowOtherMotionSets(g->h);
+            }
+            SS.ScheduleShowTW();
+            SS.ScheduleShowMW();
             break;
         default: ssassert(false, "Unexpected menu ID");
     }

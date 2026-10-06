@@ -310,6 +310,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.pointMotionH.follow",'d',    &(SS.sv.g.pointMotion[7].follow)   },
     { 'g',  "Group.pointMotionH.speed", 'f',    &(SS.sv.g.pointMotion[7].maxSpeed) },
     { 'g',  "Group.pointMotionH.accel", 'f',    &(SS.sv.g.pointMotion[7].maxAccel) },
+    { 'g',  "Group.activeMotionSet",    'd',    &(SS.sv.g.activeMotionSet)         },
     { 'g',  "Group.remap",              'M',    &(SS.sv.g.remap)              },
     { 'g',  "Group.impFile",            'i',    NULL                          },
     { 'g',  "Group.impFileRel",         'P',    &(SS.sv.g.linkFile)           },
@@ -537,6 +538,8 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     fprintf(fh, "%s\n\n\n", VERSION_STRING);
 
     int i, j;
+    // Each group's own motion, among its motion sets, as it is.
+    for(auto &g : SK.group) KeepActiveMotionSet(&g);
     for(auto &g : SK.group) {
         sv.g = g;
         // The poses' numbers only matter to what's linked by them; without
@@ -583,6 +586,8 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
             fprintf(fh, "AddStyle\n\n");
         }
     }
+
+    SaveMotionSets(fh);
 
     // A group will have either a mesh or a shell, but not both; but the code
     // to print either of those just does nothing if the mesh/shell is empty.
@@ -739,6 +744,12 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
 
         fileIsEmpty = false;
 
+        // The groups' motion sets, after everything they're of.
+        if(StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) {
+            if(!LoadMotionSetLine(line)) fileLoadError = true;
+            continue;
+        }
+
         char *e = strchr(line, '=');
         if(e) {
             *e = '\0';
@@ -822,6 +833,11 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
     }
 
     fclose(fh);
+
+    for(Group &g : SK.group) {
+        int sets = (int)g.motionSets.size();
+        if(g.activeMotionSet < 0 || g.activeMotionSet >= max(1, sets)) g.activeMotionSet = 0;
+    }
 
     if(fileIsEmpty) {
         Error(_("The file is empty. It may be corrupt."));
@@ -1027,6 +1043,9 @@ bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityLi
         if(s) *s = '\0';
 
         if(*line == '\0') continue;
+
+        // A linked sketch's motion sets aren't anything to this one.
+        if(StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) continue;
 
         char *e = strchr(line, '=');
         if(e) {

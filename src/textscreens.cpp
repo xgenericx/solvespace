@@ -466,6 +466,80 @@ void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
     }
 }
 
+// A group's motion sets: s to make one the group's own, n for a new one, c
+// for a copy of the group's own, r to rename one, x to delete one, and o to
+// show the others over the sketch, or not.
+void TextWindow::ScreenMotionSet(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    int i = PoseLinkIndex(v);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    switch(link) {
+        case 's': SS.SwitchMotionSet(hg, i); break;
+        case 'n': SS.NewMotionSet(hg, /*copy=*/false); break;
+        case 'c': SS.NewMotionSet(hg, /*copy=*/true); break;
+        case 'x': SS.DeleteMotionSet(hg, i); break;
+        case 'o':
+            if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) {
+                SS.HideOtherMotionSets();
+            } else {
+                SS.ShowOtherMotionSets(hg);
+            }
+            SS.ScheduleShowTW();
+            SS.ScheduleShowMW();
+            break;
+        case 'r':
+            SS.TW.edit.meaning = Edit::MOTION_SET_NAME;
+            SS.TW.edit.i = (int)v;
+            SS.TW.ShowEditControl(5, g->MotionSetName(i));
+            break;
+    }
+}
+
+// The one that's the group's own, and the others, each with its poses; or,
+// with just the one, a line to make others from.
+void TextWindow::ShowMotionSets(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    int count = g->MotionSetCount(), active = g->motionSets.empty() ? 0 : g->activeMotionSet;
+    uint32_t own = PoseLink(hg, active);
+    if(count < 2) {
+        Printf(false, "%Ft motion set%E  %s %Fl%Lr%D%f[rename]%E  %Fl%Ln%D%f[new]%E "
+                      "%Fl%Lc%D%f[copy]%E  %Fg(another motion of the same mechanism)%E",
+               g->MotionSetName(0).c_str(), own, &ScreenMotionSet,
+               own, &ScreenMotionSet, own, &ScreenMotionSet);
+        return;
+    }
+    bool shown = SS.otherMotionSets.shown && SS.otherMotionSets.group == hg;
+    Printf(false, "%Ft motion sets%E  %Fl%Ln%D%f[new]%E %Fl%Lc%D%f[copy]%E   "
+                  "%Fl%Lo%D%f%s%E show the others  %Fg(each in a colour of its own)%E",
+           own, &ScreenMotionSet, own, &ScreenMotionSet,
+           own, &ScreenMotionSet, shown ? CHECK_TRUE : CHECK_FALSE);
+    size_t width = 0;
+    for(int i = 0; i < count; i++) width = std::max(width, g->MotionSetName(i).size());
+    for(int i = 0; i < count; i++) {
+        int n = 0;
+        if(i == active) {
+            n = g->PoseCount();
+        } else {
+            while(n < Group::MAX_POSES && (g->motionSets[i].posesTaught & (1 << n))) n++;
+        }
+        std::string name = g->MotionSetName(i),
+                    pad = std::string(width - name.size(), ' '),
+                    poses = ssprintf("%d pose%s", n, (n == 1) ? "" : "s");
+        uint32_t link = PoseLink(hg, i);
+        if(i == active) {
+            Printf(false, "%Bp  >%Fd%s%E%s  %Fg%s%E  %Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
+                   (i & 1) ? 'd' : 'a', name.c_str(), pad.c_str(), poses.c_str(),
+                   link, &ScreenMotionSet, link, &ScreenMotionSet);
+        } else {
+            Printf(false, "%Bp   %Fl%Ls%D%f%s%E%s  %Fg%s%E  %Fl%Lr%D%f[rename]%E "
+                          "%Fl%Lx%D%f[delete]%E",
+                   (i & 1) ? 'd' : 'a', link, &ScreenMotionSet, name.c_str(), pad.c_str(),
+                   poses.c_str(), link, &ScreenMotionSet, link, &ScreenMotionSet);
+        }
+    }
+}
+
 // Where S is among the poses, in words.
 static std::string PosePlace(Group *g) {
     int n = g->PoseCount();
@@ -491,14 +565,17 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     const char *mode = g->poseMode ? CHECK_TRUE : CHECK_FALSE;
 
     // On the home screen, for a group without poses, just how to begin.
+    // But with motion sets, those too, to go back to one that has poses.
     if(onHome && n == 0 && !g->poseMode) {
         Printf(true, "%Ft poses%E  %Fl%Ln%D%f[teach first pose]%E  "
                      "%Fg(set the dimensions below for it first)%E",
                PoseLink(hg, 0), &ScreenPoseTeach);
+        if(g->MotionSetCount() > 1) ShowMotionSets(hg);
         return;
     }
 
     Printf(false, "");
+    ShowMotionSets(hg);
     Printf(false, "%Ft poses%E  %Fl%Lm%D%f%s%E  pose mode (the dimensions move with S)",
            hg.v, &ScreenPoseMode, mode);
     // In pose mode with too few poses to move between, why it doesn't move;
@@ -1753,6 +1830,11 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::POSE_ALIAS:
             SS.SetPoseAlias(PoseLinkGroup((uint32_t)edit.i), PoseLinkIndex((uint32_t)edit.i), s);
+            break;
+
+        case Edit::MOTION_SET_NAME:
+            SS.RenameMotionSet(PoseLinkGroup((uint32_t)edit.i), PoseLinkIndex((uint32_t)edit.i),
+                               s);
             break;
 
         case Edit::POSE_LINK: {

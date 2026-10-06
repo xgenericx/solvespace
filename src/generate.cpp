@@ -231,6 +231,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // group; can check those immediately, since we know what the list
     // of groups should be.
     PruneOrphans();
+    // And what the motion sets kept of dimensions that are gone.
+    PruneMotionSets();
 
     // Don't lose our numerical guesses when we regenerate.
     ParamList prev = {};

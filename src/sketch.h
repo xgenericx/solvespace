@@ -292,6 +292,40 @@ public:
     PointMotion *AddPointMotion(hEntity he);
     void TidyPointMotions();
 
+    // Motion sets: several motions of the same mechanism, as the several
+    // places a robot reaches into, each with poses of its own, their moves,
+    // their timing, and the points followed; the mechanism, its dimensions'
+    // own values and limits, is the same for all. One at a time is the
+    // group's, in the fields above and in each of its dimensions; the others
+    // are kept here, as they were when another was made the group's. With
+    // fewer than two, there's just the group's, as there always was.
+    struct MotionSetDimension {
+        uint32_t    constraint;  // its handle, which is declared after this
+        int         poseTaught, poseFree, poseHeld;
+        double      poseValue[MAX_POSES];
+    };
+    struct MotionSet {
+        std::string                     name;
+        int                             posesTaught;
+        double                          poseS;
+        double                          poseTime[MAX_POSES], poseAccel[MAX_POSES];
+        double                          poseJerk[MAX_POSES], poseBlend[MAX_POSES];
+        int                             poseLaw[MAX_POSES], poseId[MAX_POSES];
+        int                             poseLink[MAX_POSES];
+        std::string                     poseAlias[MAX_POSES];
+        PointMotion                     pointMotion[MAX_POINT_MOTIONS];
+        std::vector<MotionSetDimension> dimensions;
+    };
+    // All of them, the group's one, at activeMotionSet, as it was last kept.
+    std::vector<MotionSet> motionSets;
+    int                    activeMotionSet;
+    enum { MAX_MOTION_SETS = 16 };
+    int MotionSetCount() const { return std::max(1, (int)motionSets.size()); }
+    std::string MotionSetName(int i) const;
+    // The group's own motion, kept as a set; or made the group's own.
+    void KeepMotionSet(MotionSet *ms) const;
+    void UseMotionSet(const MotionSet &ms);
+
     bool        clean;
     bool        dofCheckOk;
     hEntity     activeWorkplane;

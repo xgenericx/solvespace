@@ -621,6 +621,47 @@ TEST_CASE(docs_motion_tools) {
     ShootGraphics("guide_splines.png", 640, 520);
 }
 
+// The arm's motion as posed, and a second motion set of the same arm,
+// reaching down under the base instead; the other drawn over the sketch, in
+// its colour; and the sets in the property browser.
+TEST_CASE(docs_motion_sets) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    Arm arm = PosedArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    SS.MovePoseTo(hg, 1.5);
+    Regenerate();
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    ShootRows(&SS.TW, "motion_set_one.png", "motion set", "pose mode (the", 900);
+
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/false));
+    CHECK_TRUE(SS.RenameMotionSet(hg, 1, "reach under"));
+    SS.SetPoseMode(hg, false);
+    SetValue(arm.shoulderAngle, -20);
+    SetValue(arm.elbowAngle, -40);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, -60);
+    SetValue(arm.elbowAngle, -50);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0.5);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    SS.MovePoseTo(hg, 1.5);
+    Regenerate();
+    SS.ShowOtherMotionSets(hg);
+    View(0, 0, 12);
+    ShootGraphics("motion_sets.png", 640, 560);
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    ShootRows(&SS.TW, "motion_sets_list.png", "motion sets", "pose mode (the", 900);
+    SS.HideOtherMotionSets();
+}
+
 // An arm reaching out straight, as its tip drives it: near singular there,
 // orange; and the moves by cam laws.
 TEST_CASE(docs_near_singular_and_laws) {

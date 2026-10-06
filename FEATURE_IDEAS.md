@@ -55,6 +55,8 @@ where this says, and get a line here.
 | Table and plots export, controller exports | Output tab | Motion menu (opens the tab) |
 | Paths as splines | Output tab | Motion menu |
 | Overlays (drawn over the sketch) | Bottom of every motion window tab | — |
+| Motion sets: new, copy, switch, rename, delete, show the others | Property Browser, motion set row above the poses | Motion menu (new, copy, next, show/hide others) |
+| Sweep / clearance between sweeps over every motion set | Design tab / checks tab checkbox | — |
 | The guide | Help menu | Motion menu; `[guide]` on the motion window |
 
 Rules: every section shows even when empty, with one line saying how to start;
@@ -364,6 +366,10 @@ Per move, a choice of time law:
 
 ### E5. Gear geometry — V2 E3
 - **What:** involute tooth outlines generated for gear-ratio couplings, as splines.
+
+### E6. Motion sets: several motions of one mechanism — V4 E2
+- **What:** one group, the same mechanism, with several named motions (as a cell robot's several accesses), each its own poses, moves, timing, laws, blends, aliases and followed points; the mechanism's own dimension values, design variables and limits shared. One set at a time is the group's own; the others can be drawn over the sketch. Chosen over group duplicates and template/instance groups: several arms stay separate groups, not linked.
+- **Status (3.2.eric4):** done. `Group::motionSets` / `activeMotionSet` in `sketch.h`; the group's own set lives in the usual fields (`posesTaught`, `pose*[]`, `pointMotion[]`, and each constraint's `poseValue` / `poseTaught` / `poseFree` / `poseHeld`), the others as `MotionSet`s, swapped by `KeepMotionSet` / `UseMotionSet` (`motionsets.cpp`). Switching goes into the new set as turning pose mode on does (`GoIntoPoseMode`, stepping joints), and puts a dimension that moved in the old set but is held in the new at the new set's value. `WalkMotionSet` walks another set, approaching its moves from the sketch as it is (`WalkPoseWith(..., approach)`), for the others' overlays (`ShowOtherMotionSets`, paths bold, every step faint, re-walked after the group's own walk), design sweeps over every set (`designSweep.everySet`) and the clearance between sweeps over every set (`sweepGap.everySet`, `SweepOfEverySet`, `SweptPiece::set`). Saved as `MotionSet.*` lines after the styles, plus `Group.activeMotionSet`; older versions warn and keep the group's own set. Undoable as one step each. Tests: `motion_sets_*`, `other_motion_sets_shown`.
 
 ---
 

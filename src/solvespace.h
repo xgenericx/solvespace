@@ -978,6 +978,8 @@ public:
         std::vector<hConstraint>                dims;
         std::vector<std::vector<double>>        values;
         std::vector<PoseMoveTiming>             moves;
+        // The points that the moves are timed by, as the motion window has.
+        std::vector<hEntity>                    timedPoints;
         double                                  time;
         std::vector<double>                     conditionAt, leastCondition;
         double                                  usualCondition;
@@ -985,9 +987,13 @@ public:
         bool PastAnyLimit() const;
     };
     // Without changing the sketch, or what's shown of its moves; false if the
-    // group can't be walked, or a dimension given isn't one of it.
+    // group can't be walked, or a dimension given isn't one of it. And if
+    // asked, into the moves first from the sketch as it is, as going into pose
+    // mode does, for moves it isn't now in; with those given held at S put at
+    // their values there too.
     bool WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &overrides,
-                      PoseWalkResult *result);
+                      PoseWalkResult *result, const std::vector<hConstraint> *approach = NULL);
+    void GoIntoPoseMode(hGroup hg, const std::vector<hConstraint> &held = {});
 
     // The motion tools; see motiontools.cpp. A design variable given a value,
     // everywhere, as at every pose too.
@@ -1013,6 +1019,10 @@ public:
         bool                        running;
         std::string                 overlay;
         Platform::TimerRef          timer;
+        // Or, for a group with motion sets, every one of them walked at each
+        // value: which works only if all of them do; the paths of each, and
+        // the time of all of them together.
+        bool                        everySet;
     } designSweep;
     bool StartDesignSweep(hConstraint var, double from, double to, int count);
     // One walk more, if there are more to do; true if then there are still.
@@ -1030,6 +1040,32 @@ public:
     // The guide to them, if it can be found, and opened.
     Platform::Path MotionToolsGuide();
     void OpenMotionToolsGuide();
+
+    // Motion sets; see motionsets.cpp. A new one, empty or a copy of the
+    // group's own, made the group's own; another made the group's own; and
+    // so on. Each undoable.
+    void KeepActiveMotionSet(Group *g);
+    bool NewMotionSet(hGroup hg, bool copy);
+    bool SwitchMotionSet(hGroup hg, int i);
+    bool RenameMotionSet(hGroup hg, int i, const std::string &name);
+    bool DeleteMotionSet(hGroup hg, int i);
+    // Set i walked, as it would be with some dimensions otherwise.
+    bool WalkMotionSet(hGroup hg, int i, const std::vector<PoseOverride> &overrides,
+                       PoseWalkResult *result);
+    static RgbaColor MotionSetColor(int i);
+    // The group's other sets, drawn over the sketch, or not.
+    struct {
+        bool                        shown;
+        hGroup                      group;
+        std::vector<std::string>    overlays;
+        Platform::TimerRef          timer;
+    } otherMotionSets;
+    void ShowOtherMotionSets(hGroup hg);
+    void HideOtherMotionSets();
+    void ScheduleOtherMotionSets();
+    void SaveMotionSets(FILE *f);
+    bool LoadMotionSetLine(const char *line);
+    void PruneMotionSets();
     // The space a group sweeps through, all of its moves: its lines and curves,
     // as short lines, at each step of the walk, for one in pose mode; or as
     // they are, for one that isn't. Each with the step it's at, or -1 for one
@@ -1037,13 +1073,19 @@ public:
     struct SweptPiece {
         Vector a, b;
         int    step;
+        // And of which motion set, if not just the group's own.
+        int    set;
     };
     struct {
         bool                                                         on;
         std::vector<hEntity>                                         curves;
         std::vector<std::vector<std::vector<std::pair<Vector, Vector>>>> at;
     } sweepCollect;
-    bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved);
+    bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved,
+                      int set = -1);
+    // All of its motion sets' sweeps together, or as it is if it has none
+    // that move.
+    bool SweepOfEverySet(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved);
     // And the least gap between the space the active group sweeps through and
     // another's: how much, between which places on each, and when, as steps of
     // their walks. And if asked, the gap at the mouse: along the shortest line
@@ -1057,6 +1099,9 @@ public:
         double                  least;
         Vector                  at, to;
         int                     atStep, toStep;
+        // Of every motion set of each group, if asked; and of which, there.
+        bool                    everySet;
+        int                     atSet, toSet;
         bool                    underMouse;
         bool                    hovering;
         Vector                  chordFrom, chordTo;

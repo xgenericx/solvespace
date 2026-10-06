@@ -580,6 +580,8 @@ void SolveSpaceUI::AfterNewFile() {
     sweepGap.other = {};
     sweepGap.underMouse = false;
     ClearDesignSweep();
+    // and the other motion sets of a group, drawn over the sketch
+    HideOtherMotionSets();
     designSweep.var = {};
     designSweep.count = 0;
 

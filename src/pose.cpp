@@ -483,20 +483,40 @@ void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
     StopPosePlay();
     UndoRemember();
     g->poseEditing = 0;
-    if(!on || g->PoseCount() < 2) {
-        g->poseMode = on ? 1 : 0;
+    if(!on) {
+        g->poseMode = 0;
         MarkGroupDirty(hg);
         GenerateAll();
         return;
     }
+    GoIntoPoseMode(hg);
+}
 
+// The values that the dimensions driving at S will be put at, from where they
+// are; S moved to the nearest pose, if it's where one would be zero or
+// negative, and can't be. And those given that are held at S, at their values
+// there too, rather than where they are: as, from another motion set, those
+// that moved in it, and so are where it left them, not where they're held.
+static std::vector<ValueMove> MovesIntoPoseMode(Group *g,
+                                                const std::vector<hConstraint> &held = {}) {
+    hGroup hg = g->h;
     std::vector<ValueMove> moves;
     auto collect = [&](double s) {
         moves.clear();
         bool ok = true;
         for(Constraint &c : SK.constraint) {
-            double to;
-            if(c.group != hg || !WillDriveAt(c, g, s, &to)) continue;
+            double to = 0;
+            if(c.group != hg) continue;
+            bool drives = WillDriveAt(c, g, s, &to);
+            if(!drives) {
+                int k = g->PoseSegment(s), bit = 1 << (k + 1);
+                bool given = std::find(held.begin(), held.end(), c.h) != held.end();
+                int n = g->PoseCount(), all = (1 << n) - 1;
+                if(!given || n < 2 || !c.CanBePosed() || (c.poseTaught & all) != all ||
+                   !(c.poseHeld & bit)) {
+                    continue;
+                }
+            }
             if(!c.ValueCanBeNegative() && to <= LENGTH_EPS) {
                 ok = false;
                 continue;
@@ -511,7 +531,19 @@ void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
         g->poseS = max(0.0, min(g->PoseCount() - 1.0, floor(g->poseS + 0.5)));
         collect(g->poseS);
     }
-    StepValues(hg, moves);
+    return moves;
+}
+
+// Into pose mode, from out of it, as it is.
+void SolveSpaceUI::GoIntoPoseMode(hGroup hg, const std::vector<hConstraint> &held) {
+    Group *g = SK.GetGroup(hg);
+    if(g->PoseCount() < 2) {
+        g->poseMode = 1;
+        MarkGroupDirty(hg);
+        GenerateAll();
+        return;
+    }
+    StepValues(hg, MovesIntoPoseMode(g, held));
     SK.GetGroup(hg)->poseMode = 1;
     MarkGroupDirty(hg);
     GenerateAll();
@@ -1039,6 +1071,8 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     if(!poseWalk.inProgress && sweepGap.found && sweepGap.group == GW.activeGroup) {
         sweepGap.stale = true;
     }
+    // And the group's other motion sets, if shown.
+    if(!poseWalk.inProgress) ScheduleOtherMotionSets();
     if(poseWalk.dirty && budget > 0) {
         if(!poseWalk.slice) {
             poseWalk.slice = Platform::CreateTimer();
@@ -1905,7 +1939,8 @@ bool SolveSpaceUI::PoseWalkResult::PastAnyLimit() const {
 // the moves as they are isn't to be used, nor what's found now kept, nor shown.
 // Then everything as it was, the values too.
 bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &overrides,
-                                PoseWalkResult *result) {
+                                PoseWalkResult *result,
+                                const std::vector<hConstraint> *approach) {
     *result = {};
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PoseModeActive()) return false;
@@ -1914,6 +1949,93 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
         if(!c || c->group != hg || o.pose < -1 || o.pose >= g->PoseCount()) return false;
         if(!std::isfinite(o.value)) return false;
     }
+    // Into the moves as they are from the sketch as it is, as if going into
+    // pose mode, from where the group is now: for moves it isn't in, as
+    // another motion set's, so that it gets into them the same way, its joints
+    // turning the way their values say. With all of that put back after.
+    struct Approached {
+        bool                                    on = false;
+        double                                  s;
+        std::vector<double>                     val;
+        std::vector<char>                       known, free;
+        SolveResult                             how;
+        int                                     dof, findToFixTimeout;
+        bool                                    timeout, dofCheckOk;
+        std::vector<hConstraint>                remove;
+        std::vector<std::pair<hConstraint, double>> valA;
+        std::vector<std::pair<hConstraint, int>>    held;
+    } approached;
+    if(approach) {
+        auto &a = approached;
+        a.on = true;
+        a.s = g->poseS;
+        for(const Param &p : SK.param) {
+            a.val.push_back(p.val);
+            a.known.push_back(p.known);
+            a.free.push_back(p.free);
+        }
+        a.how = g->solved.how;
+        a.dof = g->solved.dof;
+        a.findToFixTimeout = g->solved.findToFixTimeout;
+        a.timeout = g->solved.timeout;
+        a.dofCheckOk = g->dofCheckOk;
+        for(const hConstraint &hc : g->solved.remove) a.remove.push_back(hc);
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg) continue;
+            a.valA.push_back({ c.h, c.valA });
+            a.held.push_back({ c.h, c.limitHeld });
+        }
+        g->poseMode = 0;
+        std::vector<ValueMove> moves = MovesIntoPoseMode(g, *approach);
+        int steps = 1;
+        for(const ValueMove &m : moves) {
+            Constraint *c = SK.constraint.FindByIdNoOops(m.h);
+            if(c && c->IsJointAngle()) {
+                steps = max(steps, (int)ceil(fabs(m.to - m.from) / MAX_JOINT_STEP));
+            }
+        }
+        poseWalk.walking = true;
+        for(int i = 1; i <= steps; i++) {
+            for(const ValueMove &m : moves) {
+                Constraint *c = SK.constraint.FindByIdNoOops(m.h);
+                if(c) c->valA = (i == steps) ? m.to : m.from + (m.to - m.from) * i / steps;
+            }
+            SolveGroup(hg, /*andFindFree=*/false);
+            if(!SK.GetGroup(hg)->IsSolvedOkay()) break;
+        }
+        poseWalk.walking = false;
+        sys.canSolveAgain = false;
+        g = SK.GetGroup(hg);
+        g->poseMode = 1;
+    }
+    auto putApproachBack = [&]() {
+        auto &a = approached;
+        if(!a.on) return;
+        size_t i = 0;
+        for(Param &p : SK.param) {
+            if(i < a.val.size()) {
+                p.val = a.val[i];
+                p.known = a.known[i];
+                p.free = a.free[i];
+            }
+            i++;
+        }
+        Group *gw = SK.GetGroup(hg);
+        gw->poseS = a.s;
+        gw->solved.how = a.how;
+        gw->solved.dof = a.dof;
+        gw->solved.findToFixTimeout = a.findToFixTimeout;
+        gw->solved.timeout = a.timeout;
+        gw->dofCheckOk = a.dofCheckOk;
+        gw->solved.remove.Clear();
+        for(hConstraint hc : a.remove) gw->solved.remove.Add(&hc);
+        for(const auto &v : a.valA) {
+            if(Constraint *c = SK.constraint.FindByIdNoOops(v.first)) c->valA = v.second;
+        }
+        for(const auto &held : a.held) {
+            if(Constraint *c = SK.constraint.FindByIdNoOops(held.first)) c->limitHeld = held.second;
+        }
+    };
     std::vector<Constraint> valuesWere;
     for(const PoseOverride &o : overrides) {
         bool kept = false;
@@ -1971,6 +2093,7 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
             r.dims = tm.dims;
             r.values = tm.values;
             r.moves = tm.moves;
+            r.timedPoints = tm.points;
             if(!tm.start.empty() && tm.start.size() == tm.moves.size()) {
                 r.time = tm.start.back() + tm.moves.back().time;
             }
@@ -1988,6 +2111,7 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
         c->valA = was.valA;
         for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = was.poseValue[i];
     }
+    putApproachBack();
     if((g = SK.group.FindByIdNoOops(hg)) != NULL) {
         g->poseEditDrag = editDrag;
         g->poseSFree = sFree;

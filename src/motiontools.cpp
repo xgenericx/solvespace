@@ -111,14 +111,31 @@ bool SolveSpaceUI::StepDesignSweep() {
     }
     DesignSweepRun run = {};
     run.value = sw.from + (sw.to - sw.from) * (double)i / (double)(sw.count - 1);
-    PoseWalkResult r;
-    run.walked = WalkPoseWith(sw.group, { { sw.var, -1, run.value } }, &r);
-    run.solved = run.walked && r.solved;
-    run.pastLimit = run.walked && r.PastAnyLimit();
-    run.time = r.time;
-    for(hEntity he : sw.points) {
-        const std::vector<Vector> *path = r.PathOf(he);
-        run.paths.push_back(path ? *path : std::vector<Vector>());
+    // The group's own moves; or each of its motion sets', those with moves,
+    // all of which must work, the time that of them all together.
+    std::vector<int> sets = { -1 };
+    if(sw.everySet && g->motionSets.size() > 1) {
+        sets.clear();
+        for(int k = 0; k < (int)g->motionSets.size(); k++) {
+            int n = 0;
+            int taught = (k == g->activeMotionSet) ? g->posesTaught : g->motionSets[k].posesTaught;
+            while(n < Group::MAX_POSES && (taught & (1 << n))) n++;
+            if(n >= 2) sets.push_back(k);
+        }
+    }
+    run.walked = run.solved = true;
+    for(int k : sets) {
+        PoseWalkResult r;
+        bool walked = (k < 0) ? WalkPoseWith(sw.group, { { sw.var, -1, run.value } }, &r)
+                              : WalkMotionSet(sw.group, k, { { sw.var, -1, run.value } }, &r);
+        run.walked = run.walked && walked;
+        run.solved = run.solved && walked && r.solved;
+        run.pastLimit = run.pastLimit || (walked && r.PastAnyLimit());
+        run.time += r.time;
+        for(hEntity he : sw.points) {
+            const std::vector<Vector> *path = r.PathOf(he);
+            run.paths.push_back(path ? *path : std::vector<Vector>());
+        }
     }
     sw.runs.push_back(std::move(run));
     DrawDesignSweep();
@@ -218,7 +235,7 @@ static std::vector<std::pair<Vector, Vector>> PiecesNow(hEntity he) {
 }
 
 bool SolveSpaceUI::SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps,
-                                bool *moved) {
+                                bool *moved, int set) {
     pieces->clear();
     *steps = 0;
     *moved = false;
@@ -232,22 +249,34 @@ bool SolveSpaceUI::SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int 
         curves.push_back(e.h);
     }
     if(curves.empty()) return false;
-    if(!g->PoseModeActive()) {
+    // Another of its motion sets than its own, as that would move, if it has
+    // the poses to.
+    bool own = (set < 0 || g->motionSets.empty() || set == g->activeMotionSet);
+    int poses = g->PoseCount();
+    if(!own) {
+        if(set >= (int)g->motionSets.size()) return false;
+        poses = 0;
+        while(poses < Group::MAX_POSES && (g->motionSets[set].posesTaught & (1 << poses))) {
+            poses++;
+        }
+        if(poses < 2) return false;
+    }
+    if(own && !g->PoseModeActive()) {
         for(hEntity he : curves) {
-            for(const auto &p : PiecesNow(he)) pieces->push_back({ p.first, p.second, -1 });
+            for(const auto &p : PiecesNow(he)) pieces->push_back({ p.first, p.second, -1, set });
         }
         return true;
     }
     // Walked as it is, as if it were the active group, with what's swept
     // kept at each step.
-    int st = g->PoseSteps(), lastK = (g->PoseCount() - 1) * st;
+    int st = g->PoseSteps(), lastK = (poses - 1) * st;
     hGroup was = GW.activeGroup;
     GW.activeGroup = hg;
     sweepCollect.on = true;
     sweepCollect.curves = curves;
     sweepCollect.at.assign(lastK + 1, {});
     PoseWalkResult r;
-    bool walked = WalkPoseWith(hg, {}, &r);
+    bool walked = own ? WalkPoseWith(hg, {}, &r) : WalkMotionSet(hg, set, {}, &r);
     GW.activeGroup = was;
     auto at = std::move(sweepCollect.at);
     sweepCollect.on = false;
@@ -276,17 +305,40 @@ bool SolveSpaceUI::SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int 
             }
         }
         if(!moves) {
-            for(const auto &p : start) pieces->push_back({ p.first, p.second, -1 });
+            for(const auto &p : start) pieces->push_back({ p.first, p.second, -1, set });
             continue;
         }
         for(int k = first; k <= lastK; k++) {
             if(at[k].size() != curves.size()) continue;
-            for(const auto &p : at[k][i]) pieces->push_back({ p.first, p.second, k });
+            for(const auto &p : at[k][i]) pieces->push_back({ p.first, p.second, k, set });
         }
     }
     *steps = st;
     *moved = true;
     return true;
+}
+
+bool SolveSpaceUI::SweepOfEverySet(hGroup hg, std::vector<SweptPiece> *pieces, int *steps,
+                                   bool *moved) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    if(g->motionSets.size() < 2) return SweepOfGroup(hg, pieces, steps, moved);
+    pieces->clear();
+    *steps = 0;
+    *moved = false;
+    bool any = false;
+    int count = (int)g->motionSets.size();
+    for(int i = 0; i < count; i++) {
+        std::vector<SweptPiece> of;
+        int st;
+        bool mv;
+        if(!SweepOfGroup(hg, &of, &st, &mv, i)) continue;
+        pieces->insert(pieces->end(), of.begin(), of.end());
+        any = true;
+        *steps = max(*steps, st);
+        *moved = *moved || mv;
+    }
+    return any;
 }
 
 namespace {
@@ -502,8 +554,10 @@ bool flatInWorkplane = false;
 void SolveSpaceUI::ClearSweepGap() {
     if(!sweepGap.overlay.empty()) GW.RemoveOverlay(sweepGap.overlay);
     hGroup other = sweepGap.other;
+    bool everySet = sweepGap.everySet;
     sweepGap = {};
     sweepGap.other = other;
+    sweepGap.everySet = everySet;
     mineTree = theirsTree = mineFlat = theirsFlat = SegmentTree();
     mineFlatPieces.clear();
     theirsFlatPieces.clear();
@@ -554,8 +608,12 @@ bool SolveSpaceUI::FindSweepGap(hGroup other) {
     sweepGap.underMouse = underMouse;
     sweepGap.group = g->h;
     sweepGap.other = other;
-    if(!SweepOfGroup(g->h, &sweepGap.mine, &sweepGap.mySteps, &sweepGap.myMoved) ||
-       !SweepOfGroup(other, &sweepGap.theirs, &sweepGap.theirSteps, &sweepGap.theirMoved)) {
+    auto sweep = [&](hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved) {
+        return sweepGap.everySet ? SweepOfEverySet(hg, pieces, steps, moved)
+                                 : SweepOfGroup(hg, pieces, steps, moved);
+    };
+    if(!sweep(g->h, &sweepGap.mine, &sweepGap.mySteps, &sweepGap.myMoved) ||
+       !sweep(other, &sweepGap.theirs, &sweepGap.theirSteps, &sweepGap.theirMoved)) {
         Error(_("Both groups need lines or curves, and those in pose mode moves that can be "
                 "walked."));
         return false;
@@ -567,6 +625,8 @@ bool SolveSpaceUI::FindSweepGap(hGroup other) {
     if(ia < 0 || ib < 0) return false;
     sweepGap.atStep = sweepGap.mine[ia].step;
     sweepGap.toStep = sweepGap.theirs[ib].step;
+    sweepGap.atSet = sweepGap.mine[ia].set;
+    sweepGap.toSet = sweepGap.theirs[ib].set;
     sweepGap.found = true;
     LayFlat();
 

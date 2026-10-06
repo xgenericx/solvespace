@@ -211,6 +211,10 @@ enum class Command : uint32_t {
     MOTION_CHECKS,
     MOTION_OUTPUT,
     MOTION_SPLINES,
+    MOTION_SET_NEW,
+    MOTION_SET_COPY,
+    MOTION_SET_NEXT,
+    MOTION_SET_OTHERS,
     // Help
     LOCALE,
     WEBSITE,
@@ -460,6 +464,7 @@ public:
         CONSTRAINT_LIMIT_MAX  = 921,
         POSE_ALIAS            = 922,
         POSE_LINK             = 923,
+        MOTION_SET_NAME       = 924,
         // In the motion tools.
         DESIGN_VALUE          = 950,
         SWEEP_FROM            = 951,
@@ -619,6 +624,8 @@ public:
     static void ScreenShowMotion(int link, uint32_t v);
     static void ScreenFollowPoint(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
+    static void ScreenMotionSet(int link, uint32_t v);
+    void ShowMotionSets(hGroup hg);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);
@@ -793,6 +800,8 @@ public:
     static void ScreenSweepGapMouse(int link, uint32_t v);
     static void ScreenSweepGapClear(int link, uint32_t v);
     static void ScreenSweepClear(int link, uint32_t v);
+    static void ScreenSweepEverySet(int link, uint32_t v);
+    static void ScreenSweepGapEverySet(int link, uint32_t v);
     static void ScreenGuide(int link, uint32_t v);
     static void ScreenChangeSingularBelow(int link, uint32_t v);
     static void ScreenPathsAsSplines(int link, uint32_t v);

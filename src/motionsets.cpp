@@ -1,0 +1,542 @@
+//-----------------------------------------------------------------------------
+// Motion sets: several motions of the same mechanism in one group, as the
+// several places a robot reaches into, each its own poses, moves, timing and
+// points followed, the mechanism the same for all. One is the group's own at a
+// time; the others are kept, and can be walked as they are and drawn over the
+// sketch, each in a colour of its own, to see all of them at once.
+//-----------------------------------------------------------------------------
+#include "solvespace.h"
+
+namespace SolveSpace {
+
+std::string Group::MotionSetName(int i) const {
+    if(i >= 0 && i < (int)motionSets.size() && !motionSets[i].name.empty()) {
+        return motionSets[i].name;
+    }
+    return (i == 0) ? "main" : ssprintf("set %d", i + 1);
+}
+
+void Group::KeepMotionSet(MotionSet *ms) const {
+    std::string name = ms->name;
+    *ms = {};
+    ms->name        = name;
+    ms->posesTaught = posesTaught;
+    ms->poseS       = poseS;
+    for(int i = 0; i < MAX_POSES; i++) {
+        ms->poseTime[i]  = poseTime[i];
+        ms->poseAccel[i] = poseAccel[i];
+        ms->poseJerk[i]  = poseJerk[i];
+        ms->poseBlend[i] = poseBlend[i];
+        ms->poseLaw[i]   = poseLaw[i];
+        ms->poseId[i]    = poseId[i];
+        ms->poseLink[i]  = poseLink[i];
+        ms->poseAlias[i] = poseAlias[i];
+    }
+    for(int i = 0; i < MAX_POINT_MOTIONS; i++) ms->pointMotion[i] = pointMotion[i];
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != h) continue;
+        if(!c.poseTaught && !c.poseFree && !c.poseHeld) continue;
+        MotionSetDimension d = {};
+        d.constraint = c.h.v;
+        d.poseTaught = c.poseTaught;
+        d.poseFree   = c.poseFree;
+        d.poseHeld   = c.poseHeld;
+        for(int i = 0; i < MAX_POSES; i++) d.poseValue[i] = c.poseValue[i];
+        ms->dimensions.push_back(d);
+    }
+}
+
+// The dimensions that it doesn't have, as those made since, aren't in any of
+// its poses. And a design variable is the mechanism's, the same in every set:
+// at its own value, at each pose too.
+void Group::UseMotionSet(const MotionSet &ms) {
+    posesTaught = ms.posesTaught;
+    poseS       = ms.poseS;
+    for(int i = 0; i < MAX_POSES; i++) {
+        poseTime[i]  = ms.poseTime[i];
+        poseAccel[i] = ms.poseAccel[i];
+        poseJerk[i]  = ms.poseJerk[i];
+        poseBlend[i] = ms.poseBlend[i];
+        poseLaw[i]   = ms.poseLaw[i];
+        poseId[i]    = ms.poseId[i];
+        poseLink[i]  = ms.poseLink[i];
+        poseAlias[i] = ms.poseAlias[i];
+    }
+    for(int i = 0; i < MAX_POINT_MOTIONS; i++) pointMotion[i] = ms.pointMotion[i];
+    for(Constraint &c : SK.constraint) {
+        if(c.group != h) continue;
+        c.poseTaught = c.poseFree = c.poseHeld = 0;
+        for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = 0;
+        for(const MotionSetDimension &d : ms.dimensions) {
+            if(d.constraint != c.h.v) continue;
+            c.poseTaught = d.poseTaught;
+            c.poseFree   = d.poseFree;
+            c.poseHeld   = d.poseHeld;
+            for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = d.poseValue[i];
+        }
+        if(c.designVar && c.poseTaught) {
+            for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = c.valA;
+        }
+    }
+    EnsurePoseIds();
+}
+
+// What's kept of the dimensions that have been deleted since, which one added
+// after, with the same handle again, would otherwise be taken for.
+void SolveSpaceUI::PruneMotionSets() {
+    for(Group &g : SK.group) {
+        for(Group::MotionSet &ms : g.motionSets) {
+            auto &dims = ms.dimensions;
+            auto gone = [&](const Group::MotionSetDimension &d) {
+                Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ d.constraint });
+                return !c || c->group != g.h;
+            };
+            dims.erase(std::remove_if(dims.begin(), dims.end(), gone), dims.end());
+        }
+    }
+}
+
+// As the group has them all now: its own kept, as it is, among the others.
+void SolveSpaceUI::KeepActiveMotionSet(Group *g) {
+    if(g->motionSets.empty()) return;
+    g->activeMotionSet = max(0, min((int)g->motionSets.size() - 1, g->activeMotionSet));
+    g->KeepMotionSet(&g->motionSets[g->activeMotionSet]);
+}
+
+// The dimensions that move in the group's own motion, in pose mode: taught at
+// every pose, and not the same at all of them. Where they are is only where
+// that motion has them, which, for another that holds them, isn't where it
+// holds them.
+static std::vector<hConstraint> MovingInOwnMotion(const Group *g) {
+    std::vector<hConstraint> moving;
+    int n = g->PoseCount(), all = (1 << n) - 1;
+    if(!g->PoseModeActive()) return moving;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != g->h || (c.poseTaught & all) != all) continue;
+        for(int i = 1; i < n; i++) {
+            if(fabs(c.poseValue[i] - c.poseValue[0]) > 1e-9 * max(1.0, fabs(c.poseValue[0]))) {
+                moving.push_back(c.h);
+                break;
+            }
+        }
+    }
+    return moving;
+}
+
+// Set i made the group's own, from where the group is: out of pose mode, as
+// it is, and back in, as turning pose mode on does, so that the joints turn
+// the way their values say, getting from the one motion into the other. Then
+// the moves walked again, timed again, and shown.
+static void MakeMotionSetOwn(hGroup hg, int i) {
+    Group *g = SK.GetGroup(hg);
+    SS.StopPosePlay();
+    SS.StopPoseBlend(hg);
+    std::vector<hConstraint> moving = MovingInOwnMotion(g);
+    g->poseEditing = 0;
+    bool mode = (g->poseMode != 0);
+    g->poseMode = 0;
+    g->activeMotionSet = i;
+    g->UseMotionSet(g->motionSets[i]);
+    if(mode) {
+        SS.GoIntoPoseMode(hg, moving);
+    } else {
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll();
+    }
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.MarkGroupDirty(hg);
+    if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) SS.ShowOtherMotionSets(hg);
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    SS.GW.Invalidate();
+}
+
+bool SolveSpaceUI::NewMotionSet(hGroup hg, bool copy) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    if(g->MotionSetCount() >= Group::MAX_MOTION_SETS) {
+        Error(_("A group can have at most %d motion sets."), (int)Group::MAX_MOTION_SETS);
+        return false;
+    }
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    // The group's own, as the first, if it was all there was.
+    if(g->motionSets.empty()) {
+        Group::MotionSet main = {};
+        main.name = "main";
+        g->motionSets.push_back(main);
+        g->activeMotionSet = 0;
+    }
+    KeepActiveMotionSet(g);
+    Group::MotionSet made = {};
+    if(copy) {
+        made = g->motionSets[g->activeMotionSet];
+        made.name = g->MotionSetName(g->activeMotionSet) + " copy";
+    } else {
+        // With no poses, nor anything followed, to teach poses of its own.
+        made.name = ssprintf("set %d", (int)g->motionSets.size() + 1);
+    }
+    // Named as none of the others is.
+    std::string base = made.name;
+    for(int k = 2; ; k++) {
+        bool taken = false;
+        for(int j = 0; j < (int)g->motionSets.size(); j++) {
+            taken = taken || g->MotionSetName(j) == made.name;
+        }
+        if(!taken) break;
+        made.name = ssprintf("%s %d", base.c_str(), k);
+    }
+    g->motionSets.push_back(made);
+    MakeMotionSetOwn(hg, (int)g->motionSets.size() - 1);
+    return true;
+}
+
+bool SolveSpaceUI::SwitchMotionSet(hGroup hg, int i) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || i < 0 || i >= (int)g->motionSets.size()) return false;
+    if(i == g->activeMotionSet) return true;
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    KeepActiveMotionSet(g);
+    MakeMotionSetOwn(hg, i);
+    return true;
+}
+
+bool SolveSpaceUI::RenameMotionSet(hGroup hg, int i, const std::string &typed) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || i < 0 || i >= g->MotionSetCount()) return false;
+    std::string name = typed;
+    name.erase(0, name.find_first_not_of(" \t"));
+    name.erase(name.find_last_not_of(" \t") + 1);
+    if(name.empty()) {
+        Error(_("A motion set needs a name."));
+        return false;
+    }
+    for(int j = 0; j < g->MotionSetCount(); j++) {
+        if(j != i && g->MotionSetName(j) == name) {
+            Error(_("Another motion set of this group is called “%s”."), name.c_str());
+            return false;
+        }
+    }
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    if(g->motionSets.empty()) {
+        g->motionSets.push_back({});
+        g->activeMotionSet = 0;
+        KeepActiveMotionSet(g);
+    }
+    g->motionSets[i].name = name;
+    if(otherMotionSets.shown && otherMotionSets.group == hg) ShowOtherMotionSets(hg);
+    ScheduleShowTW();
+    ScheduleShowMW();
+    return true;
+}
+
+// The last one there is can't be. The group's own, for the one after it, or
+// the one before, if it's last.
+bool SolveSpaceUI::DeleteMotionSet(hGroup hg, int i) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || i < 0 || i >= (int)g->motionSets.size()) return false;
+    if(g->motionSets.size() < 2) {
+        Error(_("The only motion set of a group can't be deleted; delete its poses "
+                "instead."));
+        return false;
+    }
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    KeepActiveMotionSet(g);
+    int active = g->activeMotionSet;
+    g->motionSets.erase(g->motionSets.begin() + i);
+    if(i != active) {
+        g->activeMotionSet = (active > i) ? active - 1 : active;
+        if(otherMotionSets.shown && otherMotionSets.group == hg) ShowOtherMotionSets(hg);
+        ScheduleShowTW();
+        ScheduleShowMW();
+        return true;
+    }
+    MakeMotionSetOwn(hg, min(i, (int)g->motionSets.size() - 1));
+    return true;
+}
+
+// The group's own walked as WalkPoseWith does it; another, made the group's
+// own for as long as that takes, from the sketch as it is, as switching to it
+// would, and then the group's own as it was. False if it can't be walked, as
+// with fewer than two poses.
+bool SolveSpaceUI::WalkMotionSet(hGroup hg, int i, const std::vector<PoseOverride> &overrides,
+                                 PoseWalkResult *result) {
+    *result = {};
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || i < 0 || i >= g->MotionSetCount()) return false;
+    hGroup was = GW.activeGroup;
+    GW.activeGroup = hg;
+    if(g->motionSets.empty() || i == g->activeMotionSet) {
+        bool walked = WalkPoseWith(hg, overrides, result);
+        GW.activeGroup = was;
+        return walked;
+    }
+    KeepActiveMotionSet(g);
+    Group::MotionSet own = g->motionSets[g->activeMotionSet];
+    std::vector<hConstraint> moving = MovingInOwnMotion(g);
+    int mode = g->poseMode, editing = g->poseEditing, blendAt = g->poseBlendAt;
+    g->UseMotionSet(g->motionSets[i]);
+    g->poseMode = 1;
+    g->poseEditing = 0;
+    g->poseBlendAt = 0;
+    bool walked = g->PoseModeActive() && WalkPoseWith(hg, overrides, result, &moving);
+    g = SK.GetGroup(hg);
+    g->UseMotionSet(own);
+    g->poseMode = mode;
+    g->poseEditing = editing;
+    g->poseBlendAt = blendAt;
+    GW.activeGroup = was;
+    return walked;
+}
+
+//-----------------------------------------------------------------------------
+// In the file, after everything they're of: each set of each group that has
+// them, a line for each thing in it, each well within the length of a line
+// that's read.
+//-----------------------------------------------------------------------------
+void SolveSpaceUI::SaveMotionSets(FILE *f) {
+    for(const Group &g : SK.group) {
+        for(const Group::MotionSet &ms : g.motionSets) {
+            fprintf(f, "MotionSet.group=%08x\n", g.h.v);
+            if(!ms.name.empty()) fprintf(f, "MotionSet.name=%s\n", ms.name.c_str());
+            fprintf(f, "MotionSet.posesTaught=%d\n", ms.posesTaught);
+            fprintf(f, "MotionSet.poseS=%.17g\n", ms.poseS);
+            for(int i = 0; i < Group::MAX_POSES; i++) {
+                if(ms.poseTime[i] == 0 && ms.poseAccel[i] == 0 && ms.poseJerk[i] == 0 &&
+                   ms.poseBlend[i] == 0 && ms.poseLaw[i] == 0 && ms.poseId[i] == 0 &&
+                   ms.poseLink[i] == 0) {
+                    continue;
+                }
+                fprintf(f, "MotionSet.pose=%d %.17g %.17g %.17g %.17g %d %d %d\n", i,
+                        ms.poseTime[i], ms.poseAccel[i], ms.poseJerk[i], ms.poseBlend[i],
+                        ms.poseLaw[i], ms.poseId[i], ms.poseLink[i]);
+            }
+            for(int i = 0; i < Group::MAX_POSES; i++) {
+                if(ms.poseAlias[i].empty()) continue;
+                fprintf(f, "MotionSet.alias=%d %s\n", i, ms.poseAlias[i].c_str());
+            }
+            for(int i = 0; i < Group::MAX_POINT_MOTIONS; i++) {
+                const Group::PointMotion &pm = ms.pointMotion[i];
+                if(pm.point.v == 0 && !pm.follow && pm.maxSpeed == 0 && pm.maxAccel == 0) continue;
+                fprintf(f, "MotionSet.point=%d %08x %d %.17g %.17g\n", i, pm.point.v,
+                        pm.follow, pm.maxSpeed, pm.maxAccel);
+            }
+            for(const Group::MotionSetDimension &d : ms.dimensions) {
+                int k = Group::MAX_POSES;
+                while(k > 0 && d.poseValue[k - 1] == 0) k--;
+                std::string values;
+                for(int i = 0; i < k; i++) values += ssprintf(" %.17g", d.poseValue[i]);
+                fprintf(f, "MotionSet.dimension=%08x %d %d %d %d%s\n", d.constraint,
+                        d.poseTaught, d.poseFree, d.poseHeld, k, values.c_str());
+            }
+            fprintf(f, "AddMotionSet\n\n");
+        }
+    }
+}
+
+namespace {
+hGroup           loadingSetGroup;
+Group::MotionSet loadingSet;
+}
+
+bool SolveSpaceUI::LoadMotionSetLine(const char *line) {
+    if(strcmp(line, "AddMotionSet") == 0) {
+        Group *g = SK.group.FindByIdNoOops(loadingSetGroup);
+        if(!g || (int)g->motionSets.size() >= Group::MAX_MOTION_SETS) return false;
+        g->motionSets.push_back(loadingSet);
+        loadingSet = {};
+        loadingSetGroup = {};
+        return true;
+    }
+    const char *e = strchr(line, '=');
+    if(!e) return false;
+    std::string key(line, e - line);
+    const char *val = e + 1;
+    Group::MotionSet &ms = loadingSet;
+    if(key == "MotionSet.group") {
+        loadingSet = {};
+        unsigned v = 0;
+        if(sscanf(val, "%x", &v) != 1) return false;
+        loadingSetGroup = hGroup{ v };
+    } else if(key == "MotionSet.name") {
+        ms.name = val;
+    } else if(key == "MotionSet.posesTaught") {
+        ms.posesTaught = atoi(val);
+    } else if(key == "MotionSet.poseS") {
+        ms.poseS = atof(val);
+    } else if(key == "MotionSet.pose") {
+        int i, law, id, link;
+        double time, accel, jerk, blend;
+        if(sscanf(val, "%d %lf %lf %lf %lf %d %d %d", &i, &time, &accel, &jerk, &blend,
+                  &law, &id, &link) != 8 || i < 0 || i >= Group::MAX_POSES) {
+            return false;
+        }
+        ms.poseTime[i] = time;
+        ms.poseAccel[i] = accel;
+        ms.poseJerk[i] = jerk;
+        ms.poseBlend[i] = blend;
+        ms.poseLaw[i] = law;
+        ms.poseId[i] = id;
+        ms.poseLink[i] = link;
+    } else if(key == "MotionSet.alias") {
+        int i, at = 0;
+        if(sscanf(val, "%d %n", &i, &at) != 1 || i < 0 || i >= Group::MAX_POSES) return false;
+        ms.poseAlias[i] = val + at;
+    } else if(key == "MotionSet.point") {
+        int i, follow;
+        unsigned point;
+        double speed, accel;
+        if(sscanf(val, "%d %x %d %lf %lf", &i, &point, &follow, &speed, &accel) != 5 ||
+           i < 0 || i >= Group::MAX_POINT_MOTIONS) {
+            return false;
+        }
+        ms.pointMotion[i] = { hEntity{ point }, follow, speed, accel };
+    } else if(key == "MotionSet.dimension") {
+        Group::MotionSetDimension d = {};
+        unsigned h;
+        int k, at = 0;
+        if(sscanf(val, "%x %d %d %d %d%n", &h, &d.poseTaught, &d.poseFree, &d.poseHeld, &k,
+                  &at) != 5 || k < 0 || k > Group::MAX_POSES) {
+            return false;
+        }
+        d.constraint = h;
+        const char *p = val + at;
+        for(int i = 0; i < k; i++) {
+            char *end;
+            d.poseValue[i] = strtod(p, &end);
+            if(end == p) return false;
+            p = end;
+        }
+        ms.dimensions.push_back(d);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// A colour for each, besides the blue to red of a sweep.
+RgbaColor SolveSpaceUI::MotionSetColor(int i) {
+    static const RgbaColor colors[] = {
+        RgbaColor::FromFloat(1.0f, 0.55f, 0.1f), RgbaColor::FromFloat(0.9f, 0.3f, 0.9f),
+        RgbaColor::FromFloat(0.3f, 0.9f, 0.4f), RgbaColor::FromFloat(1.0f, 0.95f, 0.3f),
+        RgbaColor::FromFloat(0.5f, 0.6f, 1.0f), RgbaColor::FromFloat(1.0f, 0.4f, 0.4f),
+    };
+    return colors[i % (int)(sizeof(colors) / sizeof(colors[0]))];
+}
+
+// The others, each walked as it is and drawn over the sketch in its colour:
+// the paths of the points followed, its own and those of the group's own;
+// and faintly, the lines and curves of the group at every step, to see where
+// each reaches.
+void SolveSpaceUI::ShowOtherMotionSets(hGroup hg) {
+    for(const std::string &name : otherMotionSets.overlays) GW.RemoveOverlay(name);
+    otherMotionSets.overlays.clear();
+    otherMotionSets.shown = true;
+    otherMotionSets.group = hg;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || g->motionSets.size() < 2) {
+        GW.Invalidate();
+        return;
+    }
+    std::vector<hEntity> followed = FollowedPoints(hg);
+    std::vector<hEntity> curves;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || e.construction) continue;
+        if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) continue;
+        curves.push_back(e.h);
+    }
+    int count = (int)g->motionSets.size(), active = g->activeMotionSet;
+    for(int i = 0; i < count; i++) {
+        if(i == active) continue;
+        g = SK.GetGroup(hg);
+        const Group::MotionSet &ms = g->motionSets[i];
+        int steps = g->PoseSteps(), n = 0;
+        while(n < Group::MAX_POSES && (ms.posesTaught & (1 << n))) n++;
+        if(n < 2) continue;
+        sweepCollect.on = true;
+        sweepCollect.curves = curves;
+        sweepCollect.at.assign((n - 1) * steps + 1, {});
+        PoseWalkResult r;
+        bool walked = WalkMotionSet(hg, i, {}, &r);
+        auto at = std::move(sweepCollect.at);
+        sweepCollect.on = false;
+        sweepCollect.curves.clear();
+        sweepCollect.at.clear();
+        if(!walked) continue;
+        RgbaColor color = MotionSetColor(i);
+        std::vector<GraphicsWindow::OverlayLine> lines;
+        for(const auto &step : at) {
+            for(const auto &pieces : step) {
+                GraphicsWindow::OverlayLine line = { {}, color.WithAlpha(70), 1 };
+                for(const auto &p : pieces) {
+                    if(!line.points.empty() && line.points.back().Equals(p.first)) {
+                        line.points.push_back(p.second);
+                        continue;
+                    }
+                    if(line.points.size() > 1) lines.push_back(line);
+                    line.points = { p.first, p.second };
+                }
+                if(line.points.size() > 1) lines.push_back(line);
+            }
+        }
+        std::vector<hEntity> points = followed;
+        for(hEntity he : r.timedPoints) {
+            if(std::find(points.begin(), points.end(), he) == points.end()) points.push_back(he);
+        }
+        for(hEntity he : points) {
+            const std::vector<Vector> *path = r.PathOf(he);
+            if(!path) continue;
+            GraphicsWindow::OverlayLine line = { {}, color, 2.5 };
+            for(const Vector &v : *path) {
+                if(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) {
+                    line.points.push_back(v);
+                    continue;
+                }
+                if(line.points.size() > 1) lines.push_back(line);
+                line.points.clear();
+            }
+            if(line.points.size() > 1) lines.push_back(line);
+        }
+        std::string name = "motion set " + SK.GetGroup(hg)->MotionSetName(i);
+        GW.SetOverlay(name, std::move(lines));
+        otherMotionSets.overlays.push_back(name);
+    }
+    GW.Invalidate();
+}
+
+void SolveSpaceUI::HideOtherMotionSets() {
+    for(const std::string &name : otherMotionSets.overlays) GW.RemoveOverlay(name);
+    otherMotionSets.overlays.clear();
+    otherMotionSets.shown = false;
+    GW.Invalidate();
+}
+
+// Once the group's own has been walked again, as after anything has changed,
+// the others too, which the same change may have changed; but not while
+// dragging, and only once things have settled.
+void SolveSpaceUI::ScheduleOtherMotionSets() {
+    if(!otherMotionSets.shown) return;
+    if(!otherMotionSets.timer) {
+        otherMotionSets.timer = Platform::CreateTimer();
+        otherMotionSets.timer->onTimeout = [this] {
+            if(!otherMotionSets.shown) return;
+            if(otherMotionSets.group != GW.activeGroup) {
+                HideOtherMotionSets();
+                ScheduleShowTW();
+                return;
+            }
+            if(GW.pending.operation != GraphicsWindow::Pending::NONE || poseWalk.dirty) {
+                otherMotionSets.timer->RunAfter(300);
+                return;
+            }
+            ShowOtherMotionSets(otherMotionSets.group);
+        };
+    }
+    otherMotionSets.timer->RunAfter(300);
+}
+
+} // namespace SolveSpace

@@ -4638,6 +4638,422 @@ TEST_CASE(motion_window_tabs) {
     CHECK_TRUE(G()->poseS > s0);
 }
 
+// The arm taught as TaughtArm, in pose mode at B; and then a second motion
+// set, made new, with poses of its own: A at -30, 60 and B at 10, 20, the
+// lower link as it was left, 12, in pose mode at A.
+static void ArmWithTwoMotionSets(Test::Helper *helper, Arm *made) {
+    Arm arm = TaughtArm();
+    *made = arm;
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    Vector tip = PointAt(arm.tip);
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/false));
+    // Still where it was, with nothing taught, in pose mode to teach it.
+    CHECK_TRUE(G()->MotionSetCount() == 2 && G()->activeMotionSet == 1);
+    CHECK_TRUE(G()->PoseCount() == 0 && G()->poseMode && Solved());
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg) CHECK_TRUE(c.poseTaught == 0);
+    }
+    // Taught by values, out of pose mode, where teaching doesn't then edit.
+    SS.SetPoseMode(hg, false);
+    SetValue(arm.shoulderAngle, -30);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 10);
+    SetValue(arm.elbowAngle, 20);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseModeActive());
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(-30, 60, 10, 12)));
+}
+
+// Motion sets: one group, the same mechanism, with several motions, each of
+// its own poses, made the group's own in turn, from where the group is, and
+// back; each change undone as one.
+TEST_CASE(motion_sets_switched) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(G()->MotionSetName(0) == "main" && G()->MotionSetName(1) == "set 2");
+
+    // The first, as it was left, at B.
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(G()->activeMotionSet == 0 && G()->PoseCount() == 2 && G()->PoseModeActive());
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(G()->poseS, 1);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(100, -60, 10, 12)));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 30);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[0], 8);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(30, 45, 10, 8)));
+    // And its moves walked as its own.
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.group == hg && SS.poseWalk.segmentDof.size() == 1);
+
+    // The second, at A, as it was left, its joints turned there from these.
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(G()->poseS, 0);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(-30, 60, 10, 12)));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 10);
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(10, 20, 10, 12)));
+
+    // Undone, the first again, as it was.
+    SS.UndoUndo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->activeMotionSet == 0);
+    CHECK_EQ_EPS(G()->poseS, 0);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 100);
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(30, 45, 10, 8)));
+
+    // The next, from the Motion menu, round to the first again.
+    MotionWindow::MenuMotion(Command::MOTION_SET_NEXT);
+    CHECK_TRUE(G()->activeMotionSet == 1);
+    MotionWindow::MenuMotion(Command::MOTION_SET_NEXT);
+    CHECK_TRUE(G()->activeMotionSet == 0);
+
+    // A design variable is the mechanism's: the same in every set.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.upperLength);
+    MotionWindow::MenuMotion(Command::MOTION_DESIGN_VAR);
+    CHECK_TRUE(Get(arm.upperLength)->designVar);
+    CHECK_TRUE(SS.SetDesignValue(arm.upperLength, 11));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    for(int i = 0; i < 2; i++) CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[i], 11);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(-30, 60, 11, 12)));
+
+    // What a set kept of a dimension that's gone is forgotten with it, not
+    // taken for one made after with its handle.
+    hConstraint extra = AddConstraint(Constraint::Type::PT_PT_DISTANCE, arm.shoulder, arm.tip,
+                                      {}, {}, 0);
+    Get(extra)->reference = true;
+    Get(extra)->ModifyToSatisfy();
+    Get(extra)->poseTaught = 3;
+    Get(extra)->poseFree = 7;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    auto kept = [&]() {
+        for(const auto &d : G()->motionSets[1].dimensions) {
+            if(d.constraint == extra.v) return true;
+        }
+        return false;
+    };
+    CHECK_TRUE(kept());
+    SK.constraint.RemoveById(extra);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_FALSE(kept());
+}
+
+// A copy of the group's own, to change; renamed; and deleted, the group's own
+// then the one after it, or before, but never the last.
+TEST_CASE(motion_sets_copied_and_deleted) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    CHECK_TRUE(G()->MotionSetCount() == 3 && G()->activeMotionSet == 2);
+    CHECK_TRUE(G()->MotionSetName(2) == "set 2 copy");
+    CHECK_TRUE(G()->PoseCount() == 2 && G()->PoseModeActive() && Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], -30);
+    // Changed, without changing what it's a copy of.
+    SS.SetPoseMode(hg, false);
+    SetValue(arm.shoulderAngle, 10);
+    SetValue(arm.elbowAngle, 25);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 25);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 20);
+
+    CHECK_TRUE(SS.RenameMotionSet(hg, 2, "  place "));
+    CHECK_TRUE(G()->MotionSetName(2) == "place");
+    CHECK_TRUE(SS.RenameMotionSet(hg, 0, "pick"));
+    // Not to a name another has.
+    CHECK_FALSE(SS.RenameMotionSet(hg, 1, "pick"));
+    CHECK_TRUE(G()->MotionSetName(1) == "set 2");
+    // A new one is named as none is.
+    CHECK_TRUE(SS.RenameMotionSet(hg, 1, "set 4"));
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/false));
+    CHECK_TRUE(G()->MotionSetName(3) == "set 4 2");
+    CHECK_TRUE(SS.DeleteMotionSet(hg, 3));
+
+    // Another deleted, the group's own still its own.
+    CHECK_TRUE(G()->activeMotionSet == 2);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(SS.DeleteMotionSet(hg, 0));
+    CHECK_TRUE(G()->MotionSetCount() == 2 && G()->activeMotionSet == 0);
+    CHECK_TRUE(G()->MotionSetName(0) == "set 4" && G()->MotionSetName(1) == "place");
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 20);
+    // The group's own deleted, the next made its own.
+    CHECK_TRUE(SS.DeleteMotionSet(hg, 0));
+    CHECK_TRUE(G()->MotionSetCount() == 1 && G()->MotionSetName(0) == "place");
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 25);
+    CHECK_TRUE(Solved());
+    // But not the last.
+    CHECK_FALSE(SS.DeleteMotionSet(hg, 0));
+    CHECK_TRUE(G()->MotionSetCount() == 1);
+}
+
+// Saved with the file and loaded again: each set as it was, the group's own
+// its own again; and every line well within what's read of one.
+TEST_CASE(motion_sets_saved) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.RenameMotionSet(hg, 1, "reach under"));
+    MotionWindow::EditMoveTime(hg, 1, "2.5");
+    SS.SetPoseAlias(hg, 0, "HOME");
+    Vector tip = PointAt(arm.tip);
+    Platform::Path path = helper->GetAssetPath(__FILE__, "motion_sets.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    std::string data;
+    CHECK_TRUE(ReadFile(path, &data));
+    CHECK_TRUE(data.find("MotionSet.name=reach under") != std::string::npos);
+    size_t longest = 0, start = 0;
+    while(start < data.size()) {
+        size_t end = data.find('\n', start);
+        if(end == std::string::npos) end = data.size();
+        longest = max(longest, end - start);
+        start = end + 1;
+    }
+    CHECK_TRUE(longest < 1000);
+
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_TRUE(G()->MotionSetCount() == 2 && G()->activeMotionSet == 1);
+    CHECK_TRUE(G()->MotionSetName(0) == "main" && G()->MotionSetName(1) == "reach under");
+    CHECK_TRUE(G()->PoseModeActive() && Solved());
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
+    CHECK_EQ_EPS(G()->poseTime[1], 2.5);
+    CHECK_TRUE(G()->PoseAliasOf(0) == "HOME");
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(G()->PoseCount() == 2 && G()->poseTime[1] == 0 && G()->PoseAliasOf(0).empty());
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[0], 8);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[1], 12);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(Near(PointAt(arm.tip), Reach(30, 45, 10, 8)));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_EQ_EPS(G()->poseTime[1], 2.5);
+}
+
+// The others drawn over the sketch, each walked as it is, from the sketch as
+// it is: the paths of the points followed, and the group faintly at every
+// step; with the sketch, and what's shown of the group's own moves, as they
+// were.
+TEST_CASE(other_motion_sets_shown) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    std::vector<double> params;
+    for(const Param &p : SK.param) params.push_back(p.val);
+    auto preview = SS.posePreview.paths;
+    double s = G()->poseS;
+
+    MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
+    CHECK_TRUE(SS.otherMotionSets.shown && SS.otherMotionSets.overlays.size() == 1);
+    GraphicsWindow::Overlay *o = SS.GW.FindOverlay("motion set set 2");
+    CHECK_TRUE(o != NULL && o->shown);
+    // The tip's path, bold, from A to B of that set; and the arm at every
+    // step, faint, each link a line of its own.
+    const GraphicsWindow::OverlayLine *path = NULL;
+    int faint = 0;
+    for(const auto &line : o->lines) {
+        if(line.width > 2) {
+            path = &line;
+        } else {
+            faint++;
+        }
+    }
+    CHECK_TRUE(path != NULL);
+    int steps = G()->PoseSteps();
+    CHECK_TRUE((int)path->points.size() == steps + 1);
+    CHECK_TRUE(Near(path->points.front(), Reach(-30, 60, 10, 12)));
+    CHECK_TRUE(Near(path->points.back(), Reach(10, 20, 10, 12)));
+    CHECK_TRUE(faint >= 2 * (steps + 1));
+    CHECK_TRUE(path->color.Equals(SolveSpaceUI::MotionSetColor(1)));
+    // As everything was.
+    size_t i = 0;
+    for(const Param &p : SK.param) CHECK_TRUE(p.val == params[i++]);
+    CHECK_TRUE(G()->activeMotionSet == 0 && G()->poseS == s && G()->PoseModeActive());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 100);
+    CHECK_TRUE(SS.posePreview.paths.size() == preview.size());
+    for(size_t k = 0; k < preview.size(); k++) {
+        CHECK_TRUE(SS.posePreview.paths[k].size() == preview[k].size());
+        for(size_t j = 0; j < preview[k].size(); j++) {
+            Vector a = SS.posePreview.paths[k][j], b = preview[k][j];
+            auto same = [](double x, double y) { return x == y || (std::isnan(x) && std::isnan(y)); };
+            CHECK_TRUE(same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z));
+        }
+    }
+    // Made the group's own, the other drawn instead.
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(SS.GW.FindOverlay("motion set set 2") == NULL);
+    o = SS.GW.FindOverlay("motion set main");
+    CHECK_TRUE(o != NULL);
+    bool fromA = false;
+    for(const auto &line : o->lines) {
+        if(line.width > 2) fromA = fromA || Near(line.points.front(), Reach(30, 45, 10, 8));
+    }
+    CHECK_TRUE(fromA);
+    // And hidden.
+    MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
+    CHECK_TRUE(!SS.otherMotionSets.shown && SS.GW.FindOverlay("motion set main") == NULL);
+}
+
+// A design variable swept in every motion set: each value walked in each, its
+// paths those of all of them, and works only if all of them do; and the
+// sweep of every set of the group against another's, the gap where it's
+// least, and in which set.
+TEST_CASE(motion_sets_swept) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.upperLength);
+    MotionWindow::MenuMotion(Command::MOTION_DESIGN_VAR);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    Retime();
+
+    // The group's own alone, then every set.
+    auto sweep = [&]() {
+        CHECK_TRUE(SS.StartDesignSweep(arm.upperLength, 9, 11, 3));
+        while(SS.StepDesignSweep()) {}
+    };
+    sweep();
+    CHECK_TRUE(SS.designSweep.runs.size() == 3 && SS.designSweep.runs[0].paths.size() == 1);
+    double ownTime = SS.designSweep.runs[2].time;
+    SS.designSweep.everySet = true;
+    sweep();
+    const auto &runs = SS.designSweep.runs;
+    CHECK_TRUE(runs.size() == 3);
+    for(const auto &run : runs) CHECK_TRUE(run.walked && run.solved && run.paths.size() == 2);
+    CHECK_TRUE(runs[2].time > ownTime);
+    // Each set's path at that value: the tip from its A to its B.
+    const std::vector<Vector> &ofMain = runs[2].paths[0], &ofOther = runs[2].paths[1];
+    CHECK_TRUE(!ofMain.empty() && !ofOther.empty());
+    auto has = [](const std::vector<Vector> &path, Vector v) {
+        for(const Vector &p : path) {
+            if(Near(p, v)) return true;
+        }
+        return false;
+    };
+    CHECK_TRUE(has(ofMain, Reach(30, 45, 11, 8)) && has(ofMain, Reach(100, -60, 11, 12)));
+    CHECK_TRUE(has(ofOther, Reach(-30, 60, 11, 12)) && has(ofOther, Reach(10, 20, 11, 12)));
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 10);
+    CHECK_TRUE(G()->activeMotionSet == 0);
+    // And in the design tab, the checkbox for it.
+    {
+        WindowsShown shownWindows;
+        SS.MW.tab = MotionWindow::TAB_DESIGN;
+        SS.MW.Show();
+        int r = FindRow(&SS.MW, "in every motion set");
+        CHECK_TRUE(r >= 0 && SS.designSweep.everySet);
+    }
+    SS.ClearDesignSweep();
+    SS.designSweep.everySet = false;
+
+    // Another group, a link swinging near where only the other set reaches,
+    // below the base.
+    Group ng = {};
+    ng.visible = true;
+    ng.color = RGBi(100, 100, 100);
+    ng.scale = 1;
+    ng.type = Group::Type::DRAWING_3D;
+    ng.name = "other";
+    ng.order = G()->order + 1;
+    ng.activeWorkplane = G()->activeWorkplane;
+    SK.group.AddAndAssignId(&ng);
+    hGroup b = ng.h;
+    SS.GW.activeGroup = b;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetGroup(b)->Activate();
+    hRequest wall = AddLine(Vector::From(0, -12, 0), Vector::From(20, -12, 0));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, wall.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    SS.GW.activeGroup = hg;
+    SK.GetGroup(hg)->Activate();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    CHECK_TRUE(SS.FindSweepGap(b));
+    double own = SS.sweepGap.least;
+    SS.sweepGap.everySet = true;
+    CHECK_TRUE(SS.FindSweepGap(b));
+    double every = SS.sweepGap.least;
+    // Nearer in the set that reaches under, and found in it.
+    CHECK_TRUE(every < own - 1);
+    CHECK_TRUE(SS.sweepGap.atSet == 1 && SS.sweepGap.toSet == -1);
+    {
+        WindowsShown shownWindows;
+        SS.MW.tab = MotionWindow::TAB_CHECKS;
+        SS.MW.Show();
+        CHECK_TRUE(FindRow(&SS.MW, "every motion set of each") >= 0);
+        CHECK_TRUE(FindRow(&SS.MW, "in set set 2") >= 0);
+    }
+    CHECK_TRUE(G()->activeMotionSet == 0 && Solved());
+}
+
+// In the property browser, above the poses: the sets, each to make the
+// group's own, and new ones; and with just the one, a line to make others.
+TEST_CASE(motion_sets_listed) {
+    CHECK_LOAD("workplane.slvs");
+    WindowsShown shownWindows;
+    TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    TextWindow *tw = &SS.TW;
+    tw->GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    tw->Show();
+    int r = FindRow(tw, " motion set ");
+    CHECK_TRUE(r >= 0 && RowText(tw, r).find("main") != std::string::npos);
+    CHECK_TRUE(Click(tw, r, "[copy]"));
+    CHECK_TRUE(G()->MotionSetCount() == 2 && G()->activeMotionSet == 1);
+    tw->Show();
+    r = FindRow(tw, " motion sets ");
+    CHECK_TRUE(r >= 0 && RowText(tw, r).find("show the others") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 1).find("main") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 2).find(">main copy") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 2).find("2 poses") != std::string::npos);
+    // The other, made the group's own by its name.
+    CHECK_TRUE(Click(tw, r + 1, "main"));
+    CHECK_TRUE(G()->activeMotionSet == 0);
+    tw->Show();
+    r = FindRow(tw, " motion sets ");
+    CHECK_TRUE(RowText(tw, r + 1).find(">main") != std::string::npos);
+    // The others shown, from their checkbox.
+    CHECK_TRUE(ClickAt(tw, r, (int)RowText(tw, r).find("show the others") - 2));
+    CHECK_TRUE(SS.otherMotionSets.shown);
+    SS.HideOtherMotionSets();
+    // And in the motion window, which set it is.
+    SS.MW.Show();
+    CHECK_TRUE(RowText(&SS.MW, FindRow(&SS.MW, " motion of")).find("set main") !=
+               std::string::npos);
+}
+
 // A link turning about a pivot, from a fixed stub, with a joint angle.
 static hConstraint SwingingLink(Vector pivot, double degrees, double length) {
     hRequest base = AddLine(pivot.Minus(Vector::From(6, 0, 0)), pivot);

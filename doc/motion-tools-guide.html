@@ -57,6 +57,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#splines">The paths as splines</a></li>
   <li><a href="#export">Exporting for a controller</a></li>
   <li><a href="#overlays">What's drawn over the sketch</a></li>
+  <li><a href="#sets">Motion sets: several motions of one mechanism</a></li>
   <li><a href="#trouble">If something doesn't show</a></li>
 </ol>
 </div>
@@ -93,6 +94,10 @@ as before.</p>
       <td>see <a href="#design">section 6</a></td></tr>
   <tr><td><span class="menu">Measure Clearance</span></td><td>&ndash;</td>
       <td>see <a href="#clearance">section 5</a>; also in the Constrain menu</td></tr>
+  <tr><td><span class="menu">New Motion Set</span>, <span class="menu">Copy Motion Set</span>,
+          <span class="menu">Next Motion Set</span>,
+          <span class="menu">Show / Hide Other Motion Sets</span></td><td>&ndash;</td>
+      <td>see <a href="#sets">section 14</a></td></tr>
   <tr><td><span class="menu">Timing...</span>, <span class="menu">Design...</span>,
           <span class="menu">Checks...</span>, <span class="menu">Output...</span></td><td>&ndash;</td>
       <td>open the motion window at that tab</td></tr>
@@ -116,6 +121,9 @@ as before.</p>
 <figcaption>The home screen, with pose mode on: the poses, the play row with
 <span class="link">[motion]</span> at its right end (it opens the motion window),
 and the <b>path preview</b> checkbox.</figcaption></figure>
+
+<p>Just above the poses is the <b>motion set</b> row, for giving the same
+mechanism several motions (<a href="#sets">section 14</a>).</p>
 
 <p>In all of these, <b>blue text is a link</b>: click it to do what it says, or
 to type a new value. White is worked out, gray doesn't apply, and red is past a
@@ -310,6 +318,10 @@ red, and each value is listed with how it went.</p>
   <li>The coloured paths stay until you run another sweep, or hide or remove
       them under <b>drawn over the sketch</b>. <span class="link">[clear]</span>,
       after <span class="link">[run]</span>, takes away both the rows and the paths.</li>
+  <li>If the group has <a href="#sets">motion sets</a>, tick <b>in every motion
+      set</b> under the sweep row: each value is then walked in every set, its
+      paths are drawn for all of them, and it only counts as <b>solved</b> if every
+      set's moves are. The time is all the sets' moves together.</li>
 </ol>
 
 <figure><img src="docs/sweep_paths.png" alt="A sweep's paths">
@@ -429,6 +441,10 @@ counts as it is.</p>
   <li>After the moves change, the section says <i>find it again</i>; click
       <span class="link">[find]</span> to update it.
       <span class="link">[clear]</span> takes it all away.</li>
+  <li>If either group has <a href="#sets">motion sets</a>, tick <b>every motion
+      set of each</b> to measure all of their moves, not just each group's own.
+      The result then also says which set each group is in where the gap is
+      least.</li>
 </ol>
 
 <p class="note">Only lines and curves count, not construction geometry or
@@ -520,7 +536,64 @@ every tab of the motion window, lists each such drawing:</p>
 <p>These drawings aren't saved with the file, and opening another file clears them.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">14. If something doesn't show</h2>
+<h2 id="sets">14. Motion sets: several motions of one mechanism</h2>
+
+<p>A robot in a cell often reaches into several places: pick here, place
+there, service a third station. Each is its own motion, but it's the same arm.
+A <b>motion set</b> is one such motion: its own poses, moves, timing, shapes,
+blends and followed points. The mechanism is shared: every set has the same
+links, the same design variables, the same limits, so changing a link length
+or a design variable changes it for every set at once.</p>
+
+<p>One set at a time is the group's own: that's the one you see, play, teach
+and time, exactly as before. The others are kept, and can be drawn over the
+sketch so you can see every access at once.</p>
+
+<figure><img src="docs/motion_set_one.png" alt="The motion set row, with one set">
+<figcaption>With just the one set, the row above the poses.</figcaption></figure>
+
+<ol class="steps">
+  <li>Teach the first motion as usual. It's the set called <b>main</b>.</li>
+  <li>Make another: <span class="link">[new]</span> on the motion set row, or
+      <span class="menu">Motion &gt; New Motion Set</span>, for one with no poses
+      yet. The mechanism stays where it is, so you can teach its poses from
+      there. Or <span class="link">[copy]</span> (<span class="menu">Copy Motion
+      Set</span>) for a copy of this one, to change.</li>
+  <li>Teach the new set's poses as usual. Teaching is easiest with pose mode
+      off: set the dimensions, teach, and repeat.</li>
+  <li>To switch, click another set's name in the list, or
+      <span class="menu">Motion &gt; Next Motion Set</span>. The mechanism moves
+      into that set's motion at its S, its joints turning the way their values
+      say, as turning pose mode on does. <kbd>Ctrl</kbd>+<kbd>Z</kbd> switches back.</li>
+  <li>Tick <b>show the others</b> (or <span class="menu">Motion &gt; Show / Hide
+      Other Motion Sets</span>). Each other set is walked as it would move, and
+      drawn over the sketch in a colour of its own: the paths of the points
+      followed, bold, and the mechanism at every step, faint. They're walked
+      again after anything changes.</li>
+  <li><span class="link">[rename]</span> names a set, such as <i>pick</i> or
+      <i>reach under</i>; <span class="link">[delete]</span> removes one (but not
+      the last). The motion window's top row says which set it's showing.</li>
+</ol>
+
+<figure><img src="docs/motion_sets_list.png" alt="The motion sets in the Property Browser">
+<figcaption>Two sets; <b>&gt;</b> marks the group's own. Click the other's name to
+switch.</figcaption></figure>
+<figure><img src="docs/motion_sets.png" alt="Another motion set drawn over the sketch">
+<figcaption>The arm's own motion, with its previewed path in cyan, and the
+<i>reach under</i> set drawn over it in magenta.</figcaption></figure>
+
+<p>Design sweeps (<a href="#sweep">section 7</a>) and the clearance between
+sweeps (<a href="#sweepgap">section 10</a>) can each take in <b>every
+set</b>, with a checkbox that appears once there's more than one.</p>
+
+<p class="note">A dimension that moves in one set but is held in another (a
+link that telescopes in one motion only, say) is put at the other set's own
+value when you switch. Sets are saved with the file. A version from before
+motion sets opens such a file with a warning about unrecognized data, and keeps
+only each group's own set.</p>
+
+<!-- ===================================================================== -->
+<h2 id="trouble">15. If something doesn't show</h2>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>
