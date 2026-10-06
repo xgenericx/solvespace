@@ -558,8 +558,14 @@ TEST_CASE(docs_motion_tools) {
     CHECK_LOAD("workplane.slvs");
     Clean();
     WindowsShown shown;
+    // Before there are poses: how to begin.
+    SS.GW.showToolbox = true;
+    ShootRows(&SS.TB, "guide_tools_empty.png", "", "", 760);
     Arm arm = PosedArm();
     hGroup hg = SS.GW.activeGroup;
+    // Where the motion window and the motion tools are opened from.
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    ShootRows(&SS.TW, "guide_pose_row.png", "poses", "dimensions in active", 900);
     // How near the tip comes to a post by the base.
     hRequest post = AddCircle(Vector::From(-6, 6, 0), 1.5);
     for(int i : { 1 }) Lock(post.entity(i));
@@ -595,7 +601,21 @@ TEST_CASE(docs_motion_tools) {
     ShootGraphics("sweep_paths.png", 640, 520);
     SS.GW.showToolbox = true;
     ShootRows(&SS.TB, "motion_tools.png", "motion tools", "", 900);
-    (void)arm;
+    // Each part of it, for the guide.
+    ShootRows(&SS.TB, "guide_tools_watched.png", "watched", "design variables", 900);
+    ShootRows(&SS.TB, "guide_tools_design.png", "design variables", "near singular", 900);
+    ShootRows(&SS.TB, "guide_tools_checks.png", "near singular", "export", 900);
+    ShootRows(&SS.TB, "guide_tools_export.png", "export", "", 900);
+    // A dimension's page, where it's watched, or made a design variable.
+    Select({ arm.upperLength }, {});
+    ShootRows(&SS.TW, "guide_dimension_page.png", "", "", 620);
+    SS.GW.ClearSelection();
+
+    // The tip's path, as splines, in a sketch of their own.
+    SS.ClearDesignSweep();
+    CHECK_TRUE(SS.MakePathsIntoSplines(hg));
+    View(-2, 10, 14);
+    ShootGraphics("guide_splines.png", 640, 520);
 }
 
 // An arm reaching out straight, as its tip drives it: near singular there,

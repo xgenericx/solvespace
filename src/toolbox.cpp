@@ -125,9 +125,23 @@ void ToolboxWindow::ShowTools() {
     group = g ? g->h : hGroup{};
     Printf(false, "");
     if(!g || g->PoseCount() < 2 || !g->PoseModeActive()) {
-        Printf(false, "%Ft motion tools%E");
-        Printf(false, "   %Fg(for the active group, in pose mode, once it has two poses or "
-                      "more)%E");
+        // Nothing to show yet; but how to begin.
+        Printf(false, "%Ft motion tools%E  %Fg(for the moves between the poses of the active "
+                      "group)%E");
+        Printf(true, "   to begin, in the group of the mechanism:");
+        Printf(false, "   1. set its dimensions for the first pose, and teach it: "
+                      "%FlAnalyze > Teach New Pose%E");
+        Printf(false, "   2. set them for the next pose, and teach that; and so on, for two "
+                      "or more");
+        Printf(false, "   3. turn on pose mode: %FlAnalyze > Toggle Pose Mode%E");
+        Printf(false, "   4. select a point, and preview its path: "
+                      "%FlAnalyze > Preview Pose Paths%E");
+        if(g && g->PoseCount() >= 2 && !g->poseMode) {
+            Printf(true, "   %Fg(this group has %d poses: turn on pose mode)%E", g->PoseCount());
+        } else if(g && g->PoseCount() < 2) {
+            Printf(true, "   %Fg(this group has %d pose%s so far)%E", g->PoseCount(),
+                   g->PoseCount() == 1 ? "" : "s");
+        }
     } else {
         hGroup hg = g->h;
         Printf(false, "%Ft motion tools%E for %s", g->DescriptionString().c_str());
