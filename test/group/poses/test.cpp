@@ -2183,12 +2183,22 @@ TEST_CASE(motion_window_tables) {
     int timeAt = (int)RowText(mw, moves).find("time"),
         rampAt = (int)RowText(mw, moves).find("speeds up");
     CHECK_TRUE(FindRow(mw, ">A to B", moves) == moves + 1);
-    // Between them, at B, whether the two are blended there: not yet.
-    int atB = FindRow(mw, "   at B", moves);
-    CHECK_TRUE(atB == moves + 2);
-    CHECK_TRUE(RowText(mw, atB).find("stop") != std::string::npos);
+    // On the move's row, whether it's blended with the next at B, where it
+    // goes to: not yet; and the next move on the next row.
+    int blendAt = (int)RowText(mw, moves).find("blend at next");
+    CHECK_TRUE(blendAt > rampAt);
+    CHECK_TRUE(RowText(mw, moves + 1).substr(blendAt, 4) == "stop");
     int toC = FindRow(mw, " B to C", moves);
-    CHECK_TRUE(toC == moves + 3);
+    CHECK_TRUE(toC == moves + 2);
+    // Clicked, the blend at B is edited, there.
+    CHECK_TRUE(ClickAt(mw, moves + 1, blendAt));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::POSE_BLEND);
+    CHECK_TRUE(SS.MW.edit.i == 1);
+    SS.MW.HideEditControl();
+    // The last move, to C, which nothing follows, has none.
+    CHECK_FALSE(ClickAt(mw, toC, blendAt));
+    const MotionWindow::Tip *lastTip = SS.MW.TipAt(toC, blendAt);
+    CHECK_TRUE(lastTip && lastTip->text.find("the last move") != std::string::npos);
 
     // The move to C made auto: with no limits, it takes a second, and how
     // long it speeds up for is worked out, and says so.
@@ -3180,10 +3190,13 @@ TEST_CASE(blend_within_limits) {
     WindowsShown shown;
     TextGridWindow *mw = &SS.MW;
     SS.MW.Show();
-    int atB = FindRow(mw, "   at B");
-    CHECK_TRUE(atB >= 0);
-    CHECK_TRUE(RowText(mw, atB).find("over its") == std::string::npos);
-    CHECK_TRUE(RowText(mw, atB + 1).find("over its") != std::string::npos);
+    // On a row of its own, after the move to B, in which it's blended.
+    int toB = FindRow(mw, "A to B");
+    CHECK_TRUE(toB >= 0);
+    CHECK_TRUE(RowText(mw, toB).find("over its") == std::string::npos);
+    int atB = FindRow(mw, "blending at B", toB);
+    CHECK_TRUE(atB > toB && atB < FindRow(mw, "B to C", toB));
+    CHECK_TRUE(RowText(mw, atB).find("over its") != std::string::npos);
 
     // Longer, gentler: twice the shorter of the ramps.
     G()->poseBlend[1] = 2;

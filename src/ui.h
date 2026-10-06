@@ -214,7 +214,7 @@ class Button;
 class TextGridWindow {
 public:
     enum {
-        MAX_COLS = 100,
+        MAX_COLS = 130,
         MIN_COLS = 45,
         MAX_ROWS = 4000
     };

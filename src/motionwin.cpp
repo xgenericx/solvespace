@@ -17,7 +17,8 @@
 namespace SolveSpace {
 
 // The widths of the columns of the tables, in characters.
-static const int TIME_COLS = 12, RAMP_COLS = 12, SMOOTH_COLS = 9, WHY_COLS = 38;
+static const int TIME_COLS = 12, RAMP_COLS = 12, SMOOTH_COLS = 9, BLEND_COLS = 16,
+                 WHY_COLS = 38;
 // That of the moves, wider for the poses' names, if they're long; as found
 // each time the window's shown.
 static int MOVE_COLS = 12;
@@ -299,6 +300,7 @@ void MotionWindow::ShowMotion() {
                          PadToColumns("time", TIME_COLS) +
                          PadToColumns("speeds up", RAMP_COLS) +
                          PadToColumns("smooth", SMOOTH_COLS) +
+                         PadToColumns("blend at next", BLEND_COLS) +
                          PadToColumns("set by", WHY_COLS) + "freedom";
     Printf(false, "%Ft%s%E", header.c_str());
     const auto &walk = SS.poseWalk;
@@ -341,15 +343,79 @@ void MotionWindow::ShowMotion() {
             freedom += freedom.empty() ? "arrives differently" : ", arrives differently";
             if(freedomColor == 's') freedomColor = 'm';
         }
+        // At the pose it goes to, if another goes on from there: whether the
+        // two are blended, by how much, how long they overlap, and how far
+        // that misses the pose; and what goes furthest past its limit in it.
+        bool hasNext = (to + 1 < n);
+        double f = hasNext ? g->poseBlend[to] : 0, overlap = hasNext ? tm.blend[to] : 0;
+        std::string how, overlapText, miss, past;
+        bool overLimit = false;
+        if(hasNext) {
+            how = (f > 0) ? ssprintf("%.3g", f) : std::string("stop");
+            if(f > 0 && tm.joints.empty()) {
+                overLimit = true;
+                miss = "nothing to blend in: no joints drive any move";
+            } else if(f > 0) {
+                overlapText = ssprintf(" (%.3g s)", overlap);
+                const auto &misses = tm.blendMiss[to];
+                double most = 0;
+                size_t worst = 0;
+                for(size_t i = 0; i < misses.size(); i++) {
+                    if(misses[i] > most) {
+                        most = misses[i];
+                        worst = i;
+                    }
+                }
+                if(most > 0 && worst < tm.points.size()) {
+                    miss = PointName(tm.points[worst]) + " misses " + g->PoseTitle(to) +
+                           " by " + SS.MmToString(most, /*editable=*/true) + " " +
+                           SS.UnitName();
+                }
+                const auto &bw = tm.blendWindows[to];
+                double furthest = 1 + 1e-6;
+                auto against = [&](double v, double limit, int unit, bool accel,
+                                   const std::string &name) {
+                    if(limit <= 0 || v / limit <= furthest) return;
+                    furthest = v / limit;
+                    past = name + (accel ? " speeds up at " : " goes at ") +
+                           RateString(unit, v, accel) + ", over its " +
+                           RateString(unit, limit, accel);
+                };
+                for(size_t i = 0; bw.solved && i < tm.dims.size() && i < bw.peakSpeed.size();
+                    i++) {
+                    Constraint *c = SK.constraint.FindByIdNoOops(tm.dims[i]);
+                    if(!c) continue;
+                    against(bw.peakSpeed[i], c->maxSpeed, UnitOf(c), false,
+                            c->DescriptionString());
+                    against(bw.peakAccel[i], c->maxAccel, UnitOf(c), true,
+                            c->DescriptionString());
+                }
+                for(size_t i = 0;
+                    bw.solved && i < tm.points.size() && i < bw.pointPeakSpeed.size(); i++) {
+                    const Group::PointMotion *pm = g->PointMotionOf(tm.points[i]);
+                    if(!pm) continue;
+                    against(bw.pointPeakSpeed[i], pm->maxSpeed, UNIT_DISTANCE, false,
+                            PointName(tm.points[i]));
+                    against(bw.pointPeakAccel[i], pm->maxAccel, UNIT_DISTANCE, true,
+                            PointName(tm.points[i]));
+                }
+                if(!past.empty()) overLimit = true;
+            }
+        }
+        std::string blend = how + overlapText;
+
         bool here = (k == chosen);
         Printf(false, "%Bp  %s%Fl%Lg%D%f%s%E%s%Fl%Lw%D%f%s%E%s%Fp%Lp%D%f%s%E%s"
-                      "%Fl%Lj%D%f%s%E%s%s%s%Fp%s%E",
+                      "%Fl%Lj%D%f%s%E%s%Fp%Lp%D%f%s%E%Fd%s%E%s%s%s%Fp%s%E",
                here ? 'i' : ((k & 1) ? 'd' : 'a'), here ? ">" : " ",
                link, &TextWindow::ScreenPoseGo, move.c_str(), Pad(move, MOVE_COLS).c_str(),
                link, &ScreenChangeMoveTime, time.c_str(), Pad(time, TIME_COLS).c_str(),
                typed ? 'l' : 'd', typed ? (int)'r' : (int)NOT_A_LINK, link, &ScreenChangeRamp,
                ramp.c_str(), Pad(ramp, RAMP_COLS).c_str(),
                link, &ScreenChangeJerk, smooth.c_str(), Pad(smooth, SMOOTH_COLS).c_str(),
+               overLimit ? 'x' : 'l', hasNext ? (int)'b' : (int)NOT_A_LINK, link,
+               &ScreenChangeBlend, how.c_str(), overlapText.c_str(),
+               Pad(blend, BLEND_COLS).c_str(),
                why.c_str(), Pad(why, WHY_COLS).c_str(),
                freedomColor, freedom.c_str());
         int col = 3;
@@ -373,6 +439,20 @@ void MotionWindow::ShowMotion() {
                "S-curve, whose acceleration never does, but goes higher, twice as high at "
                "1: click to change it");
         col += SMOOTH_COLS;
+        if(hasNext) {
+            std::string tip =
+                "at " + g->PoseTitle(to) + ", whether this move and the next are blended: "
+                "the next starts while this one slows down, as a fraction, from 0, to stop "
+                "there, of the shorter of the time this one slows down for and the next "
+                "speeds up for, as made by the joints; more than 1 overlaps for longer, up to "
+                "half of either move, which needs less acceleration to blend; and, in "
+                "brackets, how long they overlap, the same both ways: click to change it";
+            if(!miss.empty()) tip += "; " + miss;
+            AddTip(col, col + BLEND_COLS, tip);
+        } else {
+            AddTip(col, col + BLEND_COLS, "the last move, which no other follows");
+        }
+        col += BLEND_COLS;
         AddTip(col, col + WHY_COLS,
                "what set the move's time: typed, or the limit that any quicker would go past");
         col += WHY_COLS;
@@ -392,78 +472,14 @@ void MotionWindow::ShowMotion() {
                                 "and only drags are held to the limits");
         }
 
-        // At the pose it goes to, if another goes on from there: whether the
-        // two are blended, by how much, and how far that misses the pose.
-        if(to + 1 >= n) continue;
-        double f = g->poseBlend[to], overlap = tm.blend[to];
-        std::string how = (f > 0) ? ssprintf("%.3g", f) : std::string("stop"),
-                    what, past;
-        bool overLimit = (f > 0 && tm.joints.empty());
-        if(f > 0 && tm.joints.empty()) {
-            what = "nothing to blend in: no joints drive any move";
-        } else if(f > 0) {
-            what = ssprintf("overlap %.3g s", overlap);
-            const auto &miss = tm.blendMiss[to];
-            double most = 0;
-            size_t worst = 0;
-            for(size_t i = 0; i < miss.size(); i++) {
-                if(miss[i] > most) {
-                    most = miss[i];
-                    worst = i;
-                }
-            }
-            if(most > 0 && worst < tm.points.size()) {
-                what += ", " + PointName(tm.points[worst]) + " misses " +
-                        g->PoseTitle(to) + " by " +
-                        SS.MmToString(most, /*editable=*/true) + " " + SS.UnitName();
-            }
-            // And whatever goes furthest past its limit in the blend, if any.
-            const auto &bw = tm.blendWindows[to];
-            double furthest = 1 + 1e-6;
-            auto against = [&](double v, double limit, int unit, bool accel,
-                               const std::string &name) {
-                if(limit <= 0 || v / limit <= furthest) return;
-                furthest = v / limit;
-                past = name + (accel ? " speeds up at " : " goes at ") +
-                       RateString(unit, v, accel) + ", over its " +
-                       RateString(unit, limit, accel);
-            };
-            for(size_t i = 0; bw.solved && i < tm.dims.size() && i < bw.peakSpeed.size(); i++) {
-                Constraint *c = SK.constraint.FindByIdNoOops(tm.dims[i]);
-                if(!c) continue;
-                against(bw.peakSpeed[i], c->maxSpeed, UnitOf(c), false, c->DescriptionString());
-                against(bw.peakAccel[i], c->maxAccel, UnitOf(c), true, c->DescriptionString());
-            }
-            for(size_t i = 0; bw.solved && i < tm.points.size() && i < bw.pointPeakSpeed.size();
-                i++) {
-                const Group::PointMotion *pm = g->PointMotionOf(tm.points[i]);
-                if(!pm) continue;
-                against(bw.pointPeakSpeed[i], pm->maxSpeed, UNIT_DISTANCE, false,
-                        PointName(tm.points[i]));
-                against(bw.pointPeakAccel[i], pm->maxAccel, UNIT_DISTANCE, true,
-                        PointName(tm.points[i]));
-            }
-        }
-        std::string label = "   at " + g->PoseTitle(to);
-        Printf(false, "%Bp  %s%s%Fl%Lb%D%f%s%E%s%Fp%s%E",
-               (k & 1) ? 'd' : 'a', label.c_str(), Pad(label, MOVE_COLS - 1).c_str(),
-               link, &ScreenChangeBlend, how.c_str(), Pad(how, TIME_COLS).c_str(),
-               overLimit ? 'x' : 's', what.c_str());
-        AddTip(3 + MOVE_COLS, 3 + MOVE_COLS + TIME_COLS,
-               "blend: start the next move while this one slows down, as a fraction, from 0 "
-               "to stop here, of the shorter of the time this one slows down for and the "
-               "next speeds up for, as made by the joints; more than 1 overlaps for longer, "
-               "up to half of either move, which needs less acceleration to blend: click to "
-               "change it");
-        AddTip(3 + MOVE_COLS + TIME_COLS, MAX_COLS,
-               "how long the moves overlap, blended in the joints, the same both ways; the "
-               "most that any point followed misses the pose by; and in red, anything that "
-               "goes past its limit in the blend: all found by solving through it");
-        // Below, in red, whatever goes furthest past its limit in the blend.
-        if(!past.empty()) {
-            Printf(false, "%Bp  %s%Fx%s%E", (k & 1) ? 'd' : 'a',
-                   std::string(MOVE_COLS - 1 + TIME_COLS, ' ').c_str(), past.c_str());
-            AddTip(3 + MOVE_COLS + TIME_COLS, MAX_COLS,
+        // And likewise, in red, what the blend at the pose it goes to can't do:
+        // with nothing to blend in, or going furthest past its limit in it.
+        if(overLimit) {
+            std::string what = past.empty() ? miss : past;
+            Printf(false, "%Bp     %Fxblending at %s: %s%E",
+                   here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str(), what.c_str());
+            AddTip(0, MAX_COLS, past.empty() ?
+                   "a blend is made by the joints, and nothing drives any move by them" :
                    "the most past its limit of anything in the blend, as found by solving "
                    "through it: overlap the moves for longer, blending more gently, or slow "
                    "them down");
@@ -1075,8 +1091,8 @@ void MotionWindow::ScreenChangeBlend(int link, uint32_t v) {
     hGroup hg = TextWindow::PoseLinkGroup(v);
     int i = TextWindow::PoseLinkIndex(v);
     Group *g = SK.GetGroup(hg);
-    SS.MW.EditAt(3 + MOVE_COLS, (g->poseBlend[i] > 0) ? ssprintf("%.6g", g->poseBlend[i])
-                                                      : std::string("stop"));
+    SS.MW.EditAt(3 + MOVE_COLS + TIME_COLS + RAMP_COLS + SMOOTH_COLS,
+                 (g->poseBlend[i] > 0) ? ssprintf("%.6g", g->poseBlend[i]) : std::string("stop"));
     SS.MW.edit.meaning = TextWindow::Edit::POSE_BLEND;
     SS.MW.edit.group = hg;
     SS.MW.edit.i = i;
