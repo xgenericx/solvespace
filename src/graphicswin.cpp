@@ -453,6 +453,7 @@ void GraphicsWindow::Init() {
                 persistentCanvas = NULL;
                 persistentDirty = true;
                 previewCanvas = NULL;
+                previewEditedCanvas = NULL;
                 previewDirty = true;
             };
             window->onRender = std::bind(&GraphicsWindow::Paint, this);
@@ -470,6 +471,7 @@ void GraphicsWindow::Init() {
             persistentCanvas = canvas->CreateBatch();
             persistentDirty = true;
             previewCanvas = canvas->CreateBatch();
+            previewEditedCanvas = canvas->CreateBatch();
             previewDirty = true;
         }
     }

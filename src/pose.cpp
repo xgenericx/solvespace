@@ -976,6 +976,7 @@ bool SolveSpaceUI::PoseWalkOutOfDate() {
 // drag nor what's just been changed waits long for it.
 int64_t SolveSpaceUI::PoseWalkSlice() {
     const int64_t SLICE = 12;
+    if(poseWalk.sliceMs > 0) return poseWalk.sliceMs;
     return GW.window ? SLICE : 0;
 }
 
@@ -1011,7 +1012,9 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     bool editDrag = g && g->poseEditDrag, sFree = g && g->poseSFree;
     poseWalk.walking = true;
+    sys.jacobianByAD = poseWalk.byAD;
     WalkPoseMoves(budget);
+    sys.jacobianByAD = false;
     poseWalk.walking = false;
     // What it solved last is freed with the rest, and not to be solved again.
     sys.canSolveAgain = false;
@@ -1064,14 +1067,19 @@ namespace {
 typedef std::vector<std::pair<Vector, Vector>> WalkPieces;
 struct WalkCache {
     bool                                    valid = false;
-    // All that it was found from but the values of the poses being edited;
-    // just how the walk is made up, of what, without any values; and those.
-    std::vector<double>                     print, shape, editedValues;
-    // Which steps it found, of a walk that may have been put off part way;
-    // and whether all of them were found from it all as it is in the print,
-    // not some as it was before, going on with a walk while dragging.
-    std::vector<char>                       known;
-    bool                                    exact = false;
+    // Just how the walk is made up, of what, without any values.
+    std::vector<double>                     shape;
+    // All that each step was found from, but the values of the poses being
+    // edited; and those: each as one of those kept, or -1 for a step not
+    // found, of a walk put off part way. Going on with a walk while dragging,
+    // steps found before are used whatever has changed, and so are found
+    // from different values; each found again, after, as it is.
+    std::vector<std::vector<double>>        prints, editeds;
+    std::vector<int>                        printAt, editedAt;
+    // Which of the lines and curves moved, and so are drawn at each step.
+    std::vector<char>                       curveMoves;
+    // And which solve each step is of, a number of its own for each.
+    std::vector<uint64_t>                   solveAt;
     std::vector<int>                        flags;
     std::vector<std::vector<Vector>>        paths;
     std::vector<std::vector<WalkPieces>>    curveAt;
@@ -1082,6 +1090,8 @@ struct WalkCache {
     std::vector<std::vector<double>>        params;
 };
 WalkCache walkCache;
+// Each solve at a step of a walk, numbered, never again the same.
+uint64_t walkSolves = 0;
 }
 
 // The moves into and out of the pose, and beyond the first or last pose, where
@@ -1109,29 +1119,36 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
 }
 
 void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
-    // Whatever it finds, the preview is drawn again from.
+    // Whatever it finds, the preview is drawn again from; but not if it's put
+    // off part way, which leaves it as it is.
+    bool wasDirty = GW.previewDirty;
     GW.previewDirty = true;
     // What's shown, kept showing if the walk is put off part way, till it's
     // done.
     int64_t started = GetMilliseconds();
     bool goingOn = poseWalk.inProgress;
     poseWalk.inProgress = false;
-    auto shownPreview = posePreview;
+    // Taken rather than copied, as large as it is, to be found again.
+    auto shownPreview = std::move(posePreview);
+    posePreview.group = shownPreview.group;
+    posePreview.points = shownPreview.points;
+    posePreview.firstStep = shownPreview.firstStep;
+    posePreview.steps = shownPreview.steps;
     hGroup shownGroup = poseWalk.group;
     std::vector<int> shownDof = poseWalk.segmentDof, shownSolved = poseWalk.segmentSolved,
                      shownMismatch = poseWalk.mismatch;
     std::vector<std::vector<hConstraint>> shownPastLimits = poseWalk.pastLimits;
     std::vector<hEntity> shownPoints = poseWalk.points;
-    std::vector<std::vector<Vector>> shownPointsAt = poseWalk.pointsAt;
+    std::vector<std::vector<Vector>> shownPointsAt = std::move(poseWalk.pointsAt);
     auto showAsBefore = [&]() {
-        posePreview = shownPreview;
+        posePreview = std::move(shownPreview);
         poseWalk.group = shownGroup;
         poseWalk.segmentDof = shownDof;
         poseWalk.segmentSolved = shownSolved;
         poseWalk.mismatch = shownMismatch;
         poseWalk.pastLimits = shownPastLimits;
         poseWalk.points = shownPoints;
-        poseWalk.pointsAt = shownPointsAt;
+        poseWalk.pointsAt = std::move(shownPointsAt);
     };
     poseWalk.dirty = false;
     poseWalk.group = {};
@@ -1144,7 +1161,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     posePreview.frames.clear();
     posePreview.blendPaths.clear();
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
-    if(!g || !g->PoseModeActive()) return;
+    if(!g || !g->PoseModeActive()) {
+        poseWalk.pointsAt = std::move(shownPointsAt);
+        return;
+    }
 
     hGroup hg = g->h;
     // While a pose is being edited, the moves are walked as they now are; and
@@ -1210,6 +1230,12 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     posePreview.firstStep = kmin;
     posePreview.steps = steps;
     std::vector<std::vector<Pieces>> curveAt(curves.size(), std::vector<Pieces>(count));
+    // Kept for the next walk, once this one's done with them; taken rather
+    // than copied, as many as they are, as those of the last are, used again.
+    struct KeepPieces {
+        std::vector<std::vector<Pieces>> *from, *to;
+        ~KeepPieces() { *to = std::move(*from); }
+    } keepPieces = { &curveAt, &walkCache.curveAt };
     poseWalk.group = hg;
     poseWalk.segmentDof.assign(n - 1, -1);
     poseWalk.segmentSolved.assign(n - 1, 1);
@@ -1242,6 +1268,53 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     auto restore = [&]() {
         size_t i = 0;
         for(Param &p : SK.param) p.val = saved[i++];
+    };
+    // And what solving found of the group, as it is now; put back after, as
+    // it was, rather than solved for again. As the dimensions held at their
+    // limits, which the walk doesn't hold, and which parameters are known.
+    struct SolvedWas {
+        SolveResult                         how;
+        int                                 dof, findToFixTimeout;
+        bool                                timeout, dofCheckOk;
+        std::vector<hConstraint>            remove;
+        std::vector<std::pair<hConstraint, int>> held;
+        std::vector<char>                   known, free;
+    } solvedWas;
+    {
+        Group *gw = SK.GetGroup(hg);
+        solvedWas.how = gw->solved.how;
+        solvedWas.dof = gw->solved.dof;
+        solvedWas.findToFixTimeout = gw->solved.findToFixTimeout;
+        solvedWas.timeout = gw->solved.timeout;
+        solvedWas.dofCheckOk = gw->dofCheckOk;
+        for(const hConstraint &hc : gw->solved.remove) solvedWas.remove.push_back(hc);
+        for(const Constraint &c : SK.constraint) {
+            if(c.group == hg) solvedWas.held.push_back({ c.h, c.limitHeld });
+        }
+        for(const Param &p : SK.param) {
+            solvedWas.known.push_back(p.known);
+            solvedWas.free.push_back(p.free);
+        }
+    }
+    auto putSolvedBack = [&]() {
+        restore();
+        Group *gw = SK.GetGroup(hg);
+        gw->solved.how = solvedWas.how;
+        gw->solved.dof = solvedWas.dof;
+        gw->solved.findToFixTimeout = solvedWas.findToFixTimeout;
+        gw->solved.timeout = solvedWas.timeout;
+        gw->dofCheckOk = solvedWas.dofCheckOk;
+        gw->solved.remove.Clear();
+        for(hConstraint hc : solvedWas.remove) gw->solved.remove.Add(&hc);
+        for(const auto &held : solvedWas.held) {
+            if(Constraint *c = SK.constraint.FindByIdNoOops(held.first)) c->limitHeld = held.second;
+        }
+        size_t i = 0;
+        for(Param &p : SK.param) {
+            p.known = solvedWas.known[i];
+            p.free = solvedWas.free[i];
+            i++;
+        }
     };
     // Solve at s, for the move there or for the one given: in the move that
     // the last solve was in, solved well, only by Newton's method, with the
@@ -1405,10 +1478,17 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     // dragging, going on with one, whatever was found, whatever has changed
     // since, but how the walk is made up: found again once it's done, after.
     bool sameShape = walkCache.valid && walkCache.shape == shape &&
-                     walkCache.known.size() == (size_t)count;
-    bool reuse = sameShape && walkCache.exact && walkCache.print == print &&
-                 (P < 0 || fabs(s0 - P) < 1e-9);
-    bool reuseEdited = reuse && walkCache.editedValues == editedValues;
+                     walkCache.printAt.size() == (size_t)count;
+    auto versionOf = [](const std::vector<std::vector<double>> &kept,
+                        const std::vector<double> &v) {
+        for(size_t i = 0; i < kept.size(); i++) {
+            if(kept[i] == v) return (int)i;
+        }
+        return -1;
+    };
+    int printNow = sameShape ? versionOf(walkCache.prints, print) : -1,
+        editedNow = sameShape ? versionOf(walkCache.editeds, editedValues) : -1;
+    bool reuse = sameShape && printNow >= 0 && (P < 0 || fabs(s0 - P) < 1e-9);
     bool roughly = sameShape && budget > 0 && goingOn && Dragging();
     auto moveEdited = [&](int m) { return isEdited(m) || isEdited(m + 1); };
     // The moves that the sample at step k is of: at a pose between two, both.
@@ -1421,18 +1501,19 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         }
     };
     auto reusable = [&](int k) {
-        if(!sameShape || !walkCache.known[k - kmin]) return false;
-        if(roughly || reuseEdited) return true;
-        if(!reuse) return false;
+        int j = k - kmin;
+        if(!sameShape || walkCache.printAt[j] < 0) return false;
+        if(roughly) return true;
+        if(!reuse || walkCache.printAt[j] != printNow) return false;
         int a, b;
         movesOf(k, &a, &b);
-        return !moveEdited(a) && !moveEdited(b);
+        return (!moveEdited(a) && !moveEdited(b)) || walkCache.editedAt[j] == editedNow;
     };
     auto reused = [&](int k) {
         int j = k - kmin;
         posePreview.flags[j] = walkCache.flags[j];
         for(size_t i = 0; i < points.size(); i++) posePreview.paths[i][j] = walkCache.paths[i][j];
-        for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = walkCache.curveAt[i][j];
+        for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = std::move(walkCache.curveAt[i][j]);
         if(k >= 0 && k <= lastK) {
             for(size_t i = 0; i < captured.size(); i++) {
                 capturedAt[i][k] = walkCache.capturedAt[i][k];
@@ -1463,7 +1544,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     // Which steps are found, and of those, which as they were; and, with a
     // time given, whether it ran out, when the rest is put off.
     std::vector<char> known(count, 0), wasReused(count, 0);
-    bool stopped = false, incomplete = false, anyReused = false;
+    std::vector<uint64_t> solveOf(count, 0);
+    bool stopped = false, incomplete = false;
     int solvedHere = 0;
     auto walk = [&](int k, bool forward) {
         int j = k - kmin, before = forward ? k - 1 : k + 1;
@@ -1471,7 +1553,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
             reused(k);
             paramsAt[j] = walkCache.params[j];
             known[j] = wasReused[j] = 1;
-            anyReused = true;
+            solveOf[j] = walkCache.solveAt[j];
             return;
         }
         // Each step goes on from the one before, so once one is put off, all
@@ -1485,6 +1567,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         sample(k, forward);
         keep(k);
         known[j] = 1;
+        solveOf[j] = ++walkSolves;
         solvedHere++;
     };
 
@@ -1494,6 +1577,17 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     stopped = false;
     for(int k = kstart + 1; k <= kmax; k++) walk(k, /*forward=*/true);
     restore();
+    // Whether all but the moves being edited are just as they were, when
+    // only those are drawn again.
+    bool stillSame = sameShape && P >= 0;
+    for(int k = kmin; k <= kmax && stillSame; k++) {
+        int j = k - kmin, a, b;
+        movesOf(k, &a, &b);
+        if(moveEdited(a) || moveEdited(b)) continue;
+        // A step put off is shown as it was.
+        if(!known[j] && incomplete) continue;
+        if(!wasReused[j] || walkCache.printAt[j] != printNow) stillSame = false;
+    }
     if(sameShape) {
         // And what was found of the moves at the steps that weren't walked
         // again, with what was found at those that were; and of the poses
@@ -1530,15 +1624,65 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         }
     }
     // Kept for the next, with what it was found from.
+    // Each step with what it was found from: now, or as before, if it was
+    // used as it was; and of those, just the ones some step was found from.
+    std::vector<std::vector<double>> prints, editeds;
+    std::vector<int> printAt(count, -1), editedAt(count, -1);
+    // Each kept once, as it's first come to, by which of those kept before
+    // it was, if it was; and as it is now.
+    std::vector<int> printFrom(walkCache.prints.size(), -1),
+                     editedFrom(walkCache.editeds.size(), -1);
+    auto keepOld = [](std::vector<std::vector<double>> *kept, std::vector<int> *from,
+                      std::vector<std::vector<double>> *old, int o) {
+        if((*from)[o] < 0) {
+            kept->push_back(std::move((*old)[o]));
+            (*from)[o] = (int)kept->size() - 1;
+        }
+        return (*from)[o];
+    };
+    int printHere = -1, editedHere = -1;
+    auto keepNow = [&](std::vector<std::vector<double>> *kept, std::vector<int> *from,
+                       std::vector<std::vector<double>> *old, int now,
+                       const std::vector<double> &v, int *here) {
+        if(*here < 0) {
+            if(now >= 0) {
+                *here = keepOld(kept, from, old, now);
+            } else {
+                kept->push_back(v);
+                *here = (int)kept->size() - 1;
+            }
+        }
+        return *here;
+    };
+    bool stale = false;
+    for(int k = kmin; k <= kmax; k++) {
+        int j = k - kmin;
+        if(!known[j]) continue;
+        if(!wasReused[j]) {
+            printAt[j] = keepNow(&prints, &printFrom, &walkCache.prints, printNow, print,
+                                 &printHere);
+            editedAt[j] = keepNow(&editeds, &editedFrom, &walkCache.editeds, editedNow,
+                                  editedValues, &editedHere);
+            continue;
+        }
+        int was = walkCache.printAt[j], wasEdited = walkCache.editedAt[j];
+        printAt[j] = keepOld(&prints, &printFrom, &walkCache.prints, was);
+        editedAt[j] = keepOld(&editeds, &editedFrom, &walkCache.editeds, wasEdited);
+        int a, b;
+        movesOf(k, &a, &b);
+        if(was != printNow || ((moveEdited(a) || moveEdited(b)) && wasEdited != editedNow)) {
+            stale = true;
+        }
+    }
     walkCache.valid = true;
-    walkCache.print = print;
     walkCache.shape = shape;
-    walkCache.editedValues = editedValues;
-    walkCache.known = known;
-    walkCache.exact = !(roughly && anyReused);
+    walkCache.prints = std::move(prints);
+    walkCache.editeds = std::move(editeds);
+    walkCache.printAt = std::move(printAt);
+    walkCache.solveAt = solveOf;
+    walkCache.editedAt = std::move(editedAt);
     walkCache.flags = posePreview.flags;
     walkCache.paths = posePreview.paths;
-    walkCache.curveAt = curveAt;
     walkCache.capturedAt = capturedAt;
     walkCache.capturedPointsAt = capturedPointsAt;
     walkCache.pointsAt = poseWalk.pointsAt;
@@ -1557,30 +1701,75 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         g->poseBlendAt = blendAt;
         g->poseBlendTime = blendTime;
         g->poseBlendJoints = blendJoints;
-        SolveGroup(hg, /*andFindFree=*/false);
-        restore();
+        putSolvedBack();
+        // While dragging, the steps found so far are shown as they're found,
+        // and the rest as they were, so that the paths follow the drag more
+        // often; with the same lines and curves drawn at each step.
+        bool showSoFar = Dragging() && previewing &&
+            shownPreview.flags.size() == (size_t)count &&
+            shownPreview.frames.size() == (size_t)count &&
+            shownPreview.paths.size() == points.size() &&
+            walkCache.curveMoves.size() == curves.size();
+        for(size_t i = 0; showSoFar && i < points.size(); i++) {
+            if(shownPreview.paths[i].size() != (size_t)count) showSoFar = false;
+        }
+        std::vector<std::vector<Vector>> pathsSoFar;
+        std::vector<int> flagsSoFar;
+        if(showSoFar) {
+            pathsSoFar = std::move(posePreview.paths);
+            flagsSoFar = std::move(posePreview.flags);
+        }
         showAsBefore();
+        GW.previewDirty = wasDirty;
+        if(showSoFar) {
+            for(int j = 0; j < count; j++) {
+                if(!known[j]) continue;
+                posePreview.flags[j] = flagsSoFar[j];
+                for(size_t i = 0; i < points.size(); i++) posePreview.paths[i][j] = pathsSoFar[i][j];
+                Pieces &frame = posePreview.frames[j];
+                frame.clear();
+                for(size_t i = 0; i < curves.size(); i++) {
+                    if(!walkCache.curveMoves[i]) continue;
+                    frame.insert(frame.end(), curveAt[i][j].begin(), curveAt[i][j].end());
+                }
+                if(posePreview.frameSolve.size() == (size_t)count) {
+                    posePreview.frameSolve[j] = solveOf[j];
+                }
+            }
+            if(stillSame) {
+                GW.previewEditedDirty = true;
+            } else {
+                GW.previewDirty = true;
+            }
+        }
         poseWalk.inProgress = true;
         poseWalk.dirty = true;
         return;
     }
     // Done with some of it found as it was before, while dragging: found
     // again, once that's done.
-    if(!walkCache.exact) poseWalk.dirty = true;
+    if(stale) poseWalk.dirty = true;
+    // And with every step as it was, what's previewed is just as it was; or
+    // but for the moves being edited.
+    if(solvedHere == 0 && !stale && sameShape) {
+        GW.previewDirty = wasDirty;
+    } else if(stillSame) {
+        GW.previewDirty = wasDirty;
+        GW.previewEditedDirty = true;
+    }
 
     // Timed, and solved for through the blends, which are made from that.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
     SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>());
 
-    // And the solver's results for the group as they were, from the same start.
+    // And the solver's results for the group as they were.
     g = SK.GetGroup(hg);
     g->poseS = s0;
     g->poseEditing = editing;
     g->poseBlendAt = blendAt;
     g->poseBlendTime = blendTime;
     g->poseBlendJoints = blendJoints;
-    SolveGroup(hg, /*andFindFree=*/false);
-    restore();
+    putSolvedBack();
     if(!previewing) {
         posePreview.paths.clear();
         posePreview.flags.clear();
@@ -1590,7 +1779,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
 
     // Of the lines and curves, just those that move; the others would only
     // be drawn over themselves at every step.
-    posePreview.frames.assign(count, Pieces());
+    std::vector<char> moving(curves.size(), 0);
     for(size_t i = 0; i < curves.size(); i++) {
         const Pieces &first = curveAt[i][0];
         bool moves = false;
@@ -1608,9 +1797,24 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
                 }
             }
         }
-        if(!moves) continue;
-        for(int j = 0; j < count; j++) {
-            Pieces &frame = posePreview.frames[j];
+        moving[i] = moves;
+    }
+    // At each step, those of them that do: as they were shown, if made of
+    // the same solve there, and the same of them move; or made again.
+    bool sameMoving = (moving == walkCache.curveMoves) &&
+                      shownPreview.frames.size() == (size_t)count &&
+                      shownPreview.frameSolve.size() == (size_t)count;
+    walkCache.curveMoves = moving;
+    posePreview.frames.assign(count, Pieces());
+    posePreview.frameSolve = solveOf;
+    for(int j = 0; j < count; j++) {
+        Pieces &frame = posePreview.frames[j];
+        if(sameMoving && solveOf[j] != 0 && shownPreview.frameSolve[j] == solveOf[j]) {
+            frame = std::move(shownPreview.frames[j]);
+            continue;
+        }
+        for(size_t i = 0; i < curves.size(); i++) {
+            if(!moving[i]) continue;
             frame.insert(frame.end(), curveAt[i][j].begin(), curveAt[i][j].end());
         }
     }

@@ -1,4 +1,5 @@
 #include <chrono>
+#include <thread>
 #include "solvespace.h"
 
 #include "harness.h"
@@ -3899,6 +3900,150 @@ TEST_CASE(walked_quickly_as_in_full) {
     CheckWalkedQuicklyAsInFull(helper);
 }
 
+// The group's lines and curves are drawn at every step of the moves, which
+// shows what they sweep; as many as the steps, as those change. And the
+// preview drawn in its two parts, the moves being edited and the rest, is
+// just all of it.
+TEST_CASE(ghost_frames_at_every_step) {
+    CHECK_LOAD("workplane.slvs");
+    WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    auto check = [&](int *stepsFound) {
+        const auto &pv = SS.posePreview;
+        size_t lines = 0;
+        int steps = 0, drawn = 0;
+        for(size_t j = 0; j < pv.frames.size() && j < pv.flags.size(); j++) {
+            if(pv.flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
+            steps++;
+            if(!pv.frames[j].empty()) drawn++;
+            lines += pv.frames[j].size();
+        }
+        for(const auto &path : pv.paths) lines += path.size() - 1;
+        for(const auto &path : pv.blendPaths) lines += path.size() - 1;
+        CachedLines all, still, edited;
+        SS.GW.DrawPosePreview(&all, /*cached=*/true);
+        SS.GW.DrawPosePreview(&still, /*cached=*/true, GraphicsWindow::PreviewPart::STILL);
+        SS.GW.DrawPosePreview(&edited, /*cached=*/true, GraphicsWindow::PreviewPart::EDITED);
+        CHECK_TRUE(steps > 0 && drawn == steps);
+        CHECK_TRUE((size_t)all.lines == lines);
+        CHECK_TRUE(all.lines == still.lines + edited.lines);
+        *stepsFound = steps;
+    };
+    int before = 0, after = 0, editing = 0;
+    check(&before);
+    SK.GetGroup(hg)->poseSteps = 2 * SK.GetGroup(hg)->PoseSteps();
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    check(&after);
+    CHECK_TRUE(after > before + before / 2);
+    // And editing a pose.
+    SS.EditPose(hg, 2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    check(&editing);
+}
+
+// Walked with the Jacobian found from the equations as they're evaluated,
+// just as with it written out; the paths, and what's found of each move.
+static void CheckWalkedByADAsBySymbols(Test::Helper *helper) {
+    struct Walked {
+        std::vector<std::vector<Vector>> paths, pointsAt;
+        std::vector<int> flags, dof, solved, mismatch;
+    };
+    auto walk = [&](bool byAD) {
+        SS.poseWalk.byAD = byAD;
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+        Walked w;
+        w.paths = SS.posePreview.paths;
+        w.pointsAt = SS.poseWalk.pointsAt;
+        for(auto f : SS.posePreview.flags) w.flags.push_back((int)f);
+        w.dof = SS.poseWalk.segmentDof;
+        w.solved = SS.poseWalk.segmentSolved;
+        w.mismatch = SS.poseWalk.mismatch;
+        return w;
+    };
+    Walked symbols = walk(false), ad = walk(true);
+    SS.poseWalk.byAD = true;
+    CHECK_TRUE(!symbols.pointsAt.empty());
+    CHECK_TRUE(ad.flags == symbols.flags);
+    CHECK_TRUE(ad.dof == symbols.dof);
+    CHECK_TRUE(ad.solved == symbols.solved);
+    CHECK_TRUE(ad.mismatch == symbols.mismatch);
+    double worst = 0;
+    for(int pass = 0; pass < 2; pass++) {
+        const auto &a = pass ? symbols.paths : symbols.pointsAt;
+        const auto &b = pass ? ad.paths : ad.pointsAt;
+        CHECK_TRUE(a.size() == b.size());
+        for(size_t i = 0; i < a.size(); i++) {
+            CHECK_TRUE(a[i].size() == b[i].size());
+            for(size_t j = 0; j < a[i].size(); j++) {
+                if(std::isnan(a[i][j].x)) {
+                    CHECK_TRUE(std::isnan(b[i][j].x));
+                    continue;
+                }
+                worst = max(worst, a[i][j].Minus(b[i][j]).Magnitude());
+            }
+        }
+    }
+    CHECK_TRUE(worst < 1e3 * LENGTH_EPS);
+}
+
+TEST_CASE(walked_by_ad_as_by_symbols) {
+    CHECK_LOAD("workplane.slvs");
+    WalkedArm();
+    CheckWalkedByADAsBySymbols(helper);
+}
+
+TEST_CASE(walked_by_ad_as_by_symbols_blended) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(SS.poseTiming.points[0]);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    CheckWalkedByADAsBySymbols(helper);
+}
+
+// The lines and curves drawn at each step, made again only at the steps that
+// are walked again, are just as all made again.
+TEST_CASE(ghost_frames_made_again_as_all) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.EditPose(hg, 2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    Vector from = PointAt(arm.tip);
+    for(int i = 1; i <= 3; i++) {
+        SK.GetEntity(arm.tip)->PointForceTo(from.Plus(Vector::From(0.3 * i, -0.2 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        SS.poseWalk.nextWalk = 0;
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    auto shown = SS.posePreview.frames;
+    CHECK_TRUE(!shown.empty());
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    const auto &all = SS.posePreview.frames;
+    CHECK_TRUE(all.size() == shown.size());
+    double worst = 0;
+    for(size_t j = 0; j < all.size(); j++) {
+        CHECK_TRUE(all[j].size() == shown[j].size());
+        for(size_t k = 0; k < all[j].size(); k++) {
+            worst = max(worst, all[j][k].first.Minus(shown[j][k].first).Magnitude());
+            worst = max(worst, all[j][k].second.Minus(shown[j][k].second).Magnitude());
+        }
+    }
+    CHECK_TRUE(worst < 1e3 * LENGTH_EPS);
+}
+
 // What a walk found, to compare.
 struct WalkFound {
     std::vector<std::vector<Vector>> paths, pointsAt, blendPaths;
@@ -3990,13 +4135,15 @@ TEST_CASE(walked_in_slices_while_dragging) {
     SS.GW.pending.point = arm.tip;
     // A pose changed, then changed back as the walk goes on.
     Constraint *elbow = SK.GetConstraint(arm.elbowAngle);
-    elbow->poseValue[4] += 5;
+    elbow->poseValue[0] += 5;
     SS.poseWalk.posesChanged = true;
     SS.poseWalk.dirty = true;
     SS.poseWalk.nextWalk = 0;
     SS.UpdatePoseWalk(/*budget=*/1000000);
     CHECK_TRUE(SS.poseWalk.inProgress);
-    SK.GetConstraint(arm.elbowAngle)->poseValue[4] -= 5;
+    // Shown as far as it's found, dragging, though it's not done.
+    CHECK_TRUE(WalksDiffer(FoundByWalk(), all) > 1e3 * LENGTH_EPS);
+    SK.GetConstraint(arm.elbowAngle)->poseValue[0] -= 5;
     int slices = 1;
     while(SS.poseWalk.inProgress && slices < 100) {
         SS.UpdatePoseWalk(/*budget=*/1000000);
@@ -4098,6 +4245,69 @@ TEST_CASE(pose_edit_timing) {
         fprintf(stderr, "drag frame %d: %.0f ms, %d samples, %d solved in full\n", i, ms(t),
                 SS.poseWalk.samplesSolved, SS.poseWalk.solvedFully);
     }
+    {
+        // The same frame, again and again, to time it steadily: the least and
+        // the middle of the times it took, in all and to walk.
+        std::vector<double> all, walks;
+        for(int i = 0; i < 30; i++) {
+            SK.GetEntity(point)->PointForceTo(from.Plus(Vector::From(1.6 + 0.02 * (i % 2), 1.0, 0)));
+            SS.MarkGroupDirty(hg);
+            SS.poseWalk.nextWalk = 0;
+            auto t = now();
+            SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+            all.push_back(ms(t));
+            walks.push_back((double)SS.poseWalk.took);
+        }
+        std::sort(all.begin(), all.end());
+        std::sort(walks.begin(), walks.end());
+        fprintf(stderr, "the same frame again and again: least %.2f ms, middle %.2f ms; the walk: least %.0f, middle %.0f ms\n",
+                all[0], all[all.size() / 2], walks[0], walks[walks.size() / 2]);
+    }
+    // And as with a window: walked in slices, a mouse move every 10 ms, and
+    // what was put off gone on with after each frame; how often the paths
+    // shown change.
+    SS.poseWalk.sliceMs = 12;
+    std::vector<std::vector<Vector>> shown = SS.poseWalk.pointsAt;
+    int updates = 0, frames = 40;
+    double longest = 0, total = 0;
+    for(int i = 1; i <= frames; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        SK.GetEntity(point)->PointForceTo(from.Plus(Vector::From(2 + 0.05 * i, 1.2 + 0.03 * i, 0)));
+        SS.MarkGroupDirty(hg);
+        t = now();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        if(SS.poseWalk.dirty) SS.UpdatePoseWalk(SS.PoseWalkSlice());
+        double took = ms(t);
+        longest = max(longest, took);
+        total += took;
+        auto differs = [](const std::vector<std::vector<Vector>> &x,
+                          const std::vector<std::vector<Vector>> &y) {
+            if(x.size() != y.size()) return true;
+            for(size_t a = 0; a < x.size(); a++) {
+                if(x[a].size() != y[a].size()) return true;
+                for(size_t b = 0; b < x[a].size(); b++) {
+                    if(!x[a][b].Equals(y[a][b], 0)) return true;
+                }
+            }
+            return false;
+        };
+        if(differs(SS.poseWalk.pointsAt, shown)) {
+            updates++;
+            shown = SS.poseWalk.pointsAt;
+        }
+    }
+    SS.poseWalk.sliceMs = 0;
+    {
+        // And drawing what's previewed, once.
+        CachedLines cached;
+        auto t = now();
+        SS.GW.DrawPosePreview(&cached, /*cached=*/true);
+        fprintf(stderr, "the preview: %d lines, %d points' paths, drawn in %.1f ms\n",
+                cached.lines, (int)SS.posePreview.paths.size(), ms(t));
+    }
+    fprintf(stderr, "dragging in slices: %d frames, the paths changed %d times, "
+            "frames %.1f ms on average, the longest %.1f ms\n",
+            frames, updates, total / frames, longest);
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     SS.GW.pending.point = {};
 }

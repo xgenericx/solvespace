@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <memory>
 #include <unordered_map>
+#include <functional>
 
 #define EIGEN_NO_DEBUG
 #undef Success
@@ -175,10 +176,21 @@ public:
     // how it substituted parameters for others.
     bool                            canSolveAgain = false;
     SubstitutionMap                 lastSubstitution;
-    // And where its parameters were solved for, the last two times, solved
+    // And where its parameters were solved for, the last three times, solved
     // again or not.
     std::vector<std::vector<double>> solvedAt;
     void RememberSolved();
+    // And for each of its parameters, the one of the sketch's that's solved
+    // for, and the one whose value that's given: itself, or the one it was
+    // substituted by. The same all along a move.
+    std::vector<Param *>            againTo;
+    std::vector<const Param *>      againFrom;
+    // The factorizations kept, of the least squares solve and the rank test.
+    struct KeptQR;
+    std::shared_ptr<KeptQR>         leastSquaresQR, rankQR;
+    // And how the least squares solve weights each parameter, for as long
+    // as the Jacobian is as it was written.
+    std::vector<double>             leastSquaresScale;
     // Solving again, the equations and their Jacobian as they were written,
     // on a tape, to evaluate them all at once; where each one's value is on
     // it, the Jacobian's in order; and whether it's evaluated where the
@@ -188,6 +200,11 @@ public:
     bool                            tapeWritten = false, onTape = false, tapeRan = false;
     void WriteTape();
     void EvalEquations();
+    // Whether the Jacobian is found from the equations as they're evaluated,
+    // rather than written out, as while the moves are walked.
+    bool                            jacobianByAD = false;
+    ExprJacobian                    adJacobian;
+    std::vector<ExprJacobian::Entry> adEntries;
 
     void Clear();
 };
@@ -859,6 +876,9 @@ public:
         // that's turned off, to compare.
         int                 solvedFully;
         bool                quickly = true;
+        // And whether the solves find the Jacobian from the equations as
+        // they're evaluated, unless that's turned off, to compare.
+        bool                byAD = true;
         bool                dirty;
         bool                hold;
         bool                posesChanged;
@@ -872,8 +892,10 @@ public:
         // Whether one has been put off part way, to go on with after the
         // sketch is drawn again.
         bool                inProgress;
-        // Or at most so many steps at once, if not 0, as for a test.
+        // Or at most so many steps at once, if not 0; and so long, even with
+        // no window, if not 0: as for a test.
         int                 sliceSteps;
+        int64_t             sliceMs;
         Platform::TimerRef  slice;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    pointsAt;
@@ -894,6 +916,9 @@ public:
         std::vector<std::vector<Vector>>                    paths;
         std::vector<int>                                    flags;
         std::vector<std::vector<std::pair<Vector, Vector>>> frames;
+        // And of which solve at each step each was made, to make again only
+        // those of the steps solved again.
+        std::vector<uint64_t>                               frameSolve;
         // And where moves are blended, the paths that the points take through
         // the blend instead, each solved for: for each point, one for each.
         std::vector<std::vector<Vector>>                    blendPaths;

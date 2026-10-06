@@ -21,6 +21,8 @@ constexpr size_t LikelyPartialCountPerEq = 10;
 
 bool System::WriteJacobian(int tag) {
     tapeWritten = false;
+    leastSquaresScale.clear();
+    adJacobian.Clear();
     // Clear all
     mat.param.clear();
     mat.eq.clear();
@@ -51,10 +53,26 @@ bool System::WriteJacobian(int tag) {
     mat.A.sym.reserve(Eigen::VectorXi::Constant(mat.n, LikelyPartialCountPerEq));
 
     mat.B.sym.reserve(mat.eq.size());
+    // What each of the expressions in them folds to, those used again in the
+    // same equation or in another, as many are, folded once.
+    std::unordered_map<const Expr *, Folded> folded;
+    folded.reserve(64 * mat.eq.size());
     for(size_t i = 0; i < mat.eq.size(); i++) {
         Equation *e = mat.eq[i];
         // Deep-copy and simplify (fold) the current equation.
-        Expr *f = e->e->DeepCopyWithParamsAsPointers(&param, &(SK.param), /*foldConstants=*/true);
+        Expr *f = e->e->DeepCopyFolded(&param, &(SK.param), &folded);
+
+        // Its derivatives found from it as it's evaluated, if asked, rather
+        // than each written out.
+        if(jacobianByAD) {
+            if(i == 0) adJacobian.Clear();
+            adJacobian.AddRow(f, [&](const Param *p) {
+                auto it = paramToIndex.find(p->h.v);
+                return (it == paramToIndex.end()) ? -1 : it->second;
+            });
+            mat.B.sym.push_back(f);
+            continue;
+        }
 
         ParamSet paramsUsed;
         f->ParamsUsedList(&paramsUsed);
@@ -109,6 +127,16 @@ void System::EvalJacobian() {
     mat.A.num.setZero();
     mat.A.num.resize(mat.m, mat.n);
     const int size = mat.A.sym.outerSize();
+
+    if(jacobianByAD) {
+        adJacobian.Evaluate(&adEntries);
+        std::vector<Triplet<double>> entries;
+        entries.reserve(adEntries.size());
+        for(const ExprJacobian::Entry &e : adEntries) entries.emplace_back(e.row, e.col, e.value);
+        mat.A.num.setFromTriplets(entries.begin(), entries.end());
+        mat.A.num.makeCompressed();
+        return;
+    }
 
     if(onTape) {
         if(!tapeRan) {
@@ -282,12 +310,39 @@ SubstitutionMap System::SolveBySubstitution() {
 //-----------------------------------------------------------------------------
 // Calculate the rank of the Jacobian matrix
 //-----------------------------------------------------------------------------
+// A sparse QR factorization, kept with the ordering of its columns, which is
+// all that the pattern of the matrix factored decides: found again only when
+// that changes. So just as computing it in full, to the same values, but
+// quicker, factoring one matrix after another of the same pattern, as each
+// step of Newton's method does, and each step along a move.
+struct System::KeptQR {
+    Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> solver;
+    Eigen::Index                rows = -1, cols = -1;
+    std::vector<int>            outer, inner;
+
+    void Factor(const Eigen::SparseMatrix<double> &a) {
+        const int *o = a.outerIndexPtr(), *i = a.innerIndexPtr();
+        size_t no = (size_t)a.outerSize() + 1, ni = (size_t)a.nonZeros();
+        bool same = a.rows() == rows && a.cols() == cols && outer.size() == no &&
+                    inner.size() == ni && std::equal(o, o + no, outer.begin()) &&
+                    std::equal(i, i + ni, inner.begin());
+        if(!same) {
+            solver.analyzePattern(a);
+            rows = a.rows();
+            cols = a.cols();
+            outer.assign(o, o + no);
+            inner.assign(i, i + ni);
+        }
+        solver.factorize(a);
+    }
+};
+
 int System::CalculateRank() {
     using namespace Eigen;
     if(mat.n == 0 || mat.m == 0) return 0;
-    SparseQR <SparseMatrix<double>, COLAMDOrdering<int>> solver;
-    solver.compute(mat.A.num);
-    int result = solver.rank();
+    if(!rankQR) rankQR = std::make_shared<KeptQR>();
+    rankQR->Factor(mat.A.num);
+    int result = rankQR->solver.rank();
     return result;
 }
 
@@ -319,29 +374,34 @@ bool System::SolveLeastSquares() {
     using namespace Eigen;
     // Scale the columns; this scale weights the parameters for the least
     // squares solve, so that we can encourage the solver to make bigger
-    // changes in some parameters, and smaller in others.
-    VectorXd scale = VectorXd::Ones(mat.n);
-    for(int c = 0; c < mat.n; c++) {
-        if(IsDragged(mat.param[c])) {
-            // It's least squares, so this parameter doesn't need to be all
-            // that big to get a large effect.
-            scale[c] = 1 / 20.0;
+    // changes in some parameters, and smaller in others. The same for each
+    // step of Newton's method, till the Jacobian is written again.
+    if(leastSquaresScale.size() != (size_t)mat.n) {
+        VectorXd scale = VectorXd::Ones(mat.n);
+        for(int c = 0; c < mat.n; c++) {
+            if(IsDragged(mat.param[c])) {
+                // It's least squares, so this parameter doesn't need to be all
+                // that big to get a large effect.
+                scale[c] = 1 / 20.0;
+            }
+            // A joint angle's parameter only measures the geometry, unless
+            // something else fixes it, so strongly prefer changing it to moving
+            // the geometry to match it: dragging a link must turn the joint, not
+            // be resisted by it.
+            hParam hp = mat.param[c];
+            hConstraint hc = ConstraintOfParam(hp);
+            if(hc.v != 0) {
+                ConstraintBase *cb = SK.constraint.FindByIdNoOops(hc);
+                if(cb && cb->JointAngleHasParam() && hp.v == hc.param(0).v) scale[c] = 1000.0;
+            }
+            // Likewise a group's S, left free when it's dragged in pose mode.
+            if((hp.v & 0x80000000) && (hp.v & 0xffff) == (uint32_t)Group::POSE_S_PARAM) {
+                scale[c] = 1000.0;
+            }
         }
-        // A joint angle's parameter only measures the geometry, unless
-        // something else fixes it, so strongly prefer changing it to moving
-        // the geometry to match it: dragging a link must turn the joint, not
-        // be resisted by it.
-        hParam hp = mat.param[c];
-        hConstraint hc = ConstraintOfParam(hp);
-        if(hc.v != 0) {
-            ConstraintBase *cb = SK.constraint.FindByIdNoOops(hc);
-            if(cb && cb->JointAngleHasParam() && hp.v == hc.param(0).v) scale[c] = 1000.0;
-        }
-        // Likewise a group's S, left free when it's dragged in pose mode.
-        if((hp.v & 0x80000000) && (hp.v & 0xffff) == (uint32_t)Group::POSE_S_PARAM) {
-            scale[c] = 1000.0;
-        }
+        leastSquaresScale.assign(scale.data(), scale.data() + mat.n);
     }
+    const Map<const VectorXd> scale(leastSquaresScale.data(), mat.n);
 
     const int size = mat.A.num.outerSize();
     for(int k = 0; k < size; k++) {
@@ -352,6 +412,21 @@ bool System::SolveLeastSquares() {
 
     if(mat.m == 0 || mat.n == 0) {
         mat.X = VectorXd::Zero(mat.n);
+        return true;
+    }
+
+    // One equation in one unknown, as each solved alone is: just as below,
+    // where R is the derivative, to the same value, without factoring it.
+    if(mat.m == 1 && mat.n == 1) {
+        double a = (mat.A.num.nonZeros() > 0) ? mat.A.num.valuePtr()[0] : 0.0;
+        VectorXd x = VectorXd::Zero(1);
+        if(a != 0) {
+            double w = mat.B.num[0] / a, v = w / a;
+            // Added to zero, as the product below is: so not -0.
+            x[0] = 0.0 + a * v;
+        }
+        x[0] *= scale[0];
+        mat.X = x;
         return true;
     }
 
@@ -375,8 +450,9 @@ bool System::SolveLeastSquares() {
         SparseMatrix<double> At = mat.A.num.transpose();
         At.makeCompressed();
 
-        SparseQR<SparseMatrix<double>, COLAMDOrdering<int>> solver;
-        solver.compute(At);
+        if(!leastSquaresQR) leastSquaresQR = std::make_shared<KeptQR>();
+        leastSquaresQR->Factor(At);
+        auto &solver = leastSquaresQR->solver;
         if(solver.info() != Success) return false;
 
         const int rank = (int)solver.rank();
@@ -676,7 +752,10 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     // Clear dof value in order to have indication when dof is actually not calculated
     if(dof != NULL) *dof = -1;
     // We are suppressing or allowing redundant, so we no need to catch unsolveable + redundant
-    rankOk = (!g->suppressDofCalculation && !g->allowRedundant) ? TestRank(dof) : true;
+    // Nor while the moves are walked, which only asks if it's solved, and how
+    // many degrees of freedom it has after: as the test below says.
+    rankOk = (!g->suppressDofCalculation && !g->allowRedundant && !jacobianByAD) ? TestRank(dof)
+                                                                               : true;
 
     // And do the leftovers as one big system
     if(!NewtonSolve()) {
@@ -706,6 +785,13 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     // solved alone, as long as nothing on a spline moves in segments.
     canSolveAgain = rankOk && segments.empty() && !andFindFree;
     lastSubstitution = subMap;
+    againTo.clear();
+    againFrom.clear();
+    for(auto &p : param) {
+        auto it = subMap.find(p.h);
+        againTo.push_back(SK.GetParam(p.h));
+        againFrom.push_back(it == subMap.end() ? &p : it->second);
+    }
     solvedAt.clear();
     RememberSolved();
     return rankOk ? SolveResult::OKAY : SolveResult::REDUNDANT_OKAY;
@@ -755,21 +841,41 @@ bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value,
     // starts as far again on from there, in proportion, as the solution
     // will likely be, along a move. Which Newton's method needs fewer
     // steps from.
-    bool onFrom = (solvedAt.size() == 2);
+    bool onFrom = (solvedAt.size() >= 2);
     size_t i = 0, at = 0;
     for(auto &q : param) {
-        q.val = SK.GetParam(q.h)->val;
-        if(onFrom && q.val != solvedAt[1][i]) onFrom = false;
+        q.val = againTo[i]->val;
+        if(onFrom && q.val != solvedAt.back()[i]) onFrom = false;
         if(&q == p) at = i;
         i++;
     }
+    // Or, from where it was solved the last three times, on along the curve
+    // through them, which is nearer again.
+    size_t have = solvedAt.size();
+    if(onFrom && have == 3) {
+        double s0 = solvedAt[0][at], s1 = solvedAt[1][at], s2 = solvedAt[2][at], s = value;
+        bool on = (s0 < s1 && s1 < s2 && s2 < s) || (s0 > s1 && s1 > s2 && s2 > s);
+        if(on && fabs(s - s2) <= 2 * fabs(s2 - s1)) {
+            double w0 = (s - s1) * (s - s2) / ((s0 - s1) * (s0 - s2)),
+                   w1 = (s - s0) * (s - s2) / ((s1 - s0) * (s1 - s2)),
+                   w2 = (s - s0) * (s - s1) / ((s2 - s0) * (s2 - s1));
+            i = 0;
+            for(auto &q : param) {
+                if(q.tag == 0) {
+                    q.val = w0 * solvedAt[0][i] + w1 * solvedAt[1][i] + w2 * solvedAt[2][i];
+                }
+                i++;
+            }
+            onFrom = false;
+        }
+    }
     if(onFrom) {
-        double before = solvedAt[0][at], last = solvedAt[1][at];
+        double before = solvedAt[have - 2][at], last = solvedAt[have - 1][at];
         double ratio = (last == before) ? 0 : (value - last) / (last - before);
         if(ratio > 0 && ratio <= 2) {
             i = 0;
             for(auto &q : param) {
-                if(q.tag == 0) q.val += ratio * (solvedAt[1][i] - solvedAt[0][i]);
+                if(q.tag == 0) q.val += ratio * (solvedAt[have - 1][i] - solvedAt[have - 2][i]);
                 i++;
             }
         }
@@ -785,13 +891,13 @@ bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value,
     if(solved && !g->suppressDofCalculation && !g->allowRedundant) solved = TestRank(dof);
     onTape = false;
     if(!solved) return false;
+    i = 0;
     for(auto &q : param) {
-        auto it = lastSubstitution.find(q.h);
-        double val = (it == lastSubstitution.end()) ? q.val : it->second->val;
-        Param *pp = SK.GetParam(q.h);
-        pp->val = val;
+        Param *pp = againTo[i];
+        pp->val = againFrom[i]->val;
         pp->known = true;
         pp->free  = q.free;
+        i++;
     }
     canSolveAgain = true;
     RememberSolved();
@@ -799,10 +905,10 @@ bool System::SolveAgain(Group *g, hParam changed, hEquation alone, double value,
 }
 
 void System::RememberSolved() {
-    if(solvedAt.size() == 2) solvedAt.erase(solvedAt.begin());
+    if(solvedAt.size() == 3) solvedAt.erase(solvedAt.begin());
     std::vector<double> at;
-    at.reserve(param.n);
-    for(const auto &q : param) at.push_back(SK.GetParam(q.h)->val);
+    at.reserve(againTo.size());
+    for(const Param *q : againTo) at.push_back(q->val);
     solvedAt.push_back(std::move(at));
 }
 

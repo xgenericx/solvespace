@@ -148,3 +148,44 @@ TEST_CASE(tape) {
   }
   params.Clear();
 }
+
+// Found from an expression as it's evaluated, its derivatives are those that
+// writing each out finds, but for the last bits; none for what isn't solved.
+TEST_CASE(jacobian_by_ad) {
+  ParamList params = {};
+  for(uint32_t i = 1; i <= 3; i++) {
+    Param p = {};
+    p.h.v = 0x40000000 + i;
+    p.val = 0.3 * i;
+    params.Add(&p);
+  }
+  hParam x = { 0x40000001 }, y = { 0x40000002 }, z = { 0x40000003 };
+  Expr *f = Expr::From(x)->Times(Expr::From(y)->Sin())
+                ->Plus(Expr::From(z)->Square()->Div(Expr::From(x)->Plus(Expr::From(2.0))))
+                ->Minus(Expr::From(y)->Times(Expr::From(z))->Cos()->Square()
+                            ->Plus(Expr::From(1.0))->Sqrt()->Negate())
+                ->Plus(Expr::From(x)->Times(Expr::From(0.5))->ASin())
+                ->Minus(Expr::From(z)->Times(Expr::From(0.4))->ACos());
+  Expr *g = Expr::From(y)->Minus(Expr::From(x))->Times(Expr::From(z));
+  f = f->DeepCopyWithParamsAsPointers(&params, &params);
+  g = g->DeepCopyWithParamsAsPointers(&params, &params);
+  // Columns for x and z; y isn't solved for.
+  auto columnOf = [&](const Param *p) {
+    return (p->h.v == x.v) ? 0 : (p->h.v == z.v) ? 1 : -1;
+  };
+  ExprJacobian jacobian;
+  jacobian.AddRow(f, columnOf);
+  jacobian.AddRow(g, columnOf);
+  for(int round = 0; round < 3; round++) {
+    std::vector<ExprJacobian::Entry> entries;
+    jacobian.Evaluate(&entries);
+    CHECK_TRUE(entries.size() == 4);
+    for(const ExprJacobian::Entry &e : entries) {
+      Expr *of = (e.row == 0) ? f : g;
+      double symbolic = of->PartialWrt(e.col == 0 ? x : z)->Eval();
+      CHECK_TRUE(fabs(e.value - symbolic) < 1e-12 * (1 + fabs(symbolic)));
+    }
+    for(Param &p : params) p.val += 0.1;
+  }
+  params.Clear();
+}

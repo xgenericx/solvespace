@@ -153,6 +153,8 @@ public:
         GLuint      vertexBuffer;
         GLuint      indexBuffer;
         GLsizei     size;
+        // As shorts, when there are few enough vertices.
+        GLenum      indexType;
     };
 
     Shader              shader;

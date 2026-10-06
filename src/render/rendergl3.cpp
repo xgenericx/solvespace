@@ -679,7 +679,10 @@ void OpenGl3Renderer::FlushFrame() {
 }
 
 void OpenGl3Renderer::FinishFrame() {
-    glFinish();
+    // Sent on, but not waited for: swapping the buffers, after, shows it, and
+    // reading the frame back waits for it. Waiting here held up each of the
+    // windows for as long as the GPU took with all of them, at every frame.
+    glFlush();
 
     GLenum error = glGetError();
     if(error != GL_NO_ERROR) {

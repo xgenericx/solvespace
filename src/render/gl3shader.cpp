@@ -572,7 +572,18 @@ EdgeRenderer::Handle EdgeRenderer::Add(const SEdgeList &edges, bool dynamic) {
     handle.size = curIndex;
     GLenum mode = dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
     glBufferData(GL_ARRAY_BUFFER, curVertex * sizeof(EdgeVertex), vertices, mode);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, curIndex * sizeof(uint32_t), indices, mode);
+    // Indices of as few vertices as fit in shorts, as shorts: half the size,
+    // and as Direct3D takes them, under ANGLE, without changing them first.
+    if(curVertex <= 65536) {
+        uint16_t *shorts = new uint16_t[curIndex > 0 ? curIndex : 1];
+        for(uint32_t i = 0; i < curIndex; i++) shorts[i] = (uint16_t)indices[i];
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, curIndex * sizeof(uint16_t), shorts, mode);
+        handle.indexType = GL_UNSIGNED_SHORT;
+        delete []shorts;
+    } else {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, curIndex * sizeof(uint32_t), indices, mode);
+        handle.indexType = GL_UNSIGNED_INT;
+    }
     delete []vertices;
     delete []indices;
 
@@ -604,7 +615,7 @@ void EdgeRenderer::Draw(const EdgeRenderer::Handle &handle) {
     glVertexAttribPointer(ATTRIB_POS, 3, GL_FLOAT, GL_FALSE, sizeof(EdgeVertex), (void *)offsetof(EdgeVertex, pos));
     glVertexAttribPointer(ATTRIB_LOC, 3, GL_FLOAT, GL_FALSE, sizeof(EdgeVertex), (void *)offsetof(EdgeVertex, loc));
     glVertexAttribPointer(ATTRIB_TAN, 3, GL_FLOAT, GL_FALSE, sizeof(EdgeVertex), (void *)offsetof(EdgeVertex, tan));
-    glDrawElements(GL_TRIANGLES, handle.size, GL_UNSIGNED_INT, NULL);
+    glDrawElements(GL_TRIANGLES, handle.size, handle.indexType, NULL);
 
     glDisableVertexAttribArray(ATTRIB_POS);
     glDisableVertexAttribArray(ATTRIB_LOC);

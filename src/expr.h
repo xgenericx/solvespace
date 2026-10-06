@@ -19,6 +19,8 @@ namespace SolveSpace {
 
 using SubstitutionMap = std::unordered_map<hParam, Param *, HandleHasher<hParam>>;
 
+struct Folded;
+
 class Expr {
 public:
 
@@ -106,6 +108,12 @@ public:
     Expr *DeepCopyWithParamsAsPointers(ParamList *firstTry,
                                        ParamList *thenTry,
                                        bool foldConstants = false) const;
+    // The same, with constants folded; quicker, evaluating what's constant
+    // without copying it first.
+    // Each expression in it folded once, however many times it's used, if
+    // given where to keep those, for as long as nothing they're of changes.
+    Expr *DeepCopyFolded(ParamList *firstTry, ParamList *thenTry,
+                         std::unordered_map<const Expr *, Folded> *memo = NULL) const;
 
     static Expr *Parse(const std::string &input, std::string *error);
     static Expr *From(const std::string &input, bool popUpError);
@@ -155,6 +163,57 @@ private:
     std::vector<double>                         value;
     std::unordered_map<const Expr *, int>       added;
     std::unordered_map<Key, int, KeyHash>       same;
+};
+
+// Equations written out as lists of operations, a row each, to find each
+// one's derivatives with respect to all of its parameters at once, by going
+// back over it from its value, rather than by writing out an expression for
+// each derivative and evaluating those: which is most of the time it takes to
+// write and solve a system, again and again. The same derivatives, but for
+// the last bits.
+class ExprJacobian {
+public:
+    struct Entry {
+        int     row, col;
+        double  value;
+    };
+    void Clear();
+    // An equation, as the next row; with each of its parameters' columns, or
+    // -1 for one that's not solved for.
+    void AddRow(const Expr *e, const std::function<int(const Param *)> &columnOf);
+    // Its derivatives where the parameters are now, but those that are zero.
+    void Evaluate(std::vector<Entry> *entries);
+
+private:
+    struct Step {
+        Expr::Op        op;
+        int             a, b;
+        double          v;
+        const double   *p;
+    };
+    struct Row {
+        int             start, end;
+        // Its parameters: where each one's value is, its column, and which
+        // of the steps are it.
+        int             firstParam, params;
+    };
+    struct RowParam {
+        const Param    *param;
+        int             col;
+    };
+    int Write(const Expr *e, Row *row);
+    std::vector<Step>       code;
+    std::vector<int>        paramOf;
+    std::vector<Row>        rows;
+    std::vector<RowParam>   rowParams;
+    std::vector<double>     value, adjoint, derivative;
+};
+
+// An expression folded: a copy, or just its value, if it's constant.
+struct Folded {
+    Expr   *e;
+    bool    constant;
+    double  v;
 };
 
 class ExprVector {

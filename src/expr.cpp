@@ -312,6 +312,122 @@ Expr *Expr::DeepCopy() const {
     return n;
 }
 
+// As DeepCopyWithParamsAsPointers, folding constants, to just the same; but
+// what's constant is evaluated as it's come to, without a copy of each of
+// the expressions that are, which in an equation can be most of it: as of a
+// workplane, or of anything else of another group, all known.
+static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *thenTry,
+                             std::unordered_map<const Expr *, Folded> *memo);
+static Folded CopyFolded(const Expr *e, ParamList *firstTry, ParamList *thenTry,
+                         std::unordered_map<const Expr *, Folded> *memo) {
+    // An expression used again, as many are, in the one equation and in
+    // others, is folded once: its copy used again.
+    auto found = memo->find(e);
+    if(found != memo->end()) return found->second;
+    Folded f = CopyFoldedOnce(e, firstTry, thenTry, memo);
+    (*memo)[e] = f;
+    return f;
+}
+
+static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *thenTry,
+                             std::unordered_map<const Expr *, Folded> *memo) {
+    typedef Expr::Op Op;
+    auto node = [](const Expr *of) {
+        Expr *n = AllocExpr();
+        *n = *of;
+        return n;
+    };
+    auto constant = [](const Folded &f) {
+        if(!f.constant) return f.e;
+        Expr *n = AllocExpr();
+        n->op = Op::CONSTANT;
+        n->v = f.v;
+        return n;
+    };
+    switch(e->op) {
+        case Op::PARAM: {
+            Param *p = firstTry->FindByIdNoOops(e->parh);
+            if(!p) p = thenTry->FindById(e->parh);
+            if(p->known) return { NULL, true, p->val };
+            Expr *n = AllocExpr();
+            n->op = Op::PARAM_PTR;
+            n->parp = p;
+            return { n, false, 0 };
+        }
+        case Op::CONSTANT:
+            return { NULL, true, e->v };
+        case Op::PARAM_PTR:
+        case Op::VARIABLE:
+            return { node(e), false, 0 };
+
+        case Op::PLUS:
+        case Op::MINUS:
+        case Op::TIMES:
+        case Op::DIV: {
+            Folded a = CopyFolded(e->a, firstTry, thenTry, memo),
+                   b = CopyFolded(e->b, firstTry, thenTry, memo);
+            if(a.constant && b.constant) {
+                double v;
+                switch(e->op) {
+                    case Op::PLUS:  v = a.v + b.v; break;
+                    case Op::MINUS: v = a.v - b.v; break;
+                    case Op::TIMES: v = a.v * b.v; break;
+                    default:        v = a.v / b.v; break;
+                }
+                return { NULL, true, v };
+            }
+            if(e->op == Op::PLUS && b.constant && Expr::Tol(b.v, 0)) return a;
+            if(e->op == Op::PLUS && a.constant && Expr::Tol(a.v, 0)) return b;
+            if(e->op == Op::TIMES && b.constant && Expr::Tol(b.v, 1)) return a;
+            if(e->op == Op::TIMES && a.constant && Expr::Tol(a.v, 1)) return b;
+            if(e->op == Op::TIMES && b.constant && Expr::Tol(b.v, 0)) return { NULL, true, 0 };
+            if(e->op == Op::TIMES && a.constant && Expr::Tol(a.v, 0)) return { NULL, true, 0 };
+            Expr *n = node(e);
+            n->a = constant(a);
+            n->b = constant(b);
+            return { n, false, 0 };
+        }
+
+        case Op::NEGATE:
+        case Op::SQRT:
+        case Op::SQUARE:
+        case Op::SIN:
+        case Op::COS:
+        case Op::ASIN:
+        case Op::ACOS: {
+            Folded a = CopyFolded(e->a, firstTry, thenTry, memo);
+            if(a.constant) {
+                double v;
+                switch(e->op) {
+                    case Op::NEGATE: v = -a.v; break;
+                    case Op::SQRT:   v = sqrt(a.v); break;
+                    case Op::SQUARE: v = a.v * a.v; break;
+                    case Op::SIN:    v = sin(a.v); break;
+                    case Op::COS:    v = cos(a.v); break;
+                    case Op::ASIN:   v = asin(a.v); break;
+                    default:         v = acos(a.v); break;
+                }
+                return { NULL, true, v };
+            }
+            Expr *n = node(e);
+            n->a = a.e;
+            return { n, false, 0 };
+        }
+    }
+    ssassert(false, "Unexpected operation");
+}
+
+Expr *Expr::DeepCopyFolded(ParamList *firstTry, ParamList *thenTry,
+                           std::unordered_map<const Expr *, Folded> *memo) const {
+    std::unordered_map<const Expr *, Folded> own;
+    Folded f = CopyFolded(this, firstTry, thenTry, memo ? memo : &own);
+    if(!f.constant) return f.e;
+    Expr *n = AllocExpr();
+    n->op = Op::CONSTANT;
+    n->v = f.v;
+    return n;
+}
+
 Expr *Expr::DeepCopyWithParamsAsPointers(ParamList *firstTry, ParamList *thenTry,
                                          bool foldConstants) const {
     Expr *n = AllocExpr();
@@ -958,6 +1074,138 @@ Expr *Expr::From(const std::string &input, bool popUpError) {
         }
     }
     return e;
+}
+
+void ExprJacobian::Clear() {
+    code.clear();
+    paramOf.clear();
+    rows.clear();
+    rowParams.clear();
+}
+
+int ExprJacobian::Write(const Expr *e, Row *row) {
+    Step s = {};
+    s.op = e->op;
+    s.a = s.b = -1;
+    int param = -1;
+    switch(e->Children()) {
+        case 0:
+            switch(e->op) {
+                case Expr::Op::PARAM:
+                case Expr::Op::PARAM_PTR: {
+                    const Param *p = (e->op == Expr::Op::PARAM_PTR) ? e->parp
+                                                                    : SK.GetParam(e->parh);
+                    s.op = Expr::Op::PARAM_PTR;
+                    s.p = &(p->val);
+                    for(int i = row->firstParam; i < row->firstParam + row->params; i++) {
+                        if(rowParams[i].param == p) param = i;
+                    }
+                    if(param < 0) {
+                        param = (int)rowParams.size();
+                        rowParams.push_back({ p, -1 });
+                        row->params++;
+                    }
+                    break;
+                }
+                case Expr::Op::CONSTANT:
+                    s.v = e->v;
+                    break;
+                default: ssassert(false, "Unexpected operation");
+            }
+            break;
+        case 2:
+            s.b = Write(e->b, row);
+            // fallthrough
+        case 1:
+            s.a = Write(e->a, row);
+            break;
+    }
+    code.push_back(s);
+    paramOf.push_back(param);
+    return (int)code.size() - 1;
+}
+
+void ExprJacobian::AddRow(const Expr *e, const std::function<int(const Param *)> &columnOf) {
+    Row row = {};
+    row.start = (int)code.size();
+    row.firstParam = (int)rowParams.size();
+    Write(e, &row);
+    row.end = (int)code.size();
+    for(int i = row.firstParam; i < row.firstParam + row.params; i++) {
+        rowParams[i].col = columnOf(rowParams[i].param);
+    }
+    rows.push_back(row);
+}
+
+void ExprJacobian::Evaluate(std::vector<Entry> *entries) {
+    entries->clear();
+    value.resize(code.size());
+    adjoint.resize(code.size());
+    derivative.resize(rowParams.size());
+    double *v = value.data(), *d = adjoint.data();
+    for(size_t r = 0; r < rows.size(); r++) {
+        const Row &row = rows[r];
+        // Its value, step by step,
+        for(int i = row.start; i < row.end; i++) {
+            const Step &s = code[i];
+            switch(s.op) {
+                case Expr::Op::PARAM_PTR:   v[i] = *s.p; break;
+                case Expr::Op::CONSTANT:    v[i] = s.v; break;
+                case Expr::Op::PLUS:        v[i] = v[s.a] + v[s.b]; break;
+                case Expr::Op::MINUS:       v[i] = v[s.a] - v[s.b]; break;
+                case Expr::Op::TIMES:       v[i] = v[s.a] * v[s.b]; break;
+                case Expr::Op::DIV:         v[i] = v[s.a] / v[s.b]; break;
+                case Expr::Op::NEGATE:      v[i] = -v[s.a]; break;
+                case Expr::Op::SQRT:        v[i] = sqrt(v[s.a]); break;
+                case Expr::Op::SQUARE:      v[i] = v[s.a] * v[s.a]; break;
+                case Expr::Op::SIN:         v[i] = sin(v[s.a]); break;
+                case Expr::Op::COS:         v[i] = cos(v[s.a]); break;
+                case Expr::Op::ACOS:        v[i] = acos(v[s.a]); break;
+                case Expr::Op::ASIN:        v[i] = asin(v[s.a]); break;
+                default: ssassert(false, "Unexpected operation");
+            }
+            d[i] = 0;
+        }
+        for(int i = row.firstParam; i < row.firstParam + row.params; i++) derivative[i] = 0;
+        // and back from it, by how much it changes with each step.
+        d[row.end - 1] = 1;
+        for(int i = row.end - 1; i >= row.start; i--) {
+            const Step &s = code[i];
+            double g = d[i];
+            if(g == 0) continue;
+            switch(s.op) {
+                case Expr::Op::PARAM_PTR:   derivative[paramOf[i]] += g; break;
+                case Expr::Op::CONSTANT:    break;
+                case Expr::Op::PLUS:        d[s.a] += g; d[s.b] += g; break;
+                case Expr::Op::MINUS:       d[s.a] += g; d[s.b] -= g; break;
+                case Expr::Op::TIMES:
+                    d[s.a] += g * v[s.b];
+                    d[s.b] += g * v[s.a];
+                    break;
+                case Expr::Op::DIV:
+                    d[s.a] += g / v[s.b];
+                    d[s.b] -= g * v[s.a] / (v[s.b] * v[s.b]);
+                    break;
+                case Expr::Op::NEGATE:      d[s.a] -= g; break;
+                case Expr::Op::SQRT:        d[s.a] += g * 0.5 / v[i]; break;
+                case Expr::Op::SQUARE:      d[s.a] += g * 2.0 * v[s.a]; break;
+                case Expr::Op::SIN:         d[s.a] += g * cos(v[s.a]); break;
+                case Expr::Op::COS:         d[s.a] -= g * sin(v[s.a]); break;
+                case Expr::Op::ASIN:
+                    d[s.a] += g / sqrt(1 - v[s.a] * v[s.a]);
+                    break;
+                case Expr::Op::ACOS:
+                    d[s.a] -= g / sqrt(1 - v[s.a] * v[s.a]);
+                    break;
+                default: ssassert(false, "Unexpected operation");
+            }
+        }
+        for(int i = row.firstParam; i < row.firstParam + row.params; i++) {
+            int col = rowParams[i].col;
+            if(col < 0 || EXACT(derivative[i] == 0.0)) continue;
+            entries->push_back({ (int)r, col, derivative[i] });
+        }
+    }
 }
 
 void ExprTape::Clear() {

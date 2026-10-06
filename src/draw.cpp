@@ -725,7 +725,7 @@ static RgbaColor EditedColor() {
     return RgbaColor::FromFloat(1.0f, 0.2f, 1.0f);
 }
 
-void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
+void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part) {
     Canvas::Stroke strokeAnalyze = Style::Stroke(Style::ANALYZE);
     strokeAnalyze.layer = Canvas::Layer::FRONT;
 
@@ -751,6 +751,9 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
             if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
             bool beyond = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED),
                  edited = SS.PoseSampleEdited(j);
+            if((part == PreviewPart::STILL && edited) || (part == PreviewPart::EDITED && !edited)) {
+                continue;
+            }
             Canvas::hStroke hcs = edited ? (beyond ? hcsFrameEditedBeyond : hcsFrameEdited)
                                          : (beyond ? hcsFrameBeyond : hcsFrame);
             for(const std::pair<Vector, Vector> &piece : SS.posePreview.frames[j]) {
@@ -800,6 +803,13 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
         for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
             int a = flags[j - 1], b = flags[j];
             bool edited = SS.PoseSampleEdited(j - 1) && SS.PoseSampleEdited(j);
+            // A piece that goes to or from a step of the moves being edited
+            // changes with them.
+            bool changes = SS.PoseSampleEdited(j - 1) || SS.PoseSampleEdited(j);
+            if((part == PreviewPart::STILL && changes) ||
+               (part == PreviewPart::EDITED && !changes)) {
+                continue;
+            }
             Canvas::hStroke hcs = edited ? hcsEdited : hcsPath;
             if(a == SolveSpaceUI::POSE_SAMPLE_FAILED || b == SolveSpaceUI::POSE_SAMPLE_FAILED ||
                a == SolveSpaceUI::POSE_SAMPLE_MISMATCH || b == SolveSpaceUI::POSE_SAMPLE_MISMATCH ||
@@ -820,6 +830,8 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached) {
     strokeBlend.zIndex = 3;
     strokeBlend.color = RgbaColor::FromFloat(0.1f, 0.85f, 0.35f);
     Canvas::hStroke hcsBlend = canvas->GetStroke(strokeBlend);
+    // Which are found again at every walk.
+    if(part == PreviewPart::STILL) return;
     for(const std::vector<Vector> &path : SS.posePreview.blendPaths) {
         for(size_t j = 1; j < path.size(); j++) canvas->DrawLine(path[j - 1], path[j], hcsBlend);
     }
@@ -898,14 +910,20 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     // The group previewed as it moves between its poses: what doesn't change
     // as S does, or as the view does, drawn once, till it does; and the rest.
-    if(previewCanvas != NULL) {
-        if(previewDirty) {
-            previewDirty = false;
-            previewCanvas->Clear();
-            DrawPosePreview(&*previewCanvas, /*cached=*/true);
-            previewCanvas->Finalize();
+    if(previewCanvas != NULL && previewEditedCanvas != NULL) {
+        if(previewDirty || previewEditedDirty) {
+            if(previewDirty) {
+                previewCanvas->Clear();
+                DrawPosePreview(&*previewCanvas, /*cached=*/true, PreviewPart::STILL);
+                previewCanvas->Finalize();
+            }
+            previewEditedCanvas->Clear();
+            DrawPosePreview(&*previewEditedCanvas, /*cached=*/true, PreviewPart::EDITED);
+            previewEditedCanvas->Finalize();
+            previewDirty = previewEditedDirty = false;
         }
         previewCanvas->Draw();
+        previewEditedCanvas->Draw();
     } else {
         DrawPosePreview(canvas, /*cached=*/true);
     }

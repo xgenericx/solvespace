@@ -182,7 +182,55 @@ void MotionWindow::Show() {
     ShowMotion();
 
     Printf(false, "");
-    if(window) Resize();
+    // Drawn again only if that's changed what's shown; as at each step of a
+    // drag that the walk, which it's found from, isn't done with, it hasn't.
+    // Drawing it takes long, with as many lines as the plots have.
+    uint64_t print = ShownPrint();
+    if(window && print != shownPrint) {
+        shownPrint = print;
+        Resize();
+    }
+}
+
+uint64_t MotionWindow::ShownPrint() const {
+    uint64_t h = 1469598103934665603ull;
+    auto bytes = [&](const void *p, size_t n) {
+        const unsigned char *c = (const unsigned char *)p;
+        for(size_t i = 0; i < n; i++) {
+            h ^= c[i];
+            h *= 1099511628211ull;
+        }
+    };
+    auto add = [&](double v) { bytes(&v, sizeof(v)); };
+    auto addAll = [&](const std::vector<double> &v) {
+        add((double)v.size());
+        if(!v.empty()) bytes(v.data(), v.size() * sizeof(double));
+    };
+    add(rows); add(halfRows); add(scrollPos);
+    for(int r = 0; r < rows; r++) {
+        add(top[r]);
+        bytes(text[r], sizeof(text[r]));
+        for(int c = 0; c < MAX_COLS; c++) {
+            const auto &m = meta[r][c];
+            add(m.fg); add(m.bg); add(m.bgRgb.ToPackedInt()); add(m.link); add(m.data);
+            add((double)(uintptr_t)m.f); add((double)(uintptr_t)m.h);
+        }
+    }
+    add(plotHeaderRow); add(totalTime); add(nowTime);
+    addAll(curveTime);
+    addAll(poseTimes);
+    for(const PlotRow &p : plots) {
+        add(p.dim.v); add(p.point.v); add(p.unit); add(p.color); add(p.row);
+        for(int q = 0; q < 3; q++) {
+            addAll(p.curve[q]);
+            add(p.low[q]); add(p.high[q]); add(p.limit[q]);
+        }
+    }
+    for(const Tip &t : tips) {
+        add(t.row); add(t.col0); add(t.col1);
+        bytes(t.text.data(), t.text.size());
+    }
+    return h;
 }
 
 void MotionWindow::ShowMotion() {
@@ -832,11 +880,40 @@ void MotionWindow::PaintPlots(UiCanvas *uiCanvas, double width) {
         }
         const std::vector<double> &y = p.curve[q];
         RgbaColor color = TableColor(fgColorTable, p.color);
-        for(size_t j = 1; j < y.size() && j < curveTime.size(); j++) {
-            if(!std::isfinite(y[j - 1]) || !std::isfinite(y[j])) continue;
-            uiCanvas->DrawLine((int)X(b, curveTime[j - 1]), (int)Y(y[j - 1]),
-                               (int)X(b, curveTime[j]), (int)Y(y[j]), color, 1, 4);
+        // Through the pixels that it's drawn at: where it goes on the same
+        // way, as where it's level, as one line, and none where it doesn't
+        // go on to another pixel; the same pixels, with far fewer lines.
+        std::vector<std::pair<int, int>> run;
+        size_t samples = 0;
+        auto drawRun = [&]() {
+            // A sample by itself, with none either side, isn't drawn; but
+            // several at the one pixel are, there.
+            if(run.size() == 1 && samples > 1) run.push_back(run[0]);
+            samples = 0;
+            for(size_t a = 0; a + 1 < run.size();) {
+                size_t z = a + 1;
+                int dx = run[z].first - run[a].first, dy = run[z].second - run[a].second;
+                while(z + 1 < run.size()) {
+                    int ex = run[z + 1].first - run[z].first, ey = run[z + 1].second - run[z].second;
+                    if(dx * ey != dy * ex || dx * ex + dy * ey <= 0) break;
+                    z++;
+                }
+                uiCanvas->DrawLine(run[a].first, run[a].second, run[z].first, run[z].second,
+                                   color, 1, 4);
+                a = z;
+            }
+            run.clear();
+        };
+        for(size_t j = 0; j < y.size() && j < curveTime.size(); j++) {
+            if(!std::isfinite(y[j])) {
+                drawRun();
+                continue;
+            }
+            std::pair<int, int> at = { (int)X(b, curveTime[j]), (int)Y(y[j]) };
+            samples++;
+            if(run.empty() || run.back() != at) run.push_back(at);
         }
+        drawRun();
         int x = (int)X(b, nowTime);
         uiCanvas->DrawLine(x, t, x, bt, now, 1, 5);
         // The range plotted, inside the top and bottom, under everything
