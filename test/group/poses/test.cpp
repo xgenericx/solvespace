@@ -5637,6 +5637,126 @@ TEST_CASE(walked_in_slices) {
     CHECK_TRUE(WalksDiffer(FoundByWalk(), all) < 1e3 * LENGTH_EPS);
 }
 
+// Switching motion sets while a walk is put off part way, again and again, in
+// any order with the slices and the others shown: once it's all done, what's
+// shown is just what walking the set all at once shows, ghost frames too.
+TEST_CASE(motion_sets_switched_while_walked_in_slices) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    SS.SetPoseMode(hg, false);
+    SetValue(arm.shoulderAngle, 70);
+    SetValue(arm.elbowAngle, 10);
+    SS.TeachPose(hg, 1);
+    SS.DeletePose(hg, 4);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseCount() == 4 && G()->PoseModeActive());
+    struct Shown {
+        WalkFound walk;
+        std::vector<std::vector<std::pair<Vector, Vector>>> frames;
+        int firstStep;
+    };
+    auto shown = [&]() {
+        return Shown{ FoundByWalk(), SS.posePreview.frames, SS.posePreview.firstStep };
+    };
+    auto framesDiffer = [](const Shown &a, const Shown &b) -> double {
+        if(a.frames.size() != b.frames.size() || a.firstStep != b.firstStep) return INFINITY;
+        double worst = 0;
+        for(size_t j = 0; j < a.frames.size(); j++) {
+            if(a.frames[j].size() != b.frames[j].size()) return INFINITY;
+            for(size_t k = 0; k < a.frames[j].size(); k++) {
+                worst = max(worst, a.frames[j][k].first.Minus(b.frames[j][k].first).Magnitude());
+                worst = max(worst, a.frames[j][k].second.Minus(b.frames[j][k].second).Magnitude());
+            }
+        }
+        return worst;
+    };
+    // Each, walked all at once, from the start.
+    std::vector<Shown> all(2);
+    for(int i : { 0, 1 }) {
+        CHECK_TRUE(SS.SwitchMotionSet(hg, i));
+        CHECK_TRUE(SS.MovePoseTo(hg, 0));
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+        all[i] = shown();
+        CHECK_TRUE(!all[i].walk.paths.empty() && !all[i].frames.empty());
+    }
+    CHECK_TRUE(all[0].walk.paths[0].size() != all[1].walk.paths[0].size());
+
+    // Sliced as with a window, the walks that solving starts too.
+    SS.poseWalk.sliceSteps = 3;
+    SS.poseWalk.sliceMs = 1000000;
+    // What's shown at any time, of one walk or another, all of a piece.
+    auto ofAPiece = [&]() {
+        const auto &p = SS.posePreview;
+        size_t count = p.flags.size();
+        if(p.frames.size() != count || p.frameSolve.size() != count) return false;
+        for(const auto &path : p.paths) {
+            if(path.size() != count) return false;
+        }
+        Shown now = shown();
+        for(int i : { 0, 1 }) {
+            if(WalksDiffer(now.walk, all[i].walk) < 1e3 * LENGTH_EPS &&
+               framesDiffer(now, all[i]) < 1e3 * LENGTH_EPS) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // And drawn as a frame draws it: made again only when marked to be, so
+    // that what's drawn is what's there.
+    Shown drawn = shown();
+    SS.GW.previewDirty = SS.GW.previewEditedDirty = false;
+    auto draw = [&]() {
+        if(SS.GW.previewDirty) drawn = shown();
+        SS.GW.previewDirty = SS.GW.previewEditedDirty = false;
+        return WalksDiffer(drawn.walk, shown().walk) < 1e3 * LENGTH_EPS &&
+               framesDiffer(drawn, shown()) < 1e3 * LENGTH_EPS;
+    };
+    uint32_t seed = 12345;
+    auto next = [&](int n) {
+        seed = seed * 1103515245u + 12345u;
+        return (int)((seed >> 16) % (uint32_t)n);
+    };
+    for(int round = 0; round < 6; round++) {
+        for(int i = 0; i < 40; i++) {
+            switch(next(6)) {
+                case 0:
+                case 1: SS.SwitchMotionSet(hg, 1 - G()->activeMotionSet); break;
+                case 2:
+                    if(SS.otherMotionSets.shown) {
+                        SS.HideOtherMotionSets();
+                    } else {
+                        SS.ShowOtherMotionSets(hg);
+                    }
+                    break;
+                default: SS.UpdatePoseWalk(/*budget=*/1000000); break;
+            }
+            CHECK_TRUE(ofAPiece());
+            CHECK_TRUE(draw());
+        }
+        // Then left to finish, at S as a switch leaves it.
+        for(int i = 0; i < 400 && (SS.poseWalk.dirty || SS.poseWalk.inProgress); i++) {
+            SS.UpdatePoseWalk(/*budget=*/1000000);
+        }
+        CHECK_TRUE(!SS.poseWalk.dirty && !SS.poseWalk.inProgress && !SS.poseWalk.deferred);
+        CHECK_TRUE(SS.MovePoseTo(hg, 0));
+        for(int i = 0; i < 400 && (SS.poseWalk.dirty || SS.poseWalk.inProgress); i++) {
+            SS.UpdatePoseWalk(/*budget=*/1000000);
+        }
+        int set = G()->activeMotionSet;
+        Shown now = shown();
+        CHECK_TRUE(SS.poseWalk.group == hg && SS.posePreview.group == hg);
+        CHECK_TRUE(WalksDiffer(now.walk, all[set].walk) < 1e3 * LENGTH_EPS);
+        CHECK_TRUE(framesDiffer(now, all[set]) < 1e3 * LENGTH_EPS);
+    }
+    SS.poseWalk.sliceSteps = 0;
+    SS.poseWalk.sliceMs = 0;
+    SS.HideOtherMotionSets();
+}
+
 // Dragging, a walk put off part way goes on with what it found, whatever has
 // changed since; and once the drag is done, is walked again, as it all is.
 TEST_CASE(walked_in_slices_while_dragging) {
