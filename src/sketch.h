@@ -315,6 +315,11 @@ public:
         std::string                     poseAlias[MAX_POSES];
         PointMotion                     pointMotion[MAX_POINT_MOTIONS];
         std::vector<MotionSetDimension> dimensions;
+        // And where the group's lines and points were, solved, as it was
+        // left, with the values its dimensions had then, which those held
+        // are held at: so that made the group's own again, it goes on from
+        // there, whichever set it was before, for what the set leaves free.
+        std::vector<std::pair<uint32_t, double>> params, values;
     };
     // All of them, the group's one, at activeMotionSet, as it was last kept.
     std::vector<MotionSet> motionSets;

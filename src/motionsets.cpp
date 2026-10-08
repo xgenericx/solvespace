@@ -44,6 +44,36 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         for(int i = 0; i < MAX_POSES; i++) d.poseValue[i] = c.poseValue[i];
         ms->dimensions.push_back(d);
     }
+    auto keep = [&](hParam hp) {
+        const Param *p = SK.param.FindByIdNoOops(hp);
+        if(p) ms->params.push_back({ hp.v, p->val });
+    };
+    for(const Entity &e : SK.entity) {
+        if(e.group != h) continue;
+        for(hParam hp : e.param) {
+            if(hp.v != 0) keep(hp);
+        }
+    }
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != h) continue;
+        for(int i = 0; i <= 8; i++) keep(c.h.param(i));
+        // A design variable is the mechanism's, the same in every set.
+        if(c.poseTaught && !c.designVar) ms->values.push_back({ c.h.v, c.valA });
+    }
+}
+
+// Where the set left the group's lines and points, if it was ever left: true
+// if so. Those made since, it has nothing of, and those deleted are passed by.
+static bool PutBackWhereSetLeftIt(const Group::MotionSet &ms) {
+    for(const auto &kept : ms.params) {
+        Param *p = SK.param.FindByIdNoOops(hParam{ kept.first });
+        if(p) p->val = kept.second;
+    }
+    for(const auto &kept : ms.values) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ kept.first });
+        if(c && c->poseTaught && !c->designVar) c->valA = kept.second;
+    }
+    return !ms.params.empty();
 }
 
 // The dimensions that it doesn't have, as those made since, aren't in any of
@@ -123,10 +153,11 @@ static std::vector<hConstraint> MovingInOwnMotion(const Group *g) {
     return moving;
 }
 
-// Set i made the group's own, from where the group is: out of pose mode, as
-// it is, and back in, as turning pose mode on does, so that the joints turn
-// the way their values say, getting from the one motion into the other. Then
-// the moves walked again, timed again, and shown.
+// Set i made the group's own, from where it left the group, if it was ever
+// left, so that it's the same whichever set was the group's before; or from
+// where the group is. Out of pose mode, as it is, and back in, as turning pose
+// mode on does, so that the joints turn the way their values say. Then the
+// moves walked again, timed again, and shown.
 static void MakeMotionSetOwn(hGroup hg, int i) {
     Group *g = SK.GetGroup(hg);
     SS.StopPosePlay();
@@ -137,6 +168,8 @@ static void MakeMotionSetOwn(hGroup hg, int i) {
     g->poseMode = 0;
     g->activeMotionSet = i;
     g->UseMotionSet(g->motionSets[i]);
+    // Then nothing of the one before is carried into it.
+    if(PutBackWhereSetLeftIt(g->motionSets[i])) moving.clear();
     if(mode) {
         SS.GoIntoPoseMode(hg, moving);
     } else {
@@ -280,12 +313,14 @@ bool SolveSpaceUI::WalkMotionSet(hGroup hg, int i, const std::vector<PoseOverrid
     std::vector<hConstraint> moving = MovingInOwnMotion(g);
     int mode = g->poseMode, editing = g->poseEditing, blendAt = g->poseBlendAt;
     g->UseMotionSet(g->motionSets[i]);
+    if(PutBackWhereSetLeftIt(g->motionSets[i])) moving.clear();
     g->poseMode = 1;
     g->poseEditing = 0;
     g->poseBlendAt = 0;
     bool walked = g->PoseModeActive() && WalkPoseWith(hg, overrides, result, &moving);
     g = SK.GetGroup(hg);
     g->UseMotionSet(own);
+    PutBackWhereSetLeftIt(own);
     g->poseMode = mode;
     g->poseEditing = editing;
     g->poseBlendAt = blendAt;
@@ -332,6 +367,12 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
                 for(int i = 0; i < k; i++) values += ssprintf(" %.17g", d.poseValue[i]);
                 fprintf(f, "MotionSet.dimension=%08x %d %d %d %d%s\n", d.constraint,
                         d.poseTaught, d.poseFree, d.poseHeld, k, values.c_str());
+            }
+            for(const auto &p : ms.params) {
+                fprintf(f, "MotionSet.param=%08x %.17g\n", p.first, p.second);
+            }
+            for(const auto &v : ms.values) {
+                fprintf(f, "MotionSet.value=%08x %.17g\n", v.first, v.second);
             }
             fprintf(f, "AddMotionSet\n\n");
         }
@@ -412,6 +453,16 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line) {
             p = end;
         }
         ms.dimensions.push_back(d);
+    } else if(key == "MotionSet.param") {
+        unsigned h;
+        double v;
+        if(sscanf(val, "%x %lf", &h, &v) != 2) return false;
+        ms.params.push_back({ h, v });
+    } else if(key == "MotionSet.value") {
+        unsigned h;
+        double v;
+        if(sscanf(val, "%x %lf", &h, &v) != 2) return false;
+        ms.values.push_back({ h, v });
     } else {
         return false;
     }

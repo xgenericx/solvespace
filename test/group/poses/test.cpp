@@ -5874,6 +5874,96 @@ TEST_CASE(motion_sets_switched_as_drawn) {
     SS.HideOtherMotionSets();
 }
 
+// A set that leaves a dimension free, held where it is, is walked from where
+// it left the group, whichever set was the group's before: the same then,
+// and once saved and loaded again; and shown with the others, the same too.
+TEST_CASE(motion_set_walked_from_where_it_was_left) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    // In the copy, the shoulder free and held in every move: so where it is
+    // is only where the group was as the set was made its own.
+    Constraint *c = Get(arm.shoulderAngle);
+    int all = (1 << G()->PoseCount()) - 1;
+    c->poseFree = all;
+    c->poseHeld = all;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    auto settle = [&]() {
+        for(int i = 0; i < 1000 && (SS.poseWalk.dirty || SS.poseWalk.inProgress); i++) {
+            SS.UpdatePoseWalk();
+        }
+    };
+    // Each step done, or not, without stopping, to be checked after.
+    bool allDone = true;
+    auto switchTo = [&](int set) {
+        allDone = SS.SwitchMotionSet(hg, set) && allDone;
+        settle();
+    };
+    auto fromMainAt = [&](double s) -> WalkFound {
+        switchTo(0);
+        allDone = SS.MovePoseTo(hg, s) && allDone;
+        settle();
+        switchTo(1);
+        return FoundByWalk();
+    };
+    settle();
+    // From the main set at its last pose, the shoulder at 150 degrees, or at
+    // its first, at 30.
+    WalkFound first = fromMainAt(4);
+    CHECK_TRUE(!first.paths.empty() && !first.pointsAt.empty());
+    WalkFound second = fromMainAt(0);
+    CHECK_TRUE(WalksDiffer(first, second) < 1e3 * LENGTH_EPS);
+
+    // Shown with the others, from the main set at either end.
+    auto shownWithOthers = [&](double s) -> std::vector<std::vector<Vector>> {
+        switchTo(0);
+        allDone = SS.MovePoseTo(hg, s) && allDone;
+        settle();
+        SolveSpaceUI::PoseWalkResult r;
+        allDone = SS.WalkMotionSet(hg, 1, {}, &r) && allDone;
+        return r.pointsAt;
+    };
+    auto pointsDiffer = [](const std::vector<std::vector<Vector>> &a,
+                           const std::vector<std::vector<Vector>> &b) -> double {
+        if(a.size() != b.size()) return INFINITY;
+        double worst = 0;
+        for(size_t i = 0; i < a.size(); i++) {
+            if(a[i].size() != b[i].size()) return INFINITY;
+            for(size_t k = 0; k < a[i].size(); k++) {
+                worst = max(worst, a[i][k].Minus(b[i][k]).Magnitude());
+            }
+        }
+        return worst;
+    };
+    auto atLast = shownWithOthers(4), atFirst = shownWithOthers(0);
+    CHECK_TRUE(pointsDiffer(atLast, atFirst) < 1e3 * LENGTH_EPS);
+    CHECK_TRUE(pointsDiffer(atLast, first.pointsAt) < 1e3 * LENGTH_EPS);
+
+    // Saved with the main set at its last pose, loaded, and moved to its
+    // first before switching: as it was.
+    switchTo(0);
+    CHECK_TRUE(SS.MovePoseTo(hg, 4));
+    settle();
+    Platform::Path path = helper->GetAssetPath(__FILE__, "sets_left.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(G()->activeMotionSet == 0 && G()->MotionSetCount() == 2);
+    CHECK_TRUE(!G()->motionSets[1].params.empty());
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    settle();
+    switchTo(1);
+    CHECK_TRUE(WalksDiffer(FoundByWalk(), first) < 1e3 * LENGTH_EPS);
+    CHECK_TRUE(allDone);
+}
+
 // Dragging, a walk put off part way goes on with what it found, whatever has
 // changed since; and once the drag is done, is walked again, as it all is.
 TEST_CASE(walked_in_slices_while_dragging) {
