@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <thread>
 #include "solvespace.h"
@@ -5752,6 +5753,122 @@ TEST_CASE(motion_sets_switched_while_walked_in_slices) {
         CHECK_TRUE(WalksDiffer(now.walk, all[set].walk) < 1e3 * LENGTH_EPS);
         CHECK_TRUE(framesDiffer(now, all[set]) < 1e3 * LENGTH_EPS);
     }
+    SS.poseWalk.sliceSteps = 0;
+    SS.poseWalk.sliceMs = 0;
+    SS.HideOtherMotionSets();
+}
+
+// A canvas kept as a frame keeps it: just the lines drawn into it, with their
+// colours.
+class RecordedBatch final : public BatchCanvas {
+public:
+    std::vector<std::array<double, 7>> lines;
+
+    void DrawLine(const Vector &a, const Vector &b, hStroke hcs) override {
+        RgbaColor c = strokes.FindById(hcs)->color;
+        lines.push_back({ a.x, a.y, a.z, b.x, b.y, b.z,
+                          (double)((c.red << 24) | (c.green << 16) | (c.blue << 8) | c.alpha) });
+    }
+    void DrawEdges(const SEdgeList &el, hStroke hcs) override {
+        for(const SEdge &e : el.l) DrawLine(e.a, e.b, hcs);
+    }
+    bool DrawBeziers(const SBezierList &, hStroke) override { return false; }
+    void DrawOutlines(const SOutlineList &, hStroke, DrawOutlinesAs) override {}
+    void DrawVectorText(const std::string &, double, const Vector &, const Vector &,
+                        const Vector &, hStroke) override {}
+    void DrawQuad(const Vector &, const Vector &, const Vector &, const Vector &,
+                  hFill) override {}
+    void DrawPoint(const Vector &, hStroke) override {}
+    void DrawPolygon(const SPolygon &, hFill) override {}
+    void DrawMesh(const SMesh &, hFill, hFill) override {}
+    void DrawFaces(const SMesh &, const std::vector<uint32_t> &, hFill) override {}
+    void DrawPixmap(std::shared_ptr<const Pixmap>, const Vector &, const Vector &,
+                    const Vector &, const Point2d &, const Point2d &, hFill) override {}
+    void InvalidatePixmap(std::shared_ptr<const Pixmap>) override {}
+    void Finalize() override {}
+    void Draw() override {}
+    void Clear() override {
+        BatchCanvas::Clear();
+        lines.clear();
+    }
+};
+
+// What the window shows of the preview, kept in its two canvases as a frame
+// draws them, again only as marked to be: switching sets, editing poses and
+// showing the other sets, in any order with the walk's slices, it's always
+// just what drawing the preview as it is now shows.
+TEST_CASE(motion_sets_switched_as_drawn) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    SS.SetPoseMode(hg, false);
+    SetValue(arm.shoulderAngle, 70);
+    SetValue(arm.elbowAngle, 10);
+    SS.TeachPose(hg, 1);
+    SS.DeletePose(hg, 4);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseCount() == 4 && G()->PoseModeActive());
+    SS.poseWalk.sliceSteps = 3;
+    SS.poseWalk.sliceMs = 1000000;
+
+    RecordedBatch still, edited;
+    SS.GW.previewDirty = true;
+    auto paint = [&]() { SS.GW.RedrawPosePreview(&still, &edited); };
+    auto drawnAsItIs = [&]() {
+        RecordedBatch all;
+        SS.GW.DrawPosePreview(&all, /*cached=*/true);
+        std::vector<std::array<double, 7>> shown = still.lines;
+        shown.insert(shown.end(), edited.lines.begin(), edited.lines.end());
+        std::sort(shown.begin(), shown.end());
+        std::sort(all.lines.begin(), all.lines.end());
+        return shown == all.lines;
+    };
+    paint();
+    CHECK_TRUE(drawnAsItIs());
+
+    uint32_t seed = 4242;
+    auto next = [&](int n) {
+        seed = seed * 1103515245u + 12345u;
+        return (int)((seed >> 16) % (uint32_t)n);
+    };
+    int wrong = 0, firstWrong = -1;
+    std::string what;
+    for(int i = 0; i < 300; i++) {
+        int action = next(9);
+        switch(action) {
+            case 0:
+            case 1: SS.SwitchMotionSet(hg, 1 - G()->activeMotionSet); break;
+            case 2:
+                if(SS.otherMotionSets.shown) {
+                    SS.HideOtherMotionSets();
+                } else {
+                    SS.ShowOtherMotionSets(hg);
+                }
+                break;
+            case 3: SS.EditPose(hg, next(G()->PoseCount())); break;
+            case 4: SS.StopPoseEdit(hg); break;
+            case 5:
+                if(G()->PoseEditing() >= 0) SetValue(arm.elbowAngle, 20 + next(40));
+                break;
+            default: SS.UpdatePoseWalk(/*budget=*/1000000); break;
+        }
+        paint();
+        if(!drawnAsItIs()) {
+            if(firstWrong < 0) {
+                firstWrong = i;
+                what = ssprintf("action %d, set %d, editing %d, in progress %d", action,
+                                G()->activeMotionSet, G()->PoseEditing(),
+                                (int)SS.poseWalk.inProgress);
+            }
+            wrong++;
+        }
+    }
+    if(wrong) {
+        fprintf(stderr, "first drawn wrong at %d (%s); %d in all\n", firstWrong, what.c_str(),
+                wrong);
+    }
+    CHECK_TRUE(wrong == 0);
     SS.poseWalk.sliceSteps = 0;
     SS.poseWalk.sliceMs = 0;
     SS.HideOtherMotionSets();

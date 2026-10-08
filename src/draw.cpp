@@ -845,6 +845,29 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     }
 }
 
+// The preview's two canvases, each drawn again only if it's changed; both if
+// the moves being edited aren't those they were drawn with, as when another
+// pose is edited, or none, while a walk is put off part way: or a move would
+// be in both, or in neither.
+void GraphicsWindow::RedrawPosePreview(BatchCanvas *still, BatchCanvas *edited) {
+    std::vector<char> editedSteps(SS.posePreview.flags.size());
+    for(size_t j = 0; j < editedSteps.size(); j++) editedSteps[j] = SS.PoseSampleEdited(j);
+    if(editedSteps != previewEditedSteps) {
+        previewDirty = true;
+        previewEditedSteps = std::move(editedSteps);
+    }
+    if(!previewDirty && !previewEditedDirty) return;
+    if(previewDirty) {
+        still->Clear();
+        DrawPosePreview(still, /*cached=*/true, PreviewPart::STILL);
+        still->Finalize();
+    }
+    edited->Clear();
+    DrawPosePreview(edited, /*cached=*/true, PreviewPart::EDITED);
+    edited->Finalize();
+    previewDirty = previewEditedDirty = false;
+}
+
 GraphicsWindow::Overlay *GraphicsWindow::FindOverlay(const std::string &name) {
     for(Overlay &o : overlays) {
         if(o.name == name) return &o;
@@ -1014,17 +1037,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // The group previewed as it moves between its poses: what doesn't change
     // as S does, or as the view does, drawn once, till it does; and the rest.
     if(previewCanvas != NULL && previewEditedCanvas != NULL) {
-        if(previewDirty || previewEditedDirty) {
-            if(previewDirty) {
-                previewCanvas->Clear();
-                DrawPosePreview(&*previewCanvas, /*cached=*/true, PreviewPart::STILL);
-                previewCanvas->Finalize();
-            }
-            previewEditedCanvas->Clear();
-            DrawPosePreview(&*previewEditedCanvas, /*cached=*/true, PreviewPart::EDITED);
-            previewEditedCanvas->Finalize();
-            previewDirty = previewEditedDirty = false;
-        }
+        RedrawPosePreview(&*previewCanvas, &*previewEditedCanvas);
         previewCanvas->Draw();
         previewEditedCanvas->Draw();
     } else {

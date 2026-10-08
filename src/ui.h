@@ -877,6 +877,8 @@ public:
     // all that change as it's shaped; and the rest.
     std::shared_ptr<BatchCanvas>    previewCanvas, previewEditedCanvas;
     bool previewDirty, previewEditedDirty;
+    // Which steps were of the moves being edited, as they were drawn.
+    std::vector<char> previewEditedSteps;
     enum class PreviewPart { ALL, STILL, EDITED };
 
     // Drawn over the sketch by the motion tools, as the family of paths a
@@ -1189,6 +1191,7 @@ public:
     void DrawEntities(Canvas *canvas, bool persistent);
     void DrawPersistent(Canvas *canvas);
     void DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part = PreviewPart::ALL);
+    void RedrawPosePreview(BatchCanvas *still, BatchCanvas *edited);
     void DrawImageFit(Canvas *canvas);
     void Draw(Canvas *canvas);
     void Paint();
