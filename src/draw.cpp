@@ -726,15 +726,19 @@ static RgbaColor EditedColor() {
 }
 
 void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part) {
+    // Over the images and the other groups, as the paths below are, but under
+    // the active group, so that the links that drive the moves show over it:
+    // at the other groups' depth, but drawn after them; see Entity::Draw. The
+    // frames first, the paths over them, and the blends over those.
     Canvas::Stroke strokeAnalyze = Style::Stroke(Style::ANALYZE);
-    strokeAnalyze.layer = Canvas::Layer::FRONT;
+    strokeAnalyze.layer = Canvas::Layer::NORMAL;
+    // And while a pose is edited, the moves into and out of it a little bolder.
+    const double editedWider = 0.75;
 
-    // In front of everything, as the paths below are, so that no image or
-    // surface hides them; but behind the dimensions.
     if(cached && !SS.posePreview.frames.empty()) {
         Canvas::Stroke strokeFrame = Style::Stroke(Style::ANALYZE);
-        strokeFrame.layer = Canvas::Layer::FRONT;
-        strokeFrame.zIndex = 1;
+        strokeFrame.layer = Canvas::Layer::NORMAL;
+        strokeFrame.zIndex = 3;
         strokeFrame.width = 1;
         strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(70);
         Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
@@ -742,6 +746,7 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
         Canvas::hStroke hcsFrameBeyond = canvas->GetStroke(strokeFrame);
         // And while a pose is edited, the moves into and out of it, which that
         // changes, in magenta.
+        strokeFrame.width += editedWider;
         strokeFrame.color = EditedColor().WithAlpha(70);
         Canvas::hStroke hcsFrameEdited = canvas->GetStroke(strokeFrame);
         strokeFrame.color = EditedColor().WithAlpha(30);
@@ -767,10 +772,11 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     // dashed beyond the poses, and in red where the sketch can't be solved.
     if(SS.posePreview.paths.empty()) return;
     Canvas::Stroke strokePath = strokeAnalyze;
-    strokePath.zIndex = 2;
+    strokePath.zIndex = 3;
     Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
     Canvas::Stroke strokeEdited = strokePath;
     strokeEdited.color = EditedColor();
+    strokeEdited.width += editedWider;
     Canvas::hStroke hcsEdited = canvas->GetStroke(strokeEdited);
     const std::vector<int> &flags = SS.posePreview.flags;
     if(!cached) {
@@ -794,10 +800,11 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     strokeBeyond.stippleScale = 4.0;
     Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
     strokeBeyond.color = EditedColor();
+    strokeBeyond.width += editedWider;
     Canvas::hStroke hcsEditedBeyond = canvas->GetStroke(strokeBeyond);
     Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
-    strokeFailed.layer = Canvas::Layer::FRONT;
-    strokeFailed.zIndex = 2;
+    strokeFailed.layer = Canvas::Layer::NORMAL;
+    strokeFailed.zIndex = 3;
     Canvas::hStroke hcsFailed = canvas->GetStroke(strokeFailed);
     // And where the moves come near a singular position, as an arm reaching
     // straight out does, in orange.

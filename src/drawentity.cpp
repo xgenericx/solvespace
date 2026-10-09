@@ -408,8 +408,11 @@ void Entity::Draw(DrawAs how, Canvas *canvas) {
         hs.v = Style::NORMALS;
     } else {
         hs = Style::ForEntity(h);
+        // But another group's with its other lines, under the path preview,
+        // drawn at their depth after them; the active group's over it. See
+        // GraphicsWindow::DrawPosePreview.
         if (hs.v == Style::CONSTRUCTION) {
-            zIndex = 4;
+            zIndex = (zIndex == 3) ? 3 : 4;
         }
     }
 
