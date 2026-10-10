@@ -384,7 +384,8 @@ hGroup           loadingSetGroup;
 Group::MotionSet loadingSet;
 }
 
-bool SolveSpaceUI::LoadMotionSetLine(const char *line) {
+bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
+    *unknown = false;
     if(strcmp(line, "AddMotionSet") == 0) {
         Group *g = SK.group.FindByIdNoOops(loadingSetGroup);
         if(!g || (int)g->motionSets.size() >= Group::MAX_MOTION_SETS) return false;
@@ -464,6 +465,9 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line) {
         if(sscanf(val, "%x %lf", &h, &v) != 2) return false;
         ms.values.push_back({ h, v });
     } else {
+        // As a newer version may write; what's after the values a line has,
+        // as one of a dimension's, is passed by in the same way.
+        *unknown = true;
         return false;
     }
     return true;

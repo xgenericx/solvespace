@@ -20,6 +20,7 @@ set(testsuite_SOURCES
     analysis/feature_docs/test.cpp
     core/expr/test.cpp
     core/locale/test.cpp
+    core/newer/test.cpp
     core/path/test.cpp
     core/prune/test.cpp
     constraint/points_coincident/test.cpp

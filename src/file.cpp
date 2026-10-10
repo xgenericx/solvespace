@@ -649,7 +649,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     return true;
 }
 
-void SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
+bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
     int i;
     for(i = 0; SAVED[i].type != 0; i++) {
         if(strcmp(SAVED[i].desc, key)==0) {
@@ -710,15 +710,28 @@ void SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, cha
             break;
         }
     }
-    if(SAVED[i].type == 0) {
-        fileLoadError = true;
+    return SAVED[i].type != 0;
+}
+
+// A line that a newer version may write, of a kind this one doesn't know: a
+// value, key=value, or an Add marker, as AddGroup, each name all letters,
+// digits, and dots. To be skipped, not taken for a corrupt file.
+static bool LooksLikeNewerData(const char *line) {
+    const char *e = strchr(line, '=');
+    const char *end = e ? e : line + strlen(line);
+    if(end == line) return false;
+    for(const char *c = line; c < end; c++) {
+        if(!isalnum((unsigned char)*c) && *c != '.' && *c != '_') return false;
     }
+    return e != NULL || (StrStartsWith(line, "Add") && strlen(line) > 3 &&
+                         isupper((unsigned char)line[3]));
 }
 
 bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) {
     bool fileIsEmpty = true;
     allConsistent = false;
     fileLoadError = false;
+    fileLoadUnknown = 0;
 
     fh = OpenFile(filename, "rb");
     if(!fh) {
@@ -747,15 +760,30 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
 
         // The groups' motion sets, after everything they're of.
         if(StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) {
-            if(!LoadMotionSetLine(line)) fileLoadError = true;
+            bool unknown = false;
+            if(!LoadMotionSetLine(line, &unknown)) {
+                if(unknown) {
+                    fileLoadUnknown++;
+                } else {
+                    fileLoadError = true;
+                }
+            }
             continue;
         }
 
+        // What a newer version writes that this one doesn't know is skipped.
+        bool newer = LooksLikeNewerData(line);
         char *e = strchr(line, '=');
         if(e) {
             *e = '\0';
             char *key = line, *val = e+1;
-            LoadUsingTable(filename, key, val);
+            if(!LoadUsingTable(filename, key, val)) {
+                if(newer) {
+                    fileLoadUnknown++;
+                } else {
+                    fileLoadError = true;
+                }
+            }
         } else if(strcmp(line, "AddGroup")==0) {
             // legacy files have a spurious dependency between linked groups
             // and their parent groups, remove
@@ -828,6 +856,8 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
                   strcmp(line, "AddCurve")==0)
         {
             // ignore the mesh or shell, since we regenerate that
+        } else if(newer) {
+            fileLoadUnknown++;
         } else {
             fileLoadError = true;
         }
@@ -852,6 +882,11 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
         if(SK.group.IsEmpty()) {
             NewFile();
         }
+    } else if(fileLoadUnknown > 0) {
+        Message(_("This file has %d lines that this version of SolveSpace doesn't know, "
+                  "probably written by a newer version. They were skipped, and the rest "
+                  "was loaded. Saving the file from this version will leave them out."),
+                fileLoadUnknown);
     }
     if(!ReloadAllLinked(filename, canCancel)) {
         return false;
@@ -1158,6 +1193,8 @@ bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityLi
         } else if(strcmp(line, "AddCurve")==0) {
             sh->curve.Add(&crv);
             crv = {};
+        } else if(LooksLikeNewerData(line)) {
+            // What a newer version writes, which a linked sketch can do without.
         } else ssassert(false, "Unexpected operation");
     }
 

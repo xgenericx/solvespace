@@ -631,6 +631,9 @@ public:
     void AddToRecentList(const Platform::Path &filename);
     Platform::Path saveFile;
     bool        fileLoadError;
+    // And how many lines of the file it didn't know, as a newer version may
+    // write, which it skipped.
+    int         fileLoadUnknown;
     bool        unsaved;
     typedef struct {
         char        type;
@@ -640,7 +643,8 @@ public:
     } SaveTable;
     static const SaveTable SAVED[];
     void SaveUsingTable(const Platform::Path &filename, int type);
-    void LoadUsingTable(const Platform::Path &filename, char *key, char *val);
+    // False if it doesn't know the key.
+    bool LoadUsingTable(const Platform::Path &filename, char *key, char *val);
     struct {
         Group        g;
         Request      r;
@@ -1070,7 +1074,9 @@ public:
     void HideOtherMotionSets();
     void ScheduleOtherMotionSets();
     void SaveMotionSets(FILE *f);
-    bool LoadMotionSetLine(const char *line);
+    // False if it can't be read; and if that's because it doesn't know what
+    // the line is, as one a newer version writes, unknown is set.
+    bool LoadMotionSetLine(const char *line, bool *unknown);
     void PruneMotionSets();
     // The space a group sweeps through, all of its moves: its lines and curves,
     // as short lines, at each step of the walk, for one in pose mode; or as
