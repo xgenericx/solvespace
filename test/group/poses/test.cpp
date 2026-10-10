@@ -1368,13 +1368,14 @@ TEST_CASE(measured_joint_keeps_its_turns) {
     CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 60);
     CHECK_TRUE(Near(PointAt(arm.tip), tip));
 
-    // Between poses, from where it was, however it got there.
+    // Between poses, where the moves have it from the first pose, as it was
+    // taught, however it got there: as two turns more, which put back.
     CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
     param(arm.shoulderAngle)->val += 720;
     SS.MarkGroupDirty(hg);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     double at = Get(arm.shoulderAngle)->valA;
-    CHECK_TRUE(at > 30 + 720 && at < 60 + 720);
+    CHECK_TRUE(at > 30 && at < 60);
     // And on through the moves, counting from there, and at the poses from
     // where they were taught.
     for(double s : { 0.0, 0.5, 1.0 }) {
@@ -6055,6 +6056,54 @@ TEST_CASE(pose_configs_kept) {
     SS.poseWalk.dirty = true;
     SS.UpdatePoseWalk();
     CHECK_TRUE(allAsTaught());
+}
+
+// The moves start from the first pose as it was taught: a move by the tip's
+// position could have the elbow bent either way, and, put the other way, the
+// group goes back to the way it was taught, and so do the paths.
+TEST_CASE(walk_from_first_pose_as_taught) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    DriveByTip(arm);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.elbow);
+    SS.TogglePosePreview(hg);
+    auto walk = [&]() {
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+        return FoundByWalk();
+    };
+    WalkFound taught = walk();
+    Vector elbow = PointAt(arm.elbow);
+    CHECK_TRUE(Get(arm.elbowAngle)->valA > 40);
+
+    // The elbow put the other way, the tip where it is, as a solve could
+    // have left it.
+    Vector shoulder = PointAt(arm.shoulder), tip = PointAt(arm.tip);
+    Vector u = tip.Minus(shoulder).WithMagnitude(1);
+    Vector e = elbow.Minus(shoulder);
+    Vector other = shoulder.Plus(u.ScaledBy(2 * e.Dot(u))).Minus(e);
+    SK.GetEntity(arm.elbow)->PointForceTo(other);
+    SK.GetEntity(arm.tip.request().entity(1))->PointForceTo(other);
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved());
+
+    // Walked, the same as it was taught; and the group put back that way.
+    CHECK_TRUE(WalksDiffer(walk(), taught) < 1e3 * LENGTH_EPS);
+    CHECK_TRUE(Near(PointAt(arm.elbow), elbow));
+    CHECK_TRUE(Get(arm.elbowAngle)->valA > 40);
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
 }
 
 // A reference dimension held through a move is held at its value in the pose

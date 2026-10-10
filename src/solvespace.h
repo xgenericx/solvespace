@@ -931,6 +931,9 @@ public:
         std::vector<double>                 leastCondition;
         std::vector<int>                    leastConditionAt;
         double                              singularBelow = 0.1;
+        // Where the group's own walk found it is at S, as the moves have it
+        // from the first pose, to be put there; empty for nowhere.
+        Group::Config                       canonical;
     } poseWalk;
     bool PoseNearSingularIn(int move);
     // The paths of some points as their group goes along its moves, a sample

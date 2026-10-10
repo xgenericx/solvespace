@@ -1112,6 +1112,28 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     if(!poseWalk.inProgress && sweepGap.found && sweepGap.group == GW.activeGroup) {
         sweepGap.stale = true;
     }
+    // The group put where its moves have it at S, if it isn't, as after it
+    // got there some other way, or another motion set was the group's; which
+    // changes nothing that was found.
+    if(!poseWalk.inProgress && !poseWalk.canonical.empty() &&
+       poseWalk.group == GW.activeGroup) {
+        bool differs = false;
+        for(const auto &kept : poseWalk.canonical) {
+            const Param *p = SK.param.FindByIdNoOops(hParam{ kept.first });
+            if(p && fabs(p->val - kept.second) > 1e-7 * max(1.0, fabs(kept.second))) {
+                differs = true;
+                break;
+            }
+        }
+        if(differs) {
+            Group::PutConfig(poseWalk.canonical);
+            bool held = poseWalk.hold;
+            poseWalk.hold = true;
+            MarkGroupDirty(poseWalk.group);
+            GenerateAll();
+            poseWalk.hold = held;
+        }
+    }
     // And the group's other motion sets, if shown.
     if(!poseWalk.inProgress) ScheduleOtherMotionSets();
     if(poseWalk.dirty && budget > 0) {
@@ -1503,6 +1525,21 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     auto isEdited = [&](int i) {
         return std::find(edited.begin(), edited.end(), i) != edited.end();
     };
+    // The moves start from the first pose as it was taught, if that's been
+    // kept, so that they're the same however the group got to where it is:
+    // each step from the one before, from there. But only where they leave
+    // the group no freedom, as now, and when last walked: then where it was
+    // taught only chooses between the ways it could be, as which way an
+    // elbow bends, or how many turns a joint has made; with freedom left,
+    // where it was taught would take the place of where it's been put since,
+    // by hand, as a base that nothing holds, dragged. Or else from where the
+    // group is, outward.
+    const Group::Config first = g->poseConfig[g->PoseRoot(0)];
+    bool determined = (g->solved.dof == 0);
+    if(shownGroup == hg) {
+        for(int dof : shownDof) determined = determined && dof <= 0;
+    }
+    const bool anchored = !first.empty() && determined;
     // And how the walk is made up, of what, without the values; and the
     // values of the poses edited.
     std::vector<double> print, shape, editedValues;
@@ -1512,8 +1549,9 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         shape.push_back(v);
     };
     addShape(hg.v); addShape(n); addShape(steps); addShape(kmin); addShape(kmax);
-    addShape(editing); addShape(previewing); addShape(SK.param.n);
-    add(s0);
+    addShape(editing); addShape(previewing); addShape(SK.param.n); addShape(anchored);
+    // Where S is, which the walk only starts from if not from the first pose.
+    if(!anchored) add(s0);
     for(int i = 0; i < n; i++) addShape(g->poseLink[i] ? g->PoseRoot(i) : -1);
     for(const std::vector<hEntity> *list : { &points, &curves, &groupPoints, &capturedPoints }) {
         addShape((double)list->size());
@@ -1547,8 +1585,19 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             }
         }
     }
-    // With no pose edited, where everything is, which the walk starts from.
-    if(P < 0) {
+    // Where the walk starts from: the first pose as it was taught, which is
+    // edited with it; or, with no pose edited, where everything is.
+    if(anchored) {
+        for(const auto &kept : first) {
+            for(double v : { (double)kept.first, kept.second }) {
+                if(isEdited(0)) {
+                    editedValues.push_back(v);
+                } else {
+                    add(v);
+                }
+            }
+        }
+    } else if(P < 0) {
         for(const Param &p : SK.param) add(p.val);
     }
     // And where all that's fixed in the solve is: what's of other groups,
@@ -1670,9 +1719,19 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         solvedHere++;
     };
 
-    int kstart = max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
+    // From the first pose, back to before it, if S is, and then on from it;
+    // or from where S is, either way.
+    auto loadAt = [&](int k) {
+        const std::vector<double> &at = paramsAt[k - kmin];
+        if(at.size() != (size_t)SK.param.n) return false;
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = at[i++];
+        return true;
+    };
+    int kstart = anchored ? 0 : max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
+    if(anchored) Group::PutConfig(first);
     for(int k = kstart; k >= kmin; k--) walk(k, /*forward=*/false);
-    restore();
+    if(!anchored || !loadAt(kstart)) restore();
     stopped = false;
     for(int k = kstart + 1; k <= kmax; k++) walk(k, /*forward=*/true);
     restore();
@@ -1883,34 +1942,45 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         GW.previewEditedDirty = true;
     }
 
-    // How near singular each move comes, against how the moves usually are;
-    // and where in the preview it's nearer than it should be.
+    // How near singular each move comes, against how it usually is through
+    // that move: the moves made by different dimensions measure it in their
+    // units, as degrees or millimetres, and so can't be compared with each
+    // other. And where in the preview it's nearer than it should be. The step
+    // at a pose between two moves is of whichever was solved there last, and
+    // so of neither.
     {
         poseWalk.conditionAt = conditionAt;
+        auto median = [](std::vector<double> v) {
+            if(v.empty()) return (double)NAN;
+            std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+            return v[v.size() / 2];
+        };
+        auto between = [&](int k) { return k > 0 && k < lastK && k % steps == 0; };
         std::vector<double> finite;
-        for(double c : conditionAt) {
-            if(std::isfinite(c)) finite.push_back(c);
+        std::vector<std::vector<double>> inMove(max(0, n - 1));
+        for(int k = 0; k <= lastK; k++) {
+            if(!std::isfinite(conditionAt[k])) continue;
+            finite.push_back(conditionAt[k]);
+            if(between(k)) continue;
+            int a, b;
+            movesOf(k, &a, &b);
+            if(a >= 0 && a + 1 < n) inMove[a].push_back(conditionAt[k]);
         }
-        double usual = NAN;
-        if(!finite.empty()) {
-            std::nth_element(finite.begin(), finite.begin() + finite.size() / 2, finite.end());
-            usual = finite[finite.size() / 2];
-        }
-        poseWalk.usualCondition = usual;
+        poseWalk.usualCondition = median(finite);
+        std::vector<double> usualOf(max(0, n - 1));
+        for(int m = 0; m + 1 < n; m++) usualOf[m] = median(inMove[m]);
         poseWalk.leastCondition.assign(n - 1, NAN);
         poseWalk.leastConditionAt.assign(n - 1, -1);
         for(int k = 0; k <= lastK; k++) {
-            if(!std::isfinite(conditionAt[k]) || !(usual > 0)) continue;
-            double against = conditionAt[k] / usual;
-            int a, b;
-            movesOf(k, &a, &b);
-            for(int m : { a, b }) {
-                if(m < 0 || m + 1 >= n) continue;
-                double &least = poseWalk.leastCondition[m];
-                if(!std::isfinite(least) || against < least) {
-                    least = against;
-                    poseWalk.leastConditionAt[m] = k;
-                }
+            if(!std::isfinite(conditionAt[k]) || between(k)) continue;
+            int m, b;
+            movesOf(k, &m, &b);
+            if(m < 0 || m + 1 >= n || !(usualOf[m] > 0)) continue;
+            double against = conditionAt[k] / usualOf[m];
+            double &least = poseWalk.leastCondition[m];
+            if(!std::isfinite(least) || against < least) {
+                least = against;
+                poseWalk.leastConditionAt[m] = k;
             }
             int j = k - kmin;
             if(previewing && j >= 0 && j < (int)posePreview.flags.size() &&
@@ -1923,6 +1993,38 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // Timed, and solved for through the blends, which are made from that.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
     SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>());
+
+    // And where the group is at S, as the moves have it: solved there from
+    // the step before, toward the first pose; for the group's own walk to put
+    // it at, unless a pose is edited, or it's dragged, or held where two moves
+    // are blended, or the moves can't be solved on the way there.
+    poseWalk.canonical.clear();
+    if(own && anchored && P < 0 && blendAt == 0 && !Dragging()) {
+        int kseed = (s0 >= 0) ? max(0, (int)ceil(s0 * steps - 1e-9) - 1)
+                              : min(0, (int)ceil(s0 * steps - 1e-9));
+        kseed = max(kmin, min(kmax, kseed));
+        bool solvedThere = true;
+        for(int k = min(0, kseed); k <= max(0, kseed); k++) {
+            if(posePreview.flags[k - kmin] == POSE_SAMPLE_FAILED) solvedThere = false;
+        }
+        // And without freedom on the way, which the walk would have moved as
+        // little as it could, step by step, and so somewhere else again.
+        int segmentOfS = SK.GetGroup(hg)->PoseSegment(s0);
+        for(int m = 0; m <= segmentOfS && m < (int)poseWalk.segmentDof.size(); m++) {
+            if(poseWalk.segmentDof[m] != 0) solvedThere = false;
+        }
+        const std::vector<double> &at = walkCache.params[kseed - kmin];
+        if(solvedThere && at.size() == (size_t)SK.param.n) {
+            size_t i = 0;
+            for(Param &p : SK.param) p.val = at[i++];
+            Group *gs = SK.GetGroup(hg);
+            gs->poseSegmentOverride = 0;
+            gs->poseS = s0;
+            SolveGroup(hg, /*andFindFree=*/false);
+            gs = SK.GetGroup(hg);
+            if(gs->IsSolvedOkay()) gs->KeepConfig(&poseWalk.canonical);
+        }
+    }
 
     // And the solver's results for the group as they were.
     g = SK.GetGroup(hg);
