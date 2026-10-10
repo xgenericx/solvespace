@@ -360,6 +360,11 @@ void MotionWindow::ShowMotion() {
             freedom += freedom.empty() ? "arrives differently" : ", arrives differently";
             if(freedomColor == 's') freedomColor = 'm';
         }
+        // Or otherwise than the pose is defined, as the Property Browser says.
+        if(walked && to < (int)walk.offDefined.size() && !walk.offDefined[to].empty()) {
+            freedom += freedom.empty() ? "arrives off" : ", arrives off";
+            freedomColor = 'x';
+        }
         // At the pose it goes to, if another goes on from there: whether the
         // two are blended, by how much, how long they overlap, and how far
         // that misses the pose; and what goes furthest past its limit in it.

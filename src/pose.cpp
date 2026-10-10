@@ -25,6 +25,12 @@ static double CurrentValue(const Constraint &c) {
     return c.IsJointAngle() ? c.JointAngleValue() : c.valA;
 }
 
+// What it measures, as a pose that it defines is checked: a joint angle with
+// its turns, as it's taught.
+static double CheckedValue(const Constraint &c) {
+    return c.IsJointAngle() ? c.JointAngleValue() : c.MeasuredValue();
+}
+
 static std::string ValueString(const Constraint &c, double v) {
     if(c.type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
     if(c.ValueIsDistance()) return SS.MmToString(v, true);
@@ -382,6 +388,8 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseTaught = InsertPoseBit(c.poseTaught, at);
         c.poseFree   = InsertPoseBit(c.poseFree, at) | 1;
         c.poseHeld   = InsertPoseBit(c.poseHeld, at);
+        c.poseDefinesOn  = InsertPoseBit(c.poseDefinesOn, at);
+        c.poseDefinesOff = InsertPoseBit(c.poseDefinesOff, at);
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
     // The new move to it is timed by its limits, to begin with.
@@ -436,6 +444,8 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseTaught = RemovePoseBit(c.poseTaught, index);
         c.poseFree   = RemovePoseBit(c.poseFree, index) | 1;
         c.poseHeld   = RemovePoseBit(c.poseHeld, index);
+        c.poseDefinesOn  = RemovePoseBit(c.poseDefinesOn, index);
+        c.poseDefinesOff = RemovePoseBit(c.poseDefinesOff, index);
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
     for(int i = index; i < Group::MAX_POSES - 1; i++) {
@@ -957,6 +967,67 @@ void SolveSpaceUI::SetPoseState(hConstraint hc, int state) {
     GenerateAll();
 }
 
+// Choose whether a dimension's value at the pose at index is part of what
+// that pose is; or for a pose linked to another, the other. As it would be
+// by default, the default again, which follows what drives the move.
+void SolveSpaceUI::SetPoseDefines(hConstraint hc, int index, bool defines) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->HasAllPoses() || c->designVar) return;
+    Group *g = SK.GetGroup(c->group);
+    if(index < 0 || index >= g->PoseCount() || c->DefinesPose(index) == defines) return;
+    UndoRemember();
+    c = SK.GetConstraint(hc);
+    int bit = 1 << g->PoseRoot(index);
+    c->poseDefinesOn &= ~bit;
+    c->poseDefinesOff &= ~bit;
+    if(defines != c->DefinesPoseByDefault(index)) {
+        if(defines) {
+            c->poseDefinesOn |= bit;
+        } else {
+            c->poseDefinesOff |= bit;
+        }
+    }
+    MarkGroupDirty(c->group);
+    poseWalk.dirty = true;
+    GenerateAll();
+}
+
+int SolveSpaceUI::PoseDefiners(hGroup hg, int index) {
+    int count = 0;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.DefinesPose(index)) count++;
+    }
+    return count;
+}
+
+bool SolveSpaceUI::PoseMovesArriveAsDefined(hGroup hg, std::string *why) {
+    why->clear();
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PoseModeActive() || hg != GW.activeGroup) return true;
+    if(poseWalk.group != hg || poseWalk.dirty || poseWalk.inProgress) {
+        poseWalk.dirty = true;
+        UpdatePoseWalk();
+    }
+    g = SK.GetGroup(hg);
+    if(poseWalk.group != hg) return true;
+    for(int i = 0; i < g->PoseCount(); i++) {
+        if(i < (int)poseWalk.mismatch.size() && poseWalk.mismatch[i]) {
+            *why += ssprintf("\n    at %s, the move there arrives otherwise than the next leaves",
+                             g->PoseTitle(i).c_str());
+        }
+        if(i >= (int)poseWalk.offDefined.size()) continue;
+        for(const PoseOffDefinition &off : poseWalk.offDefined[i]) {
+            Constraint *c = SK.constraint.FindByIdNoOops(off.h);
+            if(!c) continue;
+            *why += ssprintf("\n    at %s, %s arrives at %s, where it's taught %s",
+                             g->PoseTitle(i).c_str(), c->Name().c_str(),
+                             ValueString(*c, off.arrived).c_str(),
+                             ValueString(*c, off.defined).c_str());
+        }
+    }
+    return why->empty();
+}
+
 // The dimensions that change between the poses.
 int SolveSpaceUI::PoseDimensionsThatDiffer(hGroup hg) {
     Group *g = SK.GetGroup(hg);
@@ -1250,6 +1321,7 @@ struct WalkCache {
     std::vector<std::vector<double>>        capturedAt;
     std::vector<std::vector<Vector>>        capturedPointsAt, pointsAt;
     std::vector<int>                        segmentDof, segmentSolved, mismatch;
+    std::vector<std::vector<SolveSpaceUI::PoseOffDefinition>> offDefined;
     std::vector<std::vector<hConstraint>>   pastLimits;
     std::vector<std::vector<double>>        params;
     std::vector<double>                     conditionAt;
@@ -1303,6 +1375,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     std::vector<int> shownDof = poseWalk.segmentDof, shownSolved = poseWalk.segmentSolved,
                      shownMismatch = poseWalk.mismatch;
     std::vector<std::vector<hConstraint>> shownPastLimits = poseWalk.pastLimits;
+    std::vector<std::vector<PoseOffDefinition>> shownOffDefined = poseWalk.offDefined;
     std::vector<hEntity> shownPoints = poseWalk.points;
     std::vector<std::vector<Vector>> shownPointsAt = std::move(poseWalk.pointsAt);
     auto showAsBefore = [&]() {
@@ -1312,6 +1385,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         poseWalk.segmentSolved = shownSolved;
         poseWalk.mismatch = shownMismatch;
         poseWalk.pastLimits = shownPastLimits;
+        poseWalk.offDefined = shownOffDefined;
         poseWalk.points = shownPoints;
         poseWalk.pointsAt = std::move(shownPointsAt);
     };
@@ -1321,6 +1395,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     poseWalk.segmentSolved.clear();
     poseWalk.mismatch.clear();
     poseWalk.pastLimits.clear();
+    poseWalk.offDefined.clear();
     posePreview.paths.clear();
     posePreview.flags.clear();
     posePreview.frames.clear();
@@ -1406,6 +1481,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     poseWalk.segmentSolved.assign(n - 1, 1);
     poseWalk.mismatch.assign(n, 0);
     poseWalk.pastLimits.assign(n - 1, std::vector<hConstraint>());
+    poseWalk.offDefined.assign(n, std::vector<PoseOffDefinition>());
     // The dimensions with limits, which the moves may take past them; and
     // whether the last step did.
     std::vector<hConstraint> limited;
@@ -1517,16 +1593,32 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         return ok;
     };
     poseWalk.samplesSolved = 0;
+    // As the move to the pose at index arrives there, what defines it that's
+    // otherwise: as an elbow bent the other way, or a carriage elsewhere on
+    // its rail. True if anything is.
+    auto arrivesOff = [&](int index) {
+        std::vector<PoseOffDefinition> off;
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg || !c.DefinesPose(index)) continue;
+            double arrived = CheckedValue(c), defined = c.poseValue[index];
+            if(fabs(arrived - defined) > 1e3 * LENGTH_EPS) off.push_back({ c.h, arrived, defined });
+        }
+        poseWalk.offDefined[index] = off;
+        return !off.empty();
+    };
     auto sample = [&](int k, bool forward) {
         poseWalk.samplesSolved++;
         double s = (double)k / steps;
-        bool ok, mismatch = false;
+        bool ok, mismatch = false, off = false;
         if(k > 0 && k < lastK && k % steps == 0) {
-            // Both sides of the pose, in the order that the walk comes to them.
+            // Both sides of the pose, in the order that the walk comes to them;
+            // and as the move to it arrives, what defines it.
             int j = k / steps;
             bool okBefore = solveAt(s, forward ? j - 1 : j);
+            if(forward && okBefore) off = arrivesOff(j);
             std::vector<Vector> before = positions();
             ok = solveAt(s, forward ? j : j - 1);
+            if(!forward && ok) off = arrivesOff(j);
             std::vector<Vector> after = positions();
             if(okBefore && ok) {
                 for(size_t i = 0; i < before.size(); i++) {
@@ -1536,11 +1628,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             if(mismatch) poseWalk.mismatch[j] = 1;
         } else {
             ok = solveAt(s, -1);
+            // At the first pose, where the moves start, and the last.
+            if(ok && (k == 0 || k == lastK)) off = arrivesOff(k / steps);
         }
         int j = k - kmin;
         if(!ok) {
             posePreview.flags[j] = POSE_SAMPLE_FAILED;
-        } else if(mismatch) {
+        } else if(mismatch || off) {
             posePreview.flags[j] = POSE_SAMPLE_MISMATCH;
         } else if(pastLimit) {
             posePreview.flags[j] = POSE_SAMPLE_PAST_LIMIT;
@@ -1625,6 +1719,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         addShape(c.jointAngle); addShape(c.jointLeader.v);
         add(c.jointRatio); add(c.jointOffset); add(c.jointPaused);
         addShape(c.poseTaught); addShape(c.poseFree); addShape(c.poseHeld);
+        addShape(c.poseDefinesOn); addShape(c.poseDefinesOff); addShape(c.designVar);
         addShape(c.limits); add(c.limitMin); add(c.limitMax);
         add(c.other); add(c.other2);
         // What it holds its own value to, through a move that it's held in,
@@ -1834,6 +1929,9 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             int k = j * steps;
             if(k >= kmin && k <= kmax && wasReused[k - kmin]) {
                 poseWalk.mismatch[j] = walkCache.mismatch[j];
+                if(j < (int)walkCache.offDefined.size()) {
+                    poseWalk.offDefined[j] = walkCache.offDefined[j];
+                }
             }
         }
     }
@@ -1903,6 +2001,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     walkCache.segmentDof = poseWalk.segmentDof;
     walkCache.segmentSolved = poseWalk.segmentSolved;
     walkCache.mismatch = poseWalk.mismatch;
+    walkCache.offDefined = poseWalk.offDefined;
     walkCache.pastLimits = poseWalk.pastLimits;
     walkCache.params = std::move(paramsAt);
     walkCache.conditionAt = conditionAt;

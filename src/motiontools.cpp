@@ -1125,6 +1125,13 @@ std::string SolveSpaceUI::PoseTrajectoryText(hGroup hg, TrajectoryFormat format,
 bool SolveSpaceUI::ExportPoseTrajectoryAs(hGroup hg, TrajectoryFormat format, double dt,
                                           const Platform::Path &path) {
     std::string why;
+    // Not moves that jump, or arrive at their poses otherwise than they're
+    // defined, which a controller would follow as they are.
+    if(!PoseMovesArriveAsDefined(hg, &why)) {
+        Error(_("The moves don't arrive at their poses as they're defined, so they "
+                "weren't exported:%s"), why.c_str());
+        return false;
+    }
     std::string text = PoseTrajectoryText(hg, format, dt, &why);
     if(text.empty()) {
         Error(_("Couldn't export the moves: %s."), why.c_str());

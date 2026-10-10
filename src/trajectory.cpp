@@ -1932,6 +1932,12 @@ static std::string UnitOf(const Constraint &c, double *scale) {
 // goes, and speeds up.
 bool SolveSpaceUI::ExportPoseTrajectory(hGroup hg, const Platform::Path &csv,
                                         const Platform::Path &svg) {
+    std::string why;
+    if(!PoseMovesArriveAsDefined(hg, &why)) {
+        Error(_("The moves don't arrive at their poses as they're defined, so they "
+                "weren't exported:%s"), why.c_str());
+        return false;
+    }
     PoseTrajectory tr = SamplePoseTrajectory(hg, 100);
     if(tr.time.empty()) return false;
     size_t count = tr.time.size();

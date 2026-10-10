@@ -408,6 +408,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.poseTaught",    'd',    &(SS.sv.c.poseTaught)         },
     { 'c',  "Constraint.poseFree",      'd',    &(SS.sv.c.poseFree)           },
     { 'c',  "Constraint.poseHeld",      'd',    &(SS.sv.c.poseHeld)           },
+    { 'c',  "Constraint.poseDefinesOn", 'd',    &(SS.sv.c.poseDefinesOn)      },
+    { 'c',  "Constraint.poseDefinesOff",'d',    &(SS.sv.c.poseDefinesOff)     },
     { 'c',  "Constraint.maxSpeed",      'f',    &(SS.sv.c.maxSpeed)           },
     { 'c',  "Constraint.maxAccel",      'f',    &(SS.sv.c.maxAccel)           },
     { 'c',  "Constraint.limits",        'd',    &(SS.sv.c.limits)             },

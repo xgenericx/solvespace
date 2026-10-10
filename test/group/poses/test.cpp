@@ -6154,6 +6154,93 @@ TEST_CASE(pose_edited_as_taught) {
     SS.StopPoseEdit(hg);
 }
 
+// What defines each pose, by default the joint angles and what drives the
+// move to it, is checked as the moves arrive there: what's chosen to define a
+// pose that it doesn't arrive at as taught is named, as where the moves
+// arrive off, and they aren't exported till it's put right. Chosen, it's kept
+// through inserting poses, undo, motion sets, and in the file.
+TEST_CASE(poses_defined_and_checked) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    // By default: the joints, every pose; the tip's position, the pose that
+    // it drives the move to, D, and no other; the lengths, held, none.
+    for(int i = 0; i < 5; i++) {
+        CHECK_TRUE(Get(arm.shoulderAngle)->DefinesPose(i));
+        CHECK_TRUE(Get(arm.elbowAngle)->DefinesPose(i));
+        CHECK_TRUE(Get(arm.tipX)->DefinesPose(i) == (i == 3));
+        CHECK_FALSE(Get(arm.lowerLength)->DefinesPose(i));
+    }
+    CHECK_TRUE(SS.PoseDefiners(hg, 3) == 4);
+    CHECK_TRUE(SS.PoseDefiners(hg, 1) == 2);
+    auto walk = [&]() {
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+    };
+    walk();
+    std::string why;
+    CHECK_TRUE(SS.PoseMovesArriveAsDefined(hg, &why));
+    for(const auto &off : SS.poseWalk.offDefined) CHECK_TRUE(off.empty());
+
+    // The lower link taught 9 long at B, but held at its own 8 through the
+    // moves: chosen to define B, by its box, from the move to B, it arrives
+    // off there; but nowhere else, which it doesn't define.
+    Get(arm.lowerLength)->poseValue[1] = 9;
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    TextWindow::ScreenPoseDefines(0, arm.lowerLength.v);
+    CHECK_TRUE(Get(arm.lowerLength)->DefinesPose(1));
+    CHECK_FALSE(Get(arm.lowerLength)->DefinesPose(2));
+    walk();
+    CHECK_TRUE(SS.poseWalk.offDefined.size() == 5);
+    CHECK_TRUE(SS.poseWalk.offDefined[1].size() == 1);
+    const auto &off = SS.poseWalk.offDefined[1][0];
+    CHECK_TRUE(off.h == arm.lowerLength);
+    CHECK_EQ_EPS(off.arrived, 8);
+    CHECK_EQ_EPS(off.defined, 9);
+    int k = G()->PoseSteps() - SS.posePreview.firstStep;
+    CHECK_TRUE(SS.posePreview.flags[k] == SolveSpaceUI::POSE_SAMPLE_MISMATCH);
+    CHECK_FALSE(SS.PoseMovesArriveAsDefined(hg, &why));
+    CHECK_TRUE(why.find("at B") != std::string::npos);
+    Platform::Path out = helper->GetAssetPath(__FILE__, "defined.gcode", "out");
+    CHECK_FALSE(SS.ExportPoseTrajectoryAs(hg, SolveSpaceUI::TrajectoryFormat::GCODE, 0.1, out));
+
+    // Kept: through a pose inserted before it, and undone again.
+    SS.InsertPose(hg, 0);
+    CHECK_TRUE(Get(arm.lowerLength)->DefinesPose(2));
+    CHECK_FALSE(Get(arm.lowerLength)->DefinesPose(1));
+    SS.UndoUndo();
+    CHECK_TRUE(G()->PoseCount() == 5);
+    CHECK_TRUE(Get(arm.lowerLength)->DefinesPose(1));
+    // In the file.
+    Platform::Path path = helper->GetAssetPath(__FILE__, "defined.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_FALSE(SS.fileLoadError);
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(Get(arm.lowerLength)->DefinesPose(1));
+    CHECK_TRUE(Get(arm.shoulderAngle)->DefinesPose(1));
+    // By a motion set: another as a copy, which it's chosen not to define.
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    SS.SetPoseDefines(arm.lowerLength, 1, false);
+    CHECK_FALSE(Get(arm.lowerLength)->DefinesPose(1));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(Get(arm.lowerLength)->DefinesPose(1));
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_FALSE(Get(arm.lowerLength)->DefinesPose(1));
+    // And as by default again, the default: not chosen at all.
+    SS.SetPoseDefines(arm.lowerLength, 1, true);
+    SS.SetPoseDefines(arm.lowerLength, 1, false);
+    CHECK_TRUE(Get(arm.lowerLength)->poseDefinesOn == 0);
+    CHECK_TRUE(Get(arm.lowerLength)->poseDefinesOff == 0);
+}
+
 // A reference dimension held through a move is held at its value in the pose
 // that the move starts from: it has no value of its own, only what it last
 // measured, which would be wherever the group was when the moves were walked.

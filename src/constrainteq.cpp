@@ -376,6 +376,28 @@ double ConstraintBase::HeldPoseValue() const {
     return poseValue[SK.GetGroup(group)->PoseSegment(PoseSValue())];
 }
 
+// By default, a joint angle, which tells which way the group is, as which
+// way an elbow bends, and how many turns it's made; and what drives the move
+// to the pose, or for the first, which no move goes to, the move from it. Not
+// a design variable, which is the same at every pose, as the mechanism is.
+bool ConstraintBase::DefinesPoseByDefault(int index) const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || index < 0 || index >= g->PoseCount() || !HasAllPoses() || designVar) return false;
+    if(IsJointAngle()) return true;
+    if(g->PoseCount() < 2) return false;
+    int to = (index == 0) ? 1 : index;
+    return !(poseFree & (1 << to));
+}
+
+bool ConstraintBase::DefinesPose(int index) const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || index < 0 || index >= g->PoseCount() || !HasAllPoses() || designVar) return false;
+    int bit = 1 << g->PoseRoot(index);
+    if(poseDefinesOn & bit) return true;
+    if(poseDefinesOff & bit) return false;
+    return DefinesPoseByDefault(index);
+}
+
 // The pose that the move goes to whose drivers can be chosen now: the move
 // that S is in, which at a pose is the move there, which the pose has the
 // drivers of; and the same while the pose is being edited.

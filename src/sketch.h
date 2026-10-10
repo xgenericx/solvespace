@@ -315,6 +315,7 @@ public:
         uint32_t    constraint;  // its handle, which is declared after this
         int         poseTaught, poseFree, poseHeld;
         double      poseValue[MAX_POSES];
+        int         poseDefinesOn, poseDefinesOff;
     };
     struct MotionSet {
         std::string                     name;
@@ -975,6 +976,12 @@ public:
     int         poseHeld;
     // What it does in a move: set by S, held at its own value, or free.
     enum { POSE_DRIVES = 0, POSE_HELD = 1, POSE_FREE = 2 };
+    // And whether its value at a pose is part of what that pose is, which the
+    // moves are checked to arrive at: as chosen for the pose, a bit in
+    // poseDefinesOn for yes, or in poseDefinesOff for no; or if neither, by
+    // default, if it's a joint angle, or drives the move to the pose.
+    int         poseDefinesOn;
+    int         poseDefinesOff;
     // How fast it may change, and how fast that may change, in the moves
     // between poses: per second, and per second per second, in its units,
     // millimetres or degrees; or 0 for no limit.
@@ -1043,6 +1050,7 @@ public:
             jointLeader == c.jointLeader && jointRatio == c.jointRatio &&
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
             poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld &&
+            poseDefinesOn == c.poseDefinesOn && poseDefinesOff == c.poseDefinesOff &&
             maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
             designVar == c.designVar && signedValue == c.signedValue;
     }
@@ -1103,6 +1111,11 @@ public:
     // value in the pose that the move starts from.
     bool IsReferenceHeldAtPose() const;
     double HeldPoseValue() const;
+    // Whether its value at the pose at index is part of what that pose is,
+    // as chosen, or by default; of a pose linked to another, as chosen for
+    // the other.
+    bool DefinesPose(int index) const;
+    bool DefinesPoseByDefault(int index) const;
     bool HasAllPoses() const;
     int PoseDriversTo() const;
     bool CanChoosePoseDriver() const;

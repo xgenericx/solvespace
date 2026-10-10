@@ -42,6 +42,8 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         d.poseTaught = c.poseTaught;
         d.poseFree   = c.poseFree;
         d.poseHeld   = c.poseHeld;
+        d.poseDefinesOn  = c.poseDefinesOn;
+        d.poseDefinesOff = c.poseDefinesOff;
         for(int i = 0; i < MAX_POSES; i++) d.poseValue[i] = c.poseValue[i];
         ms->dimensions.push_back(d);
     }
@@ -85,12 +87,15 @@ void Group::UseMotionSet(const MotionSet &ms) {
     for(Constraint &c : SK.constraint) {
         if(c.group != h) continue;
         c.poseTaught = c.poseFree = c.poseHeld = 0;
+        c.poseDefinesOn = c.poseDefinesOff = 0;
         for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = 0;
         for(const MotionSetDimension &d : ms.dimensions) {
             if(d.constraint != c.h.v) continue;
             c.poseTaught = d.poseTaught;
             c.poseFree   = d.poseFree;
             c.poseHeld   = d.poseHeld;
+            c.poseDefinesOn  = d.poseDefinesOn;
+            c.poseDefinesOff = d.poseDefinesOff;
             for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = d.poseValue[i];
         }
         if(c.designVar && c.poseTaught) {
@@ -386,6 +391,11 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
                 while(k > 0 && d.poseValue[k - 1] == 0) k--;
                 std::string values;
                 for(int i = 0; i < k; i++) values += ssprintf(" %.17g", d.poseValue[i]);
+                // And which poses it defines, as chosen, if any, after all of
+                // that, which is all that a version from before reads.
+                if(d.poseDefinesOn != 0 || d.poseDefinesOff != 0) {
+                    values += ssprintf(" %d %d", d.poseDefinesOn, d.poseDefinesOff);
+                }
                 fprintf(f, "MotionSet.dimension=%08x %d %d %d %d%s\n", d.constraint,
                         d.poseTaught, d.poseFree, d.poseHeld, k, values.c_str());
             }
@@ -518,6 +528,8 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
             if(end == p) return false;
             p = end;
         }
+        // Then which poses it defines, as chosen, if any.
+        sscanf(p, " %d %d", &d.poseDefinesOn, &d.poseDefinesOff);
         ms.dimensions.push_back(d);
     } else if(key == "MotionSet.param") {
         unsigned h;

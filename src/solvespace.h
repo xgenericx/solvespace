@@ -717,6 +717,13 @@ public:
     void TogglePosePlay(hGroup hg);
     void StopPosePlay();
     void SetPoseState(hConstraint hc, int state);
+    // Whether a dimension's value at a pose is part of what the pose is; and
+    // how many are, of a pose.
+    void SetPoseDefines(hConstraint hc, int index, bool defines);
+    int PoseDefiners(hGroup hg, int index);
+    // Whether the moves arrive at each pose as it's defined, and as the next
+    // leaves it; if not, where and how not, a line for each.
+    bool PoseMovesArriveAsDefined(hGroup hg, std::string *why);
     void TogglePosePreview(hGroup hg);
     // With a time given, only for so long, with the rest put off.
     void UpdatePoseWalk(int64_t budget = 0);
@@ -878,6 +885,12 @@ public:
                                          const std::vector<hEntity> &tracked);
     PoseTrajectory PoseCurves(hGroup hg, const std::vector<double> &times);
     bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg);
+    // A dimension that defines a pose, which the moves arrive at otherwise:
+    // what it arrives at, and what it's taught there.
+    struct PoseOffDefinition {
+        hConstraint h;
+        double      arrived, defined;
+    };
     // What walking the active group along its moves found: for each move,
     // its degrees of freedom, and whether it could be solved all the way; and
     // for each pose, whether the group arrives there differently from how it
@@ -934,6 +947,8 @@ public:
         // Where the group's own walk found it is at S, as the moves have it
         // from the first pose, to be put there; empty for nowhere.
         Group::Config                       canonical;
+        // At each pose, what defines it that the moves arrive at otherwise.
+        std::vector<std::vector<PoseOffDefinition>> offDefined;
     } poseWalk;
     bool PoseNearSingularIn(int move);
     // The paths of some points as their group goes along its moves, a sample

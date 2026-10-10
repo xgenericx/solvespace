@@ -442,6 +442,16 @@ void TextWindow::ScreenPoseState(int link, uint32_t v) {
     // Solve now, since the screen is redrawn as soon as this returns.
     SS.GenerateAll();
 }
+// Whether a dimension defines the pose that the chosen move goes to: the
+// other way to what it does now.
+void TextWindow::ScreenPoseDefines(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanChoosePoseDriver()) return;
+    Group *g = SK.GetGroup(c->group);
+    int at = g->PoseDriversTo(g->poseS);
+    SS.SetPoseDefines(hc, at, !c->DefinesPose(at));
+}
 void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
     g->poseHideOthers = !g->poseHideOthers;
@@ -609,11 +619,30 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         std::string label = g->PoseLabel(i);
         return " " + label + std::string(nameCols - label.size(), ' ');
     };
+    // A value as it's shown, for what the moves arrive at.
+    auto shown = [](const Constraint &c, double v) {
+        if(c.type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
+        if(c.ValueIsDistance()) return SS.MmToString(v, true);
+        return ssprintf("%.3f", v);
+    };
     for(int i = 0; i < n; i++) {
         std::string info, warn;
+        // How many define it, which the moves are checked to arrive at; and
+        // those that they arrive at otherwise.
+        std::string defining = ssprintf("%d defining", SS.PoseDefiners(hg, i));
+        if(walked && i < (int)walk.offDefined.size() && !walk.offDefined[i].empty()) {
+            warn += "  arrives off:";
+            for(const SolveSpaceUI::PoseOffDefinition &off : walk.offDefined[i]) {
+                Constraint *c = SK.constraint.FindByIdNoOops(off.h);
+                if(!c) continue;
+                warn += " " + c->Name() + " " + shown(*c, off.arrived) + " (taught " +
+                        shown(*c, off.defined) + ")";
+            }
+        }
+        if(i == 0) info = defining;
         if(i > 0) {
-            info = ssprintf("from %s, %d driving", g->PoseTitle(i - 1).c_str(),
-                            SS.PoseDrivers(hg, i));
+            info = ssprintf("from %s, %d driving, ", g->PoseTitle(i - 1).c_str(),
+                            SS.PoseDrivers(hg, i)) + defining;
             if(walked) {
                 if(!walk.segmentSolved[i - 1]) {
                     warn += "  can't be solved";
@@ -791,7 +820,7 @@ std::string TextGridWindow::PadToColumns(const std::string &str, int cols) {
 }
 void TextWindow::ShowGroupDimensions(hGroup hg) {
     const int VALUE_COLS = 15, NUDGE_COLS = 7, DRIVES_COLS = 7, HELD_COLS = 5, FREE_COLS = 5,
-              REF_COLS = 5, DEL_COLS = 5;
+              DEFINES_COLS = 8, REF_COLS = 5, DEL_COLS = 5;
 
     // In pose mode, which move is chosen, what each does in it, and whether
     // that's enough to make it; and a choice to show only what drives it.
@@ -805,6 +834,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         Printf(false, "   %Fgin the move%E %Fi%c to %c%E%Fg, each dimension: drives, set by S, from%E",
                Group::PoseName(to - 1), Group::PoseName(to));
         Printf(false, "   %Fgits value in one pose to the next; is held at its own; or is free%E");
+        Printf(false, "   %Fgand whether its value at %c defines %c, which the move is checked to%E",
+               Group::PoseName(to), Group::PoseName(to));
+        Printf(false, "   %Fgarrive at (grey as by default: the joint angles, and what drives it)%E");
         // Too many driving or held, as from choosing one to drive before
         // letting another go: which of them could be let go instead. Or, from
         // what walking the move found, whether there are enough: with degrees
@@ -841,7 +873,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                          PadToColumns("step", NUDGE_COLS) +
                          (posing ? PadToColumns("drives", DRIVES_COLS) +
                                    PadToColumns("held", HELD_COLS) +
-                                   PadToColumns("free", FREE_COLS)
+                                   PadToColumns("free", FREE_COLS) +
+                                   PadToColumns("defines", DEFINES_COLS)
                                  : PadToColumns("ref", REF_COLS)) +
                          PadToColumns("del", DEL_COLS) + "constraint";
     Printf(false, "%Ft%s", header.c_str());
@@ -882,6 +915,14 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                    *held = radio(Constraint::POSE_HELD),
                    *loose = radio(Constraint::POSE_FREE),
                    *check = posing ? "" : (c.reference ? CHECK_TRUE : CHECK_FALSE);
+        // And whether it defines the pose that the move goes to: grey as it
+        // is by default, or as chosen.
+        int definesAt = posing ? g->PoseDriversTo(g->poseS) : -1;
+        bool canDefine = choose && !c.designVar;
+        bool defines = canDefine && c.DefinesPose(definesAt);
+        const char *definesBox = canDefine ? (defines ? CHECK_TRUE : CHECK_FALSE) : "";
+        char definesColor =
+            (canDefine && defines == c.DefinesPoseByDefault(definesAt)) ? 'g' : 'l';
         auto pad = [&](const char *s, int cols, bool shown) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };
@@ -894,6 +935,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                     drivesPad = pad(drives, DRIVES_COLS, posing),
                     heldPad = pad(held, HELD_COLS, posing),
                     freePad = pad(loose, FREE_COLS, posing),
+                    definesPad = pad(definesBox, DEFINES_COLS, posing),
                     checkPad = pad(check, REF_COLS, !posing);
 
         std::string desc = c.DescriptionString();
@@ -931,6 +973,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                       "%Fl%Ld%D%f%h%s%E%s"
                       "%Fl%Lh%D%f%h%s%E%s"
                       "%Fl%Lf%D%f%h%s%E%s"
+                      "%Fp%Le%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
                       "%Fp%Ll%D%f%h%s%E"
@@ -958,6 +1001,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                held, heldPad.c_str(),
                c.h.v, (&TextWindow::ScreenPoseState), (&TextWindow::ScreenHoverConstraint),
                loose, freePad.c_str(),
+               // And whether it defines the pose that the move goes to.
+               definesColor, c.h.v, (&TextWindow::ScreenPoseDefines),
+               (&TextWindow::ScreenHoverConstraint), definesBox, definesPad.c_str(),
                // Otherwise, toggle between driving and reference.
                c.h.v,
                (&TextWindow::ScreenToggleConstraintReference),
