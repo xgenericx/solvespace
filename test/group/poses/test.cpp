@@ -5964,6 +5964,99 @@ TEST_CASE(motion_set_walked_from_where_it_was_left) {
     CHECK_TRUE(allDone);
 }
 
+// Where everything is at each pose is kept as it's taught: put back, it's that
+// pose; kept through inserting, deleting and linking poses, through motion
+// sets, and in the file; and for poses from before it was, found by walking.
+TEST_CASE(pose_configs_kept) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    double shoulder[5] = { 30, 60, 90, 120, 150 }, elbow[5] = { 45, 60, 40, 30, 20 };
+    // Each pose's, put back, has the tip where that pose has it.
+    auto tipAtConfig = [&](int i) -> Vector {
+        Group::PutConfig(G()->poseConfig[i]);
+        return PointAt(arm.tip);
+    };
+    auto allAsTaught = [&]() {
+        bool ok = true;
+        for(int i = 0; i < 5; i++) {
+            ok = ok && !G()->poseConfig[i].empty() &&
+                 Near(tipAtConfig(i), Reach(shoulder[i], elbow[i], 10, 8));
+        }
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        return ok;
+    };
+    CHECK_TRUE(allAsTaught());
+
+    // A pose inserted after B, and deleted again.
+    Group::Config c = G()->poseConfig[2];
+    SS.InsertPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 6);
+    CHECK_TRUE(G()->poseConfig[3] == c);
+    CHECK_TRUE(!G()->poseConfig[2].empty());
+    SS.StopPoseEdit(hg);
+    SS.DeletePose(hg, 2);
+    CHECK_TRUE(G()->PoseCount() == 5);
+    CHECK_TRUE(G()->poseConfig[2] == c);
+    CHECK_TRUE(allAsTaught());
+
+    // Linked, a pose is where the one it's linked to is; unlinked again, it
+    // keeps that until it's changed.
+    CHECK_TRUE(SS.LinkPose(hg, 4, 0));
+    SS.UnlinkPose(hg, 4);
+    CHECK_TRUE(G()->poseConfig[4] == G()->poseConfig[0]);
+    shoulder[4] = shoulder[0];
+    elbow[4] = elbow[0];
+
+    // In the file, as they are.
+    Group::Config saved[Group::MAX_POSES];
+    for(int i = 0; i < Group::MAX_POSES; i++) saved[i] = G()->poseConfig[i];
+    Platform::Path path = helper->GetAssetPath(__FILE__, "configs.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_FALSE(SS.fileLoadError);
+    CHECK_TRUE(SS.fileLoadUnknown == 0);
+    hg = SS.GW.activeGroup;
+    auto same = [](const Group::Config &a, const Group::Config &b) {
+        if(a.size() != b.size()) return false;
+        for(size_t i = 0; i < a.size(); i++) {
+            if(a[i].first != b[i].first || fabs(a[i].second - b[i].second) > 1e-12) return false;
+        }
+        return true;
+    };
+    for(int i = 0; i < Group::MAX_POSES; i++) CHECK_TRUE(same(G()->poseConfig[i], saved[i]));
+
+    // A motion set's own, kept through switching, and in the file too.
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    SS.SetPoseMode(hg, false);
+    SetValue(arm.shoulderAngle, 70);
+    SetValue(arm.elbowAngle, 10);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    Group::Config second = G()->poseConfig[1];
+    CHECK_TRUE(!same(second, saved[1]));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(same(G()->poseConfig[1], saved[1]));
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_FALSE(SS.fileLoadError);
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(same(G()->poseConfig[1], saved[1]));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(same(G()->poseConfig[1], second));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+
+    // As from before they were kept: found by walking the moves.
+    for(int i = 0; i < Group::MAX_POSES; i++) G()->poseConfig[i].clear();
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(allAsTaught());
+}
+
 // A reference dimension held through a move is held at its value in the pose
 // that the move starts from: it has no value of its own, only what it last
 // measured, which would be wherever the group was when the moves were walked.

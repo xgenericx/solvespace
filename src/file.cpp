@@ -589,6 +589,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     }
 
     SaveMotionSets(fh);
+    SavePoseConfigs(fh);
 
     // A group will have either a mesh or a shell, but not both; but the code
     // to print either of those just does nothing if the mesh/shell is empty.
@@ -758,10 +759,13 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
 
         fileIsEmpty = false;
 
-        // The groups' motion sets, after everything they're of.
-        if(StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) {
+        // The groups' motion sets, after everything they're of; and where
+        // everything is at their poses.
+        bool poseConfig = StrStartsWith(line, "PoseConfig.");
+        if(poseConfig || StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) {
             bool unknown = false;
-            if(!LoadMotionSetLine(line, &unknown)) {
+            if(!(poseConfig ? LoadPoseConfigLine(line, &unknown)
+                            : LoadMotionSetLine(line, &unknown))) {
                 if(unknown) {
                     fileLoadUnknown++;
                 } else {

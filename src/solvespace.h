@@ -724,7 +724,10 @@ public:
     int64_t PoseWalkSlice();
     // Walking the moves next time from the start, all of them.
     void ForgetPoseWalkCache();
-    void WalkPoseMoves(int64_t budget = 0);
+    // And if own, the group's own moves, as they are, whose results are kept:
+    // not as another motion set's, or with things otherwise, as for the
+    // motion tools.
+    void WalkPoseMoves(int64_t budget = 0, bool own = false);
     void ClearPosePreview();
     int PoseDimensionsThatDiffer(hGroup hg);
     int PoseDrivers(hGroup hg, int to);
@@ -1077,6 +1080,9 @@ public:
     // False if it can't be read; and if that's because it doesn't know what
     // the line is, as one a newer version writes, unknown is set.
     bool LoadMotionSetLine(const char *line, bool *unknown);
+    // Where everything is at each group's poses, as the same.
+    void SavePoseConfigs(FILE *f);
+    bool LoadPoseConfigLine(const char *line, bool *unknown);
     void PruneMotionSets();
     // The space a group sweeps through, all of its moves: its lines and curves,
     // as short lines, at each step of the walk, for one in pose mode; or as

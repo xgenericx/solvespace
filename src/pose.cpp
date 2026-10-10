@@ -11,6 +11,7 @@
 // can be previewed.
 //-----------------------------------------------------------------------------
 #include <climits>
+#include <set>
 #include "solvespace.h"
 
 namespace SolveSpace {
@@ -87,6 +88,33 @@ void Group::EnsurePoseIds() {
     for(int i = 0; i < MAX_POSES; i++) next = std::max(next, poseId[i] + 1);
     for(int i = 0; i < PoseCount(); i++) {
         if(poseId[i] == 0) poseId[i] = next++;
+    }
+}
+
+// Its own parameters: of its lines and points and the rest, and of its
+// constraints, as a joint angle's, which counts its turns; but not S's.
+void Group::KeepConfig(Config *config) const {
+    config->clear();
+    std::set<uint32_t> seen;
+    auto keep = [&](hParam hp) {
+        if(hp.v == 0 || !seen.insert(hp.v).second) return;
+        if(const Param *p = SK.param.FindByIdNoOops(hp)) config->push_back({ hp.v, p->val });
+    };
+    for(const Entity &e : SK.entity) {
+        if(e.group != h) continue;
+        for(hParam hp : e.param) keep(hp);
+    }
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != h) continue;
+        for(int i = 0; i <= 8; i++) keep(c.h.param(i));
+    }
+}
+
+// Those made since it was kept, it has nothing of; and those deleted since,
+// are passed by.
+void Group::PutConfig(const Config &config) {
+    for(const auto &kept : config) {
+        if(Param *p = SK.param.FindByIdNoOops(hParam{ kept.first })) p->val = kept.second;
     }
 }
 
@@ -232,14 +260,19 @@ void SolveSpaceUI::UnlinkPose(hGroup hg, int index) {
     g = SK.GetGroup(hg);
     std::vector<int> linked = g->PoseLinked(index);
     if(g->PoseRoot(index) == index) {
-        // The rest stay linked, to the next of them, which takes the name.
+        // The rest stay linked, to the next of them, which takes the name,
+        // and where everything is at it.
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         g->poseAlias[heir] = g->poseAlias[index];
         g->poseAlias[index].clear();
+        g->poseConfig[heir] = g->poseConfig[index];
         g->poseLink[heir] = 0;
         for(int j : linked) {
             if(j != heir && j != index) g->poseLink[j] = g->poseId[heir];
         }
+    } else {
+        // It's where the one it was linked to is, until it's changed.
+        g->poseConfig[index] = g->poseConfig[g->PoseRoot(index)];
     }
     g->poseLink[index] = 0;
     MarkGroupDirty(hg);
@@ -292,6 +325,8 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     g->EnsurePoseIds();
     // And for those linked with it, the same position.
     SyncLinkedPoses(g, index);
+    // And where everything is, as it's taught there.
+    g->KeepConfig(&g->poseConfig[g->PoseRoot(index)]);
     return changed;
 }
 
@@ -359,11 +394,13 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         g->poseId[i + 1] = g->poseId[i];
         g->poseLink[i + 1] = g->poseLink[i];
         g->poseAlias[i + 1] = g->poseAlias[i];
+        g->poseConfig[i + 1] = std::move(g->poseConfig[i]);
     }
     // A pose of its own, linked to none.
     g->poseId[at] = 0;
     g->poseLink[at] = 0;
     g->poseAlias[at].clear();
+    g->poseConfig[at].clear();
     g->poseTime[at] = 0;
     g->poseAccel[at] = 0;
     g->poseJerk[at] = 0;
@@ -386,6 +423,7 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         int heirId = g->poseId[heir];
         g->poseAlias[heir] = g->poseAlias[index];
+        g->poseConfig[heir] = g->poseConfig[index];
         g->poseLink[heir] = 0;
         for(int j : linked) {
             if(j != heir && j != index) g->poseLink[j] = heirId;
@@ -409,10 +447,12 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         g->poseId[i] = g->poseId[i + 1];
         g->poseLink[i] = g->poseLink[i + 1];
         g->poseAlias[i] = g->poseAlias[i + 1];
+        g->poseConfig[i] = std::move(g->poseConfig[i + 1]);
     }
     g->poseId[Group::MAX_POSES - 1] = 0;
     g->poseLink[Group::MAX_POSES - 1] = 0;
     g->poseAlias[Group::MAX_POSES - 1].clear();
+    g->poseConfig[Group::MAX_POSES - 1].clear();
     g->poseTime[Group::MAX_POSES - 1] = 0;
     g->poseAccel[Group::MAX_POSES - 1] = 0;
     g->poseBlend[Group::MAX_POSES - 1] = 0;
@@ -1051,7 +1091,7 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     poseWalk.walking = true;
     sys.jacobianByAD = poseWalk.byAD;
     sys.findConditioning = (poseWalk.singularBelow > 0);
-    WalkPoseMoves(budget);
+    WalkPoseMoves(budget, /*own=*/true);
     sys.findConditioning = false;
     sys.jacobianByAD = false;
     poseWalk.walking = false;
@@ -1165,7 +1205,7 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
 }
 
-void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
+void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // Whatever it finds, the preview is drawn again from; but not if it's put
     // off part way, which leaves it as it is.
     bool wasDirty = GW.previewDirty;
@@ -1809,6 +1849,31 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
     // Done with some of it found as it was before, while dragging: found
     // again, once that's done.
     if(stale) poseWalk.dirty = true;
+    // Where everything is at each pose, for one whose that isn't kept yet,
+    // as from a file from before it was: as the moves have it, now.
+    if(own && P < 0 && !stale && !Dragging()) {
+        g = SK.GetGroup(hg);
+        std::vector<std::pair<size_t, uint32_t>> mine;
+        {
+            Group::Config now;
+            g->KeepConfig(&now);
+            std::set<uint32_t> handles;
+            for(const auto &kept : now) handles.insert(kept.first);
+            size_t i = 0;
+            for(const Param &p : SK.param) {
+                if(handles.count(p.h.v)) mine.push_back({ i, p.h.v });
+                i++;
+            }
+        }
+        for(int i = 0; i < n; i++) {
+            if(g->PoseRoot(i) != i || !g->poseConfig[i].empty()) continue;
+            int j = i * steps - kmin;
+            if(j < 0 || j >= count || posePreview.flags[j] == POSE_SAMPLE_FAILED) continue;
+            const std::vector<double> &at = walkCache.params[j];
+            if(at.size() != (size_t)SK.param.n) continue;
+            for(const auto &m : mine) g->poseConfig[i].push_back({ m.second, at[m.first] });
+        }
+    }
     // And with every step as it was, what's previewed is just as it was; or
     // but for the moves being edited.
     if(solvedHere == 0 && !stale && sameShape) {

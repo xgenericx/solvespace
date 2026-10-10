@@ -292,6 +292,18 @@ public:
     PointMotion *AddPointMotion(hEntity he);
     void TidyPointMotions();
 
+    // Where the group's lines and points are, solved: its parameters, each by
+    // its handle, and what it is.
+    typedef std::vector<std::pair<uint32_t, double>> Config;
+    void KeepConfig(Config *config) const;
+    static void PutConfig(const Config &config);
+    // That at each pose, as it was taught or last shaped there: what the moves
+    // start from, at the first, so that they're the same however the group
+    // got to where it is; and what a pose is edited from. Of one linked to
+    // another, the other's. Empty for one from before these were kept, until
+    // the moves have been walked.
+    Config      poseConfig[MAX_POSES];
+
     // Motion sets: several motions of the same mechanism, as the several
     // places a robot reaches into, each with poses of its own, their moves,
     // their timing, and the points followed; the mechanism, its dimensions'
@@ -320,6 +332,8 @@ public:
         // are held at: so that made the group's own again, it goes on from
         // there, whichever set it was before, for what the set leaves free.
         std::vector<std::pair<uint32_t, double>> params, values;
+        // And at each of its poses.
+        Config                          poseConfig[MAX_POSES];
     };
     // All of them, the group's one, at activeMotionSet, as it was last kept.
     std::vector<MotionSet> motionSets;

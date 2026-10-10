@@ -31,6 +31,7 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         ms->poseId[i]    = poseId[i];
         ms->poseLink[i]  = poseLink[i];
         ms->poseAlias[i] = poseAlias[i];
+        ms->poseConfig[i] = poseConfig[i];
     }
     for(int i = 0; i < MAX_POINT_MOTIONS; i++) ms->pointMotion[i] = pointMotion[i];
     for(const Constraint &c : SK.constraint) {
@@ -44,19 +45,9 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         for(int i = 0; i < MAX_POSES; i++) d.poseValue[i] = c.poseValue[i];
         ms->dimensions.push_back(d);
     }
-    auto keep = [&](hParam hp) {
-        const Param *p = SK.param.FindByIdNoOops(hp);
-        if(p) ms->params.push_back({ hp.v, p->val });
-    };
-    for(const Entity &e : SK.entity) {
-        if(e.group != h) continue;
-        for(hParam hp : e.param) {
-            if(hp.v != 0) keep(hp);
-        }
-    }
+    KeepConfig(&ms->params);
     for(const Constraint &c : SK.constraint) {
         if(c.group != h) continue;
-        for(int i = 0; i <= 8; i++) keep(c.h.param(i));
         // A design variable is the mechanism's, the same in every set.
         if(c.poseTaught && !c.designVar) ms->values.push_back({ c.h.v, c.valA });
     }
@@ -65,10 +56,7 @@ void Group::KeepMotionSet(MotionSet *ms) const {
 // Where the set left the group's lines and points, if it was ever left: true
 // if so. Those made since, it has nothing of, and those deleted are passed by.
 static bool PutBackWhereSetLeftIt(const Group::MotionSet &ms) {
-    for(const auto &kept : ms.params) {
-        Param *p = SK.param.FindByIdNoOops(hParam{ kept.first });
-        if(p) p->val = kept.second;
-    }
+    Group::PutConfig(ms.params);
     for(const auto &kept : ms.values) {
         Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ kept.first });
         if(c && c->poseTaught && !c->designVar) c->valA = kept.second;
@@ -91,6 +79,7 @@ void Group::UseMotionSet(const MotionSet &ms) {
         poseId[i]    = ms.poseId[i];
         poseLink[i]  = ms.poseLink[i];
         poseAlias[i] = ms.poseAlias[i];
+        poseConfig[i] = ms.poseConfig[i];
     }
     for(int i = 0; i < MAX_POINT_MOTIONS; i++) pointMotion[i] = ms.pointMotion[i];
     for(Constraint &c : SK.constraint) {
@@ -333,9 +322,41 @@ bool SolveSpaceUI::WalkMotionSet(hGroup hg, int i, const std::vector<PoseOverrid
 // them, a line for each thing in it, each well within the length of a line
 // that's read.
 //-----------------------------------------------------------------------------
+// Where everything is at a pose, so many to a line.
+static void SaveConfigLines(FILE *f, const char *key, int pose, const Group::Config &config) {
+    const size_t perLine = 24;
+    for(size_t at = 0; at < config.size(); at += perLine) {
+        fprintf(f, "%s=%d", key, pose);
+        for(size_t i = at; i < config.size() && i < at + perLine; i++) {
+            fprintf(f, " %08x %.17g", config[i].first, config[i].second);
+        }
+        fprintf(f, "\n");
+    }
+}
+
+// One of those lines, onto those already read for the pose.
+static bool LoadConfigValues(const char *val, Group::Config *configs) {
+    int pose, at = 0;
+    if(sscanf(val, "%d%n", &pose, &at) != 1 || pose < 0 || pose >= Group::MAX_POSES) {
+        return false;
+    }
+    const char *p = val + at;
+    for(;;) {
+        unsigned h;
+        double v;
+        int used = 0;
+        if(sscanf(p, " %x %lf%n", &h, &v, &used) != 2) break;
+        configs[pose].push_back({ h, v });
+        p += used;
+    }
+    while(*p == ' ') p++;
+    return *p == '\0';
+}
+
 void SolveSpaceUI::SaveMotionSets(FILE *f) {
     for(const Group &g : SK.group) {
-        for(const Group::MotionSet &ms : g.motionSets) {
+        for(size_t set = 0; set < g.motionSets.size(); set++) {
+            const Group::MotionSet &ms = g.motionSets[set];
             fprintf(f, "MotionSet.group=%08x\n", g.h.v);
             if(!ms.name.empty()) fprintf(f, "MotionSet.name=%s\n", ms.name.c_str());
             fprintf(f, "MotionSet.posesTaught=%d\n", ms.posesTaught);
@@ -374,9 +395,53 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
             for(const auto &v : ms.values) {
                 fprintf(f, "MotionSet.value=%08x %.17g\n", v.first, v.second);
             }
+            // And where everything is at its poses; but the group's own's are
+            // the group's, saved with it.
+            if((int)set != g.activeMotionSet) {
+                for(int i = 0; i < Group::MAX_POSES; i++) {
+                    SaveConfigLines(f, "MotionSet.config", i, ms.poseConfig[i]);
+                }
+            }
             fprintf(f, "AddMotionSet\n\n");
         }
     }
+}
+
+// Each group's own, after everything they're of.
+void SolveSpaceUI::SavePoseConfigs(FILE *f) {
+    for(const Group &g : SK.group) {
+        bool any = false;
+        for(int i = 0; i < Group::MAX_POSES; i++) any = any || !g.poseConfig[i].empty();
+        if(!any) continue;
+        fprintf(f, "PoseConfig.group=%08x\n", g.h.v);
+        for(int i = 0; i < Group::MAX_POSES; i++) {
+            SaveConfigLines(f, "PoseConfig.pose", i, g.poseConfig[i]);
+        }
+        fprintf(f, "\n");
+    }
+}
+
+namespace {
+hGroup loadingConfigGroup;
+}
+
+bool SolveSpaceUI::LoadPoseConfigLine(const char *line, bool *unknown) {
+    *unknown = false;
+    const char *e = strchr(line, '=');
+    if(!e) return false;
+    std::string key(line, e - line);
+    const char *val = e + 1;
+    if(key == "PoseConfig.group") {
+        unsigned v = 0;
+        if(sscanf(val, "%x", &v) != 1) return false;
+        loadingConfigGroup = hGroup{ v };
+        return true;
+    } else if(key == "PoseConfig.pose") {
+        Group *g = SK.group.FindByIdNoOops(loadingConfigGroup);
+        return g && LoadConfigValues(val, g->poseConfig);
+    }
+    *unknown = true;
+    return false;
 }
 
 namespace {
@@ -464,6 +529,8 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
         double v;
         if(sscanf(val, "%x %lf", &h, &v) != 2) return false;
         ms.values.push_back({ h, v });
+    } else if(key == "MotionSet.config") {
+        if(!LoadConfigValues(val, ms.poseConfig)) return false;
     } else {
         // As a newer version may write; what's after the values a line has,
         // as one of a dimension's, is passed by in the same way.
