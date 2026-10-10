@@ -347,6 +347,24 @@ Per move, a choice of time law:
 
 ### D10. Copy poses between groups or files — V2 E2
 
+### D11. Dimension a drawn arm as a chain — V4 E2–3
+- **What:** draw an arm with no dimensions, select its base point, and one command dimensions it so it can be posed: one length per link (held, the structure), one joint angle per joint (the first from the workplane's x-axis or a picked base line, each later one from the link before, so it moves in joint space), and the base point's x and y from the origin as distances signed so they pass through 0. A planar chain of N links has 2N+2 coordinates, and these are exactly 2N+2 dimensions: fully determined, nothing redundant. The existing defaults then do the rest: joint angles drive and define every pose, a base coordinate drives where it changes between poses and is held where it doesn't, lengths are held.
+- **How:** walk out from the base through coincident endpoints (what drawing with snaps leaves), as a tree. Add only what is missing: after each dimension added, skip it if it conflicts or is redundant with what is there, so a sketch already partly dimensioned is completed rather than over-constrained. End with "fully determined" or what is still free. Undoable as one step.
+- **Refused or asked, never guessed:**
+
+  | Case | Why it can't guess | What it does |
+  |---|---|---|
+  | Closed loops (four-bar, parallel or frog-leg arms) | which joints are motors is a design choice | says so; later, asks for the driven joints |
+  | A link drawn as several lines (an outline) | nothing says those lines are one body | says so; later, select a link's lines to make them rigid |
+  | Sliding joints (a point on a line) | needs a distance along the line, not an angle | a signed distance along the rail |
+  | Branches (several arms off one base) | fine as a tree | each branch its own chain; rejoining is a loop |
+  | Arcs or curves in the chain | which points are the joints | the arc's ends; refuses what's ambiguous |
+  | Endpoints that only touch, not coincident | maybe not a joint | unconnected, and says so |
+  | 3D chains | each joint needs an axis, maybe two angles | not in the first version |
+  | No clear base | any end could be ground | the base point is selected, and settles the angle reference |
+
+- **Status (3.2.eric4):** planar first version in progress: serial chains and trees, sliders, adding only what's missing, refusing loops and multi-line links.
+
 ---
 
 ## E. Coupled and multi-mechanism motion
@@ -449,41 +467,42 @@ ROI is roughly value per effort, with enablers credited for what they unlock.
 | 14 | D4 | Drag a path to bend it | 4 | 2 | |
 | 15 | A9 | Poses from a desired path | 4 | 2 | needs A1 or A7 |
 | 16 | C7 | Linkage quality | 3 | 1 | needs C1 |
-| 17 | B2 + B6 | Optimizer, fit to traced curve | 5 | 4 | big value; needs B1, H2, H4 |
-| 18 | A1 | Follow a sketch curve | 5 | 3 | |
-| 19 | A2 | Smooth paths through poses | 5 | 3 | |
-| 20 | A6 | Auto blends | 3 | 2 | |
-| 21 | A3 | Fastest timing along path | 4 | 3 | pairs with A2 |
-| 22 | D1 | Timeline editor | 4 | 3 | |
-| 23 | E2 | Profile following | 3 | 2 | |
-| 24 | C8 | Vectors, instant centers | 3 | 2 | |
-| 25 | F2 | Animation export | 3 | 2 | |
-| 26 | B5 | Sensitivity | 3 | 2–3 | |
-| 27 | D5 | Pose operations, closed loops | 3 | 2 | |
-| 28 | C5 | Workspace map | 3 | 2 | needs H4, H5 |
-| 29 | H3 | Bodies | 4 | 3 | unlocks C3, C4, C11, A8 |
-| 30 | C3 | Collisions | 4 | 3 | needs H3 |
-| 31 | F5 | Live hardware | 4 | 3 | |
-| 32 | C11 | Dynamics, motor sizing | 4 | 4 | needs H3 |
-| 33 | D3 | Expressions in poses | 3 | 2–3 | |
-| 34 | B3 | Four-bar synthesis | 3 | 3 | |
-| 35 | D7 | Branch lock | 3 | 3 | |
-| 36 | C4 | Swept envelope | 3 | 3 | needs H3 |
-| 37 | C10 | Static loads | 3 | 3 | |
-| 38 | E3 | Cam design | 3 | 3 | |
-| 39 | D8 | Motion capture from video | 3 | 3 | |
-| 40 | F4 | Imports | 3 | 2–4 | |
-| 41 | F6 | Scripting | 3 | 3 | |
-| 42 | G1 | 3D motion | 3 | 3–4 | |
-| 43 | D6 | Several sequences | 4 | 4 | data model change |
-| 44 | E1 | Shared timeline across groups | 3 | 4 | |
-| 45 | E4 | More couplings | 2 | 1 | maybe mostly UI |
-| 46 | C13 | Cycle summary | 2 | 1 | |
-| 47 | C12 | Tolerance Monte Carlo | 2 | 3 | |
-| 48 | D10 | Copy poses across groups or files | 2 | 2 | |
-| 49 | E5 | Gear geometry | 2 | 3 | |
-| 50 | D9 | Units for timing | 1 | 1 | |
-| 51 | A8 | Collision-free planning | 3 | 5 | needs H3, C3 |
+| 17 | D11 | Dimension a drawn arm as a chain | 4 | 2–3 | planar serial chains and trees first |
+| 18 | B2 + B6 | Optimizer, fit to traced curve | 5 | 4 | big value; needs B1, H2, H4 |
+| 19 | A1 | Follow a sketch curve | 5 | 3 | |
+| 20 | A2 | Smooth paths through poses | 5 | 3 | |
+| 21 | A6 | Auto blends | 3 | 2 | |
+| 22 | A3 | Fastest timing along path | 4 | 3 | pairs with A2 |
+| 23 | D1 | Timeline editor | 4 | 3 | |
+| 24 | E2 | Profile following | 3 | 2 | |
+| 25 | C8 | Vectors, instant centers | 3 | 2 | |
+| 26 | F2 | Animation export | 3 | 2 | |
+| 27 | B5 | Sensitivity | 3 | 2–3 | |
+| 28 | D5 | Pose operations, closed loops | 3 | 2 | |
+| 29 | C5 | Workspace map | 3 | 2 | needs H4, H5 |
+| 30 | H3 | Bodies | 4 | 3 | unlocks C3, C4, C11, A8 |
+| 31 | C3 | Collisions | 4 | 3 | needs H3 |
+| 32 | F5 | Live hardware | 4 | 3 | |
+| 33 | C11 | Dynamics, motor sizing | 4 | 4 | needs H3 |
+| 34 | D3 | Expressions in poses | 3 | 2–3 | |
+| 35 | B3 | Four-bar synthesis | 3 | 3 | |
+| 36 | D7 | Branch lock | 3 | 3 | |
+| 37 | C4 | Swept envelope | 3 | 3 | needs H3 |
+| 38 | C10 | Static loads | 3 | 3 | |
+| 39 | E3 | Cam design | 3 | 3 | |
+| 40 | D8 | Motion capture from video | 3 | 3 | |
+| 41 | F4 | Imports | 3 | 2–4 | |
+| 42 | F6 | Scripting | 3 | 3 | |
+| 43 | G1 | 3D motion | 3 | 3–4 | |
+| 44 | D6 | Several sequences | 4 | 4 | data model change |
+| 45 | E1 | Shared timeline across groups | 3 | 4 | |
+| 46 | E4 | More couplings | 2 | 1 | maybe mostly UI |
+| 47 | C13 | Cycle summary | 2 | 1 | |
+| 48 | C12 | Tolerance Monte Carlo | 2 | 3 | |
+| 49 | D10 | Copy poses across groups or files | 2 | 2 | |
+| 50 | E5 | Gear geometry | 2 | 3 | |
+| 51 | D9 | Units for timing | 1 | 1 | |
+| 52 | A8 | Collision-free planning | 3 | 5 | needs H3, C3 |
 | — | H5 | Overlay layers | 3 | 1 | build alongside B4, C5, C8 |
 
 ### A possible order
