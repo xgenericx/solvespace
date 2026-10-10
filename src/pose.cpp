@@ -2181,6 +2181,45 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         }
     }
 
+    // And whether what defines each pose, with the mechanism and what's held,
+    // is enough to tell where the group is there, and agrees: solved by that
+    // alone, from where it was taught. Again only when the walk has found
+    // something again, as after a change; and not while dragging.
+    if(own && P < 0 && !Dragging()) {
+        if(solvedHere > 0 || !sameShape || (int)poseWalk.definedFree.size() != n) {
+            poseWalk.definedFree.assign(n, -1);
+            poseWalk.definedAgree.assign(n, 1);
+            for(int i = 0; i < n; i++) {
+                Group *gd = SK.GetGroup(hg);
+                if(gd->PoseRoot(i) != i) continue;
+                const Group::Config &config = gd->poseConfig[i];
+                if(config.empty()) continue;
+                Group::PutConfig(config);
+                bool redundantWas = gd->allowRedundant;
+                gd->allowRedundant = true;
+                gd->poseDefinitionCheck = i + 1;
+                gd->poseSegmentOverride = 0;
+                gd->poseS = i;
+                SolveGroup(hg, /*andFindFree=*/false);
+                gd = SK.GetGroup(hg);
+                SolveResult how = gd->solved.how;
+                bool agree = (how == SolveResult::OKAY || how == SolveResult::REDUNDANT_OKAY);
+                poseWalk.definedAgree[i] = agree;
+                poseWalk.definedFree[i] = agree ? gd->solved.dof : -1;
+                gd->poseDefinitionCheck = 0;
+                gd->allowRedundant = redundantWas;
+            }
+            // Those linked to another, as it is.
+            Group *gd = SK.GetGroup(hg);
+            for(int i = 0; i < n; i++) {
+                int root = gd->PoseRoot(i);
+                if(root == i) continue;
+                poseWalk.definedFree[i] = poseWalk.definedFree[root];
+                poseWalk.definedAgree[i] = poseWalk.definedAgree[root];
+            }
+        }
+    }
+
     // And the solver's results for the group as they were.
     g = SK.GetGroup(hg);
     g->poseS = s0;

@@ -294,7 +294,22 @@ double ConstraintBase::FollowedValue() const {
 // one that it follows from a joint angle, or, driving a move between its
 // group's poses, the one it has at the group's S, going in proportion from
 // its value in the pose that the move is from to that in the one it goes to.
+// Whether its group is solved as only what defines a pose says, and if so,
+// which pose; one that takes part in the moves, but not a design variable,
+// which is the mechanism's.
+bool ConstraintBase::InDefinitionCheck(int *index) const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || g->poseDefinitionCheck <= 0 || designVar || !HasAllPoses()) return false;
+    *index = g->poseDefinitionCheck - 1;
+    return true;
+}
+
 Expr *ConstraintBase::ValueExpr() const {
+    int definitionOf;
+    if(InDefinitionCheck(&definitionOf)) {
+        bool held = !DefinesPose(definitionOf) && !reference;
+        return Expr::From(held ? valA : poseValue[definitionOf]);
+    }
     if(limitHeld) return Expr::From(LimitHeldValue());
     if(ConstraintBase *leader = JointLeader()) {
         Expr *theta = leader->JointAngleHasParam() ? Expr::From(leader->valP)
@@ -484,6 +499,13 @@ bool ConstraintBase::FreeWhileShaping() const {
 // free in the move that its group is in, or while a pose is edited, the move
 // to that pose; or else if it's a reference dimension.
 bool ConstraintBase::ActsAsReference() const {
+    // Solved as only what defines a pose says: that, and what's held, which
+    // is the mechanism as much as its lengths; the rest only measures.
+    int definitionOf;
+    if(InDefinitionCheck(&definitionOf)) {
+        if(DefinesPose(definitionOf)) return false;
+        return PoseStateIn(definitionOf == 0 ? 1 : definitionOf) != POSE_HELD;
+    }
     // Held at a limit, it's held there.
     if(limitHeld) return false;
     if(FreeWhileShaping()) return true;

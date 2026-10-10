@@ -639,6 +639,17 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                         shown(*c, off.defined) + ")";
             }
         }
+        // And whether that, with what's held, is enough to tell where the
+        // group is there, and agrees.
+        if(walked && i < (int)walk.definedAgree.size()) {
+            int free = walk.definedFree[i];
+            if(!walk.definedAgree[i]) {
+                warn += "  what defines it can't all be";
+            } else if(free > 0) {
+                warn += ssprintf("  %d degree%s of freedom not defined, as taught", free,
+                                 free == 1 ? "" : "s");
+            }
+        }
         if(i == 0) info = defining;
         if(i > 0) {
             info = ssprintf("from %s, %d driving, ", g->PoseTitle(i - 1).c_str(),

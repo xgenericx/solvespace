@@ -224,6 +224,9 @@ public:
     // Not saved: which move to solve for, plus one, if not the one that S is
     // in; to look at both sides of a pose between two moves.
     int         poseSegmentOverride;
+    // Not saved: the pose, plus one, if the group is to be solved as only
+    // what defines it says, with what's held: to tell if that's enough.
+    int         poseDefinitionCheck;
     // Not saved: whether S was left free in the last solve, for a drag; and
     // whether to hold it fixed anyway, where a drag has reached the first or
     // last pose, which it can't go beyond.
@@ -1116,6 +1119,7 @@ public:
     // the other.
     bool DefinesPose(int index) const;
     bool DefinesPoseByDefault(int index) const;
+    bool InDefinitionCheck(int *index) const;
     bool HasAllPoses() const;
     int PoseDriversTo() const;
     bool CanChoosePoseDriver() const;

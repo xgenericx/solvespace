@@ -6241,6 +6241,49 @@ TEST_CASE(poses_defined_and_checked) {
     CHECK_TRUE(Get(arm.lowerLength)->poseDefinesOff == 0);
 }
 
+// What defines each pose, with the mechanism and what's held, is solved by
+// itself, from where the pose was taught: enough, with nothing left free; or
+// not, with the joints not defining it; or what can't all be, with the tip's
+// position taught elsewhere than the joints put it.
+TEST_CASE(pose_definitions_solved) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    auto walk = [&]() {
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+    };
+    walk();
+    CHECK_TRUE((int)SS.poseWalk.definedFree.size() == 5);
+    for(int i = 0; i < 5; i++) {
+        CHECK_TRUE(SS.poseWalk.definedAgree[i]);
+        CHECK_TRUE(SS.poseWalk.definedFree[i] == 0);
+    }
+    // B defined by neither joint: both of its degrees of freedom left.
+    SS.SetPoseDefines(arm.shoulderAngle, 1, false);
+    SS.SetPoseDefines(arm.elbowAngle, 1, false);
+    walk();
+    CHECK_TRUE(SS.poseWalk.definedAgree[1]);
+    CHECK_TRUE(SS.poseWalk.definedFree[1] == 2);
+    CHECK_TRUE(SS.poseWalk.definedFree[2] == 0);
+    // Defined again by the joints, and by the tip's x, taught 3 further on
+    // than the joints put it: can't all be.
+    SS.SetPoseDefines(arm.shoulderAngle, 1, true);
+    SS.SetPoseDefines(arm.elbowAngle, 1, true);
+    Get(arm.tipX)->poseValue[1] += 3;
+    SS.SetPoseDefines(arm.tipX, 1, true);
+    walk();
+    CHECK_FALSE(SS.poseWalk.definedAgree[1]);
+    CHECK_TRUE(SS.poseWalk.definedAgree[2]);
+    // And put right, defined by the joints and the tip together, which agree.
+    Get(arm.tipX)->poseValue[1] -= 3;
+    SS.MarkGroupDirty(hg);
+    walk();
+    CHECK_TRUE(SS.poseWalk.definedAgree[1]);
+    CHECK_TRUE(SS.poseWalk.definedFree[1] == 0);
+}
+
 // A reference dimension held through a move is held at its value in the pose
 // that the move starts from: it has no value of its own, only what it last
 // measured, which would be wherever the group was when the moves were walked.

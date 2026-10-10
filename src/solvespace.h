@@ -949,6 +949,11 @@ public:
         Group::Config                       canonical;
         // At each pose, what defines it that the moves arrive at otherwise.
         std::vector<std::vector<PoseOffDefinition>> offDefined;
+        // And what defines each, with what's held, solved alone: how many
+        // degrees of freedom that leaves, which are as it was taught, or -1
+        // if not found; and whether it agrees, or can't be solved.
+        std::vector<int>                    definedFree;
+        std::vector<char>                   definedAgree;
     } poseWalk;
     bool PoseNearSingularIn(int move);
     // The paths of some points as their group goes along its moves, a sample
