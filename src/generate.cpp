@@ -347,6 +347,9 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         } else if(c->IsPoseDriver()) {
             // And any driving a move between poses, with their value at S.
             c->valA = c->ValueAtPose(c->PoseSValue());
+        } else if(c->IsReferenceHeldAtPose()) {
+            // And a reference held through one, at what it's held at.
+            c->valA = c->HeldPoseValue();
         }
     }
     // And the S of each group in pose mode, which a drag may have moved.

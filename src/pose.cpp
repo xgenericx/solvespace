@@ -1495,9 +1495,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget) {
         add(c.other); add(c.other2);
         // What it holds its own value to, through a move that it's held in,
         // or in all of them, for one that takes no part in them; not a
-        // reference one that only measures, whose value is what it finds.
+        // reference one, which only measures, or held, is held at its values
+        // in the poses.
         bool posed = c.HasAllPoses();
-        if((!posed && !c.reference) || (posed && c.poseHeld != 0)) add(c.valA);
+        if(!c.reference && (!posed || c.poseHeld != 0)) add(c.valA);
         for(int i = 0; i < n; i++) {
             if(!isEdited(i)) {
                 add(c.poseValue[i]);

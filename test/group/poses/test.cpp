@@ -5964,6 +5964,49 @@ TEST_CASE(motion_set_walked_from_where_it_was_left) {
     CHECK_TRUE(allDone);
 }
 
+// A reference dimension held through a move is held at its value in the pose
+// that the move starts from: it has no value of its own, only what it last
+// measured, which would be wherever the group was when the moves were walked.
+TEST_CASE(reference_held_at_its_pose_value) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    // From A to B, the shoulder turning, the elbow free, and the tip held
+    // where it is across: at its x at A.
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    SetState(arm.elbowAngle, FREE);
+    SetState(arm.tipX, HELD);
+    CHECK_TRUE(Get(arm.tipX)->reference);
+    double atA = Get(arm.tipX)->poseValue[0];
+    CHECK_TRUE(fabs(atA - Get(arm.tipX)->poseValue[1]) > 1);
+    int steps = G()->PoseSteps();
+    auto heldFrom = [&](double s) -> double {
+        SS.MovePoseTo(hg, s);
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+        // How far the tip's x is from that, at most, all along the move; but
+        // at B, where the preview has it leaving by the next move.
+        const auto &p = SS.posePreview;
+        double worst = 0;
+        for(int k = 0; k < steps; k++) {
+            int j = k - p.firstStep;
+            if(j < 0 || j >= (int)p.paths[0].size()) return INFINITY;
+            worst = max(worst, fabs(p.paths[0][j].x - atA));
+        }
+        return worst;
+    };
+    // Walked from the first pose, and from the last, where the tip measures
+    // something else.
+    CHECK_TRUE(heldFrom(0) < 1e-6);
+    CHECK_TRUE(heldFrom(4) < 1e-6);
+    // And where the group is in that move, the same, as it says.
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(PointAt(arm.tip).x, atA);
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, atA);
+}
+
 // Dragging, a walk put off part way goes on with what it found, whatever has
 // changed since; and once the drag is done, is walked again, as it all is.
 TEST_CASE(walked_in_slices_while_dragging) {

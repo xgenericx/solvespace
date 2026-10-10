@@ -310,6 +310,7 @@ Expr *ConstraintBase::ValueExpr() const {
         return Expr::From(poseValue[k])->Plus(
                t->Times(Expr::From(poseValue[k + 1] - poseValue[k])));
     }
+    if(IsReferenceHeldAtPose()) return Expr::From(HeldPoseValue());
     return Expr::From(valA);
 }
 
@@ -359,6 +360,20 @@ bool ConstraintBase::DrivesAtPose(double s) const {
 
 bool ConstraintBase::IsPoseDriver() const {
     return IsPosed() && DrivesAtPose(PoseSValue());
+}
+
+// Its own value, which one that isn't a reference is held at, is the same
+// whatever has been solved; but a reference's is what it last measured, which
+// would be wherever the group was, and so be different for every way it got
+// there.
+bool ConstraintBase::IsReferenceHeldAtPose() const {
+    if(!reference || !IsPosed()) return false;
+    int to = SK.GetGroup(group)->PoseSegment(PoseSValue()) + 1;
+    return PoseStateIn(to) == POSE_HELD;
+}
+
+double ConstraintBase::HeldPoseValue() const {
+    return poseValue[SK.GetGroup(group)->PoseSegment(PoseSValue())];
 }
 
 // The pose that the move goes to whose drivers can be chosen now: the move

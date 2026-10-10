@@ -1084,6 +1084,11 @@ public:
     bool IsPosed() const;
     bool DrivesAtPose(double s) const;
     bool IsPoseDriver() const;
+    // A reference one held through the move that its group is in, which has
+    // no value of its own to be held at, only what it measures: held at its
+    // value in the pose that the move starts from.
+    bool IsReferenceHeldAtPose() const;
+    double HeldPoseValue() const;
     bool HasAllPoses() const;
     int PoseDriversTo() const;
     bool CanChoosePoseDriver() const;
