@@ -6106,6 +6106,54 @@ TEST_CASE(walk_from_first_pose_as_taught) {
     CHECK_TRUE(Near(PointAt(arm.tip), tip));
 }
 
+// A pose is edited from as it was taught there, however the group got to
+// where it is: going there along a move by the tip's position, with the elbow
+// put the other way, it would arrive with the elbow that way, and editing it
+// would record that, as if it had been shaped so.
+TEST_CASE(pose_edited_as_taught) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    Vector tipAtB = PointAt(arm.tip);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    DriveByTip(arm);
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+
+    // The elbow put the other way, and nothing walked since.
+    Vector shoulder = PointAt(arm.shoulder), tip = PointAt(arm.tip);
+    Vector u = tip.Minus(shoulder).WithMagnitude(1);
+    Vector e = PointAt(arm.elbow).Minus(shoulder);
+    Vector other = shoulder.Plus(u.ScaledBy(2 * e.Dot(u))).Minus(e);
+    SK.GetEntity(arm.elbow)->PointForceTo(other);
+    SK.GetEntity(arm.tip.request().entity(1))->PointForceTo(other);
+    SS.poseWalk.hold = true;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.poseWalk.hold = false;
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Get(arm.elbowAngle)->valA < 0);
+
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 60);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 60);
+    CHECK_TRUE(Near(PointAt(arm.tip), tipAtB));
+    // And so what's recorded in it is as it was.
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 60);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 60);
+    SS.StopPoseEdit(hg);
+}
+
 // A reference dimension held through a move is held at its value in the pose
 // that the move starts from: it has no value of its own, only what it last
 // measured, which would be wherever the group was when the moves were walked.

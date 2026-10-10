@@ -589,17 +589,73 @@ void SolveSpaceUI::GoIntoPoseMode(hGroup hg, const std::vector<hConstraint> &hel
     GenerateAll();
 }
 
+// Put the group at the pose at index as it was taught there, to be edited:
+// where everything was then, held there by what drives the move to it, at its
+// values. Only where the moves leave the group no freedom, where that only
+// chooses between the ways it could be; not where it would take the place of
+// where something has since been put by hand. False, with everything as it
+// was, if it isn't kept, or there's freedom, or it can't be solved there.
+static bool GoToPoseAsTaught(hGroup hg, int index) {
+    Group *g = SK.GetGroup(hg);
+    const Group::Config config = g->poseConfig[g->PoseRoot(index)];
+    if(config.empty() || g->solved.dof != 0) return false;
+    if(SS.poseWalk.group == hg) {
+        for(int dof : SS.poseWalk.segmentDof) {
+            if(dof > 0) return false;
+        }
+    }
+    std::vector<double> saved;
+    for(const Param &p : SK.param) saved.push_back(p.val);
+    std::vector<std::pair<hConstraint, double>> valuesWere;
+    Group::PutConfig(config);
+    // The move whose drivers hold the pose being edited: the one to it, or
+    // for the first, from it; references too, as a tip's position, which
+    // hold it at what they're given, rather than what they measure.
+    int to = (index == 0) ? 1 : index;
+    for(Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.HasAllPoses()) continue;
+        if(c.PoseStateIn(to) != Constraint::POSE_DRIVES) continue;
+        valuesWere.push_back({ c.h, c.valA });
+        c.valA = c.poseValue[index];
+    }
+    double sWas = g->poseS;
+    g->poseBlendAt = 0;
+    g->poseS = index;
+    g->poseEditing = index + 1;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll();
+    if(SK.GetGroup(hg)->IsSolvedOkay()) return true;
+    g = SK.GetGroup(hg);
+    g->poseEditing = 0;
+    g->poseS = sWas;
+    for(const auto &was : valuesWere) {
+        if(Constraint *c = SK.constraint.FindByIdNoOops(was.first)) c->valA = was.second;
+    }
+    size_t i = 0;
+    for(Param &p : SK.param) {
+        if(i < saved.size()) p.val = saved[i];
+        i++;
+    }
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll();
+    return false;
+}
+
 // Hold the group at the pose at index, to change it: its dimensions are then
 // its own, as out of pose mode, to change, and drags turn its joints instead
-// of moving S; and whatever is done is recorded in the pose. From elsewhere,
-// it goes there along the moves first, or with just the one pose, by its
-// values. If it can't get there, it isn't edited, since what it would record
-// wouldn't be that pose.
+// of moving S; and whatever is done is recorded in the pose. It starts as it
+// was taught there, if that's kept, so that what it records is that pose,
+// however the group got to where it is; or else from elsewhere, it goes
+// there along the moves first, or with just the one pose, by its values. If
+// it can't get there, it isn't edited, since what it would record wouldn't
+// be that pose.
 void SolveSpaceUI::EditPose(hGroup hg, int index) {
     Group *g = SK.GetGroup(hg);
     if(!g->poseMode || index < 0 || index >= g->PoseCount()) return;
     StopPosePlay();
     UndoRemember();
+    if(g->PoseModeActive() && GoToPoseAsTaught(hg, index)) return;
+    g = SK.GetGroup(hg);
     bool there;
     if(g->PoseModeActive()) {
         there = MovePoseTo(hg, index);
