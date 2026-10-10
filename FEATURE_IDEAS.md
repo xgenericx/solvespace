@@ -58,6 +58,7 @@ where this says, and get a line here.
 | Motion sets: new, copy, switch, rename, delete, show the others | Property Browser, motion set row above the poses | Motion menu (new, copy, next, show/hide others) |
 | Sweep / clearance between sweeps over every motion set | Design tab / checks tab checkbox | — |
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
+| What defines each pose (grey = default: joints + what drives); arrives off, freedom left, can't all be | Property Browser, defines column in pose mode; pose rows | Motion window, moves table ("arrives off") |
 | The guide | Help menu | Motion menu; `[guide]` on the motion window |
 
 Rules: every section shows even when empty, with one line saying how to start;

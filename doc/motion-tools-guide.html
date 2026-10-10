@@ -195,6 +195,32 @@ carriage on a rail, whose position should go through 0 and past it. Make it a
 unticked, it's shown as a size and keeps the side it's on when you type, as in
 plain SolveSpace.</p>
 
+<h3 id="defines">What defines a pose</h3>
+<p>What <b>drives</b> a move and what a pose <b>is</b> can differ: a straight
+move driven by the tool's x and y still ends at a pose whose joints bend one way
+and not the other. In pose mode, the dimensions table has a <b>defines</b>
+column, for the pose that the move you're in goes to. A tick there means that
+dimension's value at that pose is part of what the pose is, and the moves are
+checked to arrive at it.</p>
+<ul>
+  <li>By default (a <b>grey</b> tick), the joint angles define every pose, and so
+      does whatever drives the move to it. Click a box to choose otherwise; it
+      turns normal. Clicking it back to the default makes it grey again.</li>
+  <li>Each pose row says how many dimensions define it. If the moves arrive with
+      one of them somewhere else, the row names it, as
+      <i>arrives off: robotT 2600 (taught 1000)</i>, and that step is red. The moves
+      can't be exported until it's put right.</li>
+  <li>The row also says if what defines the pose leaves some freedom (that part
+      stays as it was taught), or if the definitions contradict each other.</li>
+  <li>Each pose remembers where everything was when it was taught. When the moves
+      leave the mechanism no freedom, they're walked from the first pose as
+      taught, so the paths are the same however you got to where you are. Editing
+      a pose starts from it as taught.</li>
+  <li>A reference dimension that's <b>held</b> through a move, like a carriage's
+      position measured by robotT, is held at its value in the pose the move starts
+      from.</li>
+</ul>
+
 <!-- ===================================================================== -->
 <h2 id="window">3. The motion window and its tabs</h2>
 
@@ -643,6 +669,19 @@ only each group's own set.</p>
       <td>Make the distance signed along its rail: right-click it,
           <span class="menu">Make Signed Along Its Line</span>
           (<a href="#signed">section 2</a>).</td></tr>
+  <tr><td>A pose row says <i>arrives off</i>, or an export says the moves don't arrive
+          at their poses as they're defined</td>
+      <td>The named dimension ends the move somewhere other than its value at that
+          pose. Make it drive or be held through the move, change its value at the
+          pose, or untick it in the <b>defines</b> column
+          (<a href="#defines">section 2</a>).</td></tr>
+  <tr><td>A pose row says <i>what defines it can't all be</i></td>
+      <td>Two of the dimensions defining it disagree, for example a tool position
+          taught somewhere other than where the joints put it. Untick one, or teach
+          the pose again.</td></tr>
+  <tr><td>A file from a newer version says some lines were skipped</td>
+      <td>This version doesn't know them; the rest loaded. Saving here leaves them
+          out, so keep the newer version's copy.</td></tr>
   <tr><td>The <b>near singular</b> section says "not walked yet"</td>
       <td>The moves are walked after any change. Move S (drag along the path, or
           <span class="menu">Motion &gt; Step Forward</span>) or change something, and it fills in.</td></tr>
