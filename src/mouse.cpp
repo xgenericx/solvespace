@@ -803,10 +803,19 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         bool clearance = (gs.n == 2 && gs.constraints == 0),
              paths = active && active->PoseModeActive() && gs.points + gs.entities > 0 &&
                      gs.constraints == 0;
-        if(watchable || designable || signable || clearance || paths) menu->AddSeparator();
+        // A point, as an arm's base, with perhaps a line to measure from.
+        bool chain = active && !active->PoseModeActive() && gs.points == 1 &&
+                     gs.constraints == 0 && gs.n <= 1 + gs.lineSegments && gs.lineSegments <= 1;
+        if(watchable || designable || signable || clearance || paths || chain) {
+            menu->AddSeparator();
+        }
         if(signable) {
             menu->AddItem(_("Make Signed Along Its Line"),
                 []() { MotionWindow::MenuMotion(Command::MOTION_MAKE_SIGNED); });
+        }
+        if(chain) {
+            menu->AddItem(_("Dimension Arm as a Chain From Here"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_MAKE_CHAIN); });
         }
         if(watchable) {
             menu->AddItem(_("Watch Through the Moves"),

@@ -387,6 +387,317 @@ bool SolveSpaceUI::MakeDistanceSigned(hConstraint hc, hEntity line) {
 }
 
 //-----------------------------------------------------------------------------
+// An arm drawn without dimensions, dimensioned as a chain from its base, so
+// that it can be posed.
+//-----------------------------------------------------------------------------
+
+// The lines of the active group joined end to end from the base point, by
+// coincident constraints, as drawing with snaps leaves them, dimensioned as a
+// chain: a length for each link; a joint angle at each joint, the first from
+// the reference, each after that from the link before; and where the base is,
+// along the reference and across it. The reference is the line chosen with
+// the base point, or else the line that the base slides on, or else the
+// workplane's own across, from its origin. A planar chain of N links has 2N + 2
+// coordinates and these are 2N + 2 dimensions, so it ends determined. Only
+// what's missing is added: each that would be redundant with what's there is
+// left out. A loop, or a curve in the chain, it refuses, since which joints
+// drive a loop is a choice, as is where on a curve a joint is.
+bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
+    hGroup hg = GW.activeGroup;
+    Group *g = SK.GetGroup(hg);
+    hEntity wrkpl = GW.ActiveWorkplane();
+    Entity *bp = SK.entity.FindByIdNoOops(base);
+    if(!bp || !bp->IsPoint()) {
+        Error(_("Select the point that the arm's base is at, and, to measure its joints and "
+                "where it is from a line, that line."));
+        return false;
+    }
+    if(wrkpl == Entity::FREE_IN_3D) {
+        Error(_("An arm is dimensioned as a chain in a workplane; activate one first."));
+        return false;
+    }
+    if(g->PoseModeActive()) {
+        Error(_("Turn pose mode off to dimension the arm, then teach its poses."));
+        return false;
+    }
+
+    // Which points are one joint: those that coincident constraints join.
+    std::map<uint32_t, uint32_t> parent;
+    std::function<uint32_t(uint32_t)> find = [&](uint32_t v) -> uint32_t {
+        auto it = parent.find(v);
+        if(it == parent.end() || it->second == v) return v;
+        return it->second = find(it->second);
+    };
+    std::map<uint32_t, hEntity> rails;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg) continue;
+        if(c.type == Constraint::Type::POINTS_COINCIDENT) {
+            uint32_t a = find(c.ptA.v), b = find(c.ptB.v);
+            if(a != b) parent[a] = b;
+        } else if(c.type == Constraint::Type::PT_ON_LINE) {
+            rails[c.ptA.v] = c.entityA;
+        }
+    }
+    auto railOf = [&](uint32_t joint) {
+        for(const auto &r : rails) {
+            if(find(r.first) == joint) return r.second;
+        }
+        return Entity::NO_ENTITY;
+    };
+    std::set<uint32_t> railLines;
+    for(const auto &r : rails) railLines.insert(r.second.v);
+
+    // The links: the group's lines, but for the reference and the lines that
+    // points slide on.
+    struct Link {
+        hEntity  line;
+        uint32_t end[2];
+    };
+    std::vector<Link> links;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || e.type != Entity::Type::LINE_SEGMENT || !e.h.isFromRequest()) continue;
+        if(e.h == reference || railLines.count(e.h.v)) continue;
+        uint32_t a = find(e.point[0].v), b = find(e.point[1].v);
+        if(a != b) links.push_back({ e.h, { a, b } });
+    }
+
+    // Out from the base, as a tree: each joint reached by the link before it.
+    // A link to a joint already reached closes a loop.
+    uint32_t root = find(base.v);
+    std::map<uint32_t, int> reachedBy = { { root, -1 } };
+    std::vector<int> order;
+    std::vector<bool> used(links.size(), false);
+    std::vector<uint32_t> queue = { root };
+    hEntity closes = {};
+    for(size_t q = 0; q < queue.size() && !closes.v; q++) {
+        for(size_t i = 0; i < links.size(); i++) {
+            if(used[i]) continue;
+            int side = (links[i].end[0] == queue[q]) ? 0 : (links[i].end[1] == queue[q]) ? 1 : -1;
+            if(side < 0) continue;
+            used[i] = true;
+            uint32_t next = links[i].end[1 - side];
+            if(reachedBy.count(next)) {
+                closes = links[i].line;
+                break;
+            }
+            reachedBy[next] = (int)i;
+            order.push_back((int)i);
+            queue.push_back(next);
+        }
+    }
+    if(closes.v) {
+        GW.ClearSelection();
+        GW.MakeSelected(closes);
+        Error(_("The selected line closes a loop, as a four-bar or a parallel arm does, or "
+                "the link it's part of is drawn as several lines. Which joints drive a loop is "
+                "a choice, so dimension it yourself."));
+        return false;
+    }
+    if(order.empty()) {
+        Error(_("No lines are joined to that point. Draw the arm's links end to end from its "
+                "base, snapping each to the end of the last."));
+        return false;
+    }
+    for(const auto &r : reachedBy) {
+        if(r.first == root || !railOf(r.first).v) continue;
+        Error(_("A joint of the arm slides on a line, which closes a loop through the line; "
+                "dimension that yourself."));
+        return false;
+    }
+    // A curve in the chain: where on it would the joint be?
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || !e.h.isFromRequest() || e.IsPoint() ||
+           e.type == Entity::Type::LINE_SEGMENT || e.type == Entity::Type::CIRCLE) continue;
+        for(int i = (e.type == Entity::Type::ARC_OF_CIRCLE) ? 1 : 0;
+            i < MAX_POINTS_IN_ENTITY; i++) {
+            if(!e.point[i].v || !reachedBy.count(find(e.point[i].v))) continue;
+            GW.ClearSelection();
+            GW.MakeSelected(e.h);
+            Error(_("The selected curve is joined to the arm; only straight links can be "
+                    "dimensioned as a chain, so dimension it yourself."));
+            return false;
+        }
+    }
+
+    // The reference, and which way along it is forward. The workplane's own
+    // across and up are along the normals of two of the reference planes, if
+    // it's square to them.
+    hEntity origin = {}, alongRef = {}, acrossRef = {};
+    bool alongBack = false, acrossBack = false;
+    if(!reference.v) reference = railOf(root);
+    if(reference.v) {
+        // From its second point to its first, as its vector is.
+        origin = SK.GetEntity(reference)->point[1];
+        alongRef = reference;
+    } else {
+        EntityBase *n = SK.GetEntity(wrkpl)->Normal();
+        Vector u = n->NormalU(), v = n->NormalV();
+        for(hRequest hr : { Request::HREQUEST_REFERENCE_XY, Request::HREQUEST_REFERENCE_YZ,
+                            Request::HREQUEST_REFERENCE_ZX }) {
+            hEntity hn = SK.GetEntity(hr.entity(0))->normal;
+            Vector d = SK.GetEntity(hn)->NormalN();
+            if(fabs(fabs(d.Dot(u)) - 1) < LENGTH_EPS) {
+                alongRef = hn;
+                alongBack = (d.Dot(u) < 0);
+            }
+            if(fabs(fabs(d.Dot(v)) - 1) < LENGTH_EPS) {
+                acrossRef = hn;
+                acrossBack = (d.Dot(v) < 0);
+            }
+        }
+        if(!alongRef.v || !acrossRef.v) {
+            Error(_("The workplane isn't square to the reference planes; select a line with "
+                    "the base point, to measure the joints and where the base is from."));
+            return false;
+        }
+        origin = SK.GetEntity(wrkpl)->point[0];
+    }
+
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    // Whether each would be redundant needs the rank, which a group that allows
+    // redundancy, or doesn't count its freedom, doesn't find.
+    const bool allowRedundant = g->allowRedundant, suppressDof = g->suppressDofCalculation;
+    g->allowRedundant = false;
+    g->suppressDofCalculation = false;
+    int added = 0, skipped = 0, madeJoint = 0;
+    // In the group and its workplane, before it's measured.
+    auto Fresh = [&]() {
+        Constraint c = {};
+        c.group = hg;
+        c.workplane = wrkpl;
+        return c;
+    };
+    auto tryAdd = [&](Constraint c) {
+        int rankBefore, rankAfter;
+        SolveResult before = TestRankForGroup(hg, &rankBefore);
+        hConstraint hc = Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+        SolveResult after = TestRankForGroup(hg, &rankAfter);
+        if((before == SolveResult::OKAY && after == SolveResult::REDUNDANT_OKAY) ||
+           (before == SolveResult::REDUNDANT_OKAY && after == SolveResult::REDUNDANT_OKAY &&
+            rankBefore == rankAfter)) {
+            SK.constraint.RemoveById(hc);
+            skipped++;
+        } else {
+            added++;
+        }
+    };
+
+    // Where the base is, along the reference and across it.
+    {
+        Constraint c = Fresh();
+        c.type = Constraint::Type::PROJ_PT_DISTANCE;
+        c.ptA = alongBack ? base : origin;
+        c.ptB = alongBack ? origin : base;
+        c.entityA = alongRef;
+        c.signedValue = 1;
+        c.ModifyToSatisfy();
+        tryAdd(c);
+    }
+    {
+        Constraint c = Fresh();
+        if(acrossRef.v) {
+            c.type = Constraint::Type::PROJ_PT_DISTANCE;
+            c.ptA = acrossBack ? base : origin;
+            c.ptB = acrossBack ? origin : base;
+            c.entityA = acrossRef;
+        } else {
+            c.type = Constraint::Type::PT_LINE_DISTANCE;
+            c.ptA = base;
+            c.entityA = reference;
+        }
+        c.signedValue = 1;
+        c.ModifyToSatisfy();
+        tryAdd(c);
+    }
+
+    // Each link: its length, then the joint angle where it starts, measured
+    // from straight on past the link before, or from the reference, forward,
+    // so that a straight arm is at zero.
+    for(int i : order) {
+        const Link &l = links[i];
+        Entity *e = SK.GetEntity(l.line);
+        hEntity p0 = e->point[0], p1 = e->point[1];
+        uint32_t start = (reachedBy[l.end[0]] == i) ? l.end[1] : l.end[0];
+        {
+            Constraint c = Fresh();
+            c.type = Constraint::Type::PT_PT_DISTANCE;
+            c.ptA = p0;
+            c.ptB = p1;
+            c.ModifyToSatisfy();
+            tryAdd(c);
+        }
+        // Its vector is from its second point to its first, so it points back
+        // if its first point is where it starts.
+        bool back = (find(p0.v) == start);
+        int before = reachedBy[start];
+        hEntity from = alongRef;
+        bool fromBack = alongBack;
+        if(before >= 0) {
+            from = links[before].line;
+            fromBack = (find(SK.GetEntity(from)->point[0].v) != start);
+        }
+        // One that's there already, as a plain angle, is made a joint angle.
+        Constraint *was = NULL;
+        for(Constraint &c : SK.constraint) {
+            if(c.group != hg || c.type != Constraint::Type::ANGLE) continue;
+            if((c.entityA == from && c.entityB == l.line) ||
+               (c.entityA == l.line && c.entityB == from)) was = &c;
+        }
+        if(was) {
+            if(was->jointAngle == 0) {
+                was->jointAngle = 1;
+                was->valA = 0;
+                was->valP = {};
+                was->ModifyToSatisfy();
+                madeJoint++;
+            } else {
+                skipped++;
+            }
+            continue;
+        }
+        Constraint c = Fresh();
+        c.type = Constraint::Type::ANGLE;
+        c.entityA = from;
+        c.entityB = l.line;
+        c.other = (back != fromBack);
+        c.jointAngle = 1;
+        // Where it's drawn, for a reference that isn't a line there.
+        c.ptA = (find(p0.v) == start) ? p0 : p1;
+        c.valA = 0;
+        c.ModifyToSatisfy();
+        tryAdd(c);
+    }
+
+    g = SK.GetGroup(hg);
+    g->allowRedundant = allowRedundant;
+    g->suppressDofCalculation = suppressDof;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    g = SK.GetGroup(hg);
+
+    std::string said = ssprintf(_("Dimensioned the arm as a chain of %d links"),
+                                (int)order.size());
+    if(!g->IsSolvedOkay()) {
+        said += _(", but the group doesn't solve now; undo, and dimension it yourself.");
+    } else if(g->solved.dof > 0) {
+        said += ssprintf(_("; %d degrees of freedom are left, in what isn't the chain."),
+                         g->solved.dof);
+    } else {
+        said += _("; it's fully determined, so teach its poses.");
+    }
+    said += ssprintf(_(" Added %d dimensions"), added);
+    if(madeJoint > 0) said += ssprintf(_(", made %d angles joint angles"), madeJoint);
+    if(skipped > 0) said += ssprintf(_(", and left out %d set already by what was there"),
+                                     skipped);
+    said += ".";
+    Message("%s", said.c_str());
+    ScheduleShowTW();
+    ScheduleShowMW();
+    return true;
+}
+
+//-----------------------------------------------------------------------------
 // The space a group sweeps through, and the gap between two such.
 //-----------------------------------------------------------------------------
 

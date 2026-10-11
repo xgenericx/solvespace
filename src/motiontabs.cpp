@@ -832,6 +832,23 @@ void MotionWindow::MenuMotion(Command id) {
             if(SS.MakeDistanceSigned(hc, line)) SS.GW.ClearSelection();
             break;
         }
+        case Command::MOTION_MAKE_CHAIN: {
+            // The base point, and the line to measure from, if that's too.
+            SS.GW.GroupSelection();
+            const auto &gs = SS.GW.gs;
+            hEntity line = {};
+            for(int i = 0; i < gs.entities; i++) {
+                Entity *e = SK.entity.FindByIdNoOops(gs.entity[i]);
+                if(e && e->type == Entity::Type::LINE_SEGMENT) line = e->h;
+            }
+            if(gs.points != 1 || gs.n != gs.points + (line.v ? 1 : 0)) {
+                Error(_("Select the point that the arm's base is at, and, to measure its "
+                        "joints and where it is from a line, that line."));
+                break;
+            }
+            if(SS.DimensionAsChain(gs.point[0], line)) SS.GW.ClearSelection();
+            break;
+        }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
             if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);

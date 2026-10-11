@@ -85,6 +85,7 @@ set(testsuite_SOURCES
     group/boolean_tangent_spline/test.cpp
     group/link/test.cpp
     group/poses/test.cpp
+    group/chain/test.cpp
     group/in_3d/test.cpp
     group/translate_asy/test.cpp
     group/translate_nd/test.cpp

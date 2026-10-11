@@ -58,6 +58,7 @@ where this says, and get a line here.
 | Motion sets: new, copy, switch, rename, delete, show the others | Property Browser, motion set row above the poses | Motion menu (new, copy, next, show/hide others) |
 | Sweep / clearance between sweeps over every motion set | Design tab / checks tab checkbox | — |
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
+| Dimension a drawn arm as a chain (lengths, joint angles, base) | Motion menu | Right-click a point |
 | What defines each pose (grey = default: joints + what drives); arrives off, freedom left, can't all be | Property Browser, defines column in pose mode; pose rows | Motion window, moves table ("arrives off") |
 | The guide | Help menu | Motion menu; `[guide]` on the motion window |
 
@@ -363,7 +364,7 @@ Per move, a choice of time law:
   | 3D chains | each joint needs an axis, maybe two angles | not in the first version |
   | No clear base | any end could be ground | the base point is selected, and settles the angle reference |
 
-- **Status (3.2.eric4):** planar first version in progress: serial chains and trees, sliders, adding only what's missing, refusing loops and multi-line links.
+- **Status (3.2.eric4):** planar first version done. `SolveSpaceUI::DimensionAsChain` in `motiontools.cpp`, from Motion > Dimension Arm as a Chain From Point, or right-clicking a point (with a line, optionally, as the reference). Serial chains and trees from the base; the reference is the selected line, else the rail the base is on (`PT_ON_LINE`), else the reference planes' normals along the workplane's u and v (refused if it isn't square to them). The base: signed `PROJ_PT_DISTANCE`s from the workplane origin, or along the rail from its second point; across a selected line, a `PT_LINE_DISTANCE`. Joint angles measured forward, so straight is 0; one from a reference that isn't a line there is drawn at its `ptA`, the joint (`DoJointAngle`). Each addition rank-tested as `TryConstrain` does, with `allowRedundant` off meanwhile, and left out if redundant; a plain angle between the same two links is made a joint angle. Refuses loops (selecting the closing line), curves joined to the chain, sliding joints past the base, 3d and pose mode. One undo step. Tests: `test/group/chain`. Not yet: loops with chosen drivers, multi-line links made rigid, 3d.
 
 ---
 

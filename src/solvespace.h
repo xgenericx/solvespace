@@ -1072,6 +1072,7 @@ public:
     // line, or none if it can't be.
     hEntity RailOfDistance(hConstraint hc, hEntity line = Entity::NO_ENTITY);
     bool MakeDistanceSigned(hConstraint hc, hEntity line = Entity::NO_ENTITY);
+    bool DimensionAsChain(hEntity base, hEntity reference = Entity::NO_ENTITY);
     std::string HowToMakeSigned(hConstraint hc);
     // The guide to them, if it can be found, and opened.
     Platform::Path MotionToolsGuide();

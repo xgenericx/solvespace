@@ -202,6 +202,7 @@ const MenuEntry Menu[] = {
 { 1, N_("&Watch Selected Dimensions"),  Command::MOTION_WATCH,     0,       KN, mMot   },
 { 1, N_("Make Selected &Design Variables"), Command::MOTION_DESIGN_VAR, 0,  KN, mMot   },
 { 1, N_("Make Distance Signed &Along Its Line"), Command::MOTION_MAKE_SIGNED, 0, KN, mMot },
+{ 1, N_("Dimension Arm as a C&hain From Point"), Command::MOTION_MAKE_CHAIN, 0, KN, mMot },
 { 1, N_("Measure C&learance"),          Command::CLEARANCE,        0,       KN, mCon   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&New Motion Set"),             Command::MOTION_SET_NEW,   0,       KN, mMot   },

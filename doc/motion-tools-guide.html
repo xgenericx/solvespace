@@ -94,6 +94,8 @@ as before.</p>
       <td>see <a href="#design">section 6</a></td></tr>
   <tr><td><span class="menu">Make Distance Signed Along Its Line</span></td><td>&ndash;</td>
       <td>see <a href="#signed">rail positions</a>, in section 2</td></tr>
+  <tr><td><span class="menu">Dimension Arm as a Chain From Point</span></td><td>&ndash;</td>
+      <td>see <a href="#chain">an arm drawn without dimensions</a>, in section 2</td></tr>
   <tr><td><span class="menu">Measure Clearance</span></td><td>&ndash;</td>
       <td>see <a href="#clearance">section 5</a>; also in the Constrain menu</td></tr>
   <tr><td><span class="menu">New Motion Set</span>, <span class="menu">Copy Motion Set</span>,
@@ -118,6 +120,8 @@ as before.</p>
       points where one is on a line</td></tr>
   <tr><td>two points, lines, arcs, circles or splines</td><td><span class="menu">Measure Clearance</span></td></tr>
   <tr><td>points or lines, in pose mode</td><td><span class="menu">Preview Paths</span></td></tr>
+  <tr><td>a point, or a point and a line, out of pose mode</td>
+      <td><span class="menu">Dimension Arm as a Chain From Here</span></td></tr>
 </table>
 
 <h3>In the Property Browser</h3>
@@ -145,7 +149,8 @@ the motion window says how to begin:</p>
 
 <ol class="steps">
   <li>Draw the mechanism and dimension it, for example an arm with a joint angle
-      at each joint and a length on each link.</li>
+      at each joint and a length on each link. For an arm, the
+      <a href="#chain">chain command</a> can add them for you.</li>
   <li>Set its dimensions for the first position, then teach it:
       <span class="menu">Motion &gt; Teach New Pose</span>
       (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>), or
@@ -169,6 +174,43 @@ the motion window says how to begin:</p>
 
 <p class="note">If a tool says <i>"preview the paths of some points first"</i>,
 do step 5. Selecting a line instead of a point previews both of its ends.</p>
+
+<h3 id="chain">An arm drawn without dimensions</h3>
+<p>Draw the arm's links as lines, end to end from its base, snapping each to the
+end of the last, so that they're joined. Then select the base point and choose
+<span class="menu">Motion &gt; Dimension Arm as a Chain From Point</span>, or
+right-click it, <span class="menu">Dimension Arm as a Chain From Here</span>. It
+adds:</p>
+<ul>
+  <li>a <b>length</b> on each link;</li>
+  <li>a <b>joint angle</b> at each joint, measured from straight on past the link
+      before, so a straight arm reads 0; the first is measured from the
+      workplane's across (x), or from the line you selected with the point;</li>
+  <li>where the <b>base</b> is: its x and y from the origin, as signed distances,
+      or, if the base is on a line (a rail), its position along the rail.</li>
+</ul>
+<p>Those are exactly enough: the arm ends fully determined, with nothing moved.
+Teach its poses by changing the joint angles; the joint angles drive and
+<a href="#defines">define</a> each pose by default, and the base drives wherever
+you move it between poses.</p>
+<p>Only what's missing is added. A dimension you already have stays, and anything
+that would be redundant with it is left out; a plain angle at a joint is made a
+joint angle. A base joined to the origin gets nothing for where it is. The
+message says what was added and whether anything is left free. It's one step to
+undo.</p>
+<p>It refuses, and says why, rather than guess:</p>
+<ul>
+  <li><b>a loop</b> (a four-bar, a parallel or frog-leg arm), or a link drawn as
+      several lines, which looks the same: which joints drive a loop is a
+      choice, so dimension it yourself. The line that closes the loop is
+      selected;</li>
+  <li><b>a curve</b> joined to the arm: an arc or spline as a link;</li>
+  <li>a joint, other than the base, that <b>slides on a line</b>;</li>
+  <li>a workplane that isn't square to the reference planes, unless you select a
+      line with the point to measure from; and 3d, outside a workplane.</li>
+</ul>
+<p>Lines that only touch, without being joined, aren't part of the chain. Circles
+drawn at the joints are left as they are.</p>
 
 <h3 id="signed">Positions along a rail: signed distances</h3>
 <p>A distance between two points measures how far apart they are, so it can't

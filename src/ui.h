@@ -216,6 +216,7 @@ enum class Command : uint32_t {
     MOTION_SET_NEXT,
     MOTION_SET_OTHERS,
     MOTION_MAKE_SIGNED,
+    MOTION_MAKE_CHAIN,
     // Help
     LOCALE,
     WEBSITE,

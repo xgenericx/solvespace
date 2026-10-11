@@ -282,6 +282,14 @@ void Constraint::DoJointAngle(Canvas *canvas, Canvas::hStroke hcs, Vector *ref) 
             }
         }
     }
+    // Or the point given for it, as for a joint measured from a reference
+    // that isn't a line there.
+    if(!found && ptA.v != 0) {
+        if(Entity *p = SK.entity.FindByIdNoOops(ptA)) {
+            joint = projectPoint(p->PointGetNum());
+            found = true;
+        }
+    }
     if(!found) {
         bool skew;
         joint = Vector::AtIntersectionOfLines(a0, a0.Plus(da), b0, b0.Plus(db), &skew);
