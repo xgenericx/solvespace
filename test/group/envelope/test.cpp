@@ -1,0 +1,278 @@
+#include "solvespace.h"
+
+#include "harness.h"
+
+// The outline of all that a group's previewed lines and curves sweep through
+// as it goes along its moves.
+
+class NullMenuItem : public Platform::MenuItem {
+public:
+    void SetAccelerator(Platform::KeyboardEvent accel) override {}
+    void SetIndicator(Indicator type) override {}
+    void SetEnabled(bool enabled) override {}
+    void SetActive(bool active) override {}
+};
+
+static void StubUndoMenus() {
+    if(!SS.GW.undoMenuItem) SS.GW.undoMenuItem = std::make_shared<NullMenuItem>();
+    if(!SS.GW.redoMenuItem) SS.GW.redoMenuItem = std::make_shared<NullMenuItem>();
+}
+
+typedef std::vector<std::vector<std::pair<Vector, Vector>>> Frames;
+static const Vector ORIGIN = Vector::From(0, 0, 0), X = Vector::From(1, 0, 0),
+                    Y = Vector::From(0, 1, 0);
+
+// A link from r0 to r1 out from the origin, turned from a0 to a1 degrees, in
+// so many steps.
+static Frames Turning(double r0, double r1, double a0, double a1, int steps) {
+    Frames frames;
+    for(int j = 0; j <= steps; j++) {
+        double a = (a0 + (a1 - a0) * j / steps) * PI / 180;
+        Vector d = Vector::From(cos(a), sin(a), 0);
+        frames.push_back({ { d.ScaledBy(r0), d.ScaledBy(r1) } });
+    }
+    return frames;
+}
+
+static double Area(const std::vector<Vector> &loop) {
+    double area = 0;
+    for(size_t k = 1; k < loop.size(); k++) {
+        area += loop[k - 1].x * loop[k].y - loop[k].x * loop[k - 1].y;
+    }
+    return area / 2;
+}
+
+static double Radius(const Vector &p, bool most, const std::vector<Vector> &loop) {
+    double r = most ? 0 : VERY_POSITIVE;
+    for(const Vector &q : loop) r = most ? max(r, q.Magnitude()) : min(r, q.Magnitude());
+    return r;
+}
+
+// A link turned through a quarter turn sweeps a quarter of a disc: one loop
+// round it, the outside, as near as the steps and the grid allow.
+TEST_CASE(quarter_disc) {
+    Frames frames = Turning(0, 10, 0, 90, 30);
+    std::vector<int> flags(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    std::vector<std::vector<Vector>> loops;
+    std::vector<char> hole;
+    SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, 600, &loops, &hole);
+    CHECK_TRUE(loops.size() == 1);
+    CHECK_FALSE(hole[0]);
+    // Closed, and round it the way that leaves it on the left.
+    CHECK_TRUE(loops[0].front().Equals(loops[0].back()));
+    double polygon = 0.5 * 100 * 30 * sin(3 * PI / 180);
+    CHECK_TRUE(fabs(Area(loops[0]) - polygon) < 0.02 * polygon);
+    double h = 10.0 / 600;
+    CHECK_TRUE(Radius(ORIGIN, /*most=*/true, loops[0]) < 10 + 2 * h);
+    CHECK_TRUE(Radius(ORIGIN, /*most=*/true, loops[0]) > 10 - 2 * h);
+    // Straightened: far fewer corners than cells round it.
+    CHECK_TRUE(loops[0].size() < 200);
+}
+
+// Out from a radius, turned all the way round, it sweeps a ring: the outside,
+// and round the hole in the middle, where nothing goes.
+TEST_CASE(ring_with_a_hole) {
+    Frames frames = Turning(5, 10, 0, 360, 72);
+    std::vector<int> flags(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    std::vector<std::vector<Vector>> loops;
+    std::vector<char> hole;
+    SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, 600, &loops, &hole);
+    CHECK_TRUE(loops.size() == 2);
+    int outside = hole[0] ? 1 : 0, inside = 1 - outside;
+    CHECK_FALSE(hole[outside]);
+    CHECK_TRUE(hole[inside]);
+    CHECK_TRUE(fabs(Area(loops[outside]) - PI * 100) < 0.02 * PI * 100);
+    CHECK_TRUE(fabs(-Area(loops[inside]) - PI * 25) < 0.03 * PI * 25);
+    CHECK_TRUE(Radius(ORIGIN, /*most=*/false, loops[inside]) > 4.8);
+    CHECK_TRUE(Radius(ORIGIN, /*most=*/true, loops[inside]) < 5.2);
+}
+
+// Not what's beyond the poses, nor what failed to solve, which the group
+// doesn't go through; but across a pose that it arrives at otherwise than it
+// leaves, as the paths are drawn through it.
+TEST_CASE(only_where_it_goes) {
+    Frames frames = Turning(0, 10, 0, 90, 30);
+    std::vector<int> flags(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    frames.push_back({ { Vector::From(100, 0, 0), Vector::From(110, 0, 0) } });
+    flags.push_back(SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED);
+    frames.push_back({ { Vector::From(-100, 0, 0), Vector::From(-110, 0, 0) } });
+    flags.push_back(SolveSpaceUI::POSE_SAMPLE_FAILED);
+    std::vector<std::vector<Vector>> loops;
+    std::vector<char> hole;
+    SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, 600, &loops, &hole);
+    CHECK_TRUE(loops.size() == 1);
+    CHECK_TRUE(Radius(ORIGIN, /*most=*/true, loops[0]) < 10.1);
+
+    // Two eighths of a turn with a step between that failed: two sweeps, each
+    // all of its own, not what's between them.
+    Frames two = Turning(2, 10, 0, 45, 15), second = Turning(2, 10, 135, 180, 15);
+    std::vector<int> twoFlags(two.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    two.push_back({ { Vector::From(0, 2, 0), Vector::From(0, 10, 0) } });
+    twoFlags.push_back(SolveSpaceUI::POSE_SAMPLE_FAILED);
+    two.insert(two.end(), second.begin(), second.end());
+    twoFlags.resize(two.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    SolveSpaceUI::SweptOutline(two, twoFlags, ORIGIN, X, Y, 600, &loops, &hole);
+    CHECK_TRUE(loops.size() == 2);
+    double eighth = 0.5 * (100 - 4) * 15 * sin(3 * PI / 180);
+    for(const auto &loop : loops) CHECK_TRUE(fabs(Area(loop) - eighth) < 0.03 * eighth);
+
+    // Arriving otherwise part way, it's swept through all the same.
+    flags.assign(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    flags[15] = SolveSpaceUI::POSE_SAMPLE_MISMATCH;
+    frames.resize(31);
+    flags.resize(31);
+    SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, 600, &loops, &hole);
+    CHECK_TRUE(loops.size() == 1);
+    double quarter = 0.5 * 100 * 30 * sin(3 * PI / 180);
+    CHECK_TRUE(fabs(Area(loops[0]) - quarter) < 0.02 * quarter);
+
+    // And nothing at all from nothing.
+    SolveSpaceUI::SweptOutline({}, {}, ORIGIN, X, Y, 600, &loops, &hole);
+    CHECK_TRUE(loops.empty());
+}
+
+static hRequest AddLine(Vector a, Vector b) {
+    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(hr.entity(1))->PointForceTo(a);
+    SK.GetEntity(hr.entity(2))->PointForceTo(b);
+    return hr;
+}
+
+static hConstraint AddConstraint(Constraint::Type type, hEntity ptA, hEntity ptB,
+                                 hEntity entityA, hEntity entityB, double value) {
+    Constraint c = {};
+    c.group = SS.GW.activeGroup;
+    c.workplane = SS.GW.ActiveWorkplane();
+    c.type = type;
+    c.ptA = ptA;
+    c.ptB = ptB;
+    c.entityA = entityA;
+    c.entityB = entityB;
+    c.valA = value;
+    return Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+}
+
+static void SetValue(hConstraint hc, double value) {
+    SK.GetConstraint(hc)->ApplyEditedValue(ssprintf("%.17g", value));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+// Whether p is within the loop, or within tol of it.
+static bool InsideOrNear(Vector p, const std::vector<Vector> &loop, double tol) {
+    bool in = false;
+    for(size_t k = 1; k < loop.size(); k++) {
+        Vector a = loop[k - 1], b = loop[k];
+        if(p.DistanceToLine(a, b.Minus(a)) < tol &&
+           p.Minus(a).Dot(b.Minus(a)) >= -tol && p.Minus(b).Dot(a.Minus(b)) >= -tol) {
+            return true;
+        }
+        if((a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)) {
+            in = !in;
+        }
+    }
+    return in;
+}
+
+// An arm moving between two poses, previewed with its envelope: by the
+// checkbox, which turns the preview on with it; round everything that moves,
+// at every step; and found again when the moves change.
+TEST_CASE(arm_envelope) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest base = AddLine(Vector::From(-10, 0, 0), Vector::From(0, 0, 0));
+    hRequest link1 = AddLine(Vector::From(0, 0, 0), Vector::From(10, 0, 0));
+    hRequest link2 = AddLine(Vector::From(10, 0, 0), Vector::From(18, 0, 0));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, base.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    Constraint::ConstrainCoincident(base.entity(2), link1.entity(1));
+    Constraint::ConstrainCoincident(link1.entity(2), link2.entity(1));
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link1.entity(1), link1.entity(2), {}, {}, 10);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link2.entity(1), link2.entity(2), {}, {}, 8);
+    hConstraint shoulder = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                         base.entity(0), link1.entity(0), 0);
+    hConstraint elbow = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                      link1.entity(0), link2.entity(0), 0);
+    SK.GetConstraint(shoulder)->ModifyToSatisfy();
+    SK.GetConstraint(elbow)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    for(hConstraint hc : { shoulder, elbow }) {
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(hc);
+        Constraint::MenuConstrain(Command::JOINT_ANGLE);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    hGroup hg = SS.GW.activeGroup;
+    SetValue(shoulder, 10);
+    SetValue(elbow, 20);
+    SS.TeachPose(hg, 0);
+    SetValue(shoulder, 120);
+    SetValue(elbow, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SK.GetGroup(hg)->PoseModeActive());
+
+    CHECK_FALSE(SS.posePreview.group == hg);
+    SS.GW.ClearSelection();
+    TextWindow::ScreenPoseEnvelope(0, hg.v);
+    CHECK_TRUE(SS.poseEnvelope.shown);
+    CHECK_TRUE(SS.posePreview.group == hg);
+    CHECK_FALSE(SS.posePreview.frames.empty());
+    SS.UpdatePoseEnvelope();
+    const auto &env = SS.poseEnvelope;
+    CHECK_TRUE(!env.loops.empty());
+    int outside = -1;
+    for(size_t i = 0; i < env.loops.size(); i++) {
+        if(!env.hole[i]) outside = (int)i;
+    }
+    CHECK_TRUE(outside >= 0);
+    // Every end of every line that moves, at every step, is within it.
+    double h = 0;
+    for(const auto &frame : SS.posePreview.frames) {
+        for(const auto &piece : frame) h = max(h, max(piece.first.Magnitude(), piece.second.Magnitude()));
+    }
+    h = 2 * h / 600;
+    bool all = true;
+    for(size_t j = 0; j < SS.posePreview.frames.size(); j++) {
+        if(SS.posePreview.flags[j] != SolveSpaceUI::POSE_SAMPLE_OK) continue;
+        for(const auto &piece : SS.posePreview.frames[j]) {
+            for(const Vector &p : { piece.first, piece.second }) {
+                if(!InsideOrNear(p, env.loops[outside], 2 * h)) all = false;
+            }
+        }
+    }
+    CHECK_TRUE(all);
+    SS.GW.offset = Vector::From(-4, -7, 0);
+    SS.GW.scale = 14;
+    CHECK_RENDER("render.png");
+    uint64_t key = env.key;
+    auto outsideArea = [&]() {
+        double area = 0;
+        for(size_t i = 0; i < env.loops.size(); i++) {
+            if(!env.hole[i]) area += Area(env.loops[i]);
+        }
+        return area;
+    };
+    double area = outsideArea();
+    CHECK_TRUE(area > 0);
+
+    // Found again when the moves change.
+    SS.EditPose(hg, 1);
+    SetValue(elbow, 0);
+    SS.StopPoseEdit(hg);
+    SS.UpdatePoseWalk();
+    SS.UpdatePoseEnvelope();
+    CHECK_TRUE(env.key != key);
+    CHECK_TRUE(fabs(outsideArea() - area) > 1);
+
+    // Unticked, nothing, and the preview stays.
+    TextWindow::ScreenPoseEnvelope(0, hg.v);
+    CHECK_FALSE(SS.poseEnvelope.shown);
+    SS.UpdatePoseEnvelope();
+    CHECK_TRUE(env.loops.empty());
+    CHECK_TRUE(SS.posePreview.group == hg);
+}

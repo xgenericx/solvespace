@@ -724,6 +724,7 @@ void GraphicsWindow::DrawPersistent(Canvas *canvas) {
 static RgbaColor EditedColor() {
     return RgbaColor::FromFloat(1.0f, 0.2f, 1.0f);
 }
+static Canvas::hStroke OverlayStroke(Canvas *canvas, RgbaColor color, double width);
 
 void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part) {
     // Over the images and the other groups, as the paths below are, but under
@@ -764,6 +765,23 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
             for(const std::pair<Vector, Vector> &piece : SS.posePreview.frames[j]) {
                 canvas->DrawLine(piece.first, piece.second, hcs);
             }
+        }
+    }
+
+    // And the outline of all that the frames sweep through, if it's shown: in
+    // front, bold round its outside, thinner round its holes. Not cached, since
+    // in 3d it's of the plane of the screen; but found again only when the
+    // frames change, or the view does.
+    if(!cached && part != PreviewPart::STILL && SS.poseEnvelope.shown) {
+        SS.UpdatePoseEnvelope();
+        RgbaColor gold = RgbaColor::FromFloat(1.0f, 0.78f, 0.1f);
+        Canvas::hStroke hcsOutside = OverlayStroke(canvas, gold, 2.5),
+                        hcsHole = OverlayStroke(canvas, gold.WithAlpha(170), 1.5);
+        const auto &env = SS.poseEnvelope;
+        for(size_t i = 0; i < env.loops.size(); i++) {
+            const std::vector<Vector> &loop = env.loops[i];
+            Canvas::hStroke hcs = env.hole[i] ? hcsHole : hcsOutside;
+            for(size_t k = 1; k < loop.size(); k++) canvas->DrawLine(loop[k - 1], loop[k], hcs);
         }
     }
 

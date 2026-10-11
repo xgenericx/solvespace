@@ -42,6 +42,7 @@ where this says, and get a line here.
 |---|---|---|
 | Poses: teach, re-teach, edit, insert, delete, links, aliases | Property Browser, the group's poses | Motion menu (teach, re-teach) |
 | Pose mode, path preview | Property Browser pose row | Motion menu; right-click a point or line (preview) |
+| Envelope: outline of all the preview sweeps | Property Browser pose row, beside path preview | — |
 | Play / step / loop / speed | Motion window, timing tab | Property Browser pose row; Motion menu |
 | Move time, speeds up, shape (laws), blend, freedom, near-singular row | Timing tab, moves table | — |
 | Limits on speed and acceleration, peaks | Timing tab, dimensions table | — |
@@ -273,6 +274,7 @@ Per move, a choice of time law:
 ### C4. Swept envelope as geometry — V3 E3 (needs: H3)
 - **What:** the union of a body's outlines over all steps, offset optionally by a clearance, made into sketch entities or exported as DXF / SVG, for housings, guards and clearance cuts.
 - **How:** polygon union with `SPolygon` booleans, then simplification.
+- **Status (3.2.eric4):** shown, not yet geometry. The **envelope** checkbox beside path preview outlines everything the preview's frames sweep through: bold round the outside, thinner round holes. `SolveSpaceUI::SweptOutline` in `motiontools.cpp` fills the quads between consecutive frames (leaving out failed and extrapolated samples) into a grid of about 600 cells across, in the workplane or, in 3d, the screen plane. It traces the boundary by marching squares (corner-touching cells joined), then straightens it (Douglas–Peucker, 0.75 cell). Found again when a hash of the frames and plane changes; 300 cells while dragging. Drawn in front, uncached. Tests: `test/group/envelope`. Not yet: offset by a clearance, made into sketch entities, exported as DXF/SVG, or over every motion set.
 
 ### C5. Workspace map — V3 E2 (needs: H4)
 - **What:** sample the joints across their limits in a grid, or randomly; solve each; plot the reachable positions of the tip as a cloud or hull overlay, with the current path on top.

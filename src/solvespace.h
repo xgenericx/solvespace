@@ -984,6 +984,27 @@ public:
         // Which step of the moves the first sample is at, of how many a move.
         int                                                 firstStep, steps;
     } posePreview;
+    // And, if shown, the outline of all that those lines and curves sweep
+    // through, from the first pose to the last: drawn bold, its outside, and
+    // thinner, round any holes in it, where nothing ever goes. In the group's
+    // workplane, or for one in 3d, the plane of the screen, as it's seen. Found
+    // again whenever what it's found from changes, which key says.
+    struct {
+        bool                                shown;
+        uint64_t                            key;
+        std::vector<std::vector<Vector>>    loops;
+        std::vector<char>                   hole;
+    } poseEnvelope;
+    void UpdatePoseEnvelope();
+    // That outline, of the lines and curves at each sample, and what sweeps
+    // between one sample and the next, where both are solved and within the
+    // poses, laid flat in the plane through origin along u and v, and found
+    // to about a cellsAcross'th of the size of the whole: each loop with what
+    // it goes round on its left, and whether it's round a hole.
+    static void SweptOutline(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
+                             const std::vector<int> &flags, Vector origin, Vector u, Vector v,
+                             int cellsAcross, std::vector<std::vector<Vector>> *loops,
+                             std::vector<char> *hole);
     bool PoseWalkOutOfDate();
     // Whether the preview's sample j is in a move into or out of the pose
     // being edited, which editing it changes.

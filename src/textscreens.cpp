@@ -352,6 +352,16 @@ void TextWindow::ScreenPoseChangeSteps(int link, uint32_t v) {
 void TextWindow::ScreenPosePreview(int link, uint32_t v) {
     SS.TogglePosePreview(hGroup{ v });
 }
+// The outline of all that the preview sweeps through, shown or not; shown,
+// with the preview, which it's of, if that isn't already.
+void TextWindow::ScreenPoseEnvelope(int link, uint32_t v) {
+    hGroup hg = { v };
+    SS.poseEnvelope.shown = !SS.poseEnvelope.shown;
+    SS.poseEnvelope.key = 0;
+    if(SS.poseEnvelope.shown && SS.posePreview.group != hg) SS.TogglePosePreview(hg);
+    SS.GW.Invalidate();
+    SS.ScheduleShowTW();
+}
 // How long the move to a pose takes: typed as seconds, or seconds and how long
 // it speeds up for, or auto, for as little as its limits allow.
 void TextWindow::ScreenPoseChangeTime(int link, uint32_t v) {
@@ -747,9 +757,10 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
            speedText.c_str(), hg.v, &ScreenPoseChangeSpeed, totalText.c_str(),
            hg.v, &ScreenShowMotion);
     Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E in each move   %Fl%Ll%D%f%s%E "
-                  "path preview",
+                  "path preview   %Fl%Ll%D%f%s%E envelope",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
-           hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE);
+           hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE,
+           hg.v, &ScreenPoseEnvelope, SS.poseEnvelope.shown ? CHECK_TRUE : CHECK_FALSE);
     // Which move's drivers the reference checkboxes choose is the one that S
     // is in, and at a pose, the move to it, which the pose has the drivers of.
     Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");

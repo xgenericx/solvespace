@@ -179,6 +179,24 @@ the motion window says how to begin:</p>
 <p class="note">If a tool says <i>"preview the paths of some points first"</i>,
 do step 5. Selecting a line instead of a point previews both of its ends.</p>
 
+<h3 id="envelope">The envelope: the outside of all it sweeps</h3>
+<p>Beside <b>path preview</b> on the home screen is <b>envelope</b>. Tick it to
+outline everything the moving lines and curves pass through, from the first pose
+to the last: bold gold round the outside, and thinner round any holes, places
+inside that nothing ever reaches (near an arm's base, say). It's the edge of the
+space the mechanism needs. Ticking it turns the path preview on too, if it isn't
+already.</p>
+<ul>
+  <li>It's found from the same frames as the preview, every step, between each
+      step and the next. It leaves out steps beyond the poses and steps that
+      failed to solve, because the mechanism never goes there.</li>
+  <li>It's found again whenever the moves change. While you drag a pose it's a
+      little coarser, then sharpens when you let go.</li>
+  <li>It's drawn in the group's workplane. For a group in 3d, it's the outline as
+      seen on the screen, found again as you turn the view.</li>
+  <li>It's accurate to about a 600th of the size of the whole sweep.</li>
+</ul>
+
 <h3 id="chain">An arm drawn without dimensions</h3>
 <p>Draw the arm's links as lines, end to end from its base, snapping each to the
 end of the last, so that they're joined. Then select the base point and choose

@@ -4,6 +4,10 @@
 // vary; and sweeping one, to see the moves, and the paths, that each of a
 // range of values would make.
 //-----------------------------------------------------------------------------
+#include <array>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
 #include "solvespace.h"
 
 namespace SolveSpace {
@@ -1240,6 +1244,261 @@ void SolveSpaceUI::UpdateSweepGapAtMouse(Point2d mouse) {
         }
     }
     if(gap.hovering || was) GW.Invalidate();
+}
+
+//-----------------------------------------------------------------------------
+// The outline of all that the previewed lines and curves sweep through.
+//-----------------------------------------------------------------------------
+
+namespace {
+// The nearest that a polyline comes, between two of its points, to a
+// straight line between them; the points within tol of that are left out.
+void Straighten(const std::vector<Point2d> &p, size_t from, size_t to, double tol,
+                std::vector<char> *keep) {
+    if(to <= from + 1) return;
+    Point2d a = p[from], b = p[to];
+    double far = -1;
+    size_t at = from;
+    for(size_t i = from + 1; i < to; i++) {
+        double d = p[i].DistanceToLine(a, b.Minus(a), /*asSegment=*/true);
+        if(d > far) {
+            far = d;
+            at = i;
+        }
+    }
+    if(far <= tol) return;
+    (*keep)[at] = 1;
+    Straighten(p, from, at, tol, keep);
+    Straighten(p, at, to, tol, keep);
+}
+}
+
+// Filled into a grid of square cells, as what sweeps between one sample and
+// the next, by each short line, is the four-sided shape between where its ends
+// were and are; then the edges between filled and empty, traced round, with
+// the stairs that a grid leaves straightened out.
+void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
+                                const std::vector<int> &flags, Vector origin, Vector u,
+                                Vector v, int cellsAcross, std::vector<std::vector<Vector>> *loops,
+                                std::vector<char> *hole) {
+    loops->clear();
+    hole->clear();
+    auto flat = [&](Vector p) {
+        Vector d = p.Minus(origin);
+        return Point2d::From(d.Dot(u), d.Dot(v));
+    };
+    auto usable = [&](size_t j) {
+        return j < flags.size() && flags[j] != POSE_SAMPLE_FAILED &&
+               flags[j] != POSE_SAMPLE_EXTRAPOLATED;
+    };
+    // Across a pose that the group arrives at otherwise than it leaves too, as
+    // the paths are drawn, in red, since that's to be put right anyway; and
+    // the same is flagged where it only arrives off what defines the pose.
+    auto joined = [&](size_t j) {
+        return j > 0 && usable(j - 1) && frames[j].size() == frames[j - 1].size();
+    };
+    std::vector<std::pair<Point2d, Point2d>> lines;
+    std::vector<std::array<Point2d, 3>> triangles;
+    for(size_t j = 0; j < frames.size(); j++) {
+        if(!usable(j)) continue;
+        for(const auto &piece : frames[j]) lines.push_back({ flat(piece.first), flat(piece.second) });
+        if(!joined(j)) continue;
+        for(size_t k = 0; k < frames[j].size(); k++) {
+            Point2d a0 = flat(frames[j - 1][k].first), b0 = flat(frames[j - 1][k].second),
+                    a1 = flat(frames[j][k].first), b1 = flat(frames[j][k].second);
+            triangles.push_back({ a0, b0, b1 });
+            triangles.push_back({ a0, b1, a1 });
+            // Where the ends went, which a thin shape's cells might miss.
+            lines.push_back({ a0, a1 });
+            lines.push_back({ b0, b1 });
+        }
+    }
+    if(lines.empty()) return;
+    Point2d lo = lines[0].first, hi = lo;
+    for(const auto &l : lines) {
+        for(const Point2d &p : { l.first, l.second }) {
+            lo = Point2d::From(min(lo.x, p.x), min(lo.y, p.y));
+            hi = Point2d::From(max(hi.x, p.x), max(hi.y, p.y));
+        }
+    }
+    double size = max(hi.x - lo.x, hi.y - lo.y);
+    if(size < LENGTH_EPS) return;
+    // With empty cells all round, so that every outline closes.
+    double h = size / max(cellsAcross, 8);
+    int nx = (int)ceil((hi.x - lo.x) / h) + 5, ny = (int)ceil((hi.y - lo.y) / h) + 5;
+    double ox = lo.x - 2 * h, oy = lo.y - 2 * h;
+    std::vector<uint8_t> filled((size_t)nx * ny, 0);
+    auto fill = [&](int i, int j) {
+        if(i >= 0 && j >= 0 && i < nx && j < ny) filled[(size_t)j * nx + i] = 1;
+    };
+    auto cellOf = [&](Point2d p, int *i, int *j) {
+        *i = (int)floor((p.x - ox) / h);
+        *j = (int)floor((p.y - oy) / h);
+    };
+    for(const auto &l : lines) {
+        Point2d d = l.second.Minus(l.first);
+        int n = (int)ceil(d.Magnitude() / (h / 2)) + 1;
+        for(int s = 0; s <= n; s++) {
+            int i, j;
+            cellOf(l.first.Plus(d.ScaledBy((double)s / n)), &i, &j);
+            fill(i, j);
+        }
+    }
+    for(const auto &t : triangles) {
+        int i0, j0, i1, j1;
+        cellOf(Point2d::From(min(t[0].x, min(t[1].x, t[2].x)), min(t[0].y, min(t[1].y, t[2].y))),
+               &i0, &j0);
+        cellOf(Point2d::From(max(t[0].x, max(t[1].x, t[2].x)), max(t[0].y, max(t[1].y, t[2].y))),
+               &i1, &j1);
+        auto side = [](Point2d a, Point2d b, Point2d p) {
+            return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        };
+        for(int j = max(j0, 0); j <= min(j1, ny - 1); j++) {
+            for(int i = max(i0, 0); i <= min(i1, nx - 1); i++) {
+                Point2d c = Point2d::From(ox + (i + 0.5) * h, oy + (j + 0.5) * h);
+                double s0 = side(t[0], t[1], c), s1 = side(t[1], t[2], c), s2 = side(t[2], t[0], c);
+                if((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0)) {
+                    filled[(size_t)j * nx + i] = 1;
+                }
+            }
+        }
+    }
+
+    // Marching squares, between the cells' centres: where an edge between two
+    // centres goes from filled to empty, the middle of it is on the outline,
+    // joined to the next such within each square, filled on the left.
+    auto at = [&](int i, int j) { return filled[(size_t)j * nx + i] != 0; };
+    auto horizontal = [&](int i, int j) { return ((int64_t)j * nx + i) * 2; };
+    auto vertical = [&](int i, int j) { return ((int64_t)j * nx + i) * 2 + 1; };
+    std::unordered_map<int64_t, int64_t> next;
+    for(int j = 0; j + 1 < ny; j++) {
+        for(int i = 0; i + 1 < nx; i++) {
+            int index = (at(i, j) ? 1 : 0) | (at(i + 1, j) ? 2 : 0) |
+                        (at(i + 1, j + 1) ? 4 : 0) | (at(i, j + 1) ? 8 : 0);
+            int64_t e0 = horizontal(i, j), e1 = vertical(i + 1, j),
+                    e2 = horizontal(i, j + 1), e3 = vertical(i, j);
+            auto join = [&](int64_t a, int64_t b) { next[a] = b; };
+            switch(index) {
+                case 1:  join(e0, e3); break;
+                case 2:  join(e1, e0); break;
+                case 3:  join(e1, e3); break;
+                case 4:  join(e2, e1); break;
+                // Corners filled across from each other, as joined: a line
+                // along a slant fills cells that meet only at their corners.
+                case 5:  join(e0, e1); join(e2, e3); break;
+                case 6:  join(e2, e0); break;
+                case 7:  join(e2, e3); break;
+                case 8:  join(e3, e2); break;
+                case 9:  join(e0, e2); break;
+                case 10: join(e3, e0); join(e1, e2); break;
+                case 11: join(e1, e2); break;
+                case 12: join(e3, e1); break;
+                case 13: join(e0, e1); break;
+                case 14: join(e3, e0); break;
+                default: break;
+            }
+        }
+    }
+    auto pointOf = [&](int64_t e) {
+        int64_t cell = e / 2;
+        int i = (int)(cell % nx), j = (int)(cell / nx);
+        double x = ox + (i + 0.5) * h, y = oy + (j + 0.5) * h;
+        return (e % 2 == 0) ? Point2d::From(x + h / 2, y) : Point2d::From(x, y + h / 2);
+    };
+    // In order, so that the same grid always gives the same loops.
+    std::vector<int64_t> starts;
+    for(const auto &n : next) starts.push_back(n.first);
+    std::sort(starts.begin(), starts.end());
+    std::unordered_set<int64_t> done;
+    for(int64_t start : starts) {
+        if(done.count(start)) continue;
+        std::vector<Point2d> loop;
+        int64_t e = start;
+        while(!done.count(e)) {
+            done.insert(e);
+            loop.push_back(pointOf(e));
+            auto it = next.find(e);
+            if(it == next.end()) break;
+            e = it->second;
+        }
+        if(e != start || loop.size() < 3) continue;
+        double area = 0;
+        for(size_t k = 0; k < loop.size(); k++) {
+            const Point2d &p = loop[k], &q = loop[(k + 1) % loop.size()];
+            area += p.x * q.y - q.x * p.y;
+        }
+        area /= 2;
+        // Not a hole of a cell or two, as left between samples by rounding.
+        if(area < 0 && -area < 4 * h * h) continue;
+        // Straightened, from the point furthest from the first, both ways.
+        size_t far = 0;
+        for(size_t k = 1; k < loop.size(); k++) {
+            if(loop[k].DistanceTo(loop[0]) > loop[far].DistanceTo(loop[0])) far = k;
+        }
+        std::vector<Point2d> closed = loop;
+        closed.push_back(loop[0]);
+        std::vector<char> keep(closed.size(), 0);
+        keep[0] = keep[far] = keep[closed.size() - 1] = 1;
+        Straighten(closed, 0, far, 0.75 * h, &keep);
+        Straighten(closed, far, closed.size() - 1, 0.75 * h, &keep);
+        std::vector<Vector> out;
+        for(size_t k = 0; k < closed.size(); k++) {
+            if(!keep[k]) continue;
+            out.push_back(origin.Plus(u.ScaledBy(closed[k].x)).Plus(v.ScaledBy(closed[k].y)));
+        }
+        // Nor what straightens to nothing, being less than a cell or two.
+        if(out.size() < 4) continue;
+        loops->push_back(std::move(out));
+        hole->push_back(area < 0 ? 1 : 0);
+    }
+}
+
+// Of the active group's preview: in its workplane, or the plane of the screen.
+void SolveSpaceUI::UpdatePoseEnvelope() {
+    auto &env = poseEnvelope;
+    Group *g = SK.group.FindByIdNoOops(posePreview.group);
+    if(!env.shown || !g || g->h != GW.activeGroup || posePreview.frames.empty()) {
+        env.loops.clear();
+        env.hole.clear();
+        env.key = 0;
+        return;
+    }
+    Vector origin, u, v;
+    Entity *w = SK.entity.FindByIdNoOops(g->activeWorkplane);
+    if(w && w->IsWorkplane()) {
+        origin = w->WorkplaneGetOffset();
+        Quaternion q = w->Normal()->NormalGetNum();
+        u = q.RotationU();
+        v = q.RotationV();
+    } else {
+        origin = GW.offset.ScaledBy(-1);
+        u = GW.projRight;
+        v = GW.projUp;
+    }
+    // More coarsely while a drag changes it at every solve; finely again after.
+    int cells = (GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS) ? 300 : 600;
+    // What it's found from, so as to find it again only when that changes.
+    uint64_t key = 1469598103934665603ULL ^ (uint64_t)cells;
+    auto mix = [&](double d) {
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof(bits));
+        key = (key ^ bits) * 1099511628211ULL;
+    };
+    for(const Vector &p : { origin, u, v }) {
+        mix(p.x); mix(p.y); mix(p.z);
+    }
+    for(int f : posePreview.flags) mix((double)f);
+    for(const auto &frame : posePreview.frames) {
+        mix((double)frame.size());
+        for(const auto &piece : frame) {
+            for(const Vector &p : { piece.first, piece.second }) {
+                mix(p.x); mix(p.y); mix(p.z);
+            }
+        }
+    }
+    if(key == env.key) return;
+    env.key = key;
+    SweptOutline(posePreview.frames, posePreview.flags, origin, u, v, cells, &env.loops, &env.hole);
 }
 
 std::vector<hConstraint> SolveSpaceUI::PoseExportedJoints(hGroup hg) {

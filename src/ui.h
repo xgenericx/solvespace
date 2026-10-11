@@ -624,6 +624,7 @@ public:
     static void ScreenPoseState(int link, uint32_t v);
     static void ScreenPoseDefines(int link, uint32_t v);
     static void ScreenTogglePoseLocked(int link, uint32_t v);
+    static void ScreenPoseEnvelope(int link, uint32_t v);
     static void ScreenNudgeConstraint(int link, uint32_t v);
     static void ScreenChangeNudge(int link, uint32_t v);
     static void ScreenPoseChangeTime(int link, uint32_t v);
