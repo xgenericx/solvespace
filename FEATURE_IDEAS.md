@@ -59,6 +59,7 @@ where this says, and get a line here.
 | Sweep / clearance between sweeps over every motion set | Design tab / checks tab checkbox | — |
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
 | Dimension a drawn arm as a chain (lengths, joint angles, base) | Motion menu | Right-click a point |
+| Lock dimensions against pose drags | Property Browser, lock column in pose mode | Right-click a dimension; Motion menu |
 | What defines each pose (grey = default: joints + what drives); arrives off, freedom left, can't all be | Property Browser, defines column in pose mode; pose rows | Motion window, moves table ("arrives off") |
 | The guide | Help menu | Motion menu; `[guide]` on the motion window |
 
@@ -365,6 +366,11 @@ Per move, a choice of time law:
   | No clear base | any end could be ground | the base point is selected, and settles the angle reference |
 
 - **Status (3.2.eric4):** planar first version done. `SolveSpaceUI::DimensionAsChain` in `motiontools.cpp`, from Motion > Dimension Arm as a Chain From Point, or right-clicking a point (with a line, optionally, as the reference). Serial chains and trees from the base; the reference is the selected line, else the rail the base is on (`PT_ON_LINE`), else the reference planes' normals along the workplane's u and v (refused if it isn't square to them). The base: signed `PROJ_PT_DISTANCE`s from the workplane origin, or along the rail from its second point; across a selected line, a `PT_LINE_DISTANCE`. Joint angles measured forward, so straight is 0; one from a reference that isn't a line there is drawn at its `ptA`, the joint (`DoJointAngle`). Each addition rank-tested as `TryConstrain` does, with `allowRedundant` off meanwhile, and left out if redundant; a plain angle between the same two links is made a joint angle. Refuses loops (selecting the closing line), curves joined to the chain, sliding joints past the base, 3d and pose mode. One undo step. Tests: `test/group/chain`. Not yet: loops with chosen drivers, multi-line links made rigid, 3d.
+
+### D12. Lock dimensions against pose drags — V4 E1
+- **What:** while a pose is edited, a drag frees everything that drives the move to it, so it changes any of them; the only way to protect one was to hold it, which stops it driving. A per-dimension lock keeps it as it is during those drags while it still drives, holds or is free in the moves as before. Typing and spinners still change it. Locking something that only measures (the tip's x or y) holds it during the drag too, so the drag reshapes the arm around a fixed tip.
+- **Status (3.2.eric4):** done. `Constraint.poseLocked` (saved only when set; not per pose or per motion set; undoable). `FreeWhileShaping` is false for a locked dimension, and `LockedWhileShaping` keeps a locked reference's equation during an edit-drag (`ActsAsReference`, with `ActsAsReferenceApartFromDrag` for the label). Lock column in the pose-mode dimensions table (shown from pose mode on, before two poses too), `LOCKED` on the label while shaping, a table line when everything a drag could change is locked; right-click Lock Against Pose Drags / Unlock for Pose Drags; Motion > Lock Selected Against Pose Drags / Unlock Selected for Pose Drags. Tests: `test/group/poselock`.
+- **Not yet, if still wanted:** drags that free only the selected dimensions, for one-off edits with no saved state; drags that know about the chain, freeing only the joints between the base and the dragged point.
 
 ---
 

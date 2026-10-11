@@ -985,6 +985,13 @@ public:
     // default, if it's a joint angle, or drives the move to the pose.
     int         poseDefinesOn;
     int         poseDefinesOff;
+    // Whether it's locked against a drag that shapes a pose: kept as it is,
+    // however it takes part in the moves, so that the drag changes the rest;
+    // as a joint that drives the moves, which a drag would otherwise turn, or
+    // where the tip is, which would otherwise only measure. Typing still
+    // changes it. Not part of any motion set, nor of the moves.
+    int         poseLocked;
+    bool LockedWhileShaping() const;
     // How fast it may change, and how fast that may change, in the moves
     // between poses: per second, and per second per second, in its units,
     // millimetres or degrees; or 0 for no limit.
@@ -1129,6 +1136,7 @@ public:
     bool IsPoseEditable() const;
     bool FreeWhileShaping() const;
     bool ActsAsReference() const;
+    bool ActsAsReferenceApartFromDrag() const;
     bool BlendDriven(double *value) const;
     double PoseSValue() const;
     double ValueAtPose(double s) const;

@@ -92,6 +92,9 @@ as before.</p>
       <td>see <a href="#watch">section 4</a></td></tr>
   <tr><td><span class="menu">Make Selected Design Variables</span></td><td>&ndash;</td>
       <td>see <a href="#design">section 6</a></td></tr>
+  <tr><td><span class="menu">Lock Selected Against Pose Drags</span>,
+          <span class="menu">Unlock Selected for Pose Drags</span></td><td>&ndash;</td>
+      <td>see <a href="#lock">dragging a pose</a>, in section 2</td></tr>
   <tr><td><span class="menu">Make Distance Signed Along Its Line</span></td><td>&ndash;</td>
       <td>see <a href="#signed">rail positions</a>, in section 2</td></tr>
   <tr><td><span class="menu">Dimension Arm as a Chain From Point</span></td><td>&ndash;</td>
@@ -117,7 +120,8 @@ as before.</p>
   <tr><td>a dimension</td><td><span class="menu">Watch Through the Moves</span>;
       <span class="menu">Make Design Variable</span>, if it can be one;
       <span class="menu">Make Signed Along Its Line</span>, for a distance between two
-      points where one is on a line</td></tr>
+      points where one is on a line; in pose mode, <span class="menu">Lock Against
+      Pose Drags</span> or <span class="menu">Unlock for Pose Drags</span></td></tr>
   <tr><td>two points, lines, arcs, circles or splines</td><td><span class="menu">Measure Clearance</span></td></tr>
   <tr><td>points or lines, in pose mode</td><td><span class="menu">Preview Paths</span></td></tr>
   <tr><td>a point, or a point and a line, out of pose mode</td>
@@ -261,6 +265,40 @@ checked to arrive at it.</p>
   <li>A reference dimension that's <b>held</b> through a move, like a carriage's
       position measured by robotT, is held at its value in the pose the move starts
       from.</li>
+</ul>
+
+<h3 id="lock">Dragging a pose, and locking what it mustn't change</h3>
+<p>Click a pose's <span class="link">[edit]</span> (or teach a new one, in pose
+mode) and the group is held at that pose. Dragging then reshapes the pose instead
+of moving S: everything that drives the move to it is let go, and the drag
+changes whatever it needs to. What's <b>held</b> stays put. Before there are two
+poses, a drag turns the joint angles the same way.</p>
+<p>Often you want one of those dimensions to keep driving the moves, but not be
+changed by the drag: a link length that changes between poses, the base's position,
+or one joint while you swing the others. Holding it is no good, because then it
+stops driving. <b>Lock</b> it instead:</p>
+<ul>
+  <li>In pose mode, the dimensions table has a <b>lock</b> column. Tick it, or
+      right-click the dimension and choose <span class="menu">Lock Against Pose
+      Drags</span>, or select dimensions and choose <span class="menu">Motion &gt;
+      Lock Selected Against Pose Drags</span>. While a pose is being edited, its
+      label says <b>LOCKED</b>.</li>
+  <li>A locked dimension stays at its value in the pose while you drag. It still
+      drives, holds or is free in the moves exactly as before; the lock only
+      affects drags.</li>
+  <li>Typing a value, or the <span class="link">[-]</span>
+      <span class="link">[+]</span> spinners, still change it. The lock is against
+      drags only.</li>
+  <li>Locking a dimension that only <b>measures</b>, like the tip's x or y,
+      keeps it where it is during the drag. Lock the tip's y and drag it, and it
+      slides across. Lock both and drag the elbow of an arm with three or more
+      joints, and the arm changes how it bends while the tip stays put.</li>
+  <li>If everything a drag could change is locked, it can't reshape the pose, and
+      the dimensions table says so. Locking things that contradict each other (the
+      tip's x and y and both joints of a two-link arm) leaves the drag nothing to
+      move.</li>
+  <li>A lock belongs to the dimension, not to a pose or a motion set. It's saved
+      with the file, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.</li>
 </ul>
 
 <!-- ===================================================================== -->

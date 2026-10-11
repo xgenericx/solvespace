@@ -452,6 +452,13 @@ void TextWindow::ScreenPoseDefines(int link, uint32_t v) {
     int at = g->PoseDriversTo(g->poseS);
     SS.SetPoseDefines(hc, at, !c->DefinesPose(at));
 }
+// Lock a dimension against a drag that shapes a pose, or not.
+void TextWindow::ScreenTogglePoseLocked(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+    SS.LockAgainstShaping({ hc }, !c->poseLocked);
+}
 void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
     g->poseHideOthers = !g->poseHideOthers;
@@ -831,12 +838,14 @@ std::string TextGridWindow::PadToColumns(const std::string &str, int cols) {
 }
 void TextWindow::ShowGroupDimensions(hGroup hg) {
     const int VALUE_COLS = 15, NUDGE_COLS = 7, DRIVES_COLS = 7, HELD_COLS = 5, FREE_COLS = 5,
-              DEFINES_COLS = 8, REF_COLS = 5, DEL_COLS = 5;
+              DEFINES_COLS = 8, REF_COLS = 5, LOCK_COLS = 5, DEL_COLS = 5;
 
     // In pose mode, which move is chosen, what each does in it, and whether
     // that's enough to make it; and a choice to show only what drives it.
+    // And in pose mode, before there are two poses too, what's locked against
+    // a drag that shapes a pose.
     Group *g = SK.group.FindByIdNoOops(hg);
-    bool posing = g && g->PoseModeActive();
+    bool posing = g && g->PoseModeActive(), lockable = g && g->poseMode;
     if(posing) {
         int to = g->PoseDriversTo(g->poseS);
         Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E show only what drives",
@@ -880,6 +889,22 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     Printf(false, "   %Fgstep by%E %Fl%La%f%s%E%Fg,%E %Fl%Ll%f%s%E",
            &ScreenChangeNudge, (SS.DegreeToString(SS.nudgeAngle) + "°").c_str(),
            &ScreenChangeNudge, SS.MmToString(SS.nudgeLength, true).c_str());
+    // What's locked, while a pose is shaped: and if a drag can then turn
+    // nothing, that it can't shape it.
+    if(lockable && g->PoseShaping()) {
+        int locked = 0, editable = 0;
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg || !c.CanBePosed()) continue;
+            if(c.poseLocked) locked++;
+            if(c.IsPoseEditable() && !c.poseLocked) editable++;
+        }
+        if(locked > 0 && editable == 0) {
+            Printf(false, "   %Fxeverything a drag would change is locked, so a drag can't "
+                          "shape the pose%E");
+        } else if(locked > 0) {
+            Printf(false, "   %Fga drag that shapes the pose keeps what's locked as it is%E");
+        }
+    }
     std::string header = "   " + PadToColumns("value", VALUE_COLS) +
                          PadToColumns("step", NUDGE_COLS) +
                          (posing ? PadToColumns("drives", DRIVES_COLS) +
@@ -887,6 +912,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                                    PadToColumns("free", FREE_COLS) +
                                    PadToColumns("defines", DEFINES_COLS)
                                  : PadToColumns("ref", REF_COLS)) +
+                         (lockable ? PadToColumns("lock", LOCK_COLS) : std::string()) +
                          PadToColumns("del", DEL_COLS) + "constraint";
     Printf(false, "%Ft%s", header.c_str());
 
@@ -906,7 +932,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         // its value.
         // With > or < after it, if it's past its limits.
         std::string value = c.Label(/*marked=*/true);
-        for(const char *tag : { " REF", " DRIVES" }) {
+        for(const char *tag : { " REF", " DRIVES", " LOCKED" }) {
             size_t at = value.find(tag);
             if(at != std::string::npos) value.erase(at, strlen(tag));
         }
@@ -937,6 +963,10 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         auto pad = [&](const char *s, int cols, bool shown) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };
+        // And whether it's locked against a drag that shapes a pose.
+        const char *lockBox = (lockable && c.CanBePosed()) ?
+                              (c.poseLocked ? CHECK_TRUE : CHECK_FALSE) : "";
+        std::string lockPad = pad(lockBox, LOCK_COLS, lockable);
         // Spinners, where its value can be stepped now.
         bool nudge = c.CanNudge();
         const char *down = nudge ? "[-]" : "", *up = nudge ? "[+]" : "";
@@ -986,6 +1016,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                       "%Fl%Lf%D%f%h%s%E%s"
                       "%Fp%Le%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
+                      "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
                       "%Fp%Ll%D%f%h%s%E"
                       "%Fp%Ll%D%f%h%s%E"
@@ -1020,6 +1051,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                (&TextWindow::ScreenToggleConstraintReference),
                (&TextWindow::ScreenHoverConstraint),
                check, checkPad.c_str(),
+               // Lock it against a drag that shapes a pose, or not.
+               c.h.v,
+               (&TextWindow::ScreenTogglePoseLocked),
+               (&TextWindow::ScreenHoverConstraint),
+               lockBox, lockPad.c_str(),
                // Delete it.
                c.h.v,
                (&TextWindow::ScreenDeleteConstraint),

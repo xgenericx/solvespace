@@ -721,6 +721,9 @@ public:
     // how many are, of a pose.
     void SetPoseDefines(hConstraint hc, int index, bool defines);
     int PoseDefiners(hGroup hg, int index);
+    // Lock dimensions against a drag that shapes a pose, or not; false if
+    // none of them could be.
+    bool LockAgainstShaping(const std::vector<hConstraint> &hcs, bool locked);
     // Whether the moves arrive at each pose as it's defined, and as the next
     // leaves it; if not, where and how not, a line for each.
     bool PoseMovesArriveAsDefined(hGroup hg, std::string *why);

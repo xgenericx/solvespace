@@ -790,7 +790,10 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         // And what the motion tools can do with it: watch dimensions through
         // the moves, or make them design variables; measure the clearance
         // between two things; preview the paths of points.
-        bool watchable = false, designable = false, signable = false;
+        // And in pose mode, lock them against a drag that shapes a pose.
+        bool watchable = false, designable = false, signable = false,
+             lockable = false, unlockable = false;
+        Group *active = SK.group.FindByIdNoOops(activeGroup);
         hEntity line = (gs.lineSegments == 1) ? gs.entity[0] : Entity::NO_ENTITY;
         for(hConstraint hc : gs.constraint) {
             Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -798,16 +801,31 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
             if(c->CanBeWatched() && !c->watched) watchable = true;
             if(c->CanBeDesignVariable() && !c->designVar) designable = true;
             if(gs.constraints == 1 && SS.RailOfDistance(hc, line).v) signable = true;
+            if(active && active->poseMode && c->group == active->h && c->CanBePosed()) {
+                if(c->poseLocked) {
+                    unlockable = true;
+                } else {
+                    lockable = true;
+                }
+            }
         }
-        Group *active = SK.group.FindByIdNoOops(activeGroup);
         bool clearance = (gs.n == 2 && gs.constraints == 0),
              paths = active && active->PoseModeActive() && gs.points + gs.entities > 0 &&
                      gs.constraints == 0;
         // A point, as an arm's base, with perhaps a line to measure from.
         bool chain = active && !active->PoseModeActive() && gs.points == 1 &&
                      gs.constraints == 0 && gs.n <= 1 + gs.lineSegments && gs.lineSegments <= 1;
-        if(watchable || designable || signable || clearance || paths || chain) {
+        if(watchable || designable || signable || clearance || paths || chain ||
+           lockable || unlockable) {
             menu->AddSeparator();
+        }
+        if(lockable) {
+            menu->AddItem(_("Lock Against Pose Drags"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_LOCK); });
+        }
+        if(unlockable) {
+            menu->AddItem(_("Unlock for Pose Drags"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_UNLOCK); });
         }
         if(signable) {
             menu->AddItem(_("Make Signed Along Its Line"),

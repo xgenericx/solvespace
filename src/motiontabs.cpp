@@ -849,6 +849,22 @@ void MotionWindow::MenuMotion(Command id) {
             if(SS.DimensionAsChain(gs.point[0], line)) SS.GW.ClearSelection();
             break;
         }
+        case Command::MOTION_LOCK:
+        case Command::MOTION_UNLOCK: {
+            SS.GW.GroupSelection();
+            bool lock = (id == Command::MOTION_LOCK);
+            if(SS.GW.gs.constraints == 0) {
+                Error(_("Select the dimensions to lock against a drag that shapes a pose, "
+                        "or to unlock."));
+                break;
+            }
+            if(!SS.LockAgainstShaping(SS.GW.gs.constraint, lock)) {
+                Error(lock ? _("Those dimensions are locked already, or can't take part in "
+                               "the moves between poses.")
+                           : _("None of those dimensions is locked."));
+            }
+            break;
+        }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
             if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);

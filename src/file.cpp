@@ -418,6 +418,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.watched",       'd',    &(SS.sv.c.watched)            },
     { 'c',  "Constraint.designVar",     'd',    &(SS.sv.c.designVar)          },
     { 'c',  "Constraint.signedValue",   'd',    &(SS.sv.c.signedValue)        },
+    { 'c',  "Constraint.poseLocked",    'd',    &(SS.sv.c.poseLocked)         },
     { 'c',  "Constraint.comment",       'S',    &(SS.sv.c.comment)            },
     { 'c',  "Constraint.alias",         'S',    &(SS.sv.c.alias)              },
     { 'c',  "Constraint.disp.offset.x", 'f',    &(SS.sv.c.disp.offset.x)      },

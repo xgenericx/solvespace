@@ -488,17 +488,36 @@ bool ConstraintBase::IsPoseEditable() const {
 }
 
 // Whether it's left free by a drag that shapes its group into a pose, so
-// that the drag can turn the joints that it would otherwise hold.
+// that the drag can turn the joints that it would otherwise hold; unless
+// it's locked against that.
 bool ConstraintBase::FreeWhileShaping() const {
     Group *g = SK.group.FindByIdNoOops(group);
-    return g && g->poseEditDrag && IsPoseEditable();
+    return g && g->poseEditDrag && IsPoseEditable() && !poseLocked;
+}
+
+// Whether a drag that shapes its group into a pose keeps it as it is, being
+// locked against that, though it would otherwise be left free, or measure.
+bool ConstraintBase::LockedWhileShaping() const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    return poseLocked && g && g->poseEditDrag && CanBePosed();
 }
 
 // Whether it only measures, generating no equations: if a drag that shapes a
-// pose leaves it free; or, taking part in the moves between poses, if it's
-// free in the move that its group is in, or while a pose is edited, the move
-// to that pose; or else if it's a reference dimension.
+// pose leaves it free, and not if that keeps it as it is; or as it would
+// without the drag.
 bool ConstraintBase::ActsAsReference() const {
+    int definitionOf;
+    if(!InDefinitionCheck(&definitionOf) && !limitHeld) {
+        if(FreeWhileShaping()) return true;
+        if(LockedWhileShaping()) return false;
+    }
+    return ActsAsReferenceApartFromDrag();
+}
+
+// Taking part in the moves between poses, if it's free in the move that its
+// group is in, or while a pose is edited, the move to that pose; or else if
+// it's a reference dimension.
+bool ConstraintBase::ActsAsReferenceApartFromDrag() const {
     // Solved as only what defines a pose says: that, and what's held, which
     // is the mechanism as much as its lengths; the rest only measures.
     int definitionOf;
@@ -508,7 +527,6 @@ bool ConstraintBase::ActsAsReference() const {
     }
     // Held at a limit, it's held there.
     if(limitHeld) return false;
-    if(FreeWhileShaping()) return true;
     // Where two moves are blended, the joints drive; of the rest, those held
     // through both moves are held, and the others only measure.
     Group *g = SK.group.FindByIdNoOops(group);

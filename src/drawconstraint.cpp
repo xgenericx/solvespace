@@ -39,9 +39,15 @@ std::string Constraint::Label(bool marked) const {
         if(past < 0) result += " <";
     }
     // What drives the move that the group is in, in pose mode, is drawn
-    // bolder, in the colour of the paths; it needs no word for it too.
-    if(ActsAsReference() && !FreeWhileShaping()) {
+    // bolder, in the colour of the paths; it needs no word for it too. As
+    // without a drag, which shapes a pose, so that the word stays put.
+    if(ActsAsReferenceApartFromDrag()) {
         result += " REF";
+    }
+    // And while a pose is shaped, what a drag can't change.
+    if(poseLocked && CanBePosed()) {
+        Group *g = SK.group.FindByIdNoOops(group);
+        if(g && g->PoseShaping()) result += " LOCKED";
     }
     // And what it follows, if it follows a joint angle.
     if(ConstraintBase *leader = JointLeader()) {

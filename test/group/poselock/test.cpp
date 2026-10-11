@@ -1,0 +1,438 @@
+#include "solvespace.h"
+
+#include "harness.h"
+
+// Dimensions locked against a drag that shapes a pose: the drag changes the
+// rest, and they're kept as they are, though they still drive the moves.
+
+// The headless build has no menus, but the menu commands record undo state,
+// which updates the Undo and Redo menu items.
+class NullMenuItem : public Platform::MenuItem {
+public:
+    void SetAccelerator(Platform::KeyboardEvent accel) override {}
+    void SetIndicator(Indicator type) override {}
+    void SetEnabled(bool enabled) override {}
+    void SetActive(bool active) override {}
+};
+
+static void StubUndoMenus() {
+    if(!SS.GW.undoMenuItem) SS.GW.undoMenuItem = std::make_shared<NullMenuItem>();
+    if(!SS.GW.redoMenuItem) SS.GW.redoMenuItem = std::make_shared<NullMenuItem>();
+}
+
+static Vector PointAt(hEntity he) {
+    return SK.GetEntity(he)->PointGetNum();
+}
+
+static hRequest AddLine(Vector a, Vector b) {
+    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(hr.entity(1))->PointForceTo(a);
+    SK.GetEntity(hr.entity(2))->PointForceTo(b);
+    return hr;
+}
+
+static hConstraint AddConstraint(Constraint::Type type, hEntity ptA, hEntity ptB,
+                                 hEntity entityA, hEntity entityB, double value) {
+    Constraint c = {};
+    c.group = SS.GW.activeGroup;
+    c.workplane = SS.GW.ActiveWorkplane();
+    c.type = type;
+    c.ptA = ptA;
+    c.ptB = ptB;
+    c.entityA = entityA;
+    c.entityB = entityB;
+    c.valA = value;
+    return Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+}
+
+static void RunCommand(std::vector<hConstraint> constraints, Command cmd) {
+    StubUndoMenus();
+    SS.GW.ClearSelection();
+    for(hConstraint hc : constraints) SS.GW.MakeSelected(hc);
+    Constraint::MenuConstrain(cmd);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+static Constraint *Get(hConstraint hc) {
+    return SK.GetConstraint(hc);
+}
+
+static void SetValue(hConstraint hc, double value) {
+    Get(hc)->ApplyEditedValue(ssprintf("%.17g", value));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+static Group *G() {
+    return SK.GetGroup(SS.GW.activeGroup);
+}
+
+static bool Solved() {
+    return G()->IsSolvedOkay();
+}
+
+static bool Close(double a, double b) {
+    return fabs(a - b) < 1e-3;
+}
+
+static bool CloseTo(Vector a, Vector b) {
+    return a.Minus(b).Magnitude() < 1e-3;
+}
+
+static bool Locked(hConstraint hc) {
+    return Get(hc)->Label(/*marked=*/false).find(" LOCKED") != std::string::npos;
+}
+
+// A planar arm, fully constrained: a fixed base line along x to the shoulder
+// at the origin, then two links, each with a length, and at each joint a
+// joint angle, measured from straight on.
+struct Arm {
+    hEntity shoulder, elbow, tip, baseLine;
+    hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
+    hConstraint tipX, tipY;
+};
+
+static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
+    // Without the fixture's two lines, which are free, so that the arm is
+    // all there is and has no degrees of freedom.
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    Arm arm = {};
+    hRequest base  = AddLine(Vector::From(-10, 0, 0), Vector::From(0, 0, 0));
+    double a1 = shoulderDegrees * PI / 180, a2 = (shoulderDegrees + elbowDegrees) * PI / 180;
+    Vector elbow = Vector::From(upper * cos(a1), upper * sin(a1), 0);
+    Vector tip = elbow.Plus(Vector::From(lower * cos(a2), lower * sin(a2), 0));
+    hRequest link1 = AddLine(Vector::From(0, 0, 0), elbow);
+    hRequest link2 = AddLine(elbow, tip);
+    arm.shoulder = link1.entity(1);
+    arm.elbow = link1.entity(2);
+    arm.tip = link2.entity(2);
+    arm.baseLine = base.entity(0);
+
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, base.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    Constraint::ConstrainCoincident(base.entity(2), link1.entity(1));
+    Constraint::ConstrainCoincident(link1.entity(2), link2.entity(1));
+
+    arm.upperLength = AddConstraint(Constraint::Type::PT_PT_DISTANCE,
+                                    link1.entity(1), link1.entity(2), {}, {}, upper);
+    arm.lowerLength = AddConstraint(Constraint::Type::PT_PT_DISTANCE,
+                                    link2.entity(1), link2.entity(2), {}, {}, lower);
+    arm.shoulderAngle = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                      base.entity(0), link1.entity(0), 0);
+    arm.elbowAngle = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                   link1.entity(0), link2.entity(0), 0);
+    Get(arm.shoulderAngle)->ModifyToSatisfy();
+    Get(arm.elbowAngle)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    RunCommand({ arm.shoulderAngle }, Command::JOINT_ANGLE);
+    RunCommand({ arm.elbowAngle }, Command::JOINT_ANGLE);
+    return arm;
+}
+
+// Where the tip of the arm is, in x and y, as reference dimensions, which
+// only measure: the signed distances from it to the base line and to a fixed
+// line through the shoulder across it.
+static void AddTipCoordinates(Arm *arm) {
+    hRequest across = AddLine(Vector::From(0, -5, 0), Vector::From(0, 5, 0));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, across.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    arm->tipY = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, arm->tip, {},
+                              arm->baseLine, {}, 0);
+    arm->tipX = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, arm->tip, {},
+                              across.entity(0), {}, 0);
+    for(hConstraint hc : { arm->tipX, arm->tipY }) {
+        Get(hc)->reference = true;
+        Get(hc)->ModifyToSatisfy();
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+// Where the tip of the arm is for these joint angles and lengths.
+static Vector Reach(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
+    double a1 = shoulderDegrees * PI / 180, a2 = (shoulderDegrees + elbowDegrees) * PI / 180;
+    return Vector::From(upper * cos(a1) + lower * cos(a2), upper * sin(a1) + lower * sin(a2), 0);
+}
+
+// The arm taught pose A at 30, 45, 10, 8 and pose B at 100, -60, 10, 12: so
+// the joints and the lower link's length drive the move, and the upper
+// link's length is held.
+static Arm TaughtArm(bool tip = false) {
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    if(tip) AddTipCoordinates(&arm);
+    SS.TeachPose(SS.GW.activeGroup, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SetValue(arm.lowerLength, 12);
+    SS.TeachPose(SS.GW.activeGroup, 1);
+    return arm;
+}
+
+// Drag a point to another, a little at a time, as by the mouse, until it's
+// there or can get no nearer; then let go.
+static void DragPointTo(hEntity he, Vector target) {
+    SS.GW.pending.point = he;
+    Vector from = PointAt(he);
+    for(int i = 1; i <= 40; i++) {
+        double t = min(1.0, i / 20.0);
+        SK.GetEntity(he)->PointForceTo(from.Plus(target.Minus(from).ScaledBy(t)));
+        SS.MarkGroupDirty(SS.GW.activeGroup);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.point = {};
+    SS.MarkGroupDirty(SS.GW.activeGroup);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+static void DragTipTo(const Arm &arm, Vector target) {
+    DragPointTo(arm.tip, target);
+}
+
+// A length that drives the move, locked, is kept by a drag that edits a pose,
+// which turns the joints alone; and still drives the move. Unlocked, the drag
+// changes it again.
+TEST_CASE(locked_driver_kept_by_drag) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    CHECK_TRUE(G()->PoseEditing() == 0);
+    CHECK_TRUE(Get(arm.lowerLength)->DrivesChosenMove());
+
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.lowerLength }, true));
+    CHECK_TRUE(Get(arm.lowerLength)->poseLocked);
+    CHECK_TRUE(Locked(arm.lowerLength));
+    // Locked already, there's nothing to do.
+    CHECK_FALSE(SS.LockAgainstShaping({ arm.lowerLength }, true));
+
+    // Further than the arm reaches with the lower link as it is, so that the
+    // drag, if it could, would lengthen it.
+    Vector target = Reach(40, 20, 10, 10);
+    CHECK_TRUE(target.Magnitude() > 18.5);
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->PoseEditing() == 0);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 8);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[0], 8);
+    CHECK_FALSE(CloseTo(PointAt(arm.tip), target));
+    // The joints turned toward it, and are what the pose records.
+    CHECK_FALSE(Close(Get(arm.shoulderAngle)->poseValue[0], 30));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], Get(arm.shoulderAngle)->valA);
+    CHECK_TRUE(Get(arm.lowerLength)->DrivesChosenMove());
+
+    // Still driving the move, from 8 at A to 12 at B.
+    SS.StopPoseEdit(hg);
+    CHECK_FALSE(Locked(arm.lowerLength));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_TRUE(Close(Get(arm.lowerLength)->valA, 10));
+
+    // Unlocked, the drag reaches, changing the length.
+    SS.EditPose(hg, 0);
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.lowerLength }, false));
+    CHECK_FALSE(Get(arm.lowerLength)->poseLocked);
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_TRUE(Get(arm.lowerLength)->poseValue[0] > 8.5);
+}
+
+// A joint locked, the drag shapes the pose by the rest.
+TEST_CASE(locked_joint_kept_by_drag) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    SS.LockAgainstShaping({ arm.shoulderAngle }, true);
+
+    Vector target = Reach(30, 70, 10, 9);
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 30);
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->poseValue[0], 70));
+    CHECK_TRUE(Close(Get(arm.lowerLength)->poseValue[0], 9));
+    // Not B.
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], -60);
+}
+
+// What only measures, locked, is kept as it measured: the tip's height, so
+// that the drag moves the tip only across, by the joints.
+TEST_CASE(locked_reference_kept_by_drag) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm(/*tip=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Get(arm.tipY)->ActsAsReference());
+    Vector tip = PointAt(arm.tip);
+    double height = Get(arm.tipY)->valA;
+
+    SS.LockAgainstShaping({ arm.tipY }, true);
+    Vector target = tip.Plus(Vector::From(1, 1, 0));
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Close(PointAt(arm.tip).y, tip.y));
+    CHECK_TRUE(Close(PointAt(arm.tip).x, target.x));
+    CHECK_TRUE(Close(Get(arm.tipY)->valA, height));
+    // And between drags, it only measures again.
+    CHECK_TRUE(Get(arm.tipY)->ActsAsReference());
+    std::string label = Get(arm.tipY)->Label(/*marked=*/false);
+    CHECK_TRUE(label.find(" REF") != std::string::npos);
+    CHECK_TRUE(label.find(" LOCKED") != std::string::npos);
+}
+
+// With everything that drives the move locked, a drag can't shape the pose,
+// and leaves it as it was.
+TEST_CASE(everything_locked) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    SS.LockAgainstShaping({ arm.shoulderAngle, arm.elbowAngle, arm.lowerLength }, true);
+    Vector tip = PointAt(arm.tip);
+
+    DragTipTo(arm, Reach(40, 60, 10, 9));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), tip));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 30);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], 45);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[0], 8);
+    // Typing still changes one.
+    SetValue(arm.elbowAngle, 50);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], 50);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), Reach(30, 50, 10, 8)));
+}
+
+// In pose mode before there are two poses, a drag turns the joints; but not
+// one that's locked.
+TEST_CASE(locked_before_two_poses) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseShaping());
+    SS.LockAgainstShaping({ arm.shoulderAngle }, true);
+    CHECK_TRUE(Locked(arm.shoulderAngle));
+
+    Vector target = Reach(30, 60, 10, 8);
+    DragTipTo(arm, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), target));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 30);
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->valA, 60));
+}
+
+// An arm of three links, with its tip's position locked: dragging the elbow
+// changes how the arm bends, and the tip stays where it is.
+TEST_CASE(locked_tip_while_the_elbow_is_dragged) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    hRequest base = AddLine(Vector::From(-10, 0, 0), Vector::From(0, 0, 0));
+    std::vector<Vector> at = { Vector::From(0, 0, 0), Vector::From(8, 6, 0),
+                               Vector::From(14, 12, 0), Vector::From(18, 8, 0) };
+    std::vector<hRequest> links;
+    for(int i = 0; i < 3; i++) links.push_back(AddLine(at[i], at[i + 1]));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, base.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    Constraint::ConstrainCoincident(base.entity(2), links[0].entity(1));
+    std::vector<hConstraint> joints;
+    hEntity before = base.entity(0);
+    for(int i = 0; i < 3; i++) {
+        if(i > 0) Constraint::ConstrainCoincident(links[i - 1].entity(2), links[i].entity(1));
+        AddConstraint(Constraint::Type::PT_PT_DISTANCE, links[i].entity(1), links[i].entity(2),
+                      {}, {}, at[i + 1].Minus(at[i]).Magnitude());
+        hConstraint angle = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                          before, links[i].entity(0), 0);
+        Get(angle)->ModifyToSatisfy();
+        joints.push_back(angle);
+        before = links[i].entity(0);
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    for(hConstraint hc : joints) RunCommand({ hc }, Command::JOINT_ANGLE);
+    Arm arm = {};
+    arm.tip = links[2].entity(2);
+    arm.baseLine = base.entity(0);
+    AddTipCoordinates(&arm);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 0);
+
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    hEntity elbow = links[0].entity(2);
+    Vector tip = PointAt(arm.tip), from = PointAt(elbow);
+    double shoulder = Get(joints[0])->valA;
+
+    SS.LockAgainstShaping({ arm.tipX, arm.tipY }, true);
+    Vector target = from.Plus(Vector::From(-1, 1, 0));
+    DragPointTo(elbow, target);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), tip));
+    CHECK_FALSE(Close(Get(joints[0])->valA, shoulder));
+    CHECK_TRUE(PointAt(elbow).Minus(from).Magnitude() > 0.5);
+
+    // Not locked, the drag takes the tip with it.
+    SS.LockAgainstShaping({ arm.tipX, arm.tipY }, false);
+    DragPointTo(elbow, from);
+    CHECK_TRUE(Solved());
+    CHECK_FALSE(CloseTo(PointAt(arm.tip), tip));
+}
+
+// Locked by the menu, from what's selected; undone; and saved.
+TEST_CASE(locked_by_menu_undone_and_saved) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.shoulderAngle);
+    SS.GW.MakeSelected(arm.lowerLength);
+    MotionWindow::MenuMotion(Command::MOTION_LOCK);
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseLocked);
+    CHECK_TRUE(Get(arm.lowerLength)->poseLocked);
+    CHECK_FALSE(Get(arm.elbowAngle)->poseLocked);
+
+    SS.UndoUndo();
+    CHECK_FALSE(Get(arm.shoulderAngle)->poseLocked);
+    CHECK_FALSE(Get(arm.lowerLength)->poseLocked);
+    SS.UndoRedo();
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseLocked);
+
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.lowerLength);
+    MotionWindow::MenuMotion(Command::MOTION_UNLOCK);
+    CHECK_FALSE(Get(arm.lowerLength)->poseLocked);
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "locked.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    std::string data;
+    CHECK_TRUE(ReadFile(path, &data));
+    // Written only for what's locked.
+    size_t at = data.find("Constraint.poseLocked=1");
+    CHECK_TRUE(at != std::string::npos);
+    CHECK_TRUE(data.find("Constraint.poseLocked", at + 1) == std::string::npos);
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseLocked);
+    CHECK_FALSE(Get(arm.lowerLength)->poseLocked);
+}

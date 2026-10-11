@@ -992,6 +992,23 @@ void SolveSpaceUI::SetPoseDefines(hConstraint hc, int index, bool defines) {
     GenerateAll();
 }
 
+// Of those that can be posed, so that a drag shapes a pose by the rest. That
+// changes nothing until a drag does, so there's nothing to solve again.
+bool SolveSpaceUI::LockAgainstShaping(const std::vector<hConstraint> &hcs, bool locked) {
+    std::vector<hConstraint> which;
+    for(hConstraint hc : hcs) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        if(c && c->CanBePosed() && (c->poseLocked != 0) != locked) which.push_back(hc);
+    }
+    if(which.empty()) return false;
+    UndoRemember();
+    for(hConstraint hc : which) SK.GetConstraint(hc)->poseLocked = locked ? 1 : 0;
+    unsaved = true;
+    GW.Invalidate();
+    ScheduleShowTW();
+    return true;
+}
+
 int SolveSpaceUI::PoseDefiners(hGroup hg, int index) {
     int count = 0;
     for(const Constraint &c : SK.constraint) {
