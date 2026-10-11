@@ -978,6 +978,9 @@ public:
         // And of which solve at each step each was made, to make again only
         // those of the steps solved again.
         std::vector<uint64_t>                               frameSolve;
+        // And how many of each step's pieces each of the lines and curves that
+        // move is, in turn, to tell which piece is of which.
+        std::vector<std::vector<int>>                       curvePieces;
         // And where moves are blended, the paths that the points take through
         // the blend instead, each solved for: for each point, one for each.
         std::vector<std::vector<Vector>>                    blendPaths;
@@ -988,14 +991,27 @@ public:
     // through, from the first pose to the last: drawn bold, its outside, and
     // thinner, round any holes in it, where nothing ever goes. In the group's
     // workplane, or for one in 3d, the plane of the screen, as it's seen. Found
-    // again whenever what it's found from changes, which key says.
+    // again whenever what it's found from changes, which key says. Or one of
+    // each body, as perBody: of the lines and curves that move together, each
+    // loop with which body it's of, in turn, as found, which colours it.
     struct {
         bool                                shown;
+        bool                                perBody;
         uint64_t                            key;
         std::vector<std::vector<Vector>>    loops;
         std::vector<char>                   hole;
+        std::vector<int>                    body;
+        int                                 bodies;
     } poseEnvelope;
     void UpdatePoseEnvelope();
+    // Which of the lines and curves that move, as the preview's frames are of
+    // them, are of the same body: keeping their distances apart, wherever
+    // they're solved and within the poses. Numbered in turn from the first;
+    // returns how many. One whose pieces aren't as many at every step is a
+    // body of its own.
+    static int PreviewBodies(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
+                             const std::vector<std::vector<int>> &curvePieces,
+                             const std::vector<int> &flags, std::vector<int> *bodyOf);
     // That outline, of the lines and curves at each sample, and what sweeps
     // between one sample and the next, where both are solved and within the
     // poses, laid flat in the plane through origin along u and v, and found

@@ -352,11 +352,17 @@ void TextWindow::ScreenPoseChangeSteps(int link, uint32_t v) {
 void TextWindow::ScreenPosePreview(int link, uint32_t v) {
     SS.TogglePosePreview(hGroup{ v });
 }
-// The outline of all that the preview sweeps through, shown or not; shown,
-// with the preview, which it's of, if that isn't already.
+// The outline of all that the preview sweeps through, shown or not, or one of
+// each body, or not; shown, with the preview, which it's of, if that isn't
+// already.
 void TextWindow::ScreenPoseEnvelope(int link, uint32_t v) {
     hGroup hg = { v };
-    SS.poseEnvelope.shown = !SS.poseEnvelope.shown;
+    if(link == 'b') {
+        SS.poseEnvelope.perBody = !SS.poseEnvelope.perBody;
+        if(SS.poseEnvelope.perBody) SS.poseEnvelope.shown = true;
+    } else {
+        SS.poseEnvelope.shown = !SS.poseEnvelope.shown;
+    }
     SS.poseEnvelope.key = 0;
     if(SS.poseEnvelope.shown && SS.posePreview.group != hg) SS.TogglePosePreview(hg);
     SS.GW.Invalidate();
@@ -757,10 +763,11 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
            speedText.c_str(), hg.v, &ScreenPoseChangeSpeed, totalText.c_str(),
            hg.v, &ScreenShowMotion);
     Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E in each move   %Fl%Ll%D%f%s%E "
-                  "path preview   %Fl%Ll%D%f%s%E envelope",
+                  "path preview   %Fl%Ll%D%f%s%E envelope  %Fl%Lb%D%f%s%E per body",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
            hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE,
-           hg.v, &ScreenPoseEnvelope, SS.poseEnvelope.shown ? CHECK_TRUE : CHECK_FALSE);
+           hg.v, &ScreenPoseEnvelope, SS.poseEnvelope.shown ? CHECK_TRUE : CHECK_FALSE,
+           hg.v, &ScreenPoseEnvelope, SS.poseEnvelope.perBody ? CHECK_TRUE : CHECK_FALSE);
     // Which move's drivers the reference checkboxes choose is the one that S
     // is in, and at a pose, the move to it, which the pose has the drivers of.
     Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");

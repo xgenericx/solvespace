@@ -131,6 +131,68 @@ TEST_CASE(only_where_it_goes) {
     CHECK_TRUE(loops.empty());
 }
 
+// Of a two-link arm, as the preview has it, piece by piece: the first link and
+// a bracket fixed to it, turning about the origin; the second link, and a
+// curve of three pieces fixed to it, turning about the first's end the other
+// way; a rod that stretches between the two; and one drawn in more pieces at
+// some steps than others. The links are two bodies, the rod and the last each
+// one of their own.
+TEST_CASE(bodies_from_the_motion) {
+    Frames frames;
+    std::vector<std::vector<int>> curvePieces;
+    std::vector<int> flags;
+    for(int j = 0; j <= 20; j++) {
+        double a = (10 + 4.0 * j) * PI / 180, b = (-30.0 * j / 20) * PI / 180 + a;
+        Vector d = Vector::From(cos(a), sin(a), 0), n = Vector::From(-sin(a), cos(a), 0),
+               e = Vector::From(cos(b), sin(b), 0), m = Vector::From(-sin(b), cos(b), 0);
+        Vector elbow = d.ScaledBy(10), tip = elbow.Plus(e.ScaledBy(8));
+        std::vector<std::pair<Vector, Vector>> frame;
+        frame.push_back({ ORIGIN, elbow });
+        frame.push_back({ d.ScaledBy(5), d.ScaledBy(5).Plus(n.ScaledBy(2)) });
+        frame.push_back({ elbow, tip });
+        Vector c0 = elbow.Plus(e.ScaledBy(4)), c1 = c0.Plus(m.ScaledBy(1)),
+               c2 = c1.Plus(e.ScaledBy(1)), c3 = c2.Plus(m.ScaledBy(-1));
+        frame.push_back({ c0, c1 });
+        frame.push_back({ c1, c2 });
+        frame.push_back({ c2, c3 });
+        frame.push_back({ d.ScaledBy(5), elbow.Plus(e.ScaledBy(4)) });
+        int split = (j % 2) ? 2 : 1;
+        for(int k = 0; k < split; k++) {
+            frame.push_back({ tip.Plus(n.ScaledBy((double)k / split)),
+                              tip.Plus(n.ScaledBy((double)(k + 1) / split)) });
+        }
+        frames.push_back(frame);
+        curvePieces.push_back({ 1, 1, 1, 3, 1, split });
+        flags.push_back(SolveSpaceUI::POSE_SAMPLE_OK);
+    }
+    // Not told by what failed to solve, nor what's beyond the poses.
+    frames[7][1].second = Vector::From(500, 500, 0);
+    flags[7] = SolveSpaceUI::POSE_SAMPLE_FAILED;
+    frames[20][2].second = Vector::From(-500, 0, 0);
+    flags[20] = SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED;
+    std::vector<int> bodyOf;
+    int bodies = SolveSpaceUI::PreviewBodies(frames, curvePieces, flags, &bodyOf);
+    CHECK_TRUE(bodies == 4);
+    CHECK_TRUE(bodyOf == std::vector<int>({ 0, 0, 1, 1, 2, 3 }));
+
+    // Where its joint doesn't turn, the second link moves with the first.
+    for(size_t j = 0; j < frames.size(); j++) {
+        double a = (10 + 4.0 * j) * PI / 180;
+        Vector d = Vector::From(cos(a), sin(a), 0);
+        frames[j] = { { ORIGIN, d.ScaledBy(10) }, { d.ScaledBy(10), d.ScaledBy(18) } };
+        curvePieces[j] = { 1, 1 };
+    }
+    flags.assign(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    bodies = SolveSpaceUI::PreviewBodies(frames, curvePieces, flags, &bodyOf);
+    CHECK_TRUE(bodies == 1);
+    CHECK_TRUE(bodyOf == std::vector<int>({ 0, 0 }));
+
+    // And nothing, where it's not told which piece is of which.
+    curvePieces.clear();
+    CHECK_TRUE(SolveSpaceUI::PreviewBodies(frames, curvePieces, flags, &bodyOf) == 0);
+    CHECK_TRUE(bodyOf.empty());
+}
+
 static hRequest AddLine(Vector a, Vector b) {
     hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
     SK.GetEntity(hr.entity(1))->PointForceTo(a);
@@ -173,11 +235,8 @@ static bool InsideOrNear(Vector p, const std::vector<Vector> &loop, double tol) 
     return in;
 }
 
-// An arm moving between two poses, previewed with its envelope: by the
-// checkbox, which turns the preview on with it; round everything that moves,
-// at every step; and found again when the moves change.
-TEST_CASE(arm_envelope) {
-    CHECK_LOAD("workplane.slvs");
+// A two-link arm on a fixed base, moving between two poses, in pose mode.
+static hGroup MakeArm(hConstraint *elbowOut) {
     StubUndoMenus();
     SK.request.RemoveById(hRequest{ 4 });
     SK.request.RemoveById(hRequest{ 5 });
@@ -214,6 +273,18 @@ TEST_CASE(arm_envelope) {
     SetValue(elbow, 60);
     SS.TeachPose(hg, 1);
     SS.SetPoseMode(hg, true);
+    *elbowOut = elbow;
+    return hg;
+}
+
+// The arm previewed with its envelope: by the checkbox, which turns the
+// preview on with it; round everything that moves, at every step; and found
+// again when the moves change.
+TEST_CASE(arm_envelope) {
+    CHECK_LOAD("workplane.slvs");
+    SS.poseEnvelope.shown = SS.poseEnvelope.perBody = false;
+    hConstraint elbow;
+    hGroup hg = MakeArm(&elbow);
     CHECK_TRUE(SK.GetGroup(hg)->PoseModeActive());
 
     CHECK_FALSE(SS.posePreview.group == hg);
@@ -275,4 +346,61 @@ TEST_CASE(arm_envelope) {
     SS.UpdatePoseEnvelope();
     CHECK_TRUE(env.loops.empty());
     CHECK_TRUE(SS.posePreview.group == hg);
+}
+
+// One of each body: by its checkbox, which shows the envelope, and with it the
+// preview; the two links, each round all of its own and not of the other's,
+// the fixed base none; and one of all again, unticked.
+TEST_CASE(envelope_per_body) {
+    CHECK_LOAD("workplane.slvs");
+    SS.poseEnvelope.shown = SS.poseEnvelope.perBody = false;
+    hConstraint elbow;
+    hGroup hg = MakeArm(&elbow);
+    TextWindow::ScreenPoseEnvelope('b', hg.v);
+    CHECK_TRUE(SS.poseEnvelope.perBody);
+    CHECK_TRUE(SS.poseEnvelope.shown);
+    CHECK_TRUE(SS.posePreview.group == hg);
+    SS.UpdatePoseEnvelope();
+    const auto &env = SS.poseEnvelope;
+    CHECK_TRUE(env.bodies == 2);
+    CHECK_TRUE(env.body.size() == env.loops.size());
+    // Each body's outside, one each, as the links are, first to last.
+    int outside[2] = { -1, -1 };
+    for(size_t i = 0; i < env.loops.size(); i++) {
+        if(env.hole[i]) continue;
+        CHECK_TRUE(outside[env.body[i]] < 0);
+        outside[env.body[i]] = (int)i;
+    }
+    CHECK_TRUE(outside[0] >= 0 && outside[1] >= 0);
+    const auto &frames = SS.posePreview.frames;
+    CHECK_TRUE(SS.posePreview.curvePieces.size() == frames.size());
+    double h = 2 * 18.0 / 600;
+    bool own = true, others = false;
+    for(size_t j = 0; j < frames.size(); j++) {
+        if(SS.posePreview.flags[j] != SolveSpaceUI::POSE_SAMPLE_OK) continue;
+        CHECK_TRUE(SS.posePreview.curvePieces[j] == std::vector<int>({ 1, 1 }));
+        for(int b : { 0, 1 }) {
+            for(const Vector &p : { frames[j][b].first, frames[j][b].second }) {
+                if(!InsideOrNear(p, env.loops[outside[b]], 2 * h)) own = false;
+            }
+        }
+        Vector middle = frames[j][0].first.Plus(frames[j][0].second).ScaledBy(0.5);
+        if(InsideOrNear(middle, env.loops[outside[1]], 2 * h)) others = true;
+        if(InsideOrNear(frames[j][1].second, env.loops[outside[0]], 2 * h)) others = true;
+    }
+    CHECK_TRUE(own);
+    // The first link never reaches out to where the second's end goes, nor
+    // the second back to the first's middle.
+    CHECK_FALSE(others);
+    SS.GW.offset = Vector::From(-4, -7, 0);
+    SS.GW.scale = 14;
+    CHECK_RENDER("render-bodies.png");
+
+    TextWindow::ScreenPoseEnvelope('b', hg.v);
+    CHECK_FALSE(SS.poseEnvelope.perBody);
+    CHECK_TRUE(SS.poseEnvelope.shown);
+    SS.UpdatePoseEnvelope();
+    CHECK_TRUE(env.bodies == 1);
+    for(int b : env.body) CHECK_TRUE(b == 0);
+    SS.poseEnvelope.shown = false;
 }

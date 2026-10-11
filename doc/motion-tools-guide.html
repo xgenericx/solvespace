@@ -196,6 +196,23 @@ already.</p>
       seen on the screen, found again as you turn the view.</li>
   <li>It's accurate to about a 600th of the size of the whole sweep.</li>
 </ul>
+<p>Tick <b>per body</b> beside it for one outline for each body instead, each in
+its own colour (gold, green, violet, orange, pink, blue, then round again). It
+turns the envelope on too. SolveSpace has no bodies of its own, so they're found
+from the motion: lines and curves that keep their distances from each other at
+every step are one body. So:</p>
+<ul>
+  <li>Two links meeting at a pin are two bodies, since their far ends move apart
+      as the joint turns. A bracket drawn on a link is part of the link.</li>
+  <li>A joint that never turns between the poses leaves the links on either side
+      of it as one body, since they really do sweep as one.</li>
+  <li>Something that stretches, like a rod drawn between two links, is a body of
+      its own. So is a curve drawn in more pieces at some steps than others.</li>
+  <li>What doesn't move, the base say, has no outline.</li>
+  <li>Neighbouring bodies' outlines overlap and share edges, like the path a
+      link's end takes, which is the next link's inner edge too. Where two run
+      together the later body's colour shows.</li>
+</ul>
 
 <h3 id="chain">An arm drawn without dimensions</h3>
 <p>Draw the arm's links as lines, end to end from its base, snapping each to the

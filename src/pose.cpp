@@ -1081,6 +1081,7 @@ void SolveSpaceUI::ClearPosePreview() {
     posePreview.paths.clear();
     posePreview.flags.clear();
     posePreview.frames.clear();
+    posePreview.curvePieces.clear();
     posePreview.blendPaths.clear();
     poseWalk.dirty = true;
 }
@@ -1416,6 +1417,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     posePreview.paths.clear();
     posePreview.flags.clear();
     posePreview.frames.clear();
+    posePreview.curvePieces.clear();
     posePreview.blendPaths.clear();
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     if(!g || !g->PoseModeActive()) {
@@ -2053,15 +2055,20 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         showAsBefore();
         GW.previewDirty = wasDirty;
         if(showSoFar) {
+            if(posePreview.curvePieces.size() != (size_t)count) {
+                posePreview.curvePieces.assign(count, std::vector<int>());
+            }
             for(int j = 0; j < count; j++) {
                 if(!known[j]) continue;
                 posePreview.flags[j] = flagsSoFar[j];
                 for(size_t i = 0; i < points.size(); i++) posePreview.paths[i][j] = pathsSoFar[i][j];
                 Pieces &frame = posePreview.frames[j];
                 frame.clear();
+                posePreview.curvePieces[j].clear();
                 for(size_t i = 0; i < curves.size(); i++) {
                     if(!walkCache.curveMoves[i]) continue;
                     frame.insert(frame.end(), curveAt[i][j].begin(), curveAt[i][j].end());
+                    posePreview.curvePieces[j].push_back((int)curveAt[i][j].size());
                 }
                 if(posePreview.frameSolve.size() == (size_t)count) {
                     posePreview.frameSolve[j] = solveOf[j];
@@ -2282,15 +2289,25 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     walkCache.curveMoves = moving;
     posePreview.frames.assign(count, Pieces());
     posePreview.frameSolve = solveOf;
+    posePreview.curvePieces.assign(count, std::vector<int>());
+    bool samePieces = sameMoving && shownPreview.curvePieces.size() == (size_t)count;
     for(int j = 0; j < count; j++) {
         Pieces &frame = posePreview.frames[j];
         if(sameMoving && solveOf[j] != 0 && shownPreview.frameSolve[j] == solveOf[j]) {
             frame = std::move(shownPreview.frames[j]);
+            if(samePieces) {
+                posePreview.curvePieces[j] = std::move(shownPreview.curvePieces[j]);
+                continue;
+            }
+            for(size_t i = 0; i < curves.size(); i++) {
+                if(moving[i]) posePreview.curvePieces[j].push_back((int)curveAt[i][j].size());
+            }
             continue;
         }
         for(size_t i = 0; i < curves.size(); i++) {
             if(!moving[i]) continue;
             frame.insert(frame.end(), curveAt[i][j].begin(), curveAt[i][j].end());
+            posePreview.curvePieces[j].push_back((int)curveAt[i][j].size());
         }
     }
 }

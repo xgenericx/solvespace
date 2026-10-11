@@ -1453,6 +1453,115 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
     }
 }
 
+// Told by a few points along each, from end to end: where two keep the
+// distances between those points the same at every step as at the first, they
+// move as one. Joined together as found, so that each body's lines and curves
+// need only be told against one of the others; and those that don't, mostly
+// told at a step or two, the steps taken coarsely first.
+int SolveSpaceUI::PreviewBodies(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
+                                const std::vector<std::vector<int>> &curvePieces,
+                                const std::vector<int> &flags, std::vector<int> *bodyOf) {
+    bodyOf->clear();
+    auto told = [&](size_t j) {
+        if(j >= frames.size() || j >= curvePieces.size()) return false;
+        size_t sum = 0;
+        for(int n : curvePieces[j]) sum += (size_t)n;
+        return sum == frames[j].size();
+    };
+    size_t curves = 0;
+    for(size_t j = 0; j < frames.size(); j++) {
+        if(told(j)) {
+            curves = max(curves, curvePieces[j].size());
+        }
+    }
+    if(curves == 0) return 0;
+    std::vector<size_t> steps;
+    for(size_t j = 0; j < frames.size(); j++) {
+        if(j < flags.size() && flags[j] != POSE_SAMPLE_FAILED &&
+           flags[j] != POSE_SAMPLE_EXTRAPOLATED && told(j) && curvePieces[j].size() == curves) {
+            steps.push_back(j);
+        }
+    }
+    // Up to four points of each: its ends, and a third and two thirds along.
+    const int most = 4;
+    std::vector<int> pieces(curves, -1), at(curves, 0);
+    std::vector<char> own(curves, steps.empty() ? 1 : 0);
+    std::vector<Vector> points(steps.size() * curves * most);
+    for(size_t s = 0; s < steps.size(); s++) {
+        const auto &frame = frames[steps[s]];
+        size_t start = 0;
+        for(size_t m = 0; m < curves; m++) {
+            int n = curvePieces[steps[s]][m];
+            if(s == 0) pieces[m] = n;
+            if(n != pieces[m] || n == 0) own[m] = 1;
+            if(!own[m]) {
+                int ks[most] = { 0, (n + 1) / 3, (2 * n + 1) / 3, n };
+                int count = 0;
+                for(int r = 0; r < most; r++) {
+                    if(r > 0 && ks[r] == ks[r - 1]) continue;
+                    int k = ks[r];
+                    points[(s * curves + m) * most + count++] =
+                        (k < n) ? frame[start + k].first : frame[start + n - 1].second;
+                }
+                at[m] = count;
+            }
+            start += (size_t)n;
+        }
+    }
+    Vector lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE),
+           hi = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE);
+    for(const Vector &p : points) {
+        lo = Vector::From(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
+        hi = Vector::From(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
+    }
+    double tol = max(10 * LENGTH_EPS, 1e-6 * hi.Minus(lo).Magnitude());
+    std::vector<size_t> order;
+    std::vector<char> taken(steps.size(), 0);
+    size_t stride = 1;
+    while(stride * 2 < steps.size()) stride *= 2;
+    for(; stride >= 1; stride /= 2) {
+        for(size_t s = stride; s < steps.size(); s += stride) {
+            if(!taken[s]) order.push_back(s);
+            taken[s] = 1;
+        }
+    }
+    auto point = [&](size_t s, size_t m, int r) { return points[(s * curves + m) * most + r]; };
+    auto together = [&](size_t a, size_t b) {
+        for(size_t s : order) {
+            for(int ra = 0; ra < at[a]; ra++) {
+                for(int rb = 0; rb < at[b]; rb++) {
+                    double first = point(0, a, ra).Minus(point(0, b, rb)).Magnitude(),
+                           now = point(s, a, ra).Minus(point(s, b, rb)).Magnitude();
+                    if(fabs(now - first) > tol) return false;
+                }
+            }
+        }
+        return true;
+    };
+    std::vector<size_t> root(curves);
+    for(size_t m = 0; m < curves; m++) root[m] = m;
+    auto find = [&](size_t m) {
+        while(root[m] != m) m = root[m] = root[root[m]];
+        return m;
+    };
+    for(size_t a = 0; a < curves; a++) {
+        if(own[a]) continue;
+        for(size_t b = a + 1; b < curves; b++) {
+            if(own[b] || find(a) == find(b)) continue;
+            if(together(a, b)) root[find(b)] = find(a);
+        }
+    }
+    bodyOf->assign(curves, -1);
+    std::vector<int> number(curves, -1);
+    int bodies = 0;
+    for(size_t m = 0; m < curves; m++) {
+        size_t r = find(m);
+        if(number[r] < 0) number[r] = bodies++;
+        (*bodyOf)[m] = number[r];
+    }
+    return bodies;
+}
+
 // Of the active group's preview: in its workplane, or the plane of the screen.
 void SolveSpaceUI::UpdatePoseEnvelope() {
     auto &env = poseEnvelope;
@@ -1460,6 +1569,8 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
     if(!env.shown || !g || g->h != GW.activeGroup || posePreview.frames.empty()) {
         env.loops.clear();
         env.hole.clear();
+        env.body.clear();
+        env.bodies = 0;
         env.key = 0;
         return;
     }
@@ -1478,7 +1589,7 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
     // More coarsely while a drag changes it at every solve; finely again after.
     int cells = (GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS) ? 300 : 600;
     // What it's found from, so as to find it again only when that changes.
-    uint64_t key = 1469598103934665603ULL ^ (uint64_t)cells;
+    uint64_t key = 1469598103934665603ULL ^ (uint64_t)cells ^ (env.perBody ? 1ULL << 32 : 0);
     auto mix = [&](double d) {
         uint64_t bits;
         memcpy(&bits, &d, sizeof(bits));
@@ -1488,6 +1599,10 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
         mix(p.x); mix(p.y); mix(p.z);
     }
     for(int f : posePreview.flags) mix((double)f);
+    for(const auto &counts : posePreview.curvePieces) {
+        mix((double)counts.size());
+        for(int n : counts) mix((double)n);
+    }
     for(const auto &frame : posePreview.frames) {
         mix((double)frame.size());
         for(const auto &piece : frame) {
@@ -1498,7 +1613,49 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
     }
     if(key == env.key) return;
     env.key = key;
-    SweptOutline(posePreview.frames, posePreview.flags, origin, u, v, cells, &env.loops, &env.hole);
+    std::vector<int> bodyOf;
+    int bodies = env.perBody ? PreviewBodies(posePreview.frames, posePreview.curvePieces,
+                                             posePreview.flags, &bodyOf)
+                             : 0;
+    if(bodies == 0) {
+        SweptOutline(posePreview.frames, posePreview.flags, origin, u, v, cells,
+                     &env.loops, &env.hole);
+        env.body.assign(env.loops.size(), 0);
+        env.bodies = env.loops.empty() ? 0 : 1;
+        return;
+    }
+    // Each body's own pieces at each step, as many as there are of them, and
+    // its outline, to its own size; at a step not told piece by piece, none.
+    env.loops.clear();
+    env.hole.clear();
+    env.body.clear();
+    env.bodies = bodies;
+    const auto &frames = posePreview.frames;
+    for(int b = 0; b < bodies; b++) {
+        std::vector<std::vector<std::pair<Vector, Vector>>> own(frames.size());
+        for(size_t j = 0; j < frames.size() && j < posePreview.curvePieces.size(); j++) {
+            const std::vector<int> &counts = posePreview.curvePieces[j];
+            size_t sum = 0;
+            for(int n : counts) sum += (size_t)n;
+            if(counts.size() != bodyOf.size() || sum != frames[j].size()) continue;
+            size_t start = 0;
+            for(size_t m = 0; m < counts.size(); m++) {
+                size_t end = start + (size_t)counts[m];
+                if(bodyOf[m] == b) {
+                    own[j].insert(own[j].end(), frames[j].begin() + start, frames[j].begin() + end);
+                }
+                start = end;
+            }
+        }
+        std::vector<std::vector<Vector>> loops;
+        std::vector<char> hole;
+        SweptOutline(own, posePreview.flags, origin, u, v, cells, &loops, &hole);
+        for(size_t i = 0; i < loops.size(); i++) {
+            env.loops.push_back(std::move(loops[i]));
+            env.hole.push_back(hole[i]);
+            env.body.push_back(b);
+        }
+    }
 }
 
 std::vector<hConstraint> SolveSpaceUI::PoseExportedJoints(hGroup hg) {

@@ -771,16 +771,27 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     // And the outline of all that the frames sweep through, if it's shown: in
     // front, bold round its outside, thinner round its holes. Not cached, since
     // in 3d it's of the plane of the screen; but found again only when the
-    // frames change, or the view does.
+    // frames change, or the view does. One of each body, each in its own
+    // colour, the first in gold, as the one of all; none of them the frames'
+    // cyan, the edited magenta, nor the red of what fails.
     if(!cached && part != PreviewPart::STILL && SS.poseEnvelope.shown) {
         SS.UpdatePoseEnvelope();
-        RgbaColor gold = RgbaColor::FromFloat(1.0f, 0.78f, 0.1f);
-        Canvas::hStroke hcsOutside = OverlayStroke(canvas, gold, 2.5),
-                        hcsHole = OverlayStroke(canvas, gold.WithAlpha(170), 1.5);
+        static const RgbaColor colours[] = {
+            RgbaColor::FromFloat(1.0f, 0.78f, 0.1f),  RgbaColor::FromFloat(0.4f, 1.0f, 0.4f),
+            RgbaColor::FromFloat(0.75f, 0.55f, 1.0f), RgbaColor::FromFloat(1.0f, 0.5f, 0.15f),
+            RgbaColor::FromFloat(1.0f, 0.65f, 0.8f),  RgbaColor::FromFloat(0.3f, 0.55f, 1.0f),
+        };
+        const int ncolours = (int)(sizeof(colours) / sizeof(colours[0]));
+        Canvas::hStroke hcsOutside[ncolours], hcsHole[ncolours];
+        for(int c = 0; c < ncolours; c++) {
+            hcsOutside[c] = OverlayStroke(canvas, colours[c], 2.5);
+            hcsHole[c] = OverlayStroke(canvas, colours[c].WithAlpha(170), 1.5);
+        }
         const auto &env = SS.poseEnvelope;
         for(size_t i = 0; i < env.loops.size(); i++) {
             const std::vector<Vector> &loop = env.loops[i];
-            Canvas::hStroke hcs = env.hole[i] ? hcsHole : hcsOutside;
+            int c = (i < env.body.size()) ? env.body[i] % ncolours : 0;
+            Canvas::hStroke hcs = env.hole[i] ? hcsHole[c] : hcsOutside[c];
             for(size_t k = 1; k < loop.size(); k++) canvas->DrawLine(loop[k - 1], loop[k], hcs);
         }
     }
