@@ -583,7 +583,23 @@ bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
         }
     };
 
-    // Where the base is, along the reference and across it.
+    // Where the base is, along the reference and across it. From the origin,
+    // the two would be labelled at the same place, half way to the base; so
+    // the one across is drawn below them both, and the one up to their left,
+    // by a tenth of the arm.
+    double reach = 0;
+    for(int i : order) {
+        Entity *e = SK.GetEntity(links[i].line);
+        reach += SK.GetEntity(e->point[0])->PointGetNum().Minus(
+                 SK.GetEntity(e->point[1])->PointGetNum()).Magnitude();
+    }
+    Vector off = SK.GetEntity(base)->PointGetNum().Minus(SK.GetEntity(origin)->PointGetNum());
+    EntityBase *wn = SK.GetEntity(wrkpl)->Normal();
+    Vector wu = wn->NormalU(), wv = wn->NormalV();
+    auto beside = [&](Vector dir) {
+        double at = off.Dot(dir);
+        return dir.ScaledBy(min(0.0, at) - 0.1 * reach - at / 2);
+    };
     {
         Constraint c = Fresh();
         c.type = Constraint::Type::PROJ_PT_DISTANCE;
@@ -591,6 +607,7 @@ bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
         c.ptB = alongBack ? origin : base;
         c.entityA = alongRef;
         c.signedValue = 1;
+        if(acrossRef.v) c.disp.offset = beside(wv);
         c.ModifyToSatisfy();
         tryAdd(c);
     }
@@ -601,6 +618,7 @@ bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
             c.ptA = acrossBack ? base : origin;
             c.ptB = acrossBack ? origin : base;
             c.entityA = acrossRef;
+            c.disp.offset = beside(wu);
         } else {
             c.type = Constraint::Type::PT_LINE_DISTANCE;
             c.ptA = base;
@@ -619,14 +637,6 @@ bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
         Entity *e = SK.GetEntity(l.line);
         hEntity p0 = e->point[0], p1 = e->point[1];
         uint32_t start = (reachedBy[l.end[0]] == i) ? l.end[1] : l.end[0];
-        {
-            Constraint c = Fresh();
-            c.type = Constraint::Type::PT_PT_DISTANCE;
-            c.ptA = p0;
-            c.ptB = p1;
-            c.ModifyToSatisfy();
-            tryAdd(c);
-        }
         // Its vector is from its second point to its first, so it points back
         // if its first point is where it starts.
         bool back = (find(p0.v) == start);
@@ -636,6 +646,22 @@ bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
         if(before >= 0) {
             from = links[before].line;
             fromBack = (find(SK.GetEntity(from)->point[0].v) != start);
+        }
+        {
+            // Labelled off to the side of the link that the joint angle where
+            // it starts isn't drawn on: to its left, turning left there.
+            Constraint c = Fresh();
+            c.type = Constraint::Type::PT_PT_DISTANCE;
+            c.ptA = p0;
+            c.ptB = p1;
+            Vector n = wn->NormalN(),
+                   ahead = e->VectorGetNum().ScaledBy(back ? -1 : 1),
+                   was = SK.GetEntity(from)->VectorGetNum().ScaledBy(fromBack ? -1 : 1),
+                   side = n.Cross(ahead);
+            if(n.Dot(was.Cross(ahead)) < 0) side = side.ScaledBy(-1);
+            if(side.Magnitude() > LENGTH_EPS) c.disp.offset = side.WithMagnitude(0.06 * reach);
+            c.ModifyToSatisfy();
+            tryAdd(c);
         }
         // One that's there already, as a plain angle, is made a joint angle.
         Constraint *was = NULL;

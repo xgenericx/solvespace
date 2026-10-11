@@ -137,6 +137,8 @@ TEST_CASE(dimensioned_as_chain) {
     }
     CHECK_TRUE(fabs(base[0] - 5) < 1e-6);
     CHECK_TRUE(fabs(base[1] + 3) < 1e-6);
+    // The first joint angle drawn at the base, from the workplane's across.
+    CHECK_RENDER("render.png");
 
     // Posed by its joints: changing one moves the arm, and they define each
     // pose.
