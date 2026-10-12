@@ -113,8 +113,9 @@ checked like the drivers are:
   - **Shape freedoms** (`ShapeFreedoms`): numeric Jacobian rank of the selection's own invariant constraints and curve equations over its own parameters, minus whole-body motions (3 / 6, or 5 for a 3d line); shown in the Property Browser for a selection, with links.
   - **Fully Dimension Selected** (`FullyDimension`): greedy over line lengths, radii, angles where lines meet (not near-parallel), then point distances furthest first; each accepted if it raises the own-constraint rank (a strict pass at 1e-3 relative, then 1e-8) and isn't redundant in the whole group (rank test). Stops at determined.
   - The per-body envelope (C4) uses rigid bodies where defined: `PreviewBodies` takes a `defined` id per moving curve (`posePreview.curves`), joins each body's curves and never joins two bodies, even through curves that move with both. Inference remains for the rest.
-  - Tests: `test/group/rigid` (7), and the envelope's `bodies_from_the_motion`.
-  - Not yet: named bodies with outlines, mass, inertia; copying rigidity with paste; circles/arcs free in 3d; libslvs exposure of RIGID.
+  - Paste keeps rigidity: each pasted body's RIGIDs are rebuilt from the pasted geometry (`RigidConstraintsFor`, shared with Make Rigid), so turning, mirroring (which swaps arc ends) and scaling need no arithmetic on the stored coordinates.
+  - Tests: `test/group/rigid` (8), and the envelope's `bodies_from_the_motion`.
+  - Not yet: named bodies with outlines, mass, inertia; circles/arcs free in 3d; libslvs exposure of RIGID (the library builds and solves files' RIGIDs, but has no API to make them).
 
 ### H4. Walk with overrides: evaluate what-ifs — V5 E2
 Run a walk with some dimension values, pose values or timings overridden,

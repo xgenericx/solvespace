@@ -1148,6 +1148,10 @@ public:
     // what the body holds anyway of its own shape only measures, while it's
     // rigid. Any bodies the entities are of already are made one with it.
     bool MakeRigid(const std::vector<hEntity> &entities);
+    // The RIGID constraints that would hold those parts where they are, not
+    // yet added; or why there can't be any.
+    static bool RigidConstraintsFor(hGroup hg, const BodyParts &parts,
+                                    std::vector<Constraint> *made, const char **why);
     // Those bodies that any of the entities or constraints are of, made
     // rigid no more; how many.
     int Unrigid(const std::vector<hEntity> &entities, const std::vector<hConstraint> &constraints);

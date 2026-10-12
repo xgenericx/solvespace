@@ -231,6 +231,7 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         }
     }
     Constraint *cc;
+    std::vector<Constraint> pastedRigid;
     for(cc = SS.clipboard.c.First(); cc; cc = SS.clipboard.c.NextAfter(cc)) {
         Constraint c = {};
         c.group = SS.GW.activeGroup;
@@ -296,8 +297,12 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
                 break;
             }
             case Constraint::Type::RIGID:
-                // Held in its own frame, which a copy, turned or mirrored,
-                // isn't; made rigid again, if it's to be.
+                // Its points, any of which may be an arc's end, which a
+                // mirror swaps; but not as it was held, turned, scaled or
+                // mirrored. Made rigid again below, as the copy is.
+                c.entityA = SS.clipboard.NewEntityFor(mapPoint(cc->entityA));
+                c.entityB = SS.clipboard.NewEntityFor(mapPoint(cc->entityB));
+                pastedRigid.push_back(c);
                 dontAddConstraint = true;
                 break;
             case Constraint::Type::HORIZONTAL:
@@ -322,6 +327,32 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
                 MakeSelected(hc);
             }
         }
+    }
+
+    // Each rigid body copied, held rigid as the copy is: of the same points,
+    // and arcs and circles, held where they've been put, which keeps it the
+    // same shape however it was turned, and as mirrored or scaled.
+    std::vector<std::pair<hEntity, hEntity>> frames;
+    for(const Constraint &c : pastedRigid) {
+        std::pair<hEntity, hEntity> frame = { c.ptB, c.entityA };
+        if(std::find(frames.begin(), frames.end(), frame) == frames.end()) frames.push_back(frame);
+    }
+    for(const auto &frame : frames) {
+        std::vector<hEntity> of = { frame.first, frame.second };
+        for(const Constraint &c : pastedRigid) {
+            if(c.ptB != frame.first || c.entityA != frame.second) continue;
+            for(hEntity he : { c.ptA, c.entityB, c.entityC }) {
+                if(he.v && std::find(of.begin(), of.end(), he) == of.end()) of.push_back(he);
+            }
+        }
+        SolveSpaceUI::BodyParts parts;
+        std::vector<Constraint> made;
+        const char *why = NULL;
+        if(!SS.GatherBody(of, &parts, NULL, /*quiet=*/true) ||
+           !SolveSpaceUI::RigidConstraintsFor(SS.GW.activeGroup, parts, &made, &why)) {
+            continue;
+        }
+        for(Constraint &c : made) Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
     }
 }
 

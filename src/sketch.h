@@ -473,11 +473,22 @@ public:
         return PoseSegment(editing >= 0 ? editing : s) + 1;
     }
     static char PoseName(int i) { return (char)('A' + i); }
-    // The pose with that number, or -1.
-    int PoseIndexOfId(int id) const;
+    // The pose with that number, or -1. Here, as the solver's equations need
+    // it, which libslvs has without the rest of the poses.
+    int PoseIndexOfId(int id) const {
+        if(id == 0) return -1;
+        for(int i = 0; i < PoseCount(); i++) {
+            if(poseId[i] == id) return i;
+        }
+        return -1;
+    }
     // The first of those linked to the pose at i, whose values they have; i
     // itself, for one not linked.
-    int PoseRoot(int i) const;
+    int PoseRoot(int i) const {
+        if(i < 0 || i >= MAX_POSES) return i;
+        int root = PoseIndexOfId(poseLink[i]);
+        return (root >= 0) ? root : i;
+    }
     // Those linked with it, it too, in order.
     std::vector<int> PoseLinked(int i) const;
     bool PoseIsLinked(int i) const { return PoseLinked(i).size() > 1; }

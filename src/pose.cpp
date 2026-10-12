@@ -47,20 +47,6 @@ static int InsertPoseBit(int bits, int i) {
     return low | ((bits >> i) << (i + 1));
 }
 
-int Group::PoseIndexOfId(int id) const {
-    if(id == 0) return -1;
-    for(int i = 0; i < PoseCount(); i++) {
-        if(poseId[i] == id) return i;
-    }
-    return -1;
-}
-
-int Group::PoseRoot(int i) const {
-    if(i < 0 || i >= MAX_POSES) return i;
-    int root = PoseIndexOfId(poseLink[i]);
-    return (root >= 0) ? root : i;
-}
-
 std::vector<int> Group::PoseLinked(int i) const {
     std::vector<int> linked;
     int root = PoseRoot(i);

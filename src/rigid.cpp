@@ -327,8 +327,6 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
     BodyParts parts;
     std::vector<hConstraint> merged;
     if(!GatherBody(entities, &parts, &merged, /*quiet=*/false)) return false;
-    const hEntity wrkpl = parts.workplane;
-    const bool in3d = (wrkpl == Entity::FREE_IN_3D);
 
     // A joint within it, or what changes between the poses: it isn't rigid.
     for(const Constraint &c : SK.constraint) {
@@ -352,6 +350,57 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
         }
     }
 
+    std::vector<Constraint> made;
+    const char *why = NULL;
+    if(!RigidConstraintsFor(hg, parts, &made, &why)) {
+        Error("%s", why);
+        return false;
+    }
+
+    // Made, unless it's held in its shape by what it's joined to as well, and
+    // so would be redundant; which the rank tells, that a group that allows
+    // redundancy, or doesn't count its freedom, doesn't find.
+    UndoRemember();
+    Group *g = SK.GetGroup(hg);
+    const bool allowRedundant = g->allowRedundant, suppressDof = g->suppressDofCalculation;
+    g->allowRedundant = false;
+    g->suppressDofCalculation = false;
+    int rankBefore = 0, rankAfter = 0;
+    SolveResult before = TestRankForGroup(hg, &rankBefore);
+    std::vector<Constraint> removed;
+    for(hConstraint hc : merged) {
+        removed.push_back(*SK.GetConstraint(hc));
+        SK.constraint.RemoveById(hc);
+    }
+    std::vector<hConstraint> added;
+    for(Constraint &c : made) added.push_back(Constraint::AddConstraint(&c, /*rememberForUndo=*/false));
+    SolveResult after = TestRankForGroup(hg, &rankAfter);
+    g = SK.GetGroup(hg);
+    g->allowRedundant = allowRedundant;
+    g->suppressDofCalculation = suppressDof;
+    if(after == SolveResult::REDUNDANT_OKAY && before == SolveResult::OKAY) {
+        for(hConstraint hc : added) SK.constraint.RemoveById(hc);
+        for(Constraint &c : removed) SK.constraint.Add(&c);
+        MarkGroupDirty(hg);
+        GenerateAll();
+        Error(_("Holding that rigid would overconstrain the sketch: what it's joined to holds "
+                "its shape as well, as where it's pinned at two places to what doesn't move. "
+                "Make rigid only what's free to change its shape."));
+        return false;
+    }
+    ForgetPoseWalkCache();
+    poseWalk.dirty = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    ScheduleShowTW();
+    ScheduleShowMW();
+    return true;
+}
+
+bool SolveSpaceUI::RigidConstraintsFor(hGroup hg, const BodyParts &parts,
+                                       std::vector<Constraint> *made, const char **why) {
+    const hEntity wrkpl = parts.workplane;
+    const bool in3d = (wrkpl == Entity::FREE_IN_3D);
     // Its frame: from the two of its points furthest apart, and in 3d, toward
     // the one furthest from the line between them. Not from the end of an
     // arc, which holds only where it is the way the arc goes, if there are
@@ -395,7 +444,7 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
         }
     }
     if(span < 1e3 * LENGTH_EPS) {
-        Error(_("Its points are all in one place, so there's no shape to hold."));
+        *why = _("Its points are all in one place, so there's no shape to hold.");
         return false;
     }
     Frame frame = {};
@@ -414,9 +463,9 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
             }
         }
         if(off < max(1e3 * LENGTH_EPS, 1e-6 * span)) {
-            Error(_("Its points are all in a line in 3d, which turns about the line without "
-                    "changing shape; hold it with lengths instead, or draw it in a "
-                    "workplane."));
+            *why = _("Its points are all in a line in 3d, which turns about the line without "
+                     "changing shape; hold it with lengths instead, or draw it in a "
+                     "workplane.");
             return false;
         }
         Vector out = frame.e.Cross(at[ic].Minus(frame.a));
@@ -434,7 +483,6 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
         endOf[end.v] = arc;
     }
 
-    std::vector<Constraint> made;
     auto fresh = [&]() {
         Constraint c = {};
         c.group = hg;
@@ -466,7 +514,7 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
                 c.rigid[Constraint::RIGID_TANGENT] = atan2(radial.x, -radial.y);
             }
         }
-        made.push_back(c);
+        made->push_back(c);
     }
     for(hEntity hc : parts.curves) {
         Entity *e = SK.GetEntity(hc);
@@ -474,46 +522,8 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
         Constraint c = fresh();
         c.entityC = hc;
         c.valA = e->CircleGetRadiusNum();
-        made.push_back(c);
+        made->push_back(c);
     }
-
-    // Made, unless it's held in its shape by what it's joined to as well, and
-    // so would be redundant; which the rank tells, that a group that allows
-    // redundancy, or doesn't count its freedom, doesn't find.
-    UndoRemember();
-    Group *g = SK.GetGroup(hg);
-    const bool allowRedundant = g->allowRedundant, suppressDof = g->suppressDofCalculation;
-    g->allowRedundant = false;
-    g->suppressDofCalculation = false;
-    int rankBefore = 0, rankAfter = 0;
-    SolveResult before = TestRankForGroup(hg, &rankBefore);
-    std::vector<Constraint> removed;
-    for(hConstraint hc : merged) {
-        removed.push_back(*SK.GetConstraint(hc));
-        SK.constraint.RemoveById(hc);
-    }
-    std::vector<hConstraint> added;
-    for(Constraint &c : made) added.push_back(Constraint::AddConstraint(&c, /*rememberForUndo=*/false));
-    SolveResult after = TestRankForGroup(hg, &rankAfter);
-    g = SK.GetGroup(hg);
-    g->allowRedundant = allowRedundant;
-    g->suppressDofCalculation = suppressDof;
-    if(after == SolveResult::REDUNDANT_OKAY && before == SolveResult::OKAY) {
-        for(hConstraint hc : added) SK.constraint.RemoveById(hc);
-        for(Constraint &c : removed) SK.constraint.Add(&c);
-        MarkGroupDirty(hg);
-        GenerateAll();
-        Error(_("Holding that rigid would overconstrain the sketch: what it's joined to holds "
-                "its shape as well, as where it's pinned at two places to what doesn't move. "
-                "Make rigid only what's free to change its shape."));
-        return false;
-    }
-    ForgetPoseWalkCache();
-    poseWalk.dirty = true;
-    MarkGroupDirty(hg);
-    GenerateAll();
-    ScheduleShowTW();
-    ScheduleShowMW();
     return true;
 }
 

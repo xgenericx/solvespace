@@ -196,6 +196,59 @@ TEST_CASE(floppy_quad_made_rigid) {
     for(hConstraint hc : q.length) CHECK_FALSE(SK.GetConstraint(hc)->heldByRigid);
 }
 
+static std::vector<double> Sorted(std::vector<double> d) {
+    std::sort(d.begin(), d.end());
+    return d;
+}
+
+// Copied and pasted, turned, the copy's rigid too, a body of its own; pasted
+// mirrored and twice the size, the same, at twice the size; each keeps its
+// shape when dragged.
+TEST_CASE(copied_and_pasted_rigid) {
+    CHECK_LOAD("workplane.slvs");
+    Clear();
+    Quad q = MakeQuad(/*lengths=*/true);
+    CHECK_TRUE(SS.MakeRigid(q.lines));
+    std::vector<double> apart = Sorted(Apart(q.points));
+    SS.GW.ClearSelection();
+    for(hEntity l : q.lines) SS.GW.MakeSelected(l);
+    SS.GW.CopySelection();
+    SS.GW.ClearSelection();
+    SS.GW.PasteClipboard(Vector::From(30, 0, 0), PI / 6, 1);
+    Regenerate();
+    std::vector<SolveSpaceUI::RigidBody> bodies = SS.RigidBodiesOf(SS.GW.activeGroup);
+    CHECK_TRUE(bodies.size() == 2);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 6);
+    CHECK_TRUE(bodies[1].points.size() == 8);
+    CHECK_TRUE(Same(Sorted(Apart(bodies[1].points)), apart));
+
+    SS.GW.ClearSelection();
+    SS.GW.PasteClipboard(Vector::From(0, -40, 0), 0, -2);
+    Regenerate();
+    bodies = SS.RigidBodiesOf(SS.GW.activeGroup);
+    CHECK_TRUE(bodies.size() == 3);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 9);
+    std::vector<double> twice;
+    for(double d : apart) twice.push_back(2 * d);
+    CHECK_TRUE(Same(Sorted(Apart(bodies[2].points)), twice));
+    int held = 0;
+    for(const Constraint &c : SK.constraint) {
+        if(c.heldByRigid) held++;
+    }
+    // Each body's four lengths and four corners.
+    CHECK_TRUE(held == 24);
+
+    for(size_t b : { 1, 2 }) {
+        std::vector<hEntity> points = bodies[b].points;
+        std::vector<double> before = Apart(points);
+        DragPointTo(points[3], PointAt(points[3]).Plus(Vector::From(-2, 5, 0)));
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(Same(Apart(points), before));
+    }
+}
+
 // Made rigid with more of it, the body it's of is made one with it; and
 // deleted by its label, all of it goes, and nothing else.
 TEST_CASE(merged_and_deleted_whole) {
@@ -264,6 +317,21 @@ TEST_CASE(arc_and_circle_held) {
     CHECK_TRUE(Solved());
     CHECK_TRUE(Same(Apart(points), apart));
     CHECK_TRUE(fabs(SK.GetEntity(circle.entity(0))->CircleGetRadiusNum() - 2) < 1e-6);
+
+    // Pasted mirrored, which swaps the ends of the arc: rigid as it is, and
+    // not redundant.
+    SS.GW.ClearSelection();
+    for(hEntity he : all) SS.GW.MakeSelected(he);
+    SS.GW.CopySelection();
+    SS.GW.ClearSelection();
+    SS.GW.PasteClipboard(Vector::From(0, -30, 0), 0, -1);
+    Regenerate();
+    std::vector<SolveSpaceUI::RigidBody> bodies = SS.RigidBodiesOf(SS.GW.activeGroup);
+    CHECK_TRUE(bodies.size() == 2);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 6);
+    CHECK_TRUE(bodies[1].circles.size() == 1);
+    CHECK_TRUE(Same(Sorted(Apart(bodies[1].points)), Sorted(Apart(bodies[0].points))));
 }
 
 // Not what has a joint within it, nor what's held in its shape by what it's
