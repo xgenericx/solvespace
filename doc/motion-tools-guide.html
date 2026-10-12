@@ -99,6 +99,11 @@ as before.</p>
       <td>see <a href="#signed">rail positions</a>, in section 2</td></tr>
   <tr><td><span class="menu">Dimension Arm as a Chain From Point</span></td><td>&ndash;</td>
       <td>see <a href="#chain">an arm drawn without dimensions</a>, in section 2</td></tr>
+  <tr><td><span class="menu">Make Selected Rigid</span>,
+          <span class="menu">Unrigid Selected</span></td><td>&ndash;</td>
+      <td>see <a href="#rigid">making a link rigid</a>, in section 2</td></tr>
+  <tr><td><span class="menu">Fully Dimension Selected</span></td><td>&ndash;</td>
+      <td>see <a href="#fullydim">dimensioning a shape</a>, in section 2</td></tr>
   <tr><td><span class="menu">Measure Clearance</span></td><td>&ndash;</td>
       <td>see <a href="#clearance">section 5</a>; also in the Constrain menu</td></tr>
   <tr><td><span class="menu">New Motion Set</span>, <span class="menu">Copy Motion Set</span>,
@@ -126,6 +131,10 @@ as before.</p>
   <tr><td>points or lines, in pose mode</td><td><span class="menu">Preview Paths</span></td></tr>
   <tr><td>a point, or a point and a line, out of pose mode</td>
       <td><span class="menu">Dimension Arm as a Chain From Here</span></td></tr>
+  <tr><td>lines, arcs, circles or points of the active group</td>
+      <td><span class="menu">Make Rigid</span>; <span class="menu">Fully Dimension</span>,
+      if none of it is rigid; <span class="menu">Unrigid</span>, if any of it is</td></tr>
+  <tr><td>a RIGID label</td><td><span class="menu">Unrigid</span></td></tr>
 </table>
 
 <h3>In the Property Browser</h3>
@@ -250,6 +259,66 @@ undo.</p>
 </ul>
 <p>Lines that only touch, without being joined, aren't part of the chain. Circles
 drawn at the joints are left as they are.</p>
+
+<h3 id="rigid">A link drawn as several lines: making it rigid</h3>
+<p>A link drawn as a plate, a bracket, or a closed outline needs <b>2n &minus; 3</b>
+independent constraints between its own n points to keep its shape (3n &minus; 6
+in 3d). A length on every side of a closed outline isn't enough: four sides
+still fold. Select the link's lines, arcs and circles and choose
+<span class="menu">Motion &gt; Make Selected Rigid</span>, or right-click,
+<span class="menu">Make Rigid</span>. It holds the shape exactly as it is, never
+overconstrained, however the link moves or turns:</p>
+<ul>
+  <li>Each point is held where it is in a frame of the body's own, drawn from
+      its two points furthest apart (and in 3d, a third, off the line between
+      them). That's exactly 2n &minus; 3 equations, for any shape.</li>
+  <li>It shows as one <b>RIGID</b> label in the middle of the body. Hover it to
+      see which points it holds. Delete the label, or choose
+      <span class="menu">Unrigid Selected</span> (right-click,
+      <span class="menu">Unrigid</span>), to let go of the whole body.</li>
+  <li>The body's own constraints, its lengths, the angles between its lines,
+      points coincident, and the like, only measure while it's rigid. Dimensions
+      show their values; the group's page marks them <i>(held by rigid)</i>.
+      Horizontal, vertical, where dragged, and anything to outside the body
+      still hold.</li>
+  <li>Make rigid with more of an existing body and the two become one.</li>
+  <li>It works in pose mode. A body's equations don't change between the
+      poses, so the moves carry it along unchanged.</li>
+</ul>
+<p>It refuses, and says why:</p>
+<ul>
+  <li><b>a joint inside the selection</b>, or a dimension that changes between
+      the poses. Make each link rigid on its own and leave the joints between
+      them;</li>
+  <li><b>what's already held in its shape</b> by what it's joined to, as a line
+      pinned at both ends, which would be redundant;</li>
+  <li>points all in one place, or in 3d all on one line; a circle or arc free in
+      3d; and things drawn partly in one workplane and partly not.</li>
+</ul>
+<p>To change a rigid body's shape: unrigid, edit, make rigid again. Copying and
+pasting leaves rigidity off the copy.</p>
+<p>With the lines of a body selected, the Property Browser says how free its
+shape is, counting only its own constraints: <i>"shape 1 freedom of its own"</i>,
+<i>"determined by its own constraints"</i>, or <i>"rigid"</i>, with links to make
+it rigid, unrigid it, or dimension it.</p>
+
+<h3 id="fullydim">Dimensioning a shape till it's determined</h3>
+<p>To keep editable dimensions instead of a frozen shape, select the lines and
+choose <span class="menu">Motion &gt; Fully Dimension Selected</span> (right-click,
+<span class="menu">Fully Dimension</span>). It adds, in turn, only what isn't
+redundant, till the shape's determined:</p>
+<ol>
+  <li>the length of each line;</li>
+  <li>the radius of each circle and arc;</li>
+  <li>angles where its lines meet, not where they nearly line up;</li>
+  <li>distances between its points, the furthest apart first.</li>
+</ol>
+<p>Each is checked against the shape's own constraints, preferring the
+well-conditioned ones first, and against the whole sketch, so nothing it adds is
+redundant with what the body is joined to. A closed four-sided outline with
+nothing gets its four lengths and one angle; with its lengths already, just the
+angle. If the shape is determined already it says so and adds nothing. It
+refuses a body that's rigid. It's one step to undo.</p>
 
 <h3 id="signed">Positions along a rail: signed distances</h3>
 <p>A distance between two points measures how far apart they are, so it can't

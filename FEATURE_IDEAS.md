@@ -61,6 +61,8 @@ where this says, and get a line here.
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
 | Dimension a drawn arm as a chain (lengths, joint angles, base) | Motion menu | Right-click a point |
 | Lock dimensions against pose drags | Property Browser, lock column in pose mode | Right-click a dimension; Motion menu |
+| Make rigid / unrigid; shape freedoms | Property Browser, selection page (shape line) | Right-click lines; Motion menu |
+| Fully dimension a shape | Property Browser, selection page (shape line) | Right-click lines; Motion menu |
 | What defines each pose (grey = default: joints + what drives); arrives off, freedom left, can't all be | Property Browser, defines column in pose mode; pose rows | Motion window, moves table ("arrives off") |
 | The guide | Help menu | Motion menu; `[guide]` on the motion window |
 
@@ -103,7 +105,16 @@ checked like the drivers are:
 - **Auto-proposal:** find connected rigid sets with SolveSpace's dof analysis: entities whose relative positions are fixed, with no free relative dof.
 - **How:** stored as a group-level list (`Group::bodies`), each a list of `hEntity` plus properties, saved in the file.
 - **Used by:** collisions (C3), swept envelope (C4), dynamics (C11), path planning (A8).
-- **Status (3.2.eric4):** bodies are inferred from the motion, not stored, for the per-body envelope (C4): `SolveSpaceUI::PreviewBodies` joins moving curves that keep the distances between a few of their points the same at every usable preview step (union-find). It needs `posePreview.curvePieces`, the per-step piece count of each moving curve. Not yet: named, saved bodies, outlines, mass; a manual override where inference gets it wrong (a joint that never turns merges two links).
+- **Status (3.2.eric4):** rigid bodies built; named outlines and mass not yet.
+  - **Make Selected Rigid** (`SolveSpaceUI::MakeRigid`, `src/rigid.cpp`): a new constraint type `RIGID` (240), one per point but the frame's first. Each holds the point's coordinates in a body frame drawn from the two points furthest apart (`ptB` toward `entityA`), and in 3d a third (`entityB`) off their line; so exactly 2n−3 (3n−6) equations by construction, no rank test needed. Coordinates in `valA` and `rigid[5]` (across, out, span, lift, arc tangent); saved as `Constraint.rigid*`. The end of an arc, whose radius the arc already keeps, holds only its tangential coordinate; a circle's radius is its own member (`entityC`, no point). Bodies are identified by their frame (`SameRigidBody`), so deleting the label or any point takes the right part with it.
+  - While rigid, the body's own shape-invariant constraints (`IsShapeInvariant`, all of whose points/curves the body holds) only measure: `MarkHeldByRigid` flags them (`heldByRigid`) at the start of every `WriteEquationsExceptFor`; any own parameters they have (PT_ON_LINE in 3d, PT_ON_CUBIC) are pinned. Horizontal, vertical, where-dragged and constraints to outside still hold.
+  - Refused: a joint angle, a follower, or a dimension that changes between poses inside the selection; redundancy with what it's joined to (rank before/after, `TestRankForGroup`); all points in one place / on one line in 3d; circles and arcs free in 3d.
+  - **Unrigid**, **delete label** (`TagWholeRigidBodies`), merging when made rigid with more of a body, RIGID label drawn at the body's centroid with leader lines when hovered, group page lists a body once.
+  - **Shape freedoms** (`ShapeFreedoms`): numeric Jacobian rank of the selection's own invariant constraints and curve equations over its own parameters, minus whole-body motions (3 / 6, or 5 for a 3d line); shown in the Property Browser for a selection, with links.
+  - **Fully Dimension Selected** (`FullyDimension`): greedy over line lengths, radii, angles where lines meet (not near-parallel), then point distances furthest first; each accepted if it raises the own-constraint rank (a strict pass at 1e-3 relative, then 1e-8) and isn't redundant in the whole group (rank test). Stops at determined.
+  - The per-body envelope (C4) uses rigid bodies where defined: `PreviewBodies` takes a `defined` id per moving curve (`posePreview.curves`), joins each body's curves and never joins two bodies, even through curves that move with both. Inference remains for the rest.
+  - Tests: `test/group/rigid` (7), and the envelope's `bodies_from_the_motion`.
+  - Not yet: named bodies with outlines, mass, inertia; copying rigidity with paste; circles/arcs free in 3d; libslvs exposure of RIGID.
 
 ### H4. Walk with overrides: evaluate what-ifs — V5 E2
 Run a walk with some dimension values, pose values or timings overridden,

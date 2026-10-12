@@ -88,6 +88,7 @@ set(testsuite_SOURCES
     group/chain/test.cpp
     group/poselock/test.cpp
     group/envelope/test.cpp
+    group/rigid/test.cpp
     group/in_3d/test.cpp
     group/translate_asy/test.cpp
     group/translate_nd/test.cpp

@@ -155,6 +155,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         textwin.cpp
         motionwin.cpp
         motiontools.cpp
+        rigid.cpp
         motiontabs.cpp
         motionsets.cpp
         toolbar.cpp

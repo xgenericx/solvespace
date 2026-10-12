@@ -1026,6 +1026,7 @@ void SolveSpaceUI::ForgetStalePoseTiming() {
         posePreview.flags.clear();
         posePreview.frames.clear();
         posePreview.curvePieces.clear();
+        posePreview.curves.clear();
         posePreview.blendPaths.clear();
         poseWalk.dirty = true;
         GW.previewDirty = true;

@@ -921,6 +921,12 @@ public:
         // circle, arc or cubic: what's left between them, nothing where they
         // touch or cross. It only measures.
         CLEARANCE              = 230,
+        // Of a rigid body: where a point is in the body's own frame, from
+        // its point ptB toward its point entityA, and in 3d, across toward its
+        // point entityB; so that the body keeps its shape however it moves.
+        // One for each of its points but ptB, each holding as many of its
+        // coordinates as the body needs; see RigidCount.
+        RIGID                  = 240,
         COMMENT                = 1000
     };
 
@@ -992,6 +998,28 @@ public:
     // changes it. Not part of any motion set, nor of the moves.
     int         poseLocked;
     bool LockedWhileShaping() const;
+    // Of a RIGID, where its point is in its body's frame, past valA, which is
+    // how far along: how far across, and in 3d, out of the body's plane; how
+    // far apart the body's first two points are, which the frame is measured
+    // by; in 3d, how far its third point is across from the first two, the
+    // same; and for the end of an arc, which keeps its distance from the
+    // centre by the arc, the way the arc goes there, as an angle in the
+    // frame, which is all that's held of where it is. And a RIGID for the
+    // radius of a circle, entityC, with no point, has the radius as valA.
+    enum { RIGID_ACROSS = 0, RIGID_OUT = 1, RIGID_SPAN = 2, RIGID_LIFT = 3, RIGID_TANGENT = 4 };
+    double      rigid[5];
+    // Whether a rigid body in its group holds all that it does, as any of
+    // the body's own shape does, which it then only measures; and as it's
+    // marked for each solve, not saved.
+    bool        heldByRigid;
+    static void MarkHeldByRigid(hGroup hg);
+    // Whether it's of the same rigid body as another, and whether it would
+    // be held by it, as a dimension of the body's own shape is.
+    bool SameRigidBody(const ConstraintBase &c) const;
+    // Of any RIGID that's tagged, all of its body tagged too.
+    static void TagWholeRigidBodies();
+    bool IsShapeInvariant() const;
+    static int CurvePoints(const EntityBase *e);
     // How fast it may change, and how fast that may change, in the moves
     // between poses: per second, and per second per second, in its units,
     // millimetres or degrees; or 0 for no limit.
@@ -1050,6 +1078,9 @@ public:
     bool Equals(const ConstraintBase &c) const {
         for(int i = 0; i < Group::MAX_POSES; i++) {
             if(poseValue[i] != c.poseValue[i]) return false;
+        }
+        for(int i = 0; i < 5; i++) {
+            if(rigid[i] != c.rigid[i]) return false;
         }
         return type == c.type && group == c.group && workplane == c.workplane &&
             valA == c.valA && valP == c.valP && ptA == c.ptA && ptB == c.ptB &&

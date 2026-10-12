@@ -883,7 +883,51 @@ void TextWindow::DescribeSelection() {
         }
     }
 
+    // And how free the shape of what's selected is, as a body, by its own
+    // constraints alone: to hold it rigid, or dimension it till it's
+    // determined; or if it's rigid, to let it go.
+    if(gs.constraints == 0 && gs.faces == 0 && (gs.entities > 0 || gs.points > 1)) {
+        std::vector<hEntity> entities = gs.point;
+        entities.insert(entities.end(), gs.entity.begin(), gs.entity.end());
+        int freedoms = SS.ShapeFreedoms(entities);
+        bool rigid = false;
+        if(freedoms >= 0) {
+            SolveSpaceUI::BodyParts parts;
+            SS.GatherBody(entities, &parts, NULL, /*quiet=*/true);
+            for(const SolveSpaceUI::RigidBody &b : SS.RigidBodiesOf(SS.GW.activeGroup)) {
+                for(hEntity p : b.points) {
+                    if(std::find(parts.points.begin(), parts.points.end(), p) != parts.points.end()) {
+                        rigid = true;
+                    }
+                }
+            }
+        }
+        if(freedoms == 0 && rigid) {
+            Printf(true, "%Ftshape%E  rigid  %Fl%Lu%f(unrigid)%E", &TextWindow::ScreenBodyCommand);
+        } else if(freedoms == 0) {
+            Printf(true, "%Ftshape%E  determined by its own constraints  %Fl%Lr%f(make rigid)%E",
+                   &TextWindow::ScreenBodyCommand);
+        } else if(freedoms > 0) {
+            Printf(true, "%Ftshape%E  %d %s of its own  %Fl%Lr%f(make rigid)%E  "
+                         "%Fl%Ld%f(fully dimension)%E",
+                   freedoms, freedoms == 1 ? "freedom" : "freedoms",
+                   &TextWindow::ScreenBodyCommand, &TextWindow::ScreenBodyCommand);
+            if(rigid) {
+                Printf(false, "       %Fl%Lu%f(unrigid what's rigid of it)%E",
+                       &TextWindow::ScreenBodyCommand);
+            }
+        }
+    }
+
     Printf(true, "%Fl%f%Ll(unselect all)%E", &TextWindow::ScreenUnselectAll);
+}
+
+void TextWindow::ScreenBodyCommand(int link, uint32_t v) {
+    switch(link) {
+        case 'r': MotionWindow::MenuMotion(Command::MOTION_MAKE_RIGID); break;
+        case 'u': MotionWindow::MenuMotion(Command::MOTION_UNRIGID); break;
+        case 'd': MotionWindow::MenuMotion(Command::MOTION_FULLY_DIMENSION); break;
+    }
 }
 
 void TextWindow::GoToScreen(Screen screen) {

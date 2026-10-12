@@ -65,6 +65,8 @@ void GraphicsWindow::DeleteSelection() {
         }
     }
 
+    // A rigid body, all of it, by its label.
+    Constraint::TagWholeRigidBodies();
     SK.constraint.RemoveTagged();
     // Note that this regenerates and clears the selection, to avoid
     // lingering references to the just-deleted items.
@@ -293,6 +295,11 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
                 }
                 break;
             }
+            case Constraint::Type::RIGID:
+                // Held in its own frame, which a copy, turned or mirrored,
+                // isn't; made rigid again, if it's to be.
+                dontAddConstraint = true;
+                break;
             case Constraint::Type::HORIZONTAL:
             case Constraint::Type::VERTICAL:
                 // When rotating 90 or 270 degrees, swap the vertical / horizontal constraints

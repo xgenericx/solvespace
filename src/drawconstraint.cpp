@@ -1666,6 +1666,38 @@ s:
         case Type::CUBIC_CUBIC_TANGENT:
             DoLetterAtCubic(canvas, hcs, "T", entityA, ParamAt(0), refs);
             return;
+
+        case Type::RIGID: {
+            // One label for the whole body, by the one for its second point,
+            // in the middle of all its points; and hovered or selected, a line
+            // from it to each of them, to show which they are.
+            if(ptA != entityA) return;
+            std::vector<Vector> points = { SK.GetEntity(ptB)->PointGetDrawNum() };
+            for(const Constraint &c : SK.constraint) {
+                if(!SameRigidBody(c) || !c.ptA.v) continue;
+                if(Entity *e = SK.entity.FindByIdNoOops(c.ptA)) points.push_back(e->PointGetDrawNum());
+            }
+            Vector mid = Vector::From(0, 0, 0);
+            for(const Vector &p : points) mid = mid.Plus(p);
+            mid = mid.ScaledBy(1.0 / points.size()).Plus(disp.offset);
+            Vector u = gr, v = gu;
+            if(workplane != Entity::FREE_IN_3D) {
+                EntityBase *wn = SK.GetEntity(workplane)->Normal();
+                u = wn->NormalU().ScaledBy(1 / camera.scale);
+                v = wn->NormalV().ScaledBy(1 / camera.scale);
+            }
+            const char *text = "RIGID";
+            Vector ex = VectorFont::Builtin()->GetExtents(textHeight, text);
+            Vector shift = u.WithMagnitude(ex.x / 2).Plus(v.WithMagnitude(ex.y / 2));
+            canvas->DrawVectorText(text, textHeight, mid.Minus(shift),
+                                   u.WithMagnitude(1), v.WithMagnitude(1), hcs);
+            if(how == DrawAs::HOVERED || how == DrawAs::SELECTED) {
+                for(const Vector &p : points) DoLine(canvas, hcs, mid, p);
+            }
+            if(labelPos) *labelPos = mid;
+            if(refs) refs->push_back(mid);
+            return;
+        }
     }
     ssassert(false, "Unexpected constraint type");
 }

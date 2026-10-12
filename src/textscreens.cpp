@@ -1535,14 +1535,24 @@ list_items:
     for(auto &c : SK.constraint) {
 
         if(c.group == shown.group) {
+            // A rigid body once, by the one that's labelled, with how many
+            // points it holds.
+            if(c.type == Constraint::Type::RIGID && c.ptA != c.entityA) continue;
             std::string s = c.DescriptionString();
+            if(c.type == Constraint::Type::RIGID) {
+                int points = 1;
+                for(const Constraint &m : SK.constraint) {
+                    if(m.SameRigidBody(c) && m.ptA.v) points++;
+                }
+                s += ssprintf(" (body of %d points)", points);
+            }
             Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E %s",
                    (a & 1) ? 'd' : 'a',
                    c.h.v,
                    (&TextWindow::ScreenSelectConstraint),
                    (&TextWindow::ScreenHoverConstraint),
                    s.c_str(),
-                   c.reference ? "(ref)" : "");
+                   c.heldByRigid ? "(held by rigid)" : c.reference ? "(ref)" : "");
             a++;
         }
     }

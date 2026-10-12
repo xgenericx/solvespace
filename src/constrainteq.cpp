@@ -84,6 +84,7 @@ bool ConstraintBase::IsProjectible() const {
         case Type::ARC_LINE_TANGENT:
         case Type::EQUAL_RADIUS:
         case Type::CUBIC_CIRCLE_TANGENT:
+        case Type::RIGID:
             return false;
     }
     ssassert(false, "Impossible");
@@ -502,10 +503,150 @@ bool ConstraintBase::LockedWhileShaping() const {
     return poseLocked && g && g->poseEditDrag && CanBePosed();
 }
 
+// Of one rigid body: those with the same frame, from the same first point
+// toward the same second.
+bool ConstraintBase::SameRigidBody(const ConstraintBase &c) const {
+    return type == Type::RIGID && c.type == Type::RIGID && group == c.group &&
+           ptB == c.ptB && entityA == c.entityA;
+}
+
+void ConstraintBase::TagWholeRigidBodies() {
+    std::vector<ConstraintBase> tagged;
+    for(const ConstraintBase &c : SK.constraint) {
+        if(c.tag && c.type == Type::RIGID) tagged.push_back(c);
+    }
+    for(ConstraintBase &m : SK.constraint) {
+        for(const ConstraintBase &c : tagged) {
+            if(m.SameRigidBody(c)) m.tag = 1;
+        }
+    }
+}
+
+// What a body keeps the same however it moves, of its own points and curves:
+// how far apart they are, and at what angles, where they touch, and the like.
+// Not how it's turned, nor where it is, nor a joint, which is a choice to turn.
+bool ConstraintBase::IsShapeInvariant() const {
+    switch(type) {
+        case Type::POINTS_COINCIDENT:
+        case Type::PT_PT_DISTANCE:
+        case Type::PT_LINE_DISTANCE:
+        case Type::PT_ON_LINE:
+        case Type::EQUAL_LENGTH_LINES:
+        case Type::LENGTH_RATIO:
+        case Type::EQ_LEN_PT_LINE_D:
+        case Type::EQ_PT_LN_DISTANCES:
+        case Type::EQUAL_ANGLE:
+        case Type::EQUAL_LINE_ARC_LEN:
+        case Type::LENGTH_DIFFERENCE:
+        case Type::SYMMETRIC_LINE:
+        case Type::AT_MIDPOINT:
+        case Type::DIAMETER:
+        case Type::PT_ON_CIRCLE:
+        case Type::PARALLEL:
+        case Type::PERPENDICULAR:
+        case Type::ARC_LINE_TANGENT:
+        case Type::CUBIC_LINE_TANGENT:
+        case Type::CURVE_CURVE_TANGENT:
+        case Type::EQUAL_RADIUS:
+        case Type::ARC_ARC_LEN_RATIO:
+        case Type::ARC_LINE_LEN_RATIO:
+        case Type::ARC_ARC_DIFFERENCE:
+        case Type::ARC_LINE_DIFFERENCE:
+        case Type::PT_ON_CUBIC:
+        case Type::CUBIC_LINE_TANGENT_AT:
+        case Type::CUBIC_LINE_NORMAL:
+        case Type::CUBIC_CIRCLE_TANGENT:
+        case Type::CUBIC_CUBIC_TANGENT:
+            return !JointLeader();
+        case Type::ANGLE:
+            return jointAngle == 0 && !JointLeader();
+        default:
+            return false;
+    }
+}
+
+// The points that a line, arc, circle or cubic is drawn by, which a rigid
+// body holds it by; none for anything else.
+int ConstraintBase::CurvePoints(const EntityBase *e) {
+    switch(e->type) {
+        case EntityBase::Type::LINE_SEGMENT:   return 2;
+        case EntityBase::Type::ARC_OF_CIRCLE:  return 3;
+        case EntityBase::Type::CIRCLE:         return 1;
+        case EntityBase::Type::CUBIC:          return min(4 + e->extraPoints, MAX_POINTS_IN_ENTITY);
+        case EntityBase::Type::CUBIC_PERIODIC: return min(3 + e->extraPoints, MAX_POINTS_IN_ENTITY);
+        default:                               return 0;
+    }
+}
+
+// Before each solve: which of the group's constraints its rigid bodies hold,
+// all of whose points and curves are a body's own. A body's own curves are
+// those all of whose points it holds, and a circle, its radius too.
+void ConstraintBase::MarkHeldByRigid(hGroup hg) {
+    struct Body {
+        uint32_t                first, second;
+        hEntity                 workplane;
+        std::set<uint32_t>      points, radii;
+    };
+    std::vector<Body> bodies;
+    bool any = false;
+    for(ConstraintBase &c : SK.constraint) {
+        if(c.group != hg) continue;
+        c.heldByRigid = false;
+        if(c.type == Type::RIGID) any = true;
+    }
+    if(!any) return;
+    for(const ConstraintBase &c : SK.constraint) {
+        if(c.group != hg || c.type != Type::RIGID) continue;
+        Body *body = NULL;
+        for(Body &b : bodies) {
+            if(b.first == c.ptB.v && b.second == c.entityA.v) body = &b;
+        }
+        if(!body) {
+            bodies.push_back({ c.ptB.v, c.entityA.v, c.workplane, {}, {} });
+            body = &bodies.back();
+            body->points.insert(c.ptB.v);
+            body->points.insert(c.entityA.v);
+        }
+        if(c.ptA.v) {
+            body->points.insert(c.ptA.v);
+        } else if(c.entityC.v) {
+            body->radii.insert(c.entityC.v);
+        }
+        if(c.entityB.v) body->points.insert(c.entityB.v);
+    }
+    auto holds = [&](const Body &b, hEntity he) {
+        if(!he.v) return true;
+        if(b.points.count(he.v)) return true;
+        EntityBase *e = SK.entity.FindByIdNoOops(he);
+        if(!e || e->IsPoint()) return false;
+        int n = CurvePoints(e);
+        if(n == 0) return false;
+        if(e->type == EntityBase::Type::CIRCLE && !b.radii.count(he.v)) return false;
+        for(int i = 0; i < n; i++) {
+            if(!b.points.count(e->point[i].v)) return false;
+        }
+        return true;
+    };
+    for(ConstraintBase &c : SK.constraint) {
+        if(c.group != hg || c.type == Type::RIGID || !c.IsShapeInvariant()) continue;
+        for(const Body &b : bodies) {
+            // As measured in the body's own plane, or in 3d; not as projected
+            // into some other plane, which turning the body changes.
+            if(c.workplane != EntityBase::FREE_IN_3D && c.workplane != b.workplane) continue;
+            if(holds(b, c.ptA) && holds(b, c.ptB) && holds(b, c.entityA) &&
+               holds(b, c.entityB) && holds(b, c.entityC) && holds(b, c.entityD)) {
+                c.heldByRigid = true;
+                break;
+            }
+        }
+    }
+}
+
 // Whether it only measures, generating no equations: if a drag that shapes a
 // pose leaves it free, and not if that keeps it as it is; or as it would
 // without the drag.
 bool ConstraintBase::ActsAsReference() const {
+    if(heldByRigid) return true;
     int definitionOf;
     if(!InDefinitionCheck(&definitionOf) && !limitHeld) {
         if(FreeWhileShaping()) return true;
@@ -518,6 +659,8 @@ bool ConstraintBase::ActsAsReference() const {
 // group is in, or while a pose is edited, the move to that pose; or else if
 // it's a reference dimension.
 bool ConstraintBase::ActsAsReferenceApartFromDrag() const {
+    // What a rigid body holds anyway only measures.
+    if(heldByRigid) return true;
     // Solved as only what defines a pose says: that, and what's held, which
     // is the mechanism as much as its lengths; the rest only measures.
     int definitionOf;
@@ -1410,6 +1553,20 @@ void ConstraintBase::Generate(ParamList *l) {
 
 void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                                        bool forReference) const {
+    // Held by a rigid body, which keeps all that it would; but for any
+    // parameters of its own, as where along a line a point is, which nothing
+    // else would then say, and which keep what they are, as the body does.
+    if(heldByRigid && !forReference) {
+        std::vector<hParam> own;
+        for(int i = 0; i < ParamCount(); i++) own.push_back(ParamAt(i));
+        if(own.empty() && valP.v && !JointAngleHasParam()) own.push_back(valP);
+        for(size_t i = 0; i < own.size(); i++) {
+            Param *p = SK.param.FindByIdNoOops(own[i]);
+            if(!p) continue;
+            AddEq(l, Expr::From(own[i])->Minus(Expr::From(p->val)), (int)i);
+        }
+        return;
+    }
     if(ActsAsReference() && !forReference) return;
 
     // A clearance only measures, by curves, not by any equation.
@@ -2333,6 +2490,59 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                 // In the workplane's coordinates, as for two parallel lines.
                 AddEq(l, (da.x->Times(db.y))->Minus(da.y->Times(db.x)), 2);
             }
+            return;
+        }
+
+        case Type::RIGID: {
+            // A circle's radius, as it was.
+            if(!ptA.v) {
+                AddEq(l, SK.GetEntity(entityC)->CircleGetRadiusExpr()->Minus(exA), 0);
+                return;
+            }
+            // The body's frame: from its first point toward its second, as far
+            // apart as they were, so that dividing by that is as good as making
+            // it of unit length, and leaves the equations simple.
+            ExprVector a = SK.GetEntity(ptB)->PointGetExprsInWorkplane(workplane),
+                       b = SK.GetEntity(entityA)->PointGetExprsInWorkplane(workplane),
+                       p = SK.GetEntity(ptA)->PointGetExprsInWorkplane(workplane),
+                       e = b.Minus(a), q = p.Minus(a);
+            Expr *span = Expr::From(rigid[RIGID_SPAN]);
+            if(ptA == entityA) {
+                AddEq(l, e.Magnitude()->Minus(exA), 0);
+                return;
+            }
+            Expr *along = q.Dot(e)->Div(span),
+                 *across0 = Expr::From(rigid[RIGID_ACROSS]);
+            if(workplane != EntityBase::FREE_IN_3D) {
+                Expr *across = (e.x->Times(q.y))->Minus(e.y->Times(q.x))->Div(span);
+                if(entityC.v) {
+                    // The end of an arc, which the arc keeps as far from its
+                    // centre as its start: only where it is the way the arc
+                    // goes there.
+                    double t = rigid[RIGID_TANGENT];
+                    AddEq(l, (along->Minus(exA))->Times(Expr::From(cos(t)))->Plus(
+                             (across->Minus(across0))->Times(Expr::From(sin(t)))), 0);
+                    return;
+                }
+                AddEq(l, along->Minus(exA), 0);
+                AddEq(l, across->Minus(across0), 1);
+                return;
+            }
+            // In 3d, across toward the third point too, which is as far across
+            // as it was, and so out of the plane of the three, the same.
+            ExprVector c = SK.GetEntity(entityB)->PointGetExprs(),
+                       out = e.Cross(c.Minus(a));
+            if(ptA == entityB) {
+                AddEq(l, along->Minus(exA), 0);
+                AddEq(l, out.Magnitude()->Div(span)->Minus(across0), 1);
+                return;
+            }
+            ExprVector n = out.ScaledBy(Expr::From(
+                               1 / (rigid[RIGID_SPAN] * rigid[RIGID_LIFT]))),
+                       side = n.Cross(e).ScaledBy(Expr::From(1 / rigid[RIGID_SPAN]));
+            AddEq(l, along->Minus(exA), 0);
+            AddEq(l, q.Dot(side)->Minus(across0), 1);
+            AddEq(l, q.Dot(n)->Minus(Expr::From(rigid[RIGID_OUT])), 2);
             return;
         }
 

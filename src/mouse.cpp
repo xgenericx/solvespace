@@ -815,8 +815,28 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         // A point, as an arm's base, with perhaps a line to measure from.
         bool chain = active && !active->PoseModeActive() && gs.points == 1 &&
                      gs.constraints == 0 && gs.n <= 1 + gs.lineSegments && gs.lineSegments <= 1;
+        // Points and curves, as a body: to hold rigid, or dimension till its
+        // shape is determined; and of a rigid body, to unrigid.
+        std::vector<hEntity> bodyEntities = gs.point;
+        bodyEntities.insert(bodyEntities.end(), gs.entity.begin(), gs.entity.end());
+        SolveSpaceUI::BodyParts parts;
+        bool bodyable = gs.constraints == 0 && (gs.entities > 0 || gs.points > 1) &&
+                        SS.GatherBody(bodyEntities, &parts, NULL, /*quiet=*/true);
+        bool unrigidable = false;
+        for(const SolveSpaceUI::RigidBody &b : SS.RigidBodiesOf(activeGroup)) {
+            for(hConstraint hc : gs.constraint) {
+                if(std::find(b.constraints.begin(), b.constraints.end(), hc) != b.constraints.end()) {
+                    unrigidable = true;
+                }
+            }
+            for(hEntity p : b.points) {
+                if(std::find(parts.points.begin(), parts.points.end(), p) != parts.points.end()) {
+                    unrigidable = true;
+                }
+            }
+        }
         if(watchable || designable || signable || clearance || paths || chain ||
-           lockable || unlockable) {
+           lockable || unlockable || bodyable || unrigidable) {
             menu->AddSeparator();
         }
         if(lockable) {
@@ -834,6 +854,18 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         if(chain) {
             menu->AddItem(_("Dimension Arm as a Chain From Here"),
                 []() { MotionWindow::MenuMotion(Command::MOTION_MAKE_CHAIN); });
+        }
+        if(bodyable) {
+            menu->AddItem(_("Make Rigid"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_MAKE_RIGID); });
+        }
+        if(unrigidable) {
+            menu->AddItem(_("Unrigid"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_UNRIGID); });
+        }
+        if(bodyable && !unrigidable) {
+            menu->AddItem(_("Fully Dimension"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_FULLY_DIMENSION); });
         }
         if(watchable) {
             menu->AddItem(_("Watch Through the Moves"),

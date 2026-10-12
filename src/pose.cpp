@@ -1082,6 +1082,7 @@ void SolveSpaceUI::ClearPosePreview() {
     posePreview.flags.clear();
     posePreview.frames.clear();
     posePreview.curvePieces.clear();
+    posePreview.curves.clear();
     posePreview.blendPaths.clear();
     poseWalk.dirty = true;
 }
@@ -1418,6 +1419,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     posePreview.flags.clear();
     posePreview.frames.clear();
     posePreview.curvePieces.clear();
+    posePreview.curves.clear();
     posePreview.blendPaths.clear();
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     if(!g || !g->PoseModeActive()) {
@@ -2058,6 +2060,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             if(posePreview.curvePieces.size() != (size_t)count) {
                 posePreview.curvePieces.assign(count, std::vector<int>());
             }
+            posePreview.curves.clear();
+            for(size_t i = 0; i < curves.size(); i++) {
+                if(walkCache.curveMoves[i]) posePreview.curves.push_back(curves[i]);
+            }
             for(int j = 0; j < count; j++) {
                 if(!known[j]) continue;
                 posePreview.flags[j] = flagsSoFar[j];
@@ -2290,6 +2296,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     posePreview.frames.assign(count, Pieces());
     posePreview.frameSolve = solveOf;
     posePreview.curvePieces.assign(count, std::vector<int>());
+    posePreview.curves.clear();
+    for(size_t i = 0; i < curves.size(); i++) {
+        if(moving[i]) posePreview.curves.push_back(curves[i]);
+    }
     bool samePieces = sameMoving && shownPreview.curvePieces.size() == (size_t)count;
     for(int j = 0; j < count; j++) {
         Pieces &frame = posePreview.frames[j];

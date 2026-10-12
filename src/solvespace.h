@@ -981,6 +981,8 @@ public:
         // And how many of each step's pieces each of the lines and curves that
         // move is, in turn, to tell which piece is of which.
         std::vector<std::vector<int>>                       curvePieces;
+        // Which those lines and curves are.
+        std::vector<hEntity>                                curves;
         // And where moves are blended, the paths that the points take through
         // the blend instead, each solved for: for each point, one for each.
         std::vector<std::vector<Vector>>                    blendPaths;
@@ -1008,10 +1010,12 @@ public:
     // them, are of the same body: keeping their distances apart, wherever
     // they're solved and within the poses. Numbered in turn from the first;
     // returns how many. One whose pieces aren't as many at every step is a
-    // body of its own.
+    // body of its own. Those of a body made rigid, as defined says, which
+    // has a number for each, or -1, are of that body, and no other's.
     static int PreviewBodies(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
                              const std::vector<std::vector<int>> &curvePieces,
-                             const std::vector<int> &flags, std::vector<int> *bodyOf);
+                             const std::vector<int> &flags, std::vector<int> *bodyOf,
+                             const std::vector<int> *defined = NULL);
     // That outline, of the lines and curves at each sample, and what sweeps
     // between one sample and the next, where both are solved and within the
     // poses, laid flat in the plane through origin along u and v, and found
@@ -1113,6 +1117,50 @@ public:
     hEntity RailOfDistance(hConstraint hc, hEntity line = Entity::NO_ENTITY);
     bool MakeDistanceSigned(hConstraint hc, hEntity line = Entity::NO_ENTITY);
     bool DimensionAsChain(hEntity base, hEntity reference = Entity::NO_ENTITY);
+    // Rigid bodies of a group, each as its RIGID constraints have it: its
+    // frame's points, first, second, and in 3d, third; all its points, those
+    // first; the circles whose radii it holds; its constraints, and the one
+    // that's labelled.
+    struct RigidBody {
+        hEntity                     workplane;
+        hEntity                     first, second, third;
+        std::vector<hEntity>        points;
+        std::vector<hEntity>        circles;
+        std::vector<hConstraint>    constraints;
+        hConstraint                 label;
+    };
+    static std::vector<RigidBody> RigidBodiesOf(hGroup hg);
+    // What's selected that could be a body: points, and lines, arcs, circles
+    // and cubics, as entities.
+    std::vector<hEntity> SelectedBodyEntities();
+    // The points and curves of some entities of the active group, as a body
+    // of them would be: all in one workplane, which is then its own, or all
+    // free in 3d. With any rigid bodies that they're of, if merged is given,
+    // whose constraints it then has. Quietly, or saying what's wrong.
+    struct BodyParts {
+        hEntity                     workplane;
+        std::vector<hEntity>        points, curves;
+    };
+    bool GatherBody(const std::vector<hEntity> &entities, BodyParts *parts,
+                    std::vector<hConstraint> *merged, bool quiet);
+    // Made rigid: a RIGID for each point but the first, as many coordinates
+    // as it takes, held where they are, in a frame of the body's own; and
+    // what the body holds anyway of its own shape only measures, while it's
+    // rigid. Any bodies the entities are of already are made one with it.
+    bool MakeRigid(const std::vector<hEntity> &entities);
+    // Those bodies that any of the entities or constraints are of, made
+    // rigid no more; how many.
+    int Unrigid(const std::vector<hEntity> &entities, const std::vector<hConstraint> &constraints);
+    // How free the shape of the body that the entities would be is, by
+    // their own constraints alone, as if nothing else held them: not
+    // counting how it moves or turns as a whole. Or -1 if they can't be a
+    // body.
+    int ShapeFreedoms(const std::vector<hEntity> &entities);
+    // Dimensioned till its shape is determined, by its own dimensions or by
+    // what it's joined to: lengths of its lines, radii, angles where its
+    // lines meet, then distances between its points, each only if it's not
+    // redundant. How many were added, or -1 if it can't be.
+    int FullyDimension(const std::vector<hEntity> &entities);
     std::string HowToMakeSigned(hConstraint hc);
     // The guide to them, if it can be found, and opened.
     Platform::Path MotionToolsGuide();

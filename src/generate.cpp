@@ -332,7 +332,11 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         if(c->jointLeader.v != 0 && !SK.constraint.FindByIdNoOops(c->jointLeader)) {
             c->jointLeader = {};
         }
-        if(c->ActsAsReference()) {
+        if(c->heldByRigid) {
+            // What a rigid body holds anyway: a dimension shows what it is,
+            // and the rest, as two points coincident, have nothing to show.
+            if(c->HasLabel()) c->ModifyToSatisfy();
+        } else if(c->ActsAsReference()) {
             // Including those that only measure during the move between poses
             // that their group is in.
             c->ModifyToSatisfy();

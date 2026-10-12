@@ -187,6 +187,22 @@ TEST_CASE(bodies_from_the_motion) {
     CHECK_TRUE(bodies == 1);
     CHECK_TRUE(bodyOf == std::vector<int>({ 0, 0 }));
 
+    // But links made rigid each on their own are two bodies, though they move
+    // as one; and what moves with them both goes with the first, without
+    // making the two one.
+    for(size_t j = 0; j < frames.size(); j++) {
+        double a = (10 + 4.0 * j) * PI / 180;
+        Vector d = Vector::From(cos(a), sin(a), 0), n = Vector::From(-sin(a), cos(a), 0);
+        frames[j].push_back({ d.ScaledBy(5), d.ScaledBy(5).Plus(n) });
+        frames[j].push_back({ d.ScaledBy(14), d.ScaledBy(14).Plus(n) });
+        curvePieces[j] = { 1, 1, 1, 1 };
+    }
+    std::vector<int> defined = { 0, 1, -1, -1 };
+    bodies = SolveSpaceUI::PreviewBodies(frames, curvePieces, flags, &bodyOf, &defined);
+    CHECK_TRUE(bodies == 2);
+    CHECK_TRUE(bodyOf == std::vector<int>({ 0, 1, 0, 0 }));
+    CHECK_TRUE(SolveSpaceUI::PreviewBodies(frames, curvePieces, flags, &bodyOf) == 1);
+
     // And nothing, where it's not told which piece is of which.
     curvePieces.clear();
     CHECK_TRUE(SolveSpaceUI::PreviewBodies(frames, curvePieces, flags, &bodyOf) == 0);

@@ -199,6 +199,7 @@ std::string Constraint::HandleDescription() const {
         case Type::CUBIC_LINE_NORMAL:   s = C_("constr-name", "cubic-line-normal"); break;
         case Type::CUBIC_CIRCLE_TANGENT: s = C_("constr-name", "cubic-circle-tangent"); break;
         case Type::CUBIC_CUBIC_TANGENT: s = C_("constr-name", "cubic-cubic-tangent"); break;
+        case Type::RIGID:               s = C_("constr-name", "rigid"); break;
         case Type::COMMENT:             s = C_("constr-name", "comment"); break;
         default:                        s = "???"; break;
     }

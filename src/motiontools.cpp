@@ -1460,7 +1460,8 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
 // told at a step or two, the steps taken coarsely first.
 int SolveSpaceUI::PreviewBodies(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
                                 const std::vector<std::vector<int>> &curvePieces,
-                                const std::vector<int> &flags, std::vector<int> *bodyOf) {
+                                const std::vector<int> &flags, std::vector<int> *bodyOf,
+                                const std::vector<int> *defined) {
     bodyOf->clear();
     auto told = [&](size_t j) {
         if(j >= frames.size() || j >= curvePieces.size()) return false;
@@ -1544,11 +1545,32 @@ int SolveSpaceUI::PreviewBodies(const std::vector<std::vector<std::pair<Vector, 
         while(root[m] != m) m = root[m] = root[root[m]];
         return m;
     };
+    // Those of a body made rigid, that body's, and of no other's: joined first,
+    // and never to those of another, even by others that move with both.
+    auto madeOf = [&](size_t m) {
+        return (defined && m < defined->size()) ? (*defined)[m] : -1;
+    };
+    std::vector<int> rootMade(curves);
+    for(size_t m = 0; m < curves; m++) rootMade[m] = madeOf(m);
+    auto join = [&](size_t a, size_t b) {
+        size_t ra = find(a), rb = find(b);
+        if(ra == rb) return;
+        if(rootMade[ra] >= 0 && rootMade[rb] >= 0 && rootMade[ra] != rootMade[rb]) return;
+        root[rb] = ra;
+        rootMade[ra] = max(rootMade[ra], rootMade[rb]);
+    };
+    for(size_t a = 0; a < curves; a++) {
+        for(size_t b = a + 1; b < curves && madeOf(a) >= 0; b++) {
+            if(madeOf(b) == madeOf(a)) join(a, b);
+        }
+    }
     for(size_t a = 0; a < curves; a++) {
         if(own[a]) continue;
         for(size_t b = a + 1; b < curves; b++) {
             if(own[b] || find(a) == find(b)) continue;
-            if(together(a, b)) root[find(b)] = find(a);
+            int ma = rootMade[find(a)], mb = rootMade[find(b)];
+            if(ma >= 0 && mb >= 0 && ma != mb) continue;
+            if(together(a, b)) join(a, b);
         }
     }
     bodyOf->assign(curves, -1);
@@ -1611,11 +1633,34 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
             }
         }
     }
+    // And of the lines and curves, which body made rigid each is of, if any:
+    // all of whose points it holds.
+    std::vector<int> defined;
+    if(env.perBody) {
+        std::vector<RigidBody> rigid = RigidBodiesOf(g->h);
+        for(hEntity hc : posePreview.curves) {
+            int of = -1;
+            Entity *e = SK.entity.FindByIdNoOops(hc);
+            int n = e ? ConstraintBase::CurvePoints(e) : 0;
+            for(size_t b = 0; b < rigid.size() && n > 0 && of < 0; b++) {
+                bool all = true;
+                for(int i = 0; i < n; i++) {
+                    if(std::find(rigid[b].points.begin(), rigid[b].points.end(), e->point[i]) ==
+                       rigid[b].points.end()) {
+                        all = false;
+                    }
+                }
+                if(all) of = (int)b;
+            }
+            defined.push_back(of);
+            mix((double)of);
+        }
+    }
     if(key == env.key) return;
     env.key = key;
     std::vector<int> bodyOf;
     int bodies = env.perBody ? PreviewBodies(posePreview.frames, posePreview.curvePieces,
-                                             posePreview.flags, &bodyOf)
+                                             posePreview.flags, &bodyOf, &defined)
                              : 0;
     if(bodies == 0) {
         SweptOutline(posePreview.frames, posePreview.flags, origin, u, v, cells,

@@ -865,6 +865,41 @@ void MotionWindow::MenuMotion(Command id) {
             }
             break;
         }
+        case Command::MOTION_MAKE_RIGID: {
+            std::vector<hEntity> entities = SS.SelectedBodyEntities();
+            if(entities.empty()) {
+                Error(_("Select the lines and curves to hold rigid, as one body: a link drawn "
+                        "as several lines, say."));
+                break;
+            }
+            if(SS.MakeRigid(entities)) SS.GW.ClearSelection();
+            break;
+        }
+        case Command::MOTION_UNRIGID: {
+            std::vector<hEntity> entities = SS.SelectedBodyEntities();
+            if(SS.Unrigid(entities, SS.GW.gs.constraint) == 0) {
+                Error(_("None of what's selected is of a rigid body."));
+                break;
+            }
+            SS.GW.ClearSelection();
+            break;
+        }
+        case Command::MOTION_FULLY_DIMENSION: {
+            std::vector<hEntity> entities = SS.SelectedBodyEntities();
+            if(entities.empty()) {
+                Error(_("Select the lines and curves to dimension till their shape is "
+                        "determined."));
+                break;
+            }
+            int added = SS.FullyDimension(entities);
+            if(added == 0) {
+                Message(_("Its shape is determined already, by its own dimensions or by what "
+                          "it's joined to; nothing was added."));
+            } else if(added > 0) {
+                SS.GW.ClearSelection();
+            }
+            break;
+        }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
             if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);
