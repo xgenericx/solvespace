@@ -208,6 +208,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Make Selected &Rigid"),        Command::MOTION_MAKE_RIGID, 0,      KN, mMot   },
 { 1, N_("Unrigid Selected"),            Command::MOTION_UNRIGID,   0,       KN, mMot   },
 { 1, N_("Fully D&imension Selected"),   Command::MOTION_FULLY_DIMENSION, 0, KN, mMot   },
+{ 1, N_("Find Branch &Flips of Selected"), Command::MOTION_BRANCH_FLIPS, 0, KN, mMot   },
 { 1, N_("Measure C&learance"),          Command::CLEARANCE,        0,       KN, mCon   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&New Motion Set"),             Command::MOTION_SET_NEW,   0,       KN, mMot   },

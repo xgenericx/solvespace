@@ -104,6 +104,8 @@ as before.</p>
       <td>see <a href="#rigid">making a link rigid</a>, in section 2</td></tr>
   <tr><td><span class="menu">Fully Dimension Selected</span></td><td>&ndash;</td>
       <td>see <a href="#fullydim">dimensioning a shape</a>, in section 2</td></tr>
+  <tr><td><span class="menu">Find Branch Flips of Selected</span></td><td>&ndash;</td>
+      <td>see <a href="#flips">branch flips</a>, in section 2</td></tr>
   <tr><td><span class="menu">Measure Clearance</span></td><td>&ndash;</td>
       <td>see <a href="#clearance">section 5</a>; also in the Constrain menu</td></tr>
   <tr><td><span class="menu">New Motion Set</span>, <span class="menu">Copy Motion Set</span>,
@@ -135,6 +137,7 @@ as before.</p>
       <td><span class="menu">Make Rigid</span>; <span class="menu">Fully Dimension</span>,
       if none of it is rigid; <span class="menu">Unrigid</span>, if any of it is</td></tr>
   <tr><td>a RIGID label</td><td><span class="menu">Unrigid</span></td></tr>
+  <tr><td>points, lines or curves</td><td><span class="menu">Find Branch Flips</span></td></tr>
 </table>
 
 <h3>In the Property Browser</h3>
@@ -320,6 +323,61 @@ redundant with what the body is joined to. A closed four-sided outline with
 nothing gets its four lengths and one angle; with its lengths already, just the
 angle. If the shape is determined already it says so and adds nothing. It
 refuses a body that's rigid. It's one step to undo.</p>
+
+<h3 id="flips">Branch flips: the other ways it could be</h3>
+<p>Fully dimensioned, a sketch can still often be put together more than one
+way: an arm's elbow bent up or down, a four-bar's coupler and rocker crossed or
+open, a triangle folded over the edge it hangs from. Each of these is a
+<b>branch flip</b>. A fast drag can jump the solver from one to another; this
+lets you choose one on purpose.</p>
+<p>Select the points, lines or curves to flip, and choose
+<span class="menu">Motion &gt; Find Branch Flips of Selected</span> (right-click,
+<span class="menu">Find Branch Flips</span>, or <span class="link">(find the
+flips)</span> on the <b>branches</b> row of the Property Browser). It finds every
+part of the sketch that hangs from just two points of the rest and could be
+mirrored across the line through them, with everything else where it is, and
+solves each to make sure it really is another arrangement. It lists those that
+move what's selected:</p>
+<ul>
+  <li><i>"2 flips, so 4 arrangements; this is 1"</i>. The flips can be made in
+  any combination, so <i>k</i> flips give 2<sup><i>k</i></sup> arrangements.</li>
+  <li><span class="link">(previous)</span> and <span class="link">(next)</span>
+  go through all the arrangements in turn. Each step makes one flip, as a Gray
+  code counts, so each arrangement is next to the last, and after the last it
+  comes back to the first.</li>
+  <li>Each flip on its own line, <i>as found</i> or <i>flipped</i>, with the two
+  points it turns about, how many points it moves, and
+  <span class="link">(flip)</span> to make just that one.</li>
+  <li>What was looked at and isn't a flip: parts <i>free to go round anyway</i>,
+  where something with freedom left, like a crank with no angle, could take them
+  to the other side by moving, so that isn't another arrangement; parts that
+  <i>would mirror a rigid body</i>; and parts that <i>wouldn't solve</i>, held
+  as they are by something signed, like a joint angle or a signed distance.</li>
+</ul>
+<p>A rigid body, or an arc, isn't mirrored as its part flips but turned, so
+it's still the same shape: a link with a bracket keeps the bracket on the same
+side. A rigid body hung from two points can't flip at all. A part of a flip
+that can flip by itself is a flip of its own, and the two are counted
+separately.</p>
+<p>A <b>joint angle</b> keeps counting its turns through a flip. One between
+two links that both flip goes to just its opposite, turns and all, so an elbow
+at 106&deg; goes to &minus;106&deg;, not 254&deg;. Any other goes to the nearest
+value to what it was, within its limits.</p>
+<p>In <b>pose mode</b>, moving between the poses, a flip is made in
+<b>every pose</b>. It's made at the pose the group is at, or nearest, and then
+carried along the moves to each of the others in turn, both ways. Each is taught
+again as the moves arrive at it, so joint angles count their turns on along the
+moves: a shoulder that goes a whole turn from A to B still does. If a move goes
+through where the two ways meet, like an arm through straight, the flip can't
+carry past it. Which poses those are is said. While a pose is being edited, a
+flip is just of that pose, unless <b>in every pose</b> is ticked; the moves into
+and out of it then arrive otherwise, as the path preview shows. Each flip is one
+step to undo.</p>
+<p>It works in a sketch drawn in a workplane, for now. It looks at about 400
+possible flips, for up to 4 seconds, and lists up to 60. Fifty two-link arms in
+one group are found in about 60&nbsp;ms. Flips that only happen together, in a
+closed loop that doesn't hang from two points, as some parallel mechanisms do,
+aren't found yet.</p>
 
 <h3 id="signed">Positions along a rail: signed distances</h3>
 <p>A distance between two points measures how far apart they are, so it can't

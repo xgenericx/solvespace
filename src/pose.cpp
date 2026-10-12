@@ -813,6 +813,186 @@ bool SolveSpaceUI::MovePoseTo(hGroup hg, double s1) {
     return ok;
 }
 
+// A flip made in every pose, so that the moves go on in it: made at the pose
+// being edited, or the one the group is at or nearest, as it was taught there;
+// and then from there along the moves to each of the others in turn, both
+// ways, each taught again as the moves arrive at it. So the joint angles that
+// only measure count their turns on from there, as they would go, rather
+// than at each pose by itself. It holds all along, unless a move goes
+// through where the two ways meet, as an arm through straight, and so comes
+// out as it was; which poses do, report says. False, with everything as it
+// was, and why in report, if it can't be made, or the moves can't be solved
+// on the way.
+bool SolveSpaceUI::FlipInEveryPose(hGroup hg, const std::function<bool()> &flip,
+                                   const std::function<int()> &side, std::string *report) {
+    report->clear();
+    Group *g = SK.GetGroup(hg);
+    if(!g->PoseModeActive()) return false;
+    StopPosePlay();
+    int n = g->PoseCount();
+
+    // All that it changes, to put back.
+    std::vector<double> params;
+    for(const Param &p : SK.param) params.push_back(p.val);
+    std::vector<Constraint> dims;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg) dims.push_back(c);
+    }
+    std::vector<Group::Config> configs(g->poseConfig, g->poseConfig + Group::MAX_POSES);
+    const double sWas = g->poseS;
+    const int editingWas = g->poseEditing;
+    auto putParams = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) {
+            if(i < params.size()) p.val = params[i];
+            i++;
+        }
+    };
+    auto putBack = [&]() {
+        putParams();
+        for(const Constraint &c : dims) {
+            if(Constraint *d = SK.constraint.FindByIdNoOops(c.h)) *d = c;
+        }
+        Group *gb = SK.GetGroup(hg);
+        for(int k = 0; k < Group::MAX_POSES; k++) gb->poseConfig[k] = configs[k];
+        gb->poseS = sWas;
+        gb->poseEditing = editingWas;
+        poseWalk.hold = false;
+        MarkGroupDirty(hg);
+        GenerateAll();
+    };
+
+    // Which way it was at each pose, as taught there.
+    std::vector<int> was(n, 0);
+    for(int i = 0; i < n; i++) {
+        const Group::Config &config = g->poseConfig[g->PoseRoot(i)];
+        if(config.empty()) {
+            putParams();
+            *report = ssprintf(_("Pose %s isn't kept as it was taught yet, to flip it from; "
+                                 "preview the paths between the poses once first."),
+                               g->PoseTitle(i).c_str());
+            return false;
+        }
+        Group::PutConfig(config);
+        was[i] = side();
+    }
+    putParams();
+
+    // There, as taught, as if to be edited; and flipped, and so taught again.
+    int start = (g->PoseEditing() >= 0) ? g->PoseEditing()
+                                        : max(0, min(n - 1, (int)floor(sWas + 0.5)));
+    std::string title = g->PoseTitle(start);
+    bool there = GoToPoseAsTaught(hg, start);
+    if(!there && MovePoseTo(hg, start)) {
+        g = SK.GetGroup(hg);
+        g->poseEditing = start + 1;
+        g->poseS = start;
+        MarkGroupDirty(hg);
+        GenerateAll();
+        there = SK.GetGroup(hg)->IsSolvedOkay();
+    }
+    if(!there) {
+        putBack();
+        *report = ssprintf(_("The group couldn't be put at pose %s, to flip it there."),
+                           title.c_str());
+        return false;
+    }
+    if(!flip()) {
+        putBack();
+        *report = ssprintf(_("That flip can't be made at pose %s: it would mirror a rigid body, "
+                             "or an arc."), title.c_str());
+        return false;
+    }
+    poseWalk.hold = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    if(!SK.GetGroup(hg)->IsSolvedOkay() || side() != -was[start]) {
+        putBack();
+        *report = ssprintf(_("That flip doesn't solve at pose %s: something else holds it as "
+                             "it is there."), title.c_str());
+        return false;
+    }
+
+    // Then along the moves, each way, from there.
+    std::vector<char> done(n, 0);
+    for(int k : SK.GetGroup(hg)->PoseLinked(start)) done[k] = 1;
+    std::vector<int> unflipped;
+    auto along = [&](int dir) {
+        Group *ga = SK.GetGroup(hg);
+        Group::PutConfig(ga->poseConfig[ga->PoseRoot(start)]);
+        ga->poseEditing = 0;
+        ga->poseS = start;
+        for(int i = start + dir; i >= 0 && i < n; i += dir) {
+            auto failed = [&]() {
+                *report = ssprintf(_("The moves couldn't be solved on the way to pose %s, "
+                                     "flipped; nothing was changed."),
+                                   SK.GetGroup(hg)->PoseTitle(i).c_str());
+                return false;
+            };
+            // At a pose, a joint angle counts its turns from what it was taught
+            // there, which is as it was before the flip; so first just short of
+            // it, and those that the move doesn't drive taught what they are
+            // there, as they go on along it.
+            if(!done[i]) {
+                if(!MovePoseTo(hg, i - dir * 1e-6)) return failed();
+                ga = SK.GetGroup(hg);
+                for(Constraint &c : SK.constraint) {
+                    if(c.group != hg || !c.IsJointAngle() || !c.JointAngleHasParam() ||
+                       !c.HasAllPoses() || c.IsPoseDriver()) {
+                        continue;
+                    }
+                    for(int k : ga->PoseLinked(i)) c.poseValue[k] = c.JointAngleValue();
+                }
+            }
+            if(!MovePoseTo(hg, i)) return failed();
+            poseWalk.hold = true;
+            ga = SK.GetGroup(hg);
+            if(done[i]) continue;
+            for(int k : ga->PoseLinked(i)) done[k] = 1;
+            RecordPose(hg, i, 0);
+            if(side() != -was[i]) unflipped.push_back(i);
+        }
+        return true;
+    };
+    if(!along(+1) || !along(-1)) {
+        std::string why = *report;
+        putBack();
+        *report = why;
+        return false;
+    }
+
+    // And back where it was: at the pose it was editing, or along the moves.
+    g = SK.GetGroup(hg);
+    if(editingWas > 0) {
+        Group::PutConfig(g->poseConfig[g->PoseRoot(editingWas - 1)]);
+        g->poseS = editingWas - 1;
+        g->poseEditing = editingWas;
+    } else {
+        Group::PutConfig(g->poseConfig[g->PoseRoot(start)]);
+        g->poseS = start;
+        if(fabs(sWas - start) > 1e-12) MovePoseTo(hg, sWas);
+    }
+    poseWalk.hold = false;
+    ForgetPoseWalkCache();
+    poseWalk.dirty = true;
+    poseWalk.posesChanged = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+
+    if(!unflipped.empty()) {
+        std::string at;
+        for(size_t i = 0; i < unflipped.size(); i++) {
+            if(i > 0) at += (i + 1 == unflipped.size()) ? " and " : ", ";
+            at += SK.GetGroup(hg)->PoseTitle(unflipped[i]);
+        }
+        *report = ssprintf(_("Flipped in every pose but %s, where the moves arrive as they "
+                             "were: on the way there, they go through where the two ways "
+                             "meet, as an arm through straight, and come out the way they "
+                             "went in."), at.c_str());
+    }
+    return true;
+}
+
 // Hold the group where two moves are blended, by the joints there, as the
 // next solve has it.
 void SolveSpaceUI::HoldPoseBlended(hGroup hg, const PoseWhen &w, double t,

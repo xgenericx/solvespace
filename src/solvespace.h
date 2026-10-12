@@ -1165,6 +1165,49 @@ public:
     // lines meet, then distances between its points, each only if it's not
     // redundant. How many were added, or -1 if it can't be.
     int FullyDimension(const std::vector<hEntity> &entities);
+    // Branch flips; see flips.cpp. The other arrangements that the active
+    // group's constraints allow it in, as an elbow bent the other way: each
+    // where some of it hangs from two points of the rest, a and b, and is
+    // mirrored across the line through them while the rest stays put; with
+    // all the points that it moves, and the one of those that tells it, held
+    // where it is, furthest from that line, and which side it was on as
+    // found, +1 or -1, to tell which are flipped since. Of what's selected,
+    // as found for it, those that move it; and how many more would have, but
+    // that would mirror a rigid body, or are free to go round to the other
+    // side anyway, or wouldn't solve; and whether it stopped looking, for
+    // time, or with as many as can be gone through. And whether one made in
+    // pose mode is made in every pose, along the moves.
+    // And which flips it's within, which mirror it too.
+    struct BranchFlip {
+        hEntity                     a, b;
+        std::vector<hEntity>        points;
+        hEntity                     witness;
+        int                         side;
+        std::vector<int>            within;
+    };
+    struct {
+        bool                        found;
+        hGroup                      group;
+        std::vector<hEntity>        selection;
+        uint64_t                    key;
+        std::vector<BranchFlip>     flips;
+        int                         mirrored, free, failed;
+        bool                        stopped;
+        bool                        everyPose;
+    } branchFlips;
+    bool FindBranchFlips(const std::vector<hEntity> &selection, std::string *why);
+    bool BranchFlipsFoundFor(const std::vector<hEntity> &selection);
+    int BranchFlipSide(const BranchFlip &f);
+    // Which of them are flipped from as found, a bit for each.
+    uint64_t BranchArrangement();
+    bool MakeBranchFlip(size_t i);
+    // To the next arrangement, or the one before, each one flip from the last.
+    bool StepBranchArrangement(int direction);
+    // A flip made in every pose, by flip, which puts the group as flipped
+    // from where it is, or false if it can't; side telling whether it has
+    // been, as BranchFlipSide does. See pose.cpp.
+    bool FlipInEveryPose(hGroup hg, const std::function<bool()> &flip,
+                         const std::function<int()> &side, std::string *report);
     std::string HowToMakeSigned(hConstraint hc);
     // The guide to them, if it can be found, and opened.
     Platform::Path MotionToolsGuide();

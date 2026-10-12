@@ -63,6 +63,7 @@ where this says, and get a line here.
 | Lock dimensions against pose drags | Property Browser, lock column in pose mode | Right-click a dimension; Motion menu |
 | Make rigid / unrigid; shape freedoms | Property Browser, selection page (shape line) | Right-click lines; Motion menu |
 | Fully dimension a shape | Property Browser, selection page (shape line) | Right-click lines; Motion menu |
+| Branch flips: how many, step through them, flip one; in every pose | Property Browser, selection page (branches row) | Right-click points or lines; Motion menu |
 | What defines each pose (grey = default: joints + what drives); arrives off, freedom left, can't all be | Property Browser, defines column in pose mode; pose rows | Motion window, moves table ("arrives off") |
 | The guide | Help menu | Motion menu; `[guide]` on the motion window |
 
@@ -354,6 +355,14 @@ Per move, a choice of time law:
 ### D7. Branch lock — V3 E3
 - **What:** keep a configuration branch (elbow up or down) per move. Detect flips with a sign test (the orientation of joint triangles, or the sign of a chosen angle) and flag them, or force the solve to the branch by seeding.
 - **How:** "arrives differently" already detects mismatches at poses. Extend it to per-step sign tracking.
+- **Status (3.2.eric4): branch flips found and chosen; the drag lock itself not yet.** `src/flips.cpp`.
+  - **Finding:** the group's points as places (coincident points merged), joined by each entity's and constraint's points; a ground place for other groups, `WHERE_DRAGGED` and axis constraints (horizontal, vertical, symmetric about them). Each part that hangs from just two places is a candidate, found per place `a` as the articulation points of the place–join graph without `a`; O(P·(P+J)). Grounded parts stay put; with nothing grounded, the largest part without the selection. Smallest parts are tried first.
+  - **Checking:** mirror across the line `ab`, but turn each rigid body and arc instead (reflect across its own attachment line, then `ab`; refused if it's attached at 3+ places off a line, or turning moves nothing); seed joint angles; solve. It's a flip only if it solves where it was mirrored to (within 1e-5 of the size), the witness changes side, and it's new. With freedom left, the witness must also be held by the whole sketch (its gradient in the row space of J, by sparse QR of Jᵀ). That's strict: a free crank's rocker crossing isn't listed, since a free crank can swing the coupler joint across the line from its pivot to the rocker's end.
+  - **Nesting:** each flip's witness is the furthest held point in its core (its part minus nested parts). Its state is its witness's side, XOR the states of the flips it's within, since a parent's mirror reverses the child's orientation. Stepping is a Gray code over those bits.
+  - **Joint angles:** between two lines that both flip, exactly −θ, turns and all; others the nearest value within limits.
+  - **Every pose:** `FlipInEveryPose` (pose.cpp) flips at the nearest pose as taught, then walks the moves both ways, re-teaching each pose. Just short of each pose, it teaches the non-driving joint angles their continued values, since `CountJointTurns` counts turns from the taught value at a pose. It reports poses where the flip didn't carry, e.g. through a singularity. While a pose is edited, only that pose, unless "in every pose" is ticked.
+  - **Tests:** `test/group/branches` (9): elbow; triangle strip through all 8; four-bar, plain and joint crank; free crank; rigid link turned, rigid triangle refused; every pose with a whole turn; 50 arms (61 ms) and 30 nested triangles (22 ms).
+  - **Not yet:** 3d; flips only of a closed loop together (no two-point hinge, e.g. 3-RPR); the drag lock (adaptive sub-steps plus sign vector) and stepped typed edits; listing free parts' circuits.
 
 ### D8. Motion capture from video — V3 E3
 - **What:** an image sequence or video as a backdrop with a frame index; image fit run per frame to capture a pose per frame (or every Nth), giving poses or a follow path.

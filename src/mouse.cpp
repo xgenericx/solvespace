@@ -835,8 +835,10 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
                 }
             }
         }
+        // And points and curves, to find the other arrangements they could be in.
+        bool flippable = gs.constraints == 0 && gs.faces == 0 && gs.points + gs.entities > 0;
         if(watchable || designable || signable || clearance || paths || chain ||
-           lockable || unlockable || bodyable || unrigidable) {
+           lockable || unlockable || bodyable || unrigidable || flippable) {
             menu->AddSeparator();
         }
         if(lockable) {
@@ -866,6 +868,10 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         if(bodyable && !unrigidable) {
             menu->AddItem(_("Fully Dimension"),
                 []() { MotionWindow::MenuMotion(Command::MOTION_FULLY_DIMENSION); });
+        }
+        if(flippable) {
+            menu->AddItem(_("Find Branch Flips"),
+                []() { MotionWindow::MenuMotion(Command::MOTION_BRANCH_FLIPS); });
         }
         if(watchable) {
             menu->AddItem(_("Watch Through the Moves"),

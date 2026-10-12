@@ -919,6 +919,76 @@ void TextWindow::DescribeSelection() {
         }
     }
 
+    // And the other arrangements that the constraints allow what's selected
+    // in, as an elbow bent the other way, once they're found: how many, which
+    // this is of them, to go through them in turn, or to flip just one; in
+    // pose mode, in every pose or just this one.
+    if(gs.constraints == 0 && gs.faces == 0 && gs.points + gs.entities > 0) {
+        std::vector<hEntity> entities = gs.point;
+        entities.insert(entities.end(), gs.entity.begin(), gs.entity.end());
+        const auto &bf = SS.branchFlips;
+        if(!SS.BranchFlipsFoundFor(entities)) {
+            Printf(true, "%Ftbranches%E  %Fl%Lf%f(find the flips)%E", &TextWindow::ScreenBranchFlips);
+        } else {
+            size_t k = bf.flips.size();
+            if(k == 0) {
+                Printf(true, "%Ftbranches%E  none: it's the only arrangement  "
+                             "%Fl%Lf%f(find again)%E", &TextWindow::ScreenBranchFlips);
+            } else {
+                uint64_t bits = SS.BranchArrangement(), at = 0;
+                for(uint64_t x = bits; x; x >>= 1) at ^= x;
+                std::string of = (k < 31) ? ssprintf("%d", 1 << (int)k) : ssprintf("2^%d", (int)k);
+                Printf(true, "%Ftbranches%E  %d %s, so %s arrangements; this is %s",
+                       (int)k, k == 1 ? "flip" : "flips", of.c_str(),
+                       ssprintf("%llu", (unsigned long long)at + 1).c_str());
+                Printf(false, "          %Fl%Lp%f(previous)%E  %Fl%Ln%f(next)%E  "
+                              "%Fl%Lf%f(find again)%E",
+                       &TextWindow::ScreenBranchFlips, &TextWindow::ScreenBranchFlips,
+                       &TextWindow::ScreenBranchFlips);
+                Group *g = SK.group.FindByIdNoOops(bf.group);
+                if(g && g->PoseModeActive()) {
+                    if(g->PosesMove()) {
+                        Printf(false, "          in every pose, moving between them");
+                    } else {
+                        Printf(false, "          %Fl%Le%f%s%E in every pose, not just this one",
+                               &TextWindow::ScreenBranchFlips,
+                               bf.everyPose ? CHECK_TRUE : CHECK_FALSE);
+                    }
+                }
+                const size_t MOST_LISTED = 12;
+                for(size_t i = 0; i < k && i < MOST_LISTED; i++) {
+                    const SolveSpaceUI::BranchFlip &f = bf.flips[i];
+                    size_t moves = 0;
+                    for(hEntity hp : f.points) {
+                        Entity *p = SK.entity.FindByIdNoOops(hp);
+                        if(p && p->group == bf.group) moves++;
+                    }
+                    Printf(false, "  %d  %s  about %s and %s, %d %s  %Fl%Lx%D%f(flip)%E",
+                           (int)i + 1, (bits & ((uint64_t)1 << i)) ? "flipped " : "as found",
+                           SS.PosePointName(f.a, {}).c_str(), SS.PosePointName(f.b, {}).c_str(),
+                           (int)moves, moves == 1 ? "point moves" : "points move",
+                           (uint32_t)i, &TextWindow::ScreenBranchFlips);
+                }
+                if(k > MOST_LISTED) {
+                    Printf(false, "     and %d more", (int)(k - MOST_LISTED));
+                }
+            }
+            std::string more;
+            auto add = [&](int count, const char *what) {
+                if(count <= 0) return;
+                if(!more.empty()) more += "; ";
+                more += ssprintf("%d %s", count, what);
+            };
+            add(bf.free, "free to go round anyway");
+            add(bf.mirrored, "would mirror a rigid body or an arc");
+            add(bf.failed, "wouldn't solve");
+            if(!more.empty()) Printf(false, "          not flips: %s", more.c_str());
+            if(bf.stopped) {
+                Printf(false, "          stopped looking, with as many as it could take");
+            }
+        }
+    }
+
     Printf(true, "%Fl%f%Ll(unselect all)%E", &TextWindow::ScreenUnselectAll);
 }
 
@@ -928,6 +998,17 @@ void TextWindow::ScreenBodyCommand(int link, uint32_t v) {
         case 'u': MotionWindow::MenuMotion(Command::MOTION_UNRIGID); break;
         case 'd': MotionWindow::MenuMotion(Command::MOTION_FULLY_DIMENSION); break;
     }
+}
+
+void TextWindow::ScreenBranchFlips(int link, uint32_t v) {
+    switch(link) {
+        case 'f': MotionWindow::MenuMotion(Command::MOTION_BRANCH_FLIPS); break;
+        case 'n': SS.StepBranchArrangement(+1); break;
+        case 'p': SS.StepBranchArrangement(-1); break;
+        case 'x': SS.MakeBranchFlip(v); break;
+        case 'e': SS.branchFlips.everyPose = !SS.branchFlips.everyPose; break;
+    }
+    SS.ScheduleShowTW();
 }
 
 void TextWindow::GoToScreen(Screen screen) {

@@ -900,6 +900,19 @@ void MotionWindow::MenuMotion(Command id) {
             }
             break;
         }
+        case Command::MOTION_BRANCH_FLIPS: {
+            std::vector<hEntity> entities = SS.SelectedBodyEntities();
+            if(entities.empty() || SS.GW.gs.constraints > 0) {
+                Error(_("Select the points, lines or curves to find the branch flips of: the "
+                        "other arrangements that the constraints allow them in, as an elbow "
+                        "bent the other way."));
+                break;
+            }
+            std::string why;
+            if(!SS.FindBranchFlips(entities, &why)) Error("%s", why.c_str());
+            SS.ScheduleShowTW();
+            break;
+        }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
             if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);
