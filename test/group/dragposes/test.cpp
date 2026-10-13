@@ -156,9 +156,10 @@ static Arm MakeArm(Vector at) {
 }
 
 // An arm with its base pinned and its links' lengths, but no joint angles:
-// dragged by its tip from A to B, and B done, it has a joint angle at its
-// shoulder, from the workplane's axis, and at its elbow, which drive the move
-// between them, which arrives where it was dragged to.
+// taught at A, dragged by its tip, and taught at B, it has a joint angle at
+// its shoulder, from the workplane's axis, and at its elbow, which drive the
+// move between them, which arrives where it was dragged to. The drag shaped
+// B, not A.
 TEST_CASE(arm_dragged_gets_joint_angles) {
     CHECK_LOAD("workplane.slvs");
     Clear();
@@ -169,14 +170,18 @@ TEST_CASE(arm_dragged_gets_joint_angles) {
     hGroup hg = SS.GW.activeGroup;
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
-    SS.TeachPose(hg, 1);
-    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_TRUE(G()->PoseNext());
     CHECK_TRUE(Added().empty());
     DragThrough(arm.tip, Straight(PointAt(arm.tip), Vector::From(4, 12, 0)));
     Vector tipB = PointAt(arm.tip);
     CHECK_TRUE(Near(tipB, Vector::From(4, 12, 0), 1e-3));
     CHECK_FALSE(SS.poseTrail.moved.empty());
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    // And then shaping C, till it's done.
+    CHECK_TRUE(G()->PoseNext());
     SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseCount() == 2);
 
     std::vector<Constraint *> added = Added();
     CHECK_TRUE(added.size() == 2);
@@ -192,7 +197,7 @@ TEST_CASE(arm_dragged_gets_joint_angles) {
     CHECK_TRUE(Near(PointAt(arm.tip), tipB));
 }
 
-// Two poses the same: nothing has moved, so nothing's added.
+// Taught twice, with nothing changed: no copy of A, so nothing's added.
 TEST_CASE(nothing_moved_nothing_added) {
     CHECK_LOAD("workplane.slvs");
     Clear();
@@ -202,7 +207,9 @@ TEST_CASE(nothing_moved_nothing_added) {
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
     SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 1);
     SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseCount() == 1);
     CHECK_TRUE(Added().empty());
     CHECK_TRUE(G()->solved.dof == 2);
 }
@@ -228,13 +235,12 @@ TEST_CASE(four_bar_driven_by_its_crank) {
     hGroup hg = SS.GW.activeGroup;
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
-    SS.TeachPose(hg, 1);
     double rockerWas = atan2(PointAt(rocker.entity(1)).y, PointAt(rocker.entity(1)).x - 10);
     DragThrough(crank.entity(2), Round(Vector::From(0, 0, 0), PointAt(crank.entity(2)), 270));
     CHECK_TRUE(Solved());
     CHECK_FALSE(fabs(atan2(PointAt(rocker.entity(1)).y, PointAt(rocker.entity(1)).x - 10) -
                      rockerWas) < 1e-3);
-    SS.TeachPose(hg, 2);
+    SS.TeachPose(hg, 1);
 
     std::vector<Constraint *> added = Added();
     CHECK_TRUE(added.size() == 1);
@@ -247,9 +253,9 @@ TEST_CASE(four_bar_driven_by_its_crank) {
     CHECK_TRUE(G()->solved.dof == 0);
 }
 
-// An arm swung round by its tip, a turn and a half: its shoulder's joint angle
-// is a turn and a half on at B, not half a turn back; and half way, three
-// quarters of a turn on.
+// An arm swung round by its tip, a turn and a half, and done, which teaches
+// B: its shoulder's joint angle is a turn and a half on at B, not half a turn
+// back; and half way, three quarters of a turn on.
 TEST_CASE(turns_counted_along_the_drag) {
     CHECK_LOAD("workplane.slvs");
     Clear();
@@ -258,9 +264,10 @@ TEST_CASE(turns_counted_along_the_drag) {
     hGroup hg = SS.GW.activeGroup;
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
-    SS.TeachPose(hg, 1);
     DragThrough(arm.tip, Round(Vector::From(0, 0, 0), PointAt(arm.tip), 540));
     SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    CHECK_TRUE(G()->PosesMove());
 
     Constraint *shoulder = NULL;
     for(Constraint *c : Added()) {
@@ -300,10 +307,9 @@ TEST_CASE(held_until_it_moves) {
     Vector start = PointAt(at);
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
-    SS.TeachPose(hg, 1);
     DragThrough(arm.tip, Straight(PointAt(arm.tip), Vector::From(4, 12, 0)));
     CHECK_TRUE(Near(PointAt(at), start, 1e-6));
-    SS.TeachPose(hg, 2);
+    SS.TeachPose(hg, 1);
     CHECK_TRUE(G()->solved.dof == 0);
     Constraint *slide = NULL;
     for(Constraint *c : Added()) {
@@ -315,11 +321,12 @@ TEST_CASE(held_until_it_moves) {
     CHECK_TRUE(slide->PoseStateIn(1) == Constraint::POSE_DRIVES);
     CHECK_TRUE(fabs(slide->poseValue[1] - slide->poseValue[0]) < 1e-9);
 
-    // At C, the block dragged along.
-    CHECK_TRUE(G()->PoseEditing() == 2);
+    // Then the block dragged along, and done, which teaches C.
+    CHECK_TRUE(G()->PoseNext());
     DragThrough(at, Straight(PointAt(at), Vector::From(33, -5, 0)));
     CHECK_TRUE(Near(PointAt(at), Vector::From(33, -5, 0), 1e-3));
     SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseCount() == 3);
     slide = NULL;
     for(Constraint *c : Added()) {
         if(c->type == Constraint::Type::PROJ_PT_DISTANCE && c->ptB == at) slide = c;
@@ -332,4 +339,62 @@ TEST_CASE(held_until_it_moves) {
     CHECK_TRUE(Near(PointAt(at), start, 1e-3));
     CHECK_TRUE(SS.MovePoseTo(hg, 2));
     CHECK_TRUE(Near(PointAt(at), Vector::From(33, -5, 0), 1e-3));
+}
+
+// Out of pose mode the same: taught at A, swung round three quarters of a
+// turn, and taught at B, the arm gets its joint angles as B is taught, the
+// shoulder's turned on by three quarters of a turn, counted along the drag.
+TEST_CASE(out_of_pose_mode_too) {
+    CHECK_LOAD("workplane.slvs");
+    Clear();
+    Arm arm = MakeArm(Vector::From(0, 0, 0));
+    Regenerate();
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    CHECK_FALSE(G()->poseMode);
+    DragThrough(arm.tip, Round(Vector::From(0, 0, 0), PointAt(arm.tip), 270));
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    CHECK_TRUE(Added().size() == 2);
+    CHECK_TRUE(G()->solved.dof == 0);
+    Constraint *shoulder = NULL;
+    for(Constraint *c : Added()) {
+        if(c->entityB == arm.upper.entity(0) && c->entityA != arm.lower.entity(0)) shoulder = c;
+    }
+    CHECK_TRUE(shoulder != NULL);
+    if(!shoulder) return;
+    CHECK_TRUE(fabs(shoulder->poseValue[1] - shoulder->poseValue[0] - 270) < 1);
+}
+
+// Taught by typing the values of what's dimensioned, with something else
+// left free that never moves, nothing's added.
+TEST_CASE(typed_poses_add_nothing) {
+    CHECK_LOAD("workplane.slvs");
+    Clear();
+    Arm arm = MakeArm(Vector::From(0, 0, 0));
+    Regenerate();
+    CHECK_TRUE(SS.DimensionAsChain(arm.base, {}));
+    hRequest loose = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(loose.entity(1))->PointForceTo(Vector::From(30, 0, 0));
+    SK.GetEntity(loose.entity(2))->PointForceTo(Vector::From(35, 5, 0));
+    Regenerate();
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->solved.dof == 4);
+    Constraint *elbow = NULL;
+    for(Constraint &c : SK.constraint) {
+        if(c.group == SS.GW.activeGroup && c.IsJointAngle() && c.entityA == arm.upper.entity(0)) {
+            elbow = &c;
+        }
+    }
+    CHECK_TRUE(elbow != NULL);
+    if(!elbow) return;
+    hConstraint he = elbow->h;
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SK.GetConstraint(he)->ApplyEditedValue(ssprintf("%.17g", SK.GetConstraint(he)->valA - 20));
+    Regenerate();
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    CHECK_TRUE(Added().empty());
+    CHECK_TRUE(G()->solved.dof == 4);
 }

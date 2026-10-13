@@ -194,17 +194,28 @@ double Measured(const Constraint &c) {
 
 // Where everything is at each step of a drag that shapes a pose, from the pose
 // before it, so that the dimensions added afterward can be measured along it;
-// and what's moved since that pose, to be shown.
+// and what's moved since that pose, to be shown. The pose is the one being
+// edited, or the next, not yet taught: in pose mode, as it's shaped after the
+// last is taught; or out of it, wherever the group is dragged after a pose.
 void SolveSpaceUI::RecordPoseTrail(hGroup hg) {
     Group *g = SK.GetGroup(hg);
+    int n = g->PoseCount();
     int editing = g->PoseEditing();
+    if(editing < 0 && n >= 1 && n < Group::MAX_POSES && (g->PoseNext() || !g->poseMode)) {
+        editing = n;
+    }
     auto &trail = poseTrail;
+    // The one before kept, as the drag to the pose just taught.
+    auto keep = [&]() {
+        if(trail.group == hg && trail.frames.size() > 1) poseTrailBefore = std::move(trail);
+        trail = {};
+    };
     if(editing < 0) {
-        if(trail.group == hg) trail = {};
+        if(trail.group == hg) keep();
         return;
     }
     if(trail.group != hg || trail.pose != editing) {
-        trail = {};
+        keep();
         trail.group = hg;
         trail.pose = editing;
         if(editing > 0) {
@@ -323,8 +334,12 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
     std::vector<int> poseAt(n), moveOf;
     for(int i = 0; i < n; i++) {
         const Group::Config &here = g->poseConfig[std::max(0, g->PoseRoot(i))];
-        if(i > 0 && poseTrail.group == hg && poseTrail.pose == i && poseTrail.frames.size() > 2) {
-            const auto &t = poseTrail.frames;
+        const PoseTrail *trail = NULL;
+        for(const PoseTrail *t : { &poseTrail, &poseTrailBefore }) {
+            if(t->group == hg && t->pose == i && t->frames.size() > 2) trail = t;
+        }
+        if(i > 0 && trail) {
+            const auto &t = trail->frames;
             if(Distance(t.front(), frames.back()) < 1e-6 && Distance(t.back(), here) < 1e-6) {
                 size_t step = std::max((size_t)1, t.size() / MOST_MEASURED);
                 for(size_t k = step; k + 1 < t.size(); k += step) {
@@ -546,6 +561,11 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
     if(!anyMoved) {
         *said = _("Nothing has moved between the poses yet; drag the group from one into the "
                   "next.");
+        if(g->PoseEditing() >= 0) {
+            *said += ssprintf(_(" A drag while pose %c is edited changes pose %c itself."),
+                              Group::PoseName(g->PoseEditing()),
+                              Group::PoseName(g->PoseEditing()));
+        }
         return 0;
     }
 
@@ -584,9 +604,13 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
     std::vector<Added> added;
     double reach = 0;
     for(int x = 0; x < places; x++) reach = std::max(reach, motion[x]);
+    int movedAdded = 0;
     for(size_t i : order) {
         if((int)added.size() >= need) break;
         Candidate &d = candidates[i];
+        // Only if something that's free moved, not just what's dimensioned
+        // already, as by typing its values; the rest is held only then.
+        if(!d.moved && movedAdded == 0) break;
         Constraint c = d.c;
         c.valA = now[i];
         c.poseAuto = 1;
@@ -614,10 +638,16 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
         was = result;
         rank = after;
         added.push_back({ hc, i });
+        if(d.moved) movedAdded++;
     }
     g = SK.GetGroup(hg);
     g->allowRedundant = allowRedundant;
     g->suppressDofCalculation = suppressDof;
+    if(movedAdded == 0) {
+        *said = _("Nothing that's free has moved between the poses; what moved is dimensioned "
+                  "already.");
+        return 0;
+    }
 
     // Taught in every pose, as it was there; driving every move, as a joint
     // angle does, from what it is in one pose to what it is in the next, which
@@ -684,12 +714,12 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
     return (int)added.size();
 }
 
-// As a pose dragged into shape is done with, as the next is taught or it's
-// finished: the dimensions that would drive the moves, if what moves has none
-// yet.
+// As a pose is taught, a snapshot of where the group has been dragged to, or
+// a pose edited is done with: the dimensions that would drive the moves, if
+// what moves has none yet.
 void SolveSpaceUI::FinishPoseShaping(hGroup hg, bool rememberForUndo) {
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || !g->poseMode || hg != GW.activeGroup) return;
+    if(!g || hg != GW.activeGroup) return;
     const int n = g->PoseCount();
     if(n < 2 || !g->IsSolvedOkay() || g->solved.dof <= 0) return;
     if(GW.ActiveWorkplane() == Entity::FREE_IN_3D) return;

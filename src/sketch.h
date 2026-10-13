@@ -232,11 +232,13 @@ public:
     // last pose, which it can't go beyond.
     bool        poseSFree;
     bool        poseHoldS;
-    // Not saved: the pose being edited, plus one, if any; and whether the last
-    // solve was for a drag that shapes a pose, which frees the joints.
+    // Not saved: the pose being edited, plus one, if any; or POSE_NEXT, for
+    // the next pose, not yet taught, which the group is being shaped into, as
+    // it is after a pose is taught; and whether the last solve was for a drag
+    // that shapes a pose, which frees the joints.
     int         poseEditing;
     bool        poseEditDrag;
-    enum { MAX_POSES = 20, DEFAULT_POSE_STEPS = 20 };
+    enum { MAX_POSES = 20, DEFAULT_POSE_STEPS = 20, POSE_NEXT = MAX_POSES + 1 };
     static const int POSE_S_PARAM = 64, POSE_S_EQUATION = 64;
     // For the move to each pose, its time, in seconds, or 0 to take as little
     // as its dimensions' limits allow; and of that, the time that it speeds up
@@ -452,9 +454,13 @@ public:
     int PoseEditing() const {
         return (poseMode && poseEditing > 0 && poseEditing <= PoseCount()) ? poseEditing - 1 : -1;
     }
+    // Whether it's being shaped into the next pose, not yet taught: as after a
+    // pose is taught, so that what's done next goes into the next, not into
+    // the one just taught; which is taught in turn.
+    bool PoseNext() const { return poseMode && poseEditing == POSE_NEXT && PoseCount() < MAX_POSES; }
     // Whether it moves between its poses as S says; or, in pose mode, is
     // being shaped into a pose, so that drags turn its joints.
-    bool PosesMove() const { return PoseModeActive() && PoseEditing() < 0; }
+    bool PosesMove() const { return PoseModeActive() && PoseEditing() < 0 && !PoseNext(); }
     bool PoseShaping() const { return poseMode && !PosesMove(); }
     int PoseSteps() const { return poseSteps > 0 ? poseSteps : DEFAULT_POSE_STEPS; }
     hParam PoseSParam() const { return h.param(POSE_S_PARAM); }

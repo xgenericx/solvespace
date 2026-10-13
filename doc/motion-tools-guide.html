@@ -172,8 +172,10 @@ the motion window says how to begin:</p>
       (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>), or
       <span class="link">[teach first pose]</span> on the home screen. That's pose A.</li>
   <li>Change the dimensions for the next position (double-click a dimension to
-      type its value) and teach again: pose B. Repeat for as many poses as you
-      want.</li>
+      type its value), or drag it there, and teach again: pose B. Repeat for as
+      many poses as you want. Teaching takes a snapshot: what you do after it
+      goes into the next pose, never the one just taught. To change a pose
+      that's taught, use its <span class="link">[edit]</span>.</li>
   <li>Turn on pose mode: <span class="menu">Motion &gt; Toggle Pose Mode</span>
       (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>), or the <b>pose mode</b>
       checkbox on the home screen. The dimensions now move with S, from A
@@ -265,11 +267,19 @@ drawn at the joints are left as they are.</p>
 
 <h3 id="dragteach">Teaching poses by dragging, before it's dimensioned</h3>
 <p>You don't have to decide how a mechanism is driven before you teach it. Draw
-it with its links' lengths but no driving dimensions, turn on pose mode, and
-teach the first pose. Teach the next, then drag the group into it, by any point,
-as you would to see how it moves. When you teach the pose after that, or choose
-<span class="link">[done]</span>, the dimensions that drive the moves are added
-from what the drags moved, and shown:</p>
+it with its links' lengths but no driving dimensions and teach the first pose.
+Then drag the group into the next, by any point, as you would to see how it
+moves, and teach that. As it's taught, the dimensions that drive the moves are
+added from what the drag moved, and shown. It works the same with pose mode on
+or off.</p>
+<p>In pose mode, after a pose is taught, the group is <b>shaping the next
+pose</b>, not yet taught: the corner says <i>shaping C, not taught yet</i>, and
+the poses list has <span class="link">[teach it]</span> and
+<span class="link">[done]</span>. Drags and typed values go into it, never into the
+pose just taught. <span class="link">[done]</span> teaches it, if it's changed
+since the last pose, and then the group moves between the poses. Teaching again
+before anything has changed makes no copy of the last pose; it says to drag or
+change it first. The dimensions added are:</p>
 <ul>
   <li><b>joint angles</b> first, where two lines meet, measured from the link
       nearer the ground, and where a link meets the ground, from the workplane's
@@ -285,10 +295,13 @@ dimension that stops changing while the rest still moves, like a four-bar's
 rocker as the crank turns it back, is a poor driver, since it can't say where
 the rest is there; the crank, which keeps turning, drives it instead. What the
 drags didn't move gets the same kinds of dimension, so the moves leave nothing
-free, with the same value in every pose so far.</p>
+free, with the same value in every pose so far. Nothing is added unless
+something that's free moved: poses taught by typing the values of what's
+dimensioned already add nothing, even with something else left free.</p>
 <p>Each is measured in every pose from where everything was there, and a joint
 angle's turns are counted along the drag, so an arm swung a turn and a half
-round from A reads 540&deg; more at B, not 180&deg;. Every one drives every move,
+round from A reads 540&deg; more at B, not 180&deg;. That needs the drag itself, which
+is followed from the pose before wherever it's done, in pose mode or not. Every one drives every move,
 as joint angles do; where it didn't move, it drives from a value to the same
 value, which holds it. So a drag that shapes a later pose still moves
 everything, and what moves then drives the move to that pose. It's one step to
@@ -478,9 +491,8 @@ checked to arrive at it.</p>
 </ul>
 
 <h3 id="lock">Dragging a pose, and locking what it mustn't change</h3>
-<p>Click a pose's <span class="link">[edit]</span> (or teach a new one, in pose
-mode) and the group is held at that pose. Dragging then reshapes the pose instead
-of moving S: everything that drives the move to it is let go, and the drag
+<p>Click a pose's <span class="link">[edit]</span> and the group is held at that
+pose. Dragging then reshapes the pose instead of moving S: everything that drives the move to it is let go, and the drag
 changes whatever it needs to. What's <b>held</b> stays put. Before there are two
 poses, a drag turns the joint angles the same way.</p>
 <p>Often you want one of those dimensions to keep driving the moves, but not be

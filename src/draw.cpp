@@ -1159,6 +1159,12 @@ void GraphicsWindow::Draw(Canvas *canvas) {
             if(active->IsSolvedOkay() && active->solved.dof > 0) {
                 text += ssprintf("  (%d free: dimensioned as it's taught)", active->solved.dof);
             }
+        } else if(active->PoseNext()) {
+            text = ssprintf("POSE  shaping %c, not taught yet",
+                            Group::PoseName(active->PoseCount()));
+            if(active->IsSolvedOkay() && active->solved.dof > 0) {
+                text += ssprintf("  (%d free: dimensioned as it's taught)", active->solved.dof);
+            }
         } else if(!active->PoseModeActive()) {
             text = "POSE  ERR: teach at least two poses";
         } else {

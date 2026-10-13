@@ -205,6 +205,18 @@ void TextWindow::ScreenPoseEdit(int link, uint32_t v) {
         SS.EditPose(hg, PoseLinkIndex(v));
     }
 }
+// The next pose, being shaped: t to teach it, d to be done, teaching it if
+// it's changed.
+void TextWindow::ScreenPoseNext(int link, uint32_t v) {
+    hGroup hg = { v };
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    if(link == 't') {
+        SS.TeachPose(hg, g->PoseCount());
+    } else {
+        SS.StopPoseEdit(hg);
+    }
+}
 void TextWindow::ScreenPoseAddDrivers(int link, uint32_t v) {
     std::string said;
     int added = SS.AddPoseDrivers(hGroup{ v }, /*rememberForUndo=*/true, &said);
@@ -631,10 +643,15 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         Printf(false, "%Bd   %Fiediting %c%E  %Fl%Le%D%f[done]%E   "
                       "%Fg(drags and values change it)%E",
                Group::PoseName(editing), PoseLink(hg, editing), &ScreenPoseEdit);
+    } else if(g->PoseNext()) {
+        // After a pose is taught, the next, not yet taught.
+        Printf(false, "%Bd   %Fishaping %c%E, not taught yet  %Fl%Lt%D%f[teach it]%E "
+                      "%Fl%Ld%D%f[done]%E  %Fg(drags and values change it)%E",
+               Group::PoseName(n), hg.v, &ScreenPoseNext, hg.v, &ScreenPoseNext);
     }
     // With freedom left, posed by dragging: what the drags move gets the
     // dimensions that drive the moves, as the poses are taught.
-    if(g->poseMode && g->IsSolvedOkay() && g->solved.dof > 0 &&
+    if((g->poseMode || n >= 1) && g->IsSolvedOkay() && g->solved.dof > 0 &&
        SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D && hg == SS.GW.activeGroup) {
         Printf(false, "   %Fd%d %s left: drag it into each pose; what moves gets dimensions "
                       "to drive the moves%E",

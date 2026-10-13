@@ -325,21 +325,46 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     return changed;
 }
 
-// Teach the pose at index where the group is now, and edit it, if asked. The
-// group is then at that pose, so nothing moves.
-static void TeachPoseAt(hGroup hg, int index, bool edit, int driversOf) {
+// Whether the group is where it was taught at the pose at index: nothing has
+// been changed since, so that teaching it again would only copy it.
+static bool AtPoseAsTaught(Group *g, int index) {
+    if(index < 0 || index >= g->PoseCount()) return false;
+    const Group::Config &taught = g->poseConfig[g->PoseRoot(index)];
+    if(taught.empty()) return false;
+    Group::Config now;
+    g->KeepConfig(&now);
+    std::map<uint32_t, double> was;
+    for(const auto &p : taught) was[p.first] = p.second;
+    for(const auto &p : now) {
+        auto it = was.find(p.first);
+        if(it != was.end() && fabs(it->second - p.second) > 1e-9 * max(1.0, fabs(p.second))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Teach the pose at index where the group is now. The group is then at that
+// pose, so nothing moves; and then edits it, as editing says, plus one, or
+// shapes the next as Group::POSE_NEXT, or neither, as 0, or as it was, as -1.
+// What it moved, from the pose before, is dimensioned to drive the moves, if
+// it isn't yet, and finish says so.
+static void TeachPoseAt(hGroup hg, int index, int editing, int driversOf, bool finish) {
     SS.RecordPose(hg, index, driversOf);
     Group *g = SK.GetGroup(hg);
     g->poseS = index;
-    if(edit) g->poseEditing = index + 1;
+    if(editing >= 0) g->poseEditing = editing;
     SS.MarkGroupDirty(hg);
     // Solve now, so that the parameter for S exists as soon as it's needed.
     SS.GenerateAll();
+    if(finish) SS.FinishPoseShaping(hg, /*rememberForUndo=*/false);
 }
 
-// In pose mode, a new pose is edited as soon as it's taught, so that it can
-// be dragged into shape from where the group is; and so is one taught again
-// while another is being edited.
+// A pose is taught where the group is now; in pose mode, a new one as a
+// snapshot, after which what's done goes into the next, not yet taught, until
+// it's taught in turn, as the next pose; and so on. The next is only taught if
+// it's changed since the last, so as not to copy it. One taught again while
+// it, or another, is being edited, is edited.
 void SolveSpaceUI::TeachPose(hGroup hg, int index) {
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount();
@@ -348,16 +373,23 @@ void SolveSpaceUI::TeachPose(hGroup hg, int index) {
         return;
     }
     if(index > n) index = n;
+    if(index == n && g->PoseNext() && AtPoseAsTaught(g, n - 1)) {
+        Message(_("The group is where pose %c is. Drag it, or change its dimensions, into the "
+                  "next pose, then teach that."), Group::PoseName(n - 1));
+        return;
+    }
     StopPosePlay();
     UndoRemember();
-    // What the pose just shaped moved, dimensioned to drive the moves, if it
-    // isn't yet.
-    FinishPoseShaping(hg, /*rememberForUndo=*/false);
     g = SK.GetGroup(hg);
-    bool edit = g->poseMode && (index == n || g->PoseEditing() >= 0);
+    int editing = -1;
+    if(g->poseMode && index == n) {
+        editing = (n + 1 < Group::MAX_POSES) ? (int)Group::POSE_NEXT : 0;
+    } else if(g->PoseEditing() >= 0) {
+        editing = index + 1;
+    }
     // A new pose is moved to as the group moves now, in pose mode.
     int driversOf = g->PoseModeActive() ? g->PoseDriversTo(g->poseS) : 0;
-    TeachPoseAt(hg, index, edit, driversOf);
+    TeachPoseAt(hg, index, editing, driversOf, /*finish=*/true);
 }
 
 // A new pose after the one at index, taught where the group is now.
@@ -408,7 +440,7 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
     g->poseLaw[at] = 0;
     // And stops there.
     g->poseBlend[at] = 0;
-    TeachPoseAt(hg, at, /*edit=*/g->poseMode != 0, driversOf);
+    TeachPoseAt(hg, at, g->poseMode ? at + 1 : -1, driversOf, /*finish=*/false);
 }
 
 void SolveSpaceUI::DeletePose(hGroup hg, int index) {
@@ -462,7 +494,9 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
     g->poseJerk[Group::MAX_POSES - 1] = 0;
     g->poseLaw[Group::MAX_POSES - 1] = 0;
     int editing = g->poseEditing - 1;
-    if(editing == index) {
+    if(g->poseEditing == Group::POSE_NEXT) {
+        // Still the next.
+    } else if(editing == index) {
         g->poseEditing = 0;
     } else if(editing > index) {
         g->poseEditing -= 1;
@@ -683,6 +717,22 @@ void SolveSpaceUI::EditPose(hGroup hg, int index) {
 void SolveSpaceUI::StopPoseEdit(hGroup hg) {
     Group *g = SK.GetGroup(hg);
     if(g->poseEditing == 0) return;
+    // The next pose, being shaped: taught, if it's changed since the last, and
+    // then the moves, from it.
+    if(g->poseEditing == Group::POSE_NEXT) {
+        int n = g->PoseCount();
+        if(g->PoseNext() && n > 0 && !AtPoseAsTaught(g, n - 1)) {
+            StopPosePlay();
+            UndoRemember();
+            int driversOf = g->PoseModeActive() ? g->PoseDriversTo(g->poseS) : 0;
+            TeachPoseAt(hg, n, 0, driversOf, /*finish=*/true);
+            return;
+        }
+        g->poseEditing = 0;
+        MarkGroupDirty(hg);
+        GenerateAll();
+        return;
+    }
     FinishPoseShaping(hg, /*rememberForUndo=*/true);
     g = SK.GetGroup(hg);
     g->poseEditing = 0;

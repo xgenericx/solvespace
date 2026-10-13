@@ -964,9 +964,11 @@ TEST_CASE(pose_mode_before_two_poses) {
     CHECK_FALSE(SS.posePlay.playing);
 }
 
-// In pose mode, a new pose is edited as soon as it's taught, so that poses
-// can be taught by dragging: teach, drag it into shape, teach the next, drag
-// that, and so on. Each drag changes the pose being edited.
+// In pose mode, a pose is taught as a snapshot, and then what's done goes
+// into the next, not yet taught, so that poses can be taught by dragging:
+// drag it into shape, teach, drag it into the next, teach that, and so on.
+// Each drag shapes the next pose, never the one just taught; and teaching
+// again before anything's changed makes no copy.
 TEST_CASE(teach_by_dragging) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -974,32 +976,38 @@ TEST_CASE(teach_by_dragging) {
     hGroup hg = SS.GW.activeGroup;
     SS.SetPoseMode(hg, true);
 
-    SS.TeachPose(hg, 0);
-    CHECK_TRUE(G()->PoseEditing() == 0);
     Vector a = Reach(50, 30, 10, 8), b = Reach(120, 60, 10, 8);
     DragTipTo(arm, a);
-    CHECK_TRUE(Solved());
+    SS.TeachPose(hg, 0);
+    CHECK_TRUE(G()->PoseCount() == 1);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    CHECK_TRUE(G()->PoseNext());
     CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[0], 50));
     CHECK_TRUE(Close(Get(arm.elbowAngle)->poseValue[0], 30));
-
+    // Taught again at once, nothing's changed, so there's no copy.
     SS.TeachPose(hg, 1);
-    CHECK_TRUE(G()->PoseCount() == 2);
-    CHECK_TRUE(G()->PoseEditing() == 1);
-    // Taught as a copy of where it is, so nothing moved.
-    CHECK_TRUE(CloseTo(PointAt(arm.tip), a));
-    CHECK_FALSE(G()->PosesMove());
+    CHECK_TRUE(G()->PoseCount() == 1);
+
     DragTipTo(arm, b);
     CHECK_TRUE(Solved());
     CHECK_TRUE(CloseTo(PointAt(arm.tip), b));
+    // The drag shaped the next pose, not A.
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[0], 50));
+    CHECK_FALSE(G()->PosesMove());
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseCount() == 2);
+    CHECK_TRUE(G()->PoseNext());
     CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[1], 120));
     CHECK_TRUE(Close(Get(arm.elbowAngle)->poseValue[1], 60));
-    // And the first pose is as it was left.
     CHECK_TRUE(Close(Get(arm.shoulderAngle)->poseValue[0], 50));
-    // While editing, S doesn't move, and the dimensions are the group's own.
+    // While shaping the next, S doesn't move, and the dimensions are the
+    // group's own.
     CHECK_EQ_EPS(G()->poseS, 1);
     CHECK_FALSE(Get(arm.shoulderAngle)->IsPosed());
 
+    // Done, with nothing changed since B, teaches nothing more.
     SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseCount() == 2);
     CHECK_TRUE(G()->PosesMove());
     CHECK_TRUE(Solved());
     CHECK_TRUE(CloseTo(PointAt(arm.tip), b));
@@ -1202,12 +1210,13 @@ TEST_CASE(choose_drivers_while_editing) {
     hGroup hg = SS.GW.activeGroup;
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
-    SS.TeachPose(hg, 1);
     SetValue(arm.shoulderAngle, 60);
     SetValue(arm.elbowAngle, 60);
-    SS.TeachPose(hg, 2);
+    SS.TeachPose(hg, 1);
     SetValue(arm.shoulderAngle, 100);
     SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 2);
+    SS.EditPose(hg, 2);
     CHECK_TRUE(G()->PoseEditing() == 2);
     CHECK_TRUE(Get(arm.shoulderAngle)->PoseDriversTo() == 2);
     CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
@@ -1433,10 +1442,9 @@ TEST_CASE(joint_turns_typed_at_once) {
     }
 }
 
-// A pose just taught is the same as the one it was taught from, but what
-// drives the move to it can still be chosen, before it's dragged into shape:
-// the joint angles drive it to begin with, and the lengths of the links,
-// which haven't changed, are held; what drives is what's highlighted.
+// What drives the move to a pose just taught can be chosen, editing it: the
+// joint angles drive it to begin with, and the lengths of the links, which
+// haven't changed, are held; what drives is what's highlighted.
 TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -1445,7 +1453,10 @@ TEST_CASE(choose_drivers_of_a_new_pose) {
     hGroup hg = SS.GW.activeGroup;
     SS.SetPoseMode(hg, true);
     SS.TeachPose(hg, 0);
+    Vector tipA = PointAt(arm.tip);
+    SetValue(arm.shoulderAngle, 60);
     SS.TeachPose(hg, 1);
+    SS.EditPose(hg, 1);
     CHECK_TRUE(G()->PoseEditing() == 1);
     CHECK_TRUE(Get(arm.shoulderAngle)->CanChoosePoseDriver());
     CHECK_TRUE(Get(arm.shoulderAngle)->DrivesChosenMove());
@@ -1470,7 +1481,7 @@ TEST_CASE(choose_drivers_of_a_new_pose) {
     CHECK_TRUE(shown.size() == 2);
 
     // Dragged into shape, B is reached along a straight line.
-    Vector tipA = PointAt(arm.tip), tipB = Reach(70, 20, 10, 8);
+    Vector tipB = Reach(70, 20, 10, 8);
     DragTipTo(arm, tipB);
     CHECK_TRUE(CloseTo(PointAt(arm.tip), tipB));
     SS.StopPoseEdit(hg);
@@ -1514,7 +1525,8 @@ TEST_CASE(new_pose_driven_as_the_move_it_is_taught_in) {
     CHECK_TRUE(Solved());
 
     SS.TeachPose(hg, 2);
-    CHECK_TRUE(G()->PoseEditing() == 2);
+    // Then shaping the next, the move to C's drivers chosen as for C.
+    CHECK_TRUE(G()->PoseNext());
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
     CHECK_TRUE(Get(arm.tipX)->DrivesChosenMove());
