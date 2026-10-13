@@ -157,6 +157,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motiontools.cpp
         rigid.cpp
         flips.cpp
+        drivers.cpp
         motiontabs.cpp
         motionsets.cpp
         toolbar.cpp

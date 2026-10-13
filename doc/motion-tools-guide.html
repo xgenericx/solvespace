@@ -263,6 +263,47 @@ undo.</p>
 <p>Lines that only touch, without being joined, aren't part of the chain. Circles
 drawn at the joints are left as they are.</p>
 
+<h3 id="dragteach">Teaching poses by dragging, before it's dimensioned</h3>
+<p>You don't have to decide how a mechanism is driven before you teach it. Draw
+it with its links' lengths but no driving dimensions, turn on pose mode, and
+teach the first pose. Teach the next, then drag the group into it, by any point,
+as you would to see how it moves. When you teach the pose after that, or choose
+<span class="link">[done]</span>, the dimensions that drive the moves are added
+from what the drags moved, and shown:</p>
+<ul>
+  <li><b>joint angles</b> first, where two lines meet, measured from the link
+      nearer the ground, and where a link meets the ground, from the workplane's
+      x axis;</li>
+  <li>then where a point <b>slides</b> along a line, a line's <b>length</b> if the
+      drag stretched it, a line's <b>angle</b> from the axis, and where a point
+      <b>is</b>.</li>
+</ul>
+<p>Each is added only if it takes a freedom that nothing has yet, until none is
+left. Of those that moved, the ones nearest the ground go first, and the ones
+that stay <b>well conditioned</b> along the drag go before those that don't. A
+dimension that stops changing while the rest still moves, like a four-bar's
+rocker as the crank turns it back, is a poor driver, since it can't say where
+the rest is there; the crank, which keeps turning, drives it instead. What the
+drags didn't move gets the same kinds of dimension, so the moves leave nothing
+free, with the same value in every pose so far.</p>
+<p>Each is measured in every pose from where everything was there, and a joint
+angle's turns are counted along the drag, so an arm swung a turn and a half
+round from A reads 540&deg; more at B, not 180&deg;. Every one drives every move,
+as joint angles do; where it didn't move, it drives from a value to the same
+value, which holds it. So a drag that shapes a later pose still moves
+everything, and what moves then drives the move to that pose. It's one step to
+undo. To add them without teaching another pose, choose
+<span class="link">[add them now]</span> on the poses' <i>freedoms left</i>
+row.</p>
+<p>While a pose is shaped with freedom left, what has moved since the pose before
+is drawn in the colour of what's free, and once the drag is done, the points
+still free are marked, as <span class="menu">Analyze &gt; Show Underconstrained
+Points</span> marks them (for up to 60 points). The pose label in the corner
+says how many freedoms are left.</p>
+<p>It works in a workplane square to the reference planes, as dimensioning a
+chain does. A freedom that none of these kinds of dimension takes, like where on
+a curve a point is, is left free, and the message says how many are.</p>
+
 <h3 id="rigid">A link drawn as several lines: making it rigid</h3>
 <p>A link drawn as a plate, a bracket, or a closed outline needs <b>2n &minus; 3</b>
 independent constraints between its own n points to keep its shape (3n &minus; 6

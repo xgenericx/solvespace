@@ -300,6 +300,9 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
                         (c.IsJointAngle() || differs) ? Constraint::POSE_DRIVES :
                                                         Constraint::POSE_HELD;
             }
+            // One added from how the group was dragged drives every move, as
+            // a joint angle does, so that a drag can still move it.
+            if(c.poseAuto && !c.reference) state = Constraint::POSE_DRIVES;
             c.poseFree &= ~bit;
             c.poseHeld &= ~bit;
             if(state != Constraint::POSE_DRIVES) c.poseFree |= bit;
@@ -347,6 +350,10 @@ void SolveSpaceUI::TeachPose(hGroup hg, int index) {
     if(index > n) index = n;
     StopPosePlay();
     UndoRemember();
+    // What the pose just shaped moved, dimensioned to drive the moves, if it
+    // isn't yet.
+    FinishPoseShaping(hg, /*rememberForUndo=*/false);
+    g = SK.GetGroup(hg);
     bool edit = g->poseMode && (index == n || g->PoseEditing() >= 0);
     // A new pose is moved to as the group moves now, in pose mode.
     int driversOf = g->PoseModeActive() ? g->PoseDriversTo(g->poseS) : 0;
@@ -676,6 +683,8 @@ void SolveSpaceUI::EditPose(hGroup hg, int index) {
 void SolveSpaceUI::StopPoseEdit(hGroup hg) {
     Group *g = SK.GetGroup(hg);
     if(g->poseEditing == 0) return;
+    FinishPoseShaping(hg, /*rememberForUndo=*/true);
+    g = SK.GetGroup(hg);
     g->poseEditing = 0;
     MarkGroupDirty(hg);
     GenerateAll();

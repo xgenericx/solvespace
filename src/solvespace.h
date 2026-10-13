@@ -712,6 +712,18 @@ public:
     void StopPoseEdit(hGroup hg);
     bool RecordPose(hGroup hg, int index, int driversOf = 0);
     bool LearnNewPoseDimensions();
+    // Teaching poses by dragging, a group not yet dimensioned to move; see
+    // drivers.cpp. Where everything was along the drag that shapes the pose
+    // being edited, from the pose before; and what's moved since then.
+    struct {
+        hGroup                      group;
+        int                         pose;
+        std::vector<Group::Config>  frames;
+        std::set<uint32_t>          moved;
+    } poseTrail;
+    void RecordPoseTrail(hGroup hg);
+    int AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *said);
+    void FinishPoseShaping(hGroup hg, bool rememberForUndo);
     bool MovePoseTo(hGroup hg, double s);
     void StepPose(hGroup hg, int direction);
     void TogglePosePlay(hGroup hg);

@@ -417,6 +417,12 @@ void Entity::Draw(DrawAs how, Canvas *canvas) {
     }
 
     Canvas::Stroke stroke = Style::Stroke(hs);
+    // What's moved since the pose before, as the active group is dragged into
+    // a pose, in the colour that what's free is shown in.
+    if((how == DrawAs::DEFAULT || how == DrawAs::OVERLAY) && group == SS.poseTrail.group &&
+       group == SS.GW.activeGroup && SS.poseTrail.moved.count(h.v)) {
+        stroke.color = Style::Color(Style::ANALYZE);
+    }
     switch(how) {
         case DrawAs::DEFAULT:
             stroke.layer = Canvas::Layer::NORMAL;

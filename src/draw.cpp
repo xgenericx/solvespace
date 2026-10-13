@@ -1154,6 +1154,11 @@ void GraphicsWindow::Draw(Canvas *canvas) {
             std::string label = active->PoseLabel(e);
             text = ssprintf("POSE  editing %c%s%s", Group::PoseName(e),
                             label.empty() ? "" : " ", label.c_str());
+            // And what's still free, which the drag moves, and which will be
+            // dimensioned as the pose is taught.
+            if(active->IsSolvedOkay() && active->solved.dof > 0) {
+                text += ssprintf("  (%d free: dimensioned as it's taught)", active->solved.dof);
+            }
         } else if(!active->PoseModeActive()) {
             text = "POSE  ERR: teach at least two poses";
         } else {

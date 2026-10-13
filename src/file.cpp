@@ -419,6 +419,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.designVar",     'd',    &(SS.sv.c.designVar)          },
     { 'c',  "Constraint.signedValue",   'd',    &(SS.sv.c.signedValue)        },
     { 'c',  "Constraint.poseLocked",    'd',    &(SS.sv.c.poseLocked)         },
+    { 'c',  "Constraint.poseAuto",      'd',    &(SS.sv.c.poseAuto)           },
     { 'c',  "Constraint.rigidAcross",   'f',    &(SS.sv.c.rigid[0])           },
     { 'c',  "Constraint.rigidOut",      'f',    &(SS.sv.c.rigid[1])           },
     { 'c',  "Constraint.rigidSpan",     'f',    &(SS.sv.c.rigid[2])           },

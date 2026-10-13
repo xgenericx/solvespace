@@ -90,6 +90,7 @@ set(testsuite_SOURCES
     group/envelope/test.cpp
     group/rigid/test.cpp
     group/branches/test.cpp
+    group/dragposes/test.cpp
     group/in_3d/test.cpp
     group/translate_asy/test.cpp
     group/translate_nd/test.cpp

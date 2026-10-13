@@ -1009,6 +1009,12 @@ public:
     // changes it. Not part of any motion set, nor of the moves.
     int         poseLocked;
     bool LockedWhileShaping() const;
+    // Whether it was added to drive the moves from how the group was dragged
+    // between its poses, rather than by hand. It drives every move, as a
+    // joint angle does, from its value in one pose to that in the next, which
+    // holds what doesn't move as it was; and so a drag that shapes a pose
+    // leaves it free, as it does any that drives.
+    int         poseAuto;
     // Of a RIGID, where its point is in its body's frame, past valA, which is
     // how far along: how far across, and in 3d, out of the body's plane; how
     // far apart the body's first two points are, which the frame is measured

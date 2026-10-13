@@ -613,6 +613,7 @@ public:
     static void ScreenPoseTeach(int link, uint32_t v);
     static void ScreenPoseGo(int link, uint32_t v);
     static void ScreenPoseEdit(int link, uint32_t v);
+    static void ScreenPoseAddDrivers(int link, uint32_t v);
     static void ScreenPoseInfo(int link, uint32_t v);
     static void ScreenPoseAlias(int link, uint32_t v);
     static void ScreenPoseLinking(int link, uint32_t v);

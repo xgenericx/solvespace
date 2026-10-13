@@ -205,6 +205,15 @@ void TextWindow::ScreenPoseEdit(int link, uint32_t v) {
         SS.EditPose(hg, PoseLinkIndex(v));
     }
 }
+void TextWindow::ScreenPoseAddDrivers(int link, uint32_t v) {
+    std::string said;
+    int added = SS.AddPoseDrivers(hGroup{ v }, /*rememberForUndo=*/true, &said);
+    if(added < 0) {
+        Error("%s", said.c_str());
+    } else {
+        Message("%s", said.c_str());
+    }
+}
 void TextWindow::ScreenPoseInsert(int link, uint32_t v) {
     SS.InsertPose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
@@ -601,7 +610,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // But with motion sets, those too, to go back to one that has poses.
     if(onHome && n == 0 && !g->poseMode) {
         Printf(true, "%Ft poses%E  %Fl%Ln%D%f[teach first pose]%E  "
-                     "%Fg(set the dimensions below for it first)%E",
+                     "%Fg(set the dimensions below for it first, or drag it there)%E",
                PoseLink(hg, 0), &ScreenPoseTeach);
         if(g->MotionSetCount() > 1) ShowMotionSets(hg);
         return;
@@ -622,7 +631,22 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         Printf(false, "%Bd   %Fiediting %c%E  %Fl%Le%D%f[done]%E   "
                       "%Fg(drags and values change it)%E",
                Group::PoseName(editing), PoseLink(hg, editing), &ScreenPoseEdit);
-    } else if(on) {
+    }
+    // With freedom left, posed by dragging: what the drags move gets the
+    // dimensions that drive the moves, as the poses are taught.
+    if(g->poseMode && g->IsSolvedOkay() && g->solved.dof > 0 &&
+       SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D && hg == SS.GW.activeGroup) {
+        Printf(false, "   %Fd%d %s left: drag it into each pose; what moves gets dimensions "
+                      "to drive the moves%E",
+               g->solved.dof, g->solved.dof == 1 ? "freedom" : "freedoms");
+        if(n >= 2) {
+            Printf(false, "   %Fd as the next pose is taught, or it's done%E  "
+                          "%Fl%Ld%D%f[add them now]%E", hg.v, &ScreenPoseAddDrivers);
+        } else {
+            Printf(false, "   %Fd as the next pose is taught, or it's done%E");
+        }
+    }
+    if(editing < 0 && on) {
         Printf(false, "%Bd   S  %s %Fl%Ls%D%f[change]%E   %Fg%s%E",
                s.c_str(), hg.v, &ScreenPoseChangeS, place.c_str());
     }

@@ -370,6 +370,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
             poseWalk.posesChanged = true;
         }
     }
+    // And the drag that shapes it, along the way, from the pose before.
+    if(Group *g = SK.group.FindByIdNoOops(GW.activeGroup)) {
+        if(g->IsSolvedOkay()) RecordPoseTrail(g->h);
+    }
 
     // Make sure the point that we're tracing exists.
     if(traced.point.v && !SK.entity.FindByIdNoOops(traced.point)) {
@@ -580,6 +584,16 @@ void SolveSpaceUI::MarkDraggedParams() {
 }
 
 void SolveSpaceUI::SolveGroupAndReport(hGroup hg, bool andFindFree) {
+    // Shaping a pose of the active group, with freedom left, what's still free
+    // is shown, once the drag is done, as what a drag can move, and what will
+    // be dimensioned as the pose is taught.
+    Group *shaping = SK.GetGroup(hg);
+    if(!andFindFree && hg == GW.activeGroup && shaping->PoseShaping() &&
+       shaping->solved.dof > 0 && GW.pending.operation == GraphicsWindow::Pending::NONE) {
+        int points = 0;
+        for(const Entity &e : SK.entity) points += (e.group == hg && e.IsPoint());
+        andFindFree = points <= 60;
+    }
     SolveGroup(hg, andFindFree);
 
     Group *g = SK.GetGroup(hg);
