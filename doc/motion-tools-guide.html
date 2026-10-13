@@ -330,14 +330,19 @@ way: an arm's elbow bent up or down, a four-bar's coupler and rocker crossed or
 open, a triangle folded over the edge it hangs from. Each of these is a
 <b>branch flip</b>. A fast drag can jump the solver from one to another; this
 lets you choose one on purpose.</p>
-<p>Select the points, lines or curves to flip, and choose
+<p>Select what's to <b>stay where it is</b>, like an arm's base or its upper
+link, and choose
 <span class="menu">Motion &gt; Find Branch Flips of Selected</span> (right-click,
 <span class="menu">Find Branch Flips</span>, or <span class="link">(find the
 flips)</span> on the <b>branches</b> row of the Property Browser). It finds every
 part of the sketch that hangs from just two points of the rest and could be
 mirrored across the line through them, with everything else where it is, and
-solves each to make sure it really is another arrangement. It lists those that
-move what's selected:</p>
+solves each to make sure it really is another arrangement. It lists those of the
+rest, with what's selected held: each flip leaves it exactly where it is. Holding
+something can make more flips: a crank with no angle is free to swing what hangs
+from it round, but selected, it's held, and the coupler and rocker can cross.
+Select a link and both its ends are held, so whatever turns about them can't
+flip.</p>
 <ul>
   <li><i>"2 flips, so 4 arrangements; this is 1"</i>. The flips can be made in
   any combination, so <i>k</i> flips give 2<sup><i>k</i></sup> arrangements.</li>
@@ -349,8 +354,9 @@ move what's selected:</p>
   points it turns about, how many points it moves, and
   <span class="link">(flip)</span> to make just that one.</li>
   <li>What was looked at and isn't a flip: parts <i>free to go round anyway</i>,
-  where something with freedom left, like a crank with no angle, could take them
-  to the other side by moving, so that isn't another arrangement; parts that
+  where something with freedom left and not selected, like a crank with no
+  angle, could take them to the other side by moving, so that isn't another
+  arrangement; parts that
   <i>would mirror a rigid body</i>; and parts that <i>wouldn't solve</i>, held
   as they are by something signed, like a joint angle or a signed distance.</li>
 </ul>

@@ -919,8 +919,9 @@ void TextWindow::DescribeSelection() {
         }
     }
 
-    // And the other arrangements that the constraints allow what's selected
-    // in, as an elbow bent the other way, once they're found: how many, which
+    // And the other arrangements that the constraints allow the rest in, with
+    // what's selected held where it is, as an elbow bent the other way about
+    // a selected upper arm, once they're found: how many, which
     // this is of them, to go through them in turn, or to flip just one; in
     // pose mode, in every pose or just this one.
     if(gs.constraints == 0 && gs.faces == 0 && gs.points + gs.entities > 0) {
@@ -932,13 +933,13 @@ void TextWindow::DescribeSelection() {
         } else {
             size_t k = bf.flips.size();
             if(k == 0) {
-                Printf(true, "%Ftbranches%E  none: it's the only arrangement  "
+                Printf(true, "%Ftbranches%E  none: with this held, it's the only arrangement  "
                              "%Fl%Lf%f(find again)%E", &TextWindow::ScreenBranchFlips);
             } else {
                 uint64_t bits = SS.BranchArrangement(), at = 0;
                 for(uint64_t x = bits; x; x >>= 1) at ^= x;
                 std::string of = (k < 31) ? ssprintf("%d", 1 << (int)k) : ssprintf("2^%d", (int)k);
-                Printf(true, "%Ftbranches%E  %d %s, so %s arrangements; this is %s",
+                Printf(true, "%Ftbranches%E  with this held, %d %s, so %s arrangements; this is %s",
                        (int)k, k == 1 ? "flip" : "flips", of.c_str(),
                        ssprintf("%llu", (unsigned long long)at + 1).c_str());
                 Printf(false, "          %Fl%Lp%f(previous)%E  %Fl%Ln%f(next)%E  "

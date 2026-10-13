@@ -110,9 +110,9 @@ static int Find(const std::vector<hEntity> &selection) {
     return (int)SS.branchFlips.flips.size();
 }
 
-// An arm of two links, its base and its tip pinned: the elbow can bend
-// either way, one flip, which moves the elbow, and back again; but nothing
-// flips of what doesn't move, as the base.
+// An arm of two links, its base and its tip pinned: with the base held, the
+// elbow can bend either way, one flip, which moves the elbow, and back again;
+// but with a link held, its end, the elbow, is too, and nothing flips.
 TEST_CASE(elbow_flipped_and_back) {
     CHECK_LOAD("workplane.slvs");
     Clear();
@@ -126,8 +126,8 @@ TEST_CASE(elbow_flipped_and_back) {
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
 
-    CHECK_TRUE(Find({ link2.entity(0) }) == 1);
-    CHECK_TRUE(SS.BranchFlipsFoundFor({ link2.entity(0) }));
+    CHECK_TRUE(Find({ net.point[base] }) == 1);
+    CHECK_TRUE(SS.BranchFlipsFoundFor({ net.point[base] }));
     CHECK_TRUE(SS.BranchArrangement() == 0);
     CHECK_TRUE(SS.MakeBranchFlip(0));
     CHECK_TRUE(Solved());
@@ -139,9 +139,12 @@ TEST_CASE(elbow_flipped_and_back) {
     CHECK_TRUE(Near(PointAt(net.point[elbow]), Vector::From(6, 8, 0), 1e-5));
     CHECK_TRUE(SS.BranchArrangement() == 0);
 
-    // The base doesn't move in it.
-    CHECK_TRUE(Find({ net.point[base] }) == 0);
-    CHECK_FALSE(SS.BranchFlipsFoundFor({ link2.entity(0) }));
+    // Nor with the tip held, which doesn't move in it either.
+    CHECK_TRUE(Find({ link2.entity(2) }) == 1);
+    // A link held holds the elbow.
+    CHECK_TRUE(Find({ link2.entity(0) }) == 0);
+    CHECK_TRUE(Find({ link1.entity(0) }) == 0);
+    CHECK_FALSE(SS.BranchFlipsFoundFor({ net.point[base] }));
 }
 
 // A strip of three triangles from a pinned base: each triangle can fold over
@@ -170,6 +173,9 @@ TEST_CASE(triangle_strip_every_arrangement) {
     std::vector<double> lengths;
     for(hRequest hr : net.lines) lengths.push_back(Length(hr));
 
+    // With its middle held, only the two outside it; with its end held, none.
+    CHECK_TRUE(Find({ net.point[p2] }) == 2);
+    CHECK_TRUE(Find({ net.point[p4] }) == 0);
     CHECK_TRUE(Find({}) == 3);
     auto where = [&]() {
         return std::vector<Vector>{ PointAt(net.point[p2]), PointAt(net.point[p3]),
@@ -209,8 +215,9 @@ TEST_CASE(triangle_strip_every_arrangement) {
 // A four-bar, pinned at its two pivots, its crank set by an angle from the
 // ground: the coupler and rocker can cross over, and with a plain angle,
 // which is the same either side, the crank can fold under the ground too, so
-// the rocker has two flips; as a joint angle, which is signed, just the one.
-// Its crank, which the crossing doesn't move, has only the folding.
+// with a pivot held there are two flips; as a joint angle, which is signed,
+// just the one. With its crank held, only the crossing; with its rocker held,
+// nothing, since the crank's angle holds the coupler's other end.
 static void FourBar(bool joint, bool crankAngle, Net *net, hRequest *crank, hRequest *rocker) {
     int g1 = net->Place(Vector::From(0, 0, 0)), g2 = net->Place(Vector::From(10, 0, 0)),
         c = net->Place(Vector::From(2, 3.4641016, 0)), r = net->Place(Vector::From(12.5, 7.6, 0));
@@ -243,8 +250,9 @@ TEST_CASE(four_bar_crossed) {
     FourBar(/*joint=*/false, /*crankAngle=*/true, &net, &crank, &rocker);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
-    CHECK_TRUE(Find({ rocker.entity(0) }) == 2);
+    CHECK_TRUE(Find({ crank.entity(1) }) == 2);
     CHECK_TRUE(Find({ crank.entity(0) }) == 1);
+    CHECK_TRUE(Find({ rocker.entity(0) }) == 0);
 }
 
 TEST_CASE(four_bar_joint_crank) {
@@ -255,20 +263,23 @@ TEST_CASE(four_bar_joint_crank) {
     FourBar(/*joint=*/true, /*crankAngle=*/true, &net, &crank, &rocker);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
-    CHECK_TRUE(Find({ rocker.entity(0) }) == 1);
+    CHECK_TRUE(Find({ crank.entity(1) }) == 1);
     CHECK_TRUE(SS.branchFlips.failed >= 1);
     Vector r = PointAt(rocker.entity(1));
     CHECK_TRUE(SS.MakeBranchFlip(0));
     CHECK_TRUE(Solved());
     CHECK_FALSE(Near(PointAt(rocker.entity(1)), r, 1e-3));
-    CHECK_TRUE(Find({ crank.entity(0) }) == 0);
+    CHECK_TRUE(Find({ crank.entity(0) }) == 1);
+    CHECK_TRUE(Find({ rocker.entity(0) }) == 0);
 }
 
 // Without the crank's angle, it's free to turn, and so is all that hangs from
 // it: turning it takes each joint from one side to the other of the lines
 // that the flips would mirror across, or may, so none is listed, each said
-// to be free instead.
-TEST_CASE(free_is_no_flip) {
+// to be free instead; but with the crank held, the coupler and rocker can
+// cross over, as when it's dimensioned; and with the rocker held, the crank
+// and coupler.
+TEST_CASE(free_unless_held) {
     CHECK_LOAD("workplane.slvs");
     Clear();
     Net net;
@@ -276,9 +287,15 @@ TEST_CASE(free_is_no_flip) {
     FourBar(/*joint=*/false, /*crankAngle=*/false, &net, &crank, &rocker);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 1);
-    CHECK_TRUE(Find({ rocker.entity(0) }) == 0);
+    CHECK_TRUE(Find({ crank.entity(1) }) == 0);
     CHECK_TRUE(SS.branchFlips.free >= 1);
-    CHECK_TRUE(Find({ crank.entity(0) }) == 0);
+    CHECK_TRUE(Find({ rocker.entity(0) }) == 1);
+    CHECK_TRUE(Find({ crank.entity(0) }) == 1);
+    Vector c = PointAt(crank.entity(2)), r = PointAt(rocker.entity(1));
+    CHECK_TRUE(SS.MakeBranchFlip(0));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(PointAt(crank.entity(2)), c, 1e-6));
+    CHECK_FALSE(Near(PointAt(rocker.entity(1)), r, 1e-3));
 }
 
 // A rigid link isn't mirrored as its elbow flips, but turned, so that it's
@@ -307,7 +324,7 @@ TEST_CASE(rigid_bodies_turn) {
         return t.Minus(e).Cross(b.Minus(e)).z;
     };
     double before = across();
-    CHECK_TRUE(Find({ link2.entity(0) }) == 1);
+    CHECK_TRUE(Find({ net.point[base] }) == 1);
     CHECK_TRUE(SS.MakeBranchFlip(0));
     CHECK_TRUE(Solved());
     CHECK_TRUE(Near(PointAt(net.point[elbow]), Vector::From(6, -8, 0), 1e-5));
@@ -327,7 +344,7 @@ TEST_CASE(rigid_bodies_turn) {
     Regenerate();
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
-    CHECK_TRUE(Find({ bc.entity(0) }) == 0);
+    CHECK_TRUE(Find({ tri.point[a] }) == 0);
     CHECK_TRUE(SS.branchFlips.mirrored >= 1);
 }
 
@@ -456,7 +473,7 @@ TEST_CASE(every_pose_keeps_turns) {
     double elbowA = PoseValue(elbowJoint, 0), elbowB = PoseValue(elbowJoint, 1);
     CHECK_TRUE(fabs(elbowA - elbowB) < 1e-3);
 
-    CHECK_TRUE(Find({ link2.entity(0) }) == 1);
+    CHECK_TRUE(Find({ net.point[base] }) == 1);
 
     // In B alone, as it's edited.
     SS.EditPose(hg, 1);

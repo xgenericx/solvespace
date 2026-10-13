@@ -903,9 +903,9 @@ void MotionWindow::MenuMotion(Command id) {
         case Command::MOTION_BRANCH_FLIPS: {
             std::vector<hEntity> entities = SS.SelectedBodyEntities();
             if(entities.empty() || SS.GW.gs.constraints > 0) {
-                Error(_("Select the points, lines or curves to find the branch flips of: the "
-                        "other arrangements that the constraints allow them in, as an elbow "
-                        "bent the other way."));
+                Error(_("Select the points, lines or curves to hold where they are, to find the "
+                        "branch flips of the rest: the other arrangements that the constraints "
+                        "allow it in, as an elbow bent the other way."));
                 break;
             }
             std::string why;

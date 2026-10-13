@@ -388,14 +388,15 @@ void PutParams(hGroup hg, const std::vector<std::pair<hParam, double>> &params) 
 // holds, while what that hangs from is free to move, may not be: as a crank
 // free to turn swings the joint at its end from one side to the other of the
 // line from the crank's pivot to the rocker's end. With no freedom, all are
-// held.
+// held; and what's selected is held where it is too, as if pinned, so a
+// selected crank holds what hangs from it.
 struct Locks {
     bool                                all = true;
     std::unordered_map<uint32_t, int>   column;
     Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> qr;
     int                                 rank = 0, n = 0;
 
-    void Find(hGroup hg) {
+    void Find(hGroup hg, const std::vector<hParam> &pinned) {
         all = false;
         Group *g = SK.GetGroup(hg);
         SS.WriteEqSystemForGroup(hg);
@@ -405,11 +406,23 @@ struct Locks {
         for(int i = 0; i < n; i++) column[mat.param[i].v] = i;
         // Transposed, so that the rows are the columns, whose span its QR
         // factorization finds, in the first of its Q's columns, as many as
-        // its rank.
-        Eigen::SparseMatrix<double> t = mat.A.num.transpose();
+        // its rank; with a row more for each that's pinned.
+        std::vector<Eigen::Triplet<double>> rows;
+        for(int k = 0; k < mat.A.num.outerSize(); k++) {
+            for(Eigen::SparseMatrix<double>::InnerIterator it(mat.A.num, k); it; ++it) {
+                rows.emplace_back((int)it.col(), (int)it.row(), it.value());
+            }
+        }
+        int m = mat.m;
+        for(hParam hp : pinned) {
+            auto i = column.find(hp.v);
+            if(i != column.end()) rows.emplace_back(i->second, m++, 1.0);
+        }
+        Eigen::SparseMatrix<double> t(n, m);
+        t.setFromTriplets(rows.begin(), rows.end());
         t.makeCompressed();
         rank = 0;
-        if(mat.m > 0 && n > 0) {
+        if(m > 0 && n > 0) {
             qr.compute(t);
             rank = (int)qr.rank();
         }
@@ -446,9 +459,10 @@ struct Locks {
 // places, a and b, of the rest, joined to it nowhere else; found, for each a,
 // as the places that cut the graph in two once a has been taken from it. Of
 // those, the parts held by the ground stay put; or, with nothing held, the
-// largest, of those with nothing selected if any. Of what's selected, only
-// those that move it are to be tried; the rest are kept too, since a flip
-// within one, of part of it, changes which side of the line others are on.
+// largest, of those with something selected if any. What's selected is held
+// where it is, so only those that don't move it are to be tried; the rest are
+// kept too, since a flip within one, of part of it, changes which side of the
+// line others are on.
 struct Candidate {
     int                 a, b;
     std::vector<int>    places;
@@ -557,7 +571,7 @@ void FindCandidates(const Joined &J, const std::vector<char> &selected, bool any
             if(!anyGround) {
                 for(int pass = 0; pass < 2 && base < 0; pass++) {
                     for(size_t i = 0; i < hang.size(); i++) {
-                        if(pass == 0 && hang[i].selected > 0) continue;
+                        if(pass == 0 && anySelected && hang[i].selected == 0) continue;
                         if(base < 0 || hang[i].places > hang[base].places) base = (int)i;
                     }
                 }
@@ -565,7 +579,7 @@ void FindCandidates(const Joined &J, const std::vector<char> &selected, bool any
             for(size_t i = 0; i < hang.size(); i++) {
                 const Part &p = hang[i];
                 if(p.ground > 0 || (int)i == base || p.places == 0) continue;
-                Candidate c = { a, b, {}, !anySelected || p.selected > 0 };
+                Candidate c = { a, b, {}, p.selected == 0 };
                 if(!p.rest) {
                     for(int k = p.from; k < p.to; k++) {
                         int x = pre[k];
@@ -657,6 +671,7 @@ bool SolveSpaceUI::FindBranchFlips(const std::vector<hEntity> &selection, std::s
         return false;
     }
     std::vector<char> selected(J.Places(), 0);
+    std::vector<hParam> pinned;
     bool anySelected = false;
     for(hEntity he : selection) {
         Entity *e = SK.entity.FindByIdNoOops(he);
@@ -672,6 +687,12 @@ bool SolveSpaceUI::FindBranchFlips(const std::vector<hEntity> &selection, std::s
             if(x >= 0) {
                 selected[x] = 1;
                 anySelected = true;
+                for(hEntity at : J.at[x]) {
+                    Entity *p = SK.GetEntity(at);
+                    if(p->group != hg || p->type != Entity::Type::POINT_IN_2D) continue;
+                    pinned.push_back(p->param[0]);
+                    pinned.push_back(p->param[1]);
+                }
             }
         }
     }
@@ -685,7 +706,7 @@ bool SolveSpaceUI::FindBranchFlips(const std::vector<hEntity> &selection, std::s
                      });
 
     Locks locks;
-    if(g->solved.dof != 0) locks.Find(hg);
+    if(g->solved.dof != 0) locks.Find(hg, pinned);
 
     std::vector<double> start;
     for(const Param &p : SK.param) start.push_back(p.val);
