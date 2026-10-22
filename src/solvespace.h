@@ -1251,6 +1251,7 @@ public:
     void ShowOtherMotionSets(hGroup hg);
     void HideOtherMotionSets();
     void ScheduleOtherMotionSets();
+    bool SaveEntitiesToFile(const Platform::Path &filename, const std::vector<Entity> &entities);
     void SaveMotionSets(FILE *f);
     // False if it can't be read; and if that's because it doesn't know what
     // the line is, as one a newer version writes, unknown is set.
@@ -1505,9 +1506,10 @@ public:
     }
 };
 
-// As a fixed drawing, if asked: in a sketch of its own, never solved.
-void ImportDxf(const Platform::Path &file, bool fixed = false);
-void ImportDwg(const Platform::Path &file, bool fixed = false);
+// As a rigid drawing, if asked: linked, as a part is, in a group of its own
+// just before the active group.
+void ImportDxf(const Platform::Path &file, bool rigid = false);
+void ImportDwg(const Platform::Path &file, bool rigid = false);
 bool LinkIDF(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
 bool LinkStl(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
 

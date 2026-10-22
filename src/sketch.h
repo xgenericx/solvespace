@@ -201,10 +201,14 @@ public:
     bool        suppressDofCalculation;
     bool        allDimsReference;
     double      scale;
-    // A fixed drawing, as a large one imported as a rigid body: never solved,
-    // its geometry just where it is, and not dragged; to draw and measure
-    // against, however much of it there is.
+    // A drawing, as a large DXF, imported as a rigid body: linked, so that all
+    // of it is placed by the group's position and rotation alone, which start
+    // where it was drawn; and never made into loops, however much of it there
+    // is, since it's only to draw and measure against.
     int         fixedDrawing;
+    // Its three points of its own, written last: its origin, and a way along
+    // each of its axes; or none, if it isn't one.
+    hEntity DrawingDatum(int i);
 
     // A list of poses can be taught to a group, A, B, C and so on, each the
     // values of its dimensions. In pose mode, the group moves from each pose

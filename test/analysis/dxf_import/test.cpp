@@ -53,100 +53,8 @@ static double MsSince(std::chrono::steady_clock::time_point t) {
         .count();
 }
 
-// Imported to edit, into the active group, its ends constrained to meet and
-// its lines horizontal or vertical: more than a group can solve. As a fixed
-// drawing instead: in a sketch of its own, after, nothing constrained, never
-// solved, just where it was drawn; and the group before solved as it was.
-TEST_CASE(fixed_drawing) {
-    const int N = 25;
-    Platform::Path path = helper->GetAssetPath(__FILE__, "grid.dxf", "out");
-    CHECK_TRUE(WriteFile(path, GridDxf(N)));
-    const int lines = 2 * N * (N + 1);
-
-    CHECK_LOAD("workplane.slvs");
-    StubUndoMenus();
-    hGroup sketch = SS.GW.activeGroup;
-    ImportDxf(path, /*fixed=*/false);
-    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-    CHECK_TRUE(SK.GetGroup(sketch)->solved.how == SolveResult::TOO_MANY_UNKNOWNS);
-
-    CHECK_LOAD("workplane.slvs");
-    StubUndoMenus();
-    int groups = SK.groupOrder.n, requestsBefore = RequestsIn(sketch);
-    auto started = std::chrono::steady_clock::now();
-    ImportDxf(path, /*fixed=*/true);
-    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-    double took = MsSince(started);
-    hGroup hg = SS.GW.activeGroup;
-    Group *g = SK.GetGroup(hg);
-    CHECK_TRUE(hg != sketch && g->fixedDrawing && SK.groupOrder.n == groups + 1);
-    CHECK_TRUE(g->order == SK.GetGroup(sketch)->order + 1);
-    CHECK_TRUE(g->name == path.FileStem());
-    CHECK_TRUE(RequestsIn(hg) == lines && RequestsIn(sketch) == requestsBefore);
-    CHECK_TRUE(ConstraintsIn(hg) == 0);
-    CHECK_TRUE(g->IsSolvedOkay() && SK.GetGroup(sketch)->IsSolvedOkay());
-    // In the workplane, just where they were drawn.
-    for(const Request &r : SK.request) {
-        if(r.group != hg) continue;
-        CHECK_TRUE(r.workplane == SK.GetGroup(sketch)->activeWorkplane && !r.construction);
-        Vector a = SK.GetEntity(r.h.entity(1))->PointGetNum(),
-               b = SK.GetEntity(r.h.entity(2))->PointGetNum();
-        CHECK_TRUE(fabs(a.x - floor(a.x + 0.5)) < 1e-9 && fabs(b.y - floor(b.y + 0.5)) < 1e-9);
-        CHECK_TRUE(fabs(a.Minus(b).Magnitude() - 1) < 1e-9);
-    }
-    fprintf(stderr, "%d lines imported as a fixed drawing and solved in %.0f ms\n", lines, took);
-
-    // Shown with the group before it active too, to draw against; which a
-    // sketch after the active group isn't.
-    SS.GW.activeGroup = sketch;
-    CHECK_TRUE(SK.GetGroup(hg)->IsVisible());
-    SK.GetGroup(hg)->fixedDrawing = 0;
-    CHECK_FALSE(SK.GetGroup(hg)->IsVisible());
-    SK.GetGroup(hg)->fixedDrawing = 1;
-    SS.GW.activeGroup = hg;
-
-    // Saved so, and loaded.
-    Platform::Path saved = helper->GetAssetPath(__FILE__, "fixed.slvs", "out");
-    CHECK_TRUE(SS.SaveToFile(saved));
-    CHECK_TRUE(SS.LoadFromFile(saved));
-    SS.AfterNewFile();
-    RemoveFile(saved);
-    RemoveFile(path);
-    CHECK_TRUE(SK.GetGroup(hg)->fixedDrawing && SK.GetGroup(hg)->IsSolvedOkay());
-}
-
-// Read just the once, checking as it goes whether it's 3d; and one that is,
-// found so only once it's read, isn't left half in the workplane, but all of
-// it in 3d, as construction, as when that was checked first.
-TEST_CASE(dxf_in_3d_read_again) {
-    std::string dxf = GridDxf(2);
-    dxf.insert(dxf.find("0\nENDSEC"), "0\nLINE\n8\n0\n10\n0\n20\n0\n30\n5\n11\n1\n21\n0\n31\n5\n");
-    Platform::Path path = helper->GetAssetPath(__FILE__, "lifted.dxf", "out");
-    CHECK_TRUE(WriteFile(path, dxf));
-    for(bool fixed : { false, true }) {
-        CHECK_LOAD("workplane.slvs");
-        StubUndoMenus();
-        hGroup sketch = SS.GW.activeGroup;
-        int before = RequestsIn(sketch);
-        ImportDxf(path, fixed);
-        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-        hGroup hg = SS.GW.activeGroup;
-        CHECK_TRUE((hg != sketch) == fixed);
-        CHECK_TRUE(RequestsIn(hg) == (fixed ? 0 : before) + 2 * 2 * 3 + 1);
-        bool lifted = false;
-        for(const Request &r : SK.request) {
-            if(r.group != hg || r.type != Request::Type::LINE_SEGMENT) continue;
-            if(SK.GetRequest(r.h)->h.v <= 5) continue;
-            CHECK_TRUE(r.construction && r.workplane == Entity::FREE_IN_3D);
-            lifted = lifted || fabs(SK.GetEntity(r.h.entity(1))->PointGetNum().z - 5) < 1e-9;
-        }
-        CHECK_TRUE(lifted);
-    }
-    RemoveFile(path);
-}
-
 // The sketch group of the fixture, which is active as it's loaded.
-static hGroup sketch0() {
+static hGroup SketchGroup() {
     for(hGroup h : SK.groupOrder) {
         Group *g = SK.GetGroup(h);
         if(g->type == Group::Type::DRAWING_WORKPLANE) return h;
@@ -154,37 +62,207 @@ static hGroup sketch0() {
     return {};
 }
 
-// The user's own drawing, if given, as a fixed drawing, timed.
-TEST_CASE(fixed_drawing_given) {
+// The point of the drawing that was at p where it was drawn.
+static hEntity DrawnAt(hGroup hg, Vector p) {
+    for(const Entity &e : SK.entity) {
+        if(e.group == hg && e.type == Entity::Type::POINT_N_ROT_TRANS &&
+           e.numPoint.Equals(p)) {
+            return e.h;
+        }
+    }
+    return Entity::NO_ENTITY;
+}
+
+static Vector At(hEntity he) {
+    return SK.GetEntity(he)->PointGetNum();
+}
+
+// Imported to edit, into the active group, its ends constrained to meet and
+// its lines horizontal or vertical: more than a group can solve. As a rigid
+// drawing instead: linked into a group of its own, just before, as a part is,
+// all of it placed by that group's position and rotation, held in the plane
+// it was drawn in, where it was drawn; and the sketch as it was.
+TEST_CASE(rigid_drawing) {
+    const int N = 25;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "grid.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(N)));
+    const int lines = 2 * N * (N + 1);
+
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    ImportDxf(path, /*rigid=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(sketch)->solved.how == SolveResult::TOO_MANY_UNKNOWNS);
+
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    int groups = SK.groupOrder.n, requests = RequestsIn(sketch),
+        constraints = ConstraintsIn(sketch), order = SK.GetGroup(sketch)->order;
+    auto started = std::chrono::steady_clock::now();
+    ImportDxf(path, /*rigid=*/true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    double took = MsSince(started);
+    hGroup hg = SS.GW.activeGroup;
+    Group *g = SK.GetGroup(hg);
+    CHECK_TRUE(hg != sketch && g->type == Group::Type::LINKED && g->fixedDrawing);
+    CHECK_TRUE(SK.groupOrder.n == groups + 1);
+    CHECK_TRUE(g->order == order && SK.GetGroup(sketch)->order == order + 1);
+    CHECK_TRUE(RequestsIn(sketch) == requests && ConstraintsIn(sketch) == constraints);
+    CHECK_TRUE(FileExists(g->linkFile));
+    CHECK_TRUE(g->linkFile.FileStem() == path.FileStem() + " (rigid drawing)");
+    // Every line, and its points; and held in the plane by its three own.
+    int segments = 0;
+    for(const Entity &e : SK.entity) {
+        segments += (e.group == hg && e.type == Entity::Type::LINE_SEGMENT);
+    }
+    CHECK_TRUE(segments == lines);
+    CHECK_TRUE(ConstraintsIn(hg) == 3);
+    CHECK_TRUE(g->IsSolvedOkay() && g->solved.dof == 3);
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay());
+    hEntity origin = g->DrawingDatum(0);
+    CHECK_TRUE(origin.v != 0 && At(origin).Equals(Vector::From(0, 0, 0)));
+    hEntity p21 = DrawnAt(hg, Vector::From(2, 1, 0));
+    CHECK_TRUE(p21.v != 0 && At(p21).Equals(Vector::From(2, 1, 0)));
+    fprintf(stderr, "%d lines imported as a rigid drawing in %.0f ms\n", lines, took);
+
+    // Moved, as a whole: along, and turned, in its plane.
+    double a = 30 * PI / 180;
+    SK.GetParam(hg.param(0))->val = 3;
+    SK.GetParam(hg.param(1))->val = 4;
+    SK.GetParam(hg.param(3))->val = cos(a / 2);
+    SK.GetParam(hg.param(6))->val = sin(a / 2);
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(hg)->IsSolvedOkay());
+    Vector turned = Vector::From(2 * cos(a) - sin(a) + 3, 2 * sin(a) + cos(a) + 4, 0);
+    CHECK_TRUE(At(p21).Equals(turned));
+
+    // Constrained to what's before: its origin to the origin, in the plane,
+    // leaving it to turn about it.
+    Constraint c = {};
+    c.group = hg;
+    c.workplane = Request::HREQUEST_REFERENCE_XY.entity(0);
+    c.type = Constraint::Type::POINTS_COINCIDENT;
+    c.ptA = origin;
+    c.ptB = Request::HREQUEST_REFERENCE_XY.entity(1);
+    Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(hg)->IsSolvedOkay() && SK.GetGroup(hg)->solved.dof == 1);
+    CHECK_TRUE(At(origin).Equals(Vector::From(0, 0, 0)));
+    double r = sqrt(5.0);
+    CHECK_TRUE(fabs(At(p21).Magnitude() - r) < 1e-6 && fabs(At(p21).z) < 1e-9);
+
+    // And what's after constrained to it: a point of the sketch onto it.
+    SS.GW.activeGroup = sketch;
+    hEntity free = Entity::NO_ENTITY;
+    for(const Request &rq : SK.request) {
+        if(rq.group == sketch && rq.type == Request::Type::LINE_SEGMENT) free = rq.h.entity(1);
+    }
+    CHECK_TRUE(free.v != 0);
+    c = {};
+    c.group = sketch;
+    c.workplane = SK.GetGroup(sketch)->activeWorkplane;
+    c.type = Constraint::Type::POINTS_COINCIDENT;
+    c.ptA = free;
+    c.ptB = p21;
+    Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay());
+    CHECK_TRUE(At(free).Equals(At(p21)));
+
+    // Saved so, and loaded, linking the drawing's own file again.
+    Vector was = At(p21);
+    Platform::Path linked = SK.GetGroup(hg)->linkFile;
+    Platform::Path saved = helper->GetAssetPath(__FILE__, "rigid.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(saved));
+    CHECK_TRUE(SS.LoadFromFile(saved));
+    SS.AfterNewFile();
+    g = SK.GetGroup(hg);
+    CHECK_TRUE(g->type == Group::Type::LINKED && g->fixedDrawing && g->IsSolvedOkay());
+    CHECK_TRUE(At(p21).Equals(was));
+    RemoveFile(saved);
+    RemoveFile(linked);
+    RemoveFile(path);
+}
+
+// Read just the once, checking as it goes whether it's 3d; and one that is,
+// found so only once it's read, isn't left half in the workplane, but all of
+// it in 3d, as construction, as when that was checked first. And as a rigid
+// drawing, free in 3d, as a part is.
+TEST_CASE(dxf_in_3d_read_again) {
+    std::string dxf = GridDxf(2);
+    dxf.insert(dxf.find("0\nENDSEC"), "0\nLINE\n8\n0\n10\n0\n20\n0\n30\n5\n11\n1\n21\n0\n31\n5\n");
+    Platform::Path path = helper->GetAssetPath(__FILE__, "lifted.dxf", "out");
+    CHECK_TRUE(WriteFile(path, dxf));
+    const int lines = 2 * 2 * 3 + 1;
+
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SS.GW.activeGroup;
+    int before = RequestsIn(sketch);
+    ImportDxf(path, /*rigid=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.GW.activeGroup == sketch && RequestsIn(sketch) == before + lines);
+    bool lifted = false;
+    for(const Request &r : SK.request) {
+        if(r.group != sketch || r.type != Request::Type::LINE_SEGMENT) continue;
+        if(r.h.v <= 5) continue;
+        CHECK_TRUE(r.construction && r.workplane == Entity::FREE_IN_3D);
+        lifted = lifted || fabs(At(r.h.entity(1)).z - 5) < 1e-9;
+    }
+    CHECK_TRUE(lifted);
+
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    ImportDxf(path, /*rigid=*/true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hGroup hg = SS.GW.activeGroup;
+    Group *g = SK.GetGroup(hg);
+    CHECK_TRUE(g->type == Group::Type::LINKED && ConstraintsIn(hg) == 0);
+    CHECK_TRUE(g->IsSolvedOkay() && g->solved.dof == 6);
+    CHECK_TRUE(DrawnAt(hg, Vector::From(1, 0, 5)).v != 0);
+    RemoveFile(g->linkFile);
+    RemoveFile(path);
+}
+
+// The user's own drawing, if given, as a rigid drawing, timed.
+TEST_CASE(rigid_drawing_given) {
     const char *file = getenv("IMPORT_DXF");
     if(!file) return;
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
     auto started = std::chrono::steady_clock::now();
-    ImportDxf(Platform::Path::From(file), /*fixed=*/true);
+    ImportDxf(Platform::Path::From(file), /*rigid=*/true);
     double imported = MsSince(started);
     started = std::chrono::steady_clock::now();
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     double generated = MsSince(started);
     hGroup hg = SS.GW.activeGroup;
-    fprintf(stderr, "%d requests, %d constraints; imported in %.0f ms, generated in %.0f ms; "
-                    "solved %d\n", RequestsIn(hg), ConstraintsIn(hg), imported, generated,
-            (int)SK.GetGroup(hg)->IsSolvedOkay());
-    CHECK_TRUE(SK.GetGroup(hg)->IsSolvedOkay());
-    // What a change in the group before costs, with it there: with that the
-    // active group, and with this.
-    for(hGroup active : { sketch0(), hg }) {
+    Group *g = SK.GetGroup(hg);
+    int entities = 0;
+    for(const Entity &e : SK.entity) entities += (e.group == hg);
+    fprintf(stderr, "%d entities, %d constraints, %d dof; imported in %.0f ms, generated in "
+                    "%.0f ms; solved %d\n", entities, ConstraintsIn(hg), g->solved.dof, imported,
+            generated, (int)g->IsSolvedOkay());
+    CHECK_TRUE(g->type == Group::Type::LINKED && g->IsSolvedOkay() && g->solved.dof == 3);
+    // What a change costs, with it there: in the sketch after it, with that
+    // active; and in it, with it active.
+    for(hGroup active : { SketchGroup(), hg }) {
         SS.GW.activeGroup = active;
         double worst = 0, total = 0;
         for(int i = 0; i < 5; i++) {
-            SS.MarkGroupDirty(sketch0());
+            SS.MarkGroupDirty(active);
             auto t = std::chrono::steady_clock::now();
             SS.GenerateAll();
             double ms = MsSince(t);
             worst = max(worst, ms);
             total += ms;
         }
-        fprintf(stderr, "a change before it, with %s active: %.0f ms on average, %.0f at most\n",
-                (active == hg) ? "it" : "the group before", total / 5, worst);
+        fprintf(stderr, "a change in %s: %.0f ms on average, %.0f at most\n",
+                (active == hg) ? "it" : "the sketch after", total / 5, worst);
     }
+    RemoveFile(SK.GetGroup(hg)->linkFile);
 }

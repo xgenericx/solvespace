@@ -660,6 +660,35 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     return true;
 }
 
+// Just these entities, as numbers, and the styles they're drawn in: a file to
+// link, as a part is, that's only them.
+bool SolveSpaceUI::SaveEntitiesToFile(const Platform::Path &filename,
+                                      const std::vector<Entity> &entities) {
+    fh = OpenFile(filename, "wb");
+    if(!fh) {
+        Error("Couldn't write to file '%s'", filename.raw.c_str());
+        return false;
+    }
+    fprintf(fh, "%s\n\n\n", VERSION_STRING);
+    std::set<uint32_t> styles;
+    for(const Entity &e : entities) {
+        sv.e = e;
+        SaveUsingTable(filename, 'e');
+        fprintf(fh, "AddEntity\n\n");
+        if(e.style.v >= Style::FIRST_CUSTOM) styles.insert(e.style.v);
+    }
+    for(uint32_t v : styles) {
+        Style *s = SK.style.FindByIdNoOops(hStyle{ v });
+        if(!s) continue;
+        sv.s = *s;
+        SaveUsingTable(filename, 's');
+        fprintf(fh, "AddStyle\n\n");
+    }
+    fclose(fh);
+    fh = NULL;
+    return true;
+}
+
 bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
     int i;
     for(i = 0; SAVED[i].type != 0; i++) {

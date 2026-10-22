@@ -443,16 +443,8 @@ void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
 
     // Always do the entities; we might be dragging something that should
     // be auto-constrained, and we need the hover for that.
-    Group *active = SK.group.FindByIdNoOops(activeGroup);
     for(Entity &e : SK.entity) {
         if(!e.IsVisible()) continue;
-
-        // Nor a fixed drawing shown after the active group, which nothing in
-        // that can be constrained to.
-        if(active) {
-            Group *eg = SK.GetGroup(e.group);
-            if(eg->fixedDrawing && eg->order > active->order) continue;
-        }
 
         // If faces aren't selectable, image entities aren't either.
         if(e.type == Entity::Type::IMAGE && !showFaces) continue;

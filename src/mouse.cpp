@@ -221,11 +221,6 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
             Entity *e = NULL;
             hEntity dragEntity = ChooseFromHoverToDrag().entity;
             if(dragEntity.v) e = SK.GetEntity(dragEntity);
-            // Nothing of a fixed drawing is dragged; it's where it is.
-            if(e) {
-                Group *eg = SK.group.FindByIdNoOops(e->group);
-                if(eg && eg->fixedDrawing) e = NULL;
-            }
             if(e && e->type != Entity::Type::WORKPLANE) {
                 if(!hoverWasSelectedOnMousedown) {
                     // The user clicked an unselected entity, which

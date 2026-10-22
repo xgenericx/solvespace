@@ -153,8 +153,8 @@ public:
     };
 
     bool asConstruction = false;
-    // As a fixed drawing: with nothing constrained, the ends that meet just
-    // the same point, and its dimensions only measuring.
+    // As a rigid drawing: with nothing constrained, since it's all placed as
+    // one.
     bool fixed = false;
     unsigned unknownEntities = 0;
     std::map<std::string, hStyle> styles;
@@ -1178,10 +1178,169 @@ public:
     }
 };
 
+// What was imported since: the requests and constraints made, and their
+// entities and parameters, whose handles any made again will have.
+static void TakeAwayImportedSince(uint32_t lastRequest, uint32_t lastConstraint) {
+    SK.request.ClearTags();
+    for(Request &r : SK.request) r.tag = (r.h.v > lastRequest) ? 1 : 0;
+    SK.request.RemoveTagged();
+    SK.constraint.ClearTags();
+    for(Constraint &c : SK.constraint) c.tag = (c.h.v > lastConstraint) ? 1 : 0;
+    SK.constraint.RemoveTagged();
+    SK.entity.ClearTags();
+    for(Entity &e : SK.entity) {
+        e.tag = (e.h.isFromRequest() && e.h.request().v > lastRequest) ? 1 : 0;
+    }
+    SK.entity.RemoveTagged();
+    SK.param.ClearTags();
+    for(Param &p : SK.param) {
+        p.tag = (!(p.h.v & 0xc0000000) && p.h.request().v > lastRequest) ? 1 : 0;
+    }
+    SK.param.RemoveTagged();
+}
+
+// A workplane of a group before the given place in the order that the one
+// given lies in, to hold a drawing drawn in that one in it; the latest, if
+// several are; none, if none is.
+static hEntity CoplanarWorkplaneBefore(hEntity wrkpl, int order) {
+    Entity *w = SK.entity.FindByIdNoOops(wrkpl);
+    if(!w || !w->IsWorkplane()) return Entity::NO_ENTITY;
+    Vector n = w->Normal()->NormalN(), o = w->WorkplaneGetOffset();
+    hEntity found = Entity::NO_ENTITY;
+    int foundOrder = -1;
+    for(Entity &e : SK.entity) {
+        if(!e.IsWorkplane()) continue;
+        Group *g = SK.group.FindByIdNoOops(e.group);
+        if(!g || g->order >= order || g->order <= foundOrder) continue;
+        Vector en = e.Normal()->NormalN();
+        if(fabs(fabs(en.Dot(n)) - 1) > 1e-9) continue;
+        if(fabs(o.Minus(e.WorkplaneGetOffset()).Dot(en)) > LENGTH_EPS) continue;
+        found = e.h;
+        foundOrder = g->order;
+    }
+    return found;
+}
+
+// What was just imported into the active group, made a rigid body: written,
+// as numbers, to a file of its own beside the sketch, as a part is, and taken
+// out of the group; and that file linked into a group of its own just before
+// the active group. All of it is then placed by that group's position and
+// rotation alone, from where it was drawn, however much of it there is; and it
+// can be dragged, and constrained to what's in groups before it, as what's
+// after can be to it. Drawn in a workplane, it's held in that plane, as one
+// before it has it, by three points of its own, its origin and a way along
+// each of its axes, so that it only slides and turns in it.
+static void LinkAsRigidDrawing(const Platform::Path &filename, uint32_t lastRequest,
+                               uint32_t lastConstraint, hEntity wrkpl) {
+    hGroup active = SS.GW.activeGroup;
+    std::vector<Entity> entities;
+    uint32_t lastInFile = lastRequest;
+    BBox box = {};
+    bool any = false;
+    for(Entity &e : SK.entity) {
+        if(!e.h.isFromRequest() || e.h.request().v <= lastRequest) continue;
+        e.CalculateNumerical(/*forExport=*/false);
+        entities.push_back(e);
+        lastInFile = max(lastInFile, e.h.request().v);
+        if(!e.IsPoint()) continue;
+        if(!any) box = BBox::From(e.actPoint, e.actPoint);
+        box.Include(e.actPoint);
+        any = true;
+    }
+    TakeAwayImportedSince(lastRequest, lastConstraint);
+    if(entities.empty()) {
+        Message(_("There was nothing in the file to import."));
+        return;
+    }
+
+    // Its origin, and its axes, as the workplane's, if it was drawn in one.
+    Vector o = Vector::From(0, 0, 0), u = Vector::From(1, 0, 0), v = Vector::From(0, 1, 0);
+    if(Entity *w = SK.entity.FindByIdNoOops(wrkpl)) {
+        o = w->WorkplaneGetOffset();
+        u = w->Normal()->NormalU();
+        v = w->Normal()->NormalV();
+    }
+    Vector size = box.maxp.Minus(box.minp);
+    double along = max(1.0, max(size.x, max(size.y, size.z)) / 4);
+    hRequest datum = { lastInFile + 1 };
+    Vector at[3] = { o, o.Plus(u.ScaledBy(along)), o.Plus(v.ScaledBy(along)) };
+    for(int i = 0; i < 3; i++) {
+        Entity e = {};
+        e.type = Entity::Type::POINT_IN_3D;
+        e.h = datum.entity(i);
+        e.actPoint = at[i];
+        e.actVisible = true;
+        entities.push_back(e);
+    }
+
+    // Beside the sketch, if it's been saved, or else the drawing; named as no
+    // file there is.
+    Platform::Path dir = SS.saveFile.IsEmpty() ? filename.Parent() : SS.saveFile.Parent();
+    std::string stem = filename.FileStem() + " (rigid drawing)";
+    Platform::Path path = dir.Join(stem + ".slvs");
+    for(int k = 2; FileExists(path); k++) path = dir.Join(stem + ssprintf(" %d", k) + ".slvs");
+    if(!SS.SaveEntitiesToFile(path, entities)) return;
+
+    Group g = {};
+    g.visible = true;
+    g.scale = 1;
+    g.color = RGBi(100, 100, 100);
+    g.type = Group::Type::LINKED;
+    g.meshCombine = Group::CombineAs::ASSEMBLE;
+    g.linkFile = path;
+    g.fixedDrawing = 1;
+    g.name = filename.FileStem();
+    for(char &ch : g.name) {
+        if(!(isalnum((unsigned char)ch) || (unsigned char)ch >= 0x80)) ch = '-';
+    }
+    int order = SK.GetGroup(active)->order;
+    for(hGroup h : SK.groupOrder) {
+        Group *gi = SK.GetGroup(h);
+        if(gi->order >= order) gi->order += 1;
+    }
+    g.order = order;
+    SK.group.AddAndAssignId(&g);
+    hGroup hg = g.h;
+    SS.ReloadAllLinked(SS.saveFile);
+    int linked = 0;
+    for(const Entity &e : SK.GetGroup(hg)->impEntity) linked += !e.IsWorkplane();
+    if(linked >= (1 << 16) - 1) {
+        Error(_("The drawing has %d entities, more than a group can have, %d; import it in "
+                "parts."), linked, (1 << 16) - 2);
+        SK.group.RemoveById(hg);
+        RemoveFile(path);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        return;
+    }
+    SS.GW.activeGroup = hg;
+    SK.GetGroup(hg)->clean = false;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+
+    hEntity plane = CoplanarWorkplaneBefore(wrkpl, order);
+    if(plane.v) {
+        for(int i = 0; i < 3; i++) {
+            Constraint c = {};
+            c.group = hg;
+            c.workplane = Entity::FREE_IN_3D;
+            c.type = Constraint::Type::PT_IN_PLANE;
+            c.ptA = SK.GetGroup(hg)->DrawingDatum(i);
+            c.entityA = plane;
+            Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+        }
+    } else if(wrkpl.v != Entity::FREE_IN_3D.v) {
+        Message(_("No workplane before the drawing lies in its plane, to hold it there; it's "
+                  "free in 3d, to constrain as a part is."));
+    }
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetGroup(hg)->Activate();
+    if(SS.GW.window) TextWindow::ScreenSelectGroup(0, hg.v);
+}
+
 static void
 ImportDwgDxf(const Platform::Path &filename,
              const std::function<bool(const std::string &data, DRW_Interface *intf)> &read,
-             bool fixed) {
+             bool rigid) {
     std::string fileType = ToUpper(filename.Extension());
 
     std::string data;
@@ -1191,15 +1350,6 @@ ImportDwgDxf(const Platform::Path &filename,
     }
 
     SS.UndoRemember();
-    // As a fixed drawing, in a sketch of its own after the active group, in
-    // its workplane: never solved, so however large it is.
-    if(fixed) {
-        Group *was = SK.GetGroup(SS.GW.activeGroup);
-        hEntity wrkpl = SS.GW.ActiveWorkplane();
-        hGroup hg = SS.AddSketchGroupAfter(was->h, filename.FileStem(), wrkpl);
-        SK.GetGroup(hg)->fixedDrawing = 1;
-        SS.GW.EnsureValidActives();
-    }
 
     // In the workplane, if there's one, checking as it's read whether it's 3d,
     // so that it's read just the once, as it almost always is 2d. If it is,
@@ -1209,9 +1359,10 @@ ImportDwgDxf(const Platform::Path &filename,
     for(const Request &r : SK.request) lastRequest = max(lastRequest, r.h.v);
     for(const Constraint &c : SK.constraint) lastConstraint = max(lastConstraint, c.h.v);
     bool inWorkplane = SS.GW.LockedInWorkplane();
+    hEntity wrkpl = inWorkplane ? SS.GW.ActiveWorkplane() : Entity::FREE_IN_3D;
     DxfImport importer = {};
     importer.asConstruction = !inWorkplane;
-    importer.fixed = fixed;
+    importer.fixed = rigid;
     importer.clearBlockTransform();
     DxfCheck3D checker = {};
     DxfCheckAndImport both(&checker, &importer);
@@ -1220,65 +1371,41 @@ ImportDwgDxf(const Platform::Path &filename,
         return;
     }
     if(inWorkplane && checker.is3d) {
-        SK.request.ClearTags();
-        for(Request &r : SK.request) r.tag = (r.h.v > lastRequest) ? 1 : 0;
-        SK.request.RemoveTagged();
-        SK.constraint.ClearTags();
-        for(Constraint &c : SK.constraint) c.tag = (c.h.v > lastConstraint) ? 1 : 0;
-        SK.constraint.RemoveTagged();
-        // And their entities and parameters, as made, whose handles those
-        // made again will have.
-        SK.entity.ClearTags();
-        for(Entity &e : SK.entity) {
-            e.tag = (e.h.isFromRequest() && e.h.request().v > lastRequest) ? 1 : 0;
-        }
-        SK.entity.RemoveTagged();
-        SK.param.ClearTags();
-        for(Param &p : SK.param) {
-            p.tag = (!(p.h.v & 0xc0000000) && p.h.request().v > lastRequest) ? 1 : 0;
-        }
-        SK.param.RemoveTagged();
+        TakeAwayImportedSince(lastRequest, lastConstraint);
         Message("This %s file contains entities with non-zero Z coordinate; "
                 "the entire file will be imported as construction entities in 3d.",
                 fileType.c_str());
         SS.GW.SetWorkplaneFreeIn3d();
         SS.GW.EnsureValidActives();
+        wrkpl = Entity::FREE_IN_3D;
         importer = {};
         importer.asConstruction = true;
-        importer.fixed = fixed;
+        importer.fixed = rigid;
         importer.clearBlockTransform();
         if(!read(data, &importer)) {
             Error("Corrupted %s file.", fileType.c_str());
             return;
         }
     }
-    // Its dimensions only measuring, as all of it is where it is.
-    if(fixed) {
-        for(Constraint &c : SK.constraint) {
-            if(c.group == SS.GW.activeGroup && c.HasLabel() && c.type != Constraint::Type::COMMENT) {
-                c.reference = true;
-            }
-        }
-        SS.MarkGroupDirty(SS.GW.activeGroup);
-    }
     if(importer.unknownEntities > 0) {
         Message("%u %s entities of unknown type were ignored.",
                 importer.unknownEntities, fileType.c_str());
     }
+    if(rigid) LinkAsRigidDrawing(filename, lastRequest, lastConstraint, wrkpl);
 }
 
-void ImportDxf(const Platform::Path &filename, bool fixed) {
+void ImportDxf(const Platform::Path &filename, bool rigid) {
     ImportDwgDxf(filename, [](const std::string &data, DRW_Interface *intf) {
         std::stringstream stream(data);
         return dxfRW().read(stream, intf, /*ext=*/true);
-    }, fixed);
+    }, rigid);
 }
 
-void ImportDwg(const Platform::Path &filename, bool fixed) {
+void ImportDwg(const Platform::Path &filename, bool rigid) {
     ImportDwgDxf(filename, [](const std::string &data, DRW_Interface *intf) {
         std::stringstream stream(data);
         return dwgR().read(stream, intf, /*ext=*/true);
-    }, fixed);
+    }, rigid);
 }
 
 }

@@ -48,8 +48,7 @@ void Group::AddParam(ParamList *param, hParam hp, double v) {
 bool Group::IsVisible() {
     if(!visible) return false;
     Group *active = SK.GetGroup(SS.GW.activeGroup);
-    // But a fixed drawing is shown after it too, to draw against.
-    if(order > active->order && !fixedDrawing) return false;
+    if(order > active->order) return false;
     return true;
 }
 
@@ -368,6 +367,13 @@ void Group::MenuGroup(Command id, Platform::Path linkFile) {
     gg->Activate();
     TextWindow::ScreenSelectGroup(0, gg->h.v);
     SS.GW.AnimateOntoWorkplane();
+}
+
+hEntity Group::DrawingDatum(int i) {
+    if(!fixedDrawing || type != Type::LINKED || impEntity.n < 3 || i < 0 || i > 2) {
+        return Entity::NO_ENTITY;
+    }
+    return Remap(impEntity[impEntity.n - 3 + i].h, 0);
 }
 
 void Group::TransformImportedBy(Vector t, Quaternion q) {
@@ -771,7 +777,9 @@ void Group::Generate(EntityList *entity, ParamList *param)
             return;
         }
         case Type::LINKED:
-            // The translation vector
+            // The translation vector; none at first for a drawing, which is
+            // just where it was drawn.
+            if(fixedDrawing) gp = Vector::From(0, 0, 0);
             AddParam(param, h.param(0), gp.x);
             AddParam(param, h.param(1), gp.y);
             AddParam(param, h.param(2), gp.z);

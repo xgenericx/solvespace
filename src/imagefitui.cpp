@@ -706,10 +706,10 @@ bool SolveSpaceUI::AskFitImageRotates() {
     }
 }
 
-// Whether a DXF or DWG is imported as a fixed drawing, in a sketch of its own,
-// never solved, as a large layout is; or as geometry to edit, with its ends
-// and dimensions constrained, into the active group. 1, 0, or -1 if that's
-// cancelled; with what was chosen last as the default.
+// Whether a DXF or DWG is imported as a rigid drawing, linked into a group of
+// its own as a part is, as a large layout is; or as geometry to edit, with
+// its ends and dimensions constrained, into the active group. 1, 0, or -1 if
+// that's cancelled; with what was chosen last as the default.
 int SolveSpaceUI::AskImportFixed() {
     auto settings = Platform::GetSettings();
     bool fixed = settings->ThawBool("ImportFixed", true);
@@ -721,13 +721,15 @@ int SolveSpaceUI::AskImportFixed() {
         Platform::MessageDialogRef dialog = CreateMessageDialog(GW.window);
         dialog->SetType(MessageDialog::Type::QUESTION);
         dialog->SetTitle(C_("title", "Import"));
-        dialog->SetMessage(C_("dialog", "Import it as a fixed drawing?"));
-        dialog->SetDescription(C_("dialog", "A fixed drawing goes in a sketch of its own, after "
-                                            "the active group, and is never solved or dragged: "
-                                            "for a layout to draw and measure against, however "
-                                            "large. To edit, it's imported into the active group, "
-                                            "with its ends and dimensions constrained."));
-        dialog->AddButton(C_("button", "&Fixed drawing"), MessageDialog::Response::YES,
+        dialog->SetMessage(C_("dialog", "Import it as a rigid drawing?"));
+        dialog->SetDescription(C_("dialog", "A rigid drawing goes in a group of its own, just "
+                                            "before the active group, and moves only as a "
+                                            "whole, sliding and turning in its plane, however "
+                                            "large: constrain it to what's in the groups before "
+                                            "it, and what's in the groups after to it. To edit, "
+                                            "it's imported into the active group, with its ends "
+                                            "and dimensions constrained."));
+        dialog->AddButton(C_("button", "&Rigid drawing"), MessageDialog::Response::YES,
                           /*isDefault=*/fixed);
         dialog->AddButton(C_("button", "&To edit"), MessageDialog::Response::NO,
                           /*isDefault=*/!fixed);
