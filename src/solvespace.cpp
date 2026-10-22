@@ -884,14 +884,18 @@ void SolveSpaceUI::MenuFile(Command id) {
             dialog->FreezeChoices(settings, "Import");
 
             Platform::Path importFile = dialog->GetFilename();
-            if(importFile.HasExtension("dxf")) {
-                ImportDxf(importFile);
-            } else if(importFile.HasExtension("dwg")) {
-                ImportDwg(importFile);
-            } else {
+            bool dxf = importFile.HasExtension("dxf"), dwg = importFile.HasExtension("dwg");
+            if(!dxf && !dwg) {
                 Error(_("Can't identify file type from file extension of "
                         "filename '%s'; try .dxf or .dwg."), importFile.raw.c_str());
                 break;
+            }
+            int how = SS.AskImportFixed();
+            if(how < 0) break;
+            if(dxf) {
+                ImportDxf(importFile, how > 0);
+            } else {
+                ImportDwg(importFile, how > 0);
             }
 
             SS.GenerateAll(SolveSpaceUI::Generate::UNTIL_ACTIVE);

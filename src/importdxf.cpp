@@ -153,6 +153,9 @@ public:
     };
 
     bool asConstruction = false;
+    // As a fixed drawing: with nothing constrained, the ends that meet just
+    // the same point, and its dimensions only measuring.
+    bool fixed = false;
     unsigned unknownEntities = 0;
     std::map<std::string, hStyle> styles;
     std::map<std::string, Block> blocks;
@@ -472,7 +475,7 @@ public:
         hEntity p = findPoint(pos);
         if(p == he) return;
         if(p != Entity::NO_ENTITY) {
-            if(constrain) {
+            if(constrain && !fixed) {
                 Constraint::ConstrainCoincident(he, p);
             }
             // We don't add point because we already
@@ -507,7 +510,7 @@ public:
         processPoint(hr.entity(1));
         processPoint(hr.entity(2));
 
-        if(constrainHV && SS.GW.LockedInWorkplane()) {
+        if(constrainHV && !fixed && SS.GW.LockedInWorkplane()) {
             bool hasConstraint = false;
             Constraint::Type cType;
             if(fabs(p0.x - p1.x) < LENGTH_EPS) {
@@ -1141,9 +1144,44 @@ public:
     }
 };
 
+// What's read, given to both: the check for whether it's 3d, and the import.
+class DxfCheckAndImport : public DRW_Interface {
+public:
+    DxfCheck3D *check;
+    DxfImport  *import;
+    DxfCheckAndImport(DxfCheck3D *c, DxfImport *i) : check(c), import(i) {}
+
+#define BOTH(name, arg)                                                        \
+    void name(arg data) override { check->name(data); import->name(data); }
+    BOTH(addLayer, const DRW_Layer &)
+    BOTH(addBlock, const DRW_Block &)
+    BOTH(addPoint, const DRW_Point &)
+    BOTH(addLine, const DRW_Line &)
+    BOTH(addArc, const DRW_Arc &)
+    BOTH(addCircle, const DRW_Circle &)
+    BOTH(addLWPolyline, const DRW_LWPolyline &)
+    BOTH(addPolyline, const DRW_Polyline &)
+    BOTH(addSpline, const DRW_Spline *)
+    BOTH(addInsert, const DRW_Insert &)
+    BOTH(addMText, const DRW_MText &)
+    BOTH(addText, const DRW_Text &)
+    BOTH(addDimAlign, const DRW_DimAligned *)
+    BOTH(addDimLinear, const DRW_DimLinear *)
+    BOTH(addDimAngular, const DRW_DimAngular *)
+    BOTH(addDimRadial, const DRW_DimRadial *)
+    BOTH(addDimDiametric, const DRW_DimDiametric *)
+    BOTH(addDimAngular3P, const DRW_DimAngular3p *)
+#undef BOTH
+    void endBlock() override {
+        check->endBlock();
+        import->endBlock();
+    }
+};
+
 static void
 ImportDwgDxf(const Platform::Path &filename,
-             const std::function<bool(const std::string &data, DRW_Interface *intf)> &read) {
+             const std::function<bool(const std::string &data, DRW_Interface *intf)> &read,
+             bool fixed) {
     std::string fileType = ToUpper(filename.Extension());
 
     std::string data;
@@ -1152,29 +1190,76 @@ ImportDwgDxf(const Platform::Path &filename,
         return;
     }
 
-    bool asConstruction = true;
-    if(SS.GW.LockedInWorkplane()) {
-        DxfCheck3D checker = {};
-        read(data, &checker);
-        if(checker.is3d) {
-            Message("This %s file contains entities with non-zero Z coordinate; "
-                    "the entire file will be imported as construction entities in 3d.",
-                    fileType.c_str());
-            SS.GW.SetWorkplaneFreeIn3d();
-            SS.GW.EnsureValidActives();
-        } else {
-            asConstruction = false;
-        }
+    SS.UndoRemember();
+    // As a fixed drawing, in a sketch of its own after the active group, in
+    // its workplane: never solved, so however large it is.
+    if(fixed) {
+        Group *was = SK.GetGroup(SS.GW.activeGroup);
+        hEntity wrkpl = SS.GW.ActiveWorkplane();
+        hGroup hg = SS.AddSketchGroupAfter(was->h, filename.FileStem(), wrkpl);
+        SK.GetGroup(hg)->fixedDrawing = 1;
+        SS.GW.EnsureValidActives();
     }
 
-    SS.UndoRemember();
-
+    // In the workplane, if there's one, checking as it's read whether it's 3d,
+    // so that it's read just the once, as it almost always is 2d. If it is,
+    // what was made of it is taken away, and it's read again, in 3d, as
+    // construction.
+    uint32_t lastRequest = 0, lastConstraint = 0;
+    for(const Request &r : SK.request) lastRequest = max(lastRequest, r.h.v);
+    for(const Constraint &c : SK.constraint) lastConstraint = max(lastConstraint, c.h.v);
+    bool inWorkplane = SS.GW.LockedInWorkplane();
     DxfImport importer = {};
-    importer.asConstruction = asConstruction;
+    importer.asConstruction = !inWorkplane;
+    importer.fixed = fixed;
     importer.clearBlockTransform();
-    if(!read(data, &importer)) {
+    DxfCheck3D checker = {};
+    DxfCheckAndImport both(&checker, &importer);
+    if(!read(data, inWorkplane ? (DRW_Interface *)&both : &importer)) {
         Error("Corrupted %s file.", fileType.c_str());
         return;
+    }
+    if(inWorkplane && checker.is3d) {
+        SK.request.ClearTags();
+        for(Request &r : SK.request) r.tag = (r.h.v > lastRequest) ? 1 : 0;
+        SK.request.RemoveTagged();
+        SK.constraint.ClearTags();
+        for(Constraint &c : SK.constraint) c.tag = (c.h.v > lastConstraint) ? 1 : 0;
+        SK.constraint.RemoveTagged();
+        // And their entities and parameters, as made, whose handles those
+        // made again will have.
+        SK.entity.ClearTags();
+        for(Entity &e : SK.entity) {
+            e.tag = (e.h.isFromRequest() && e.h.request().v > lastRequest) ? 1 : 0;
+        }
+        SK.entity.RemoveTagged();
+        SK.param.ClearTags();
+        for(Param &p : SK.param) {
+            p.tag = (!(p.h.v & 0xc0000000) && p.h.request().v > lastRequest) ? 1 : 0;
+        }
+        SK.param.RemoveTagged();
+        Message("This %s file contains entities with non-zero Z coordinate; "
+                "the entire file will be imported as construction entities in 3d.",
+                fileType.c_str());
+        SS.GW.SetWorkplaneFreeIn3d();
+        SS.GW.EnsureValidActives();
+        importer = {};
+        importer.asConstruction = true;
+        importer.fixed = fixed;
+        importer.clearBlockTransform();
+        if(!read(data, &importer)) {
+            Error("Corrupted %s file.", fileType.c_str());
+            return;
+        }
+    }
+    // Its dimensions only measuring, as all of it is where it is.
+    if(fixed) {
+        for(Constraint &c : SK.constraint) {
+            if(c.group == SS.GW.activeGroup && c.HasLabel() && c.type != Constraint::Type::COMMENT) {
+                c.reference = true;
+            }
+        }
+        SS.MarkGroupDirty(SS.GW.activeGroup);
     }
     if(importer.unknownEntities > 0) {
         Message("%u %s entities of unknown type were ignored.",
@@ -1182,18 +1267,18 @@ ImportDwgDxf(const Platform::Path &filename,
     }
 }
 
-void ImportDxf(const Platform::Path &filename) {
+void ImportDxf(const Platform::Path &filename, bool fixed) {
     ImportDwgDxf(filename, [](const std::string &data, DRW_Interface *intf) {
         std::stringstream stream(data);
         return dxfRW().read(stream, intf, /*ext=*/true);
-    });
+    }, fixed);
 }
 
-void ImportDwg(const Platform::Path &filename) {
+void ImportDwg(const Platform::Path &filename, bool fixed) {
     ImportDwgDxf(filename, [](const std::string &data, DRW_Interface *intf) {
         std::stringstream stream(data);
         return dwgR().read(stream, intf, /*ext=*/true);
-    });
+    }, fixed);
 }
 
 }

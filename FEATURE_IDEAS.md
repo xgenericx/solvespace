@@ -59,6 +59,7 @@ where this says, and get a line here.
 | Motion sets: new, copy, switch, rename, delete, show the others | Property Browser, motion set row above the poses | Motion menu (new, copy, next, show/hide others) |
 | Sweep / clearance between sweeps over every motion set | Design tab / checks tab checkbox | — |
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
+| Fixed drawing: a DXF/DWG imported as a layout, in its own never-solved group, shown after the active group | File > Import, "Fixed drawing" | — |
 | Dimension a drawn arm as a chain (lengths, joint angles, base) | Motion menu | Right-click a point |
 | Lock dimensions against pose drags | Property Browser, lock column in pose mode | Right-click a dimension; Motion menu |
 | Make rigid / unrigid; shape freedoms | Property Browser, selection page (shape line) | Right-click lines; Motion menu |

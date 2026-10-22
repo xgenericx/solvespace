@@ -1942,6 +1942,34 @@ bool SolveSpaceUI::ExportPoseTrajectoryAs(hGroup hg, TrajectoryFormat format, do
     return true;
 }
 
+// A sketch in 3d, as Group::MenuGroup makes one, right after the group, and
+// made the active group; drawn in the workplane given, if any.
+hGroup SolveSpaceUI::AddSketchGroupAfter(hGroup after, const std::string &name,
+                                         hEntity workplane) {
+    Group ng = {};
+    ng.visible = true;
+    ng.color = RGBi(100, 100, 100);
+    ng.scale = 1;
+    ng.type = Group::Type::DRAWING_3D;
+    ng.name = name;
+    ng.activeWorkplane = workplane;
+    bool past = false;
+    for(hGroup h : SK.groupOrder) {
+        Group *gi = SK.GetGroup(h);
+        if(past) gi->order += 1;
+        if(gi->h == after) {
+            ng.order = gi->order + 1;
+            past = true;
+        }
+    }
+    SK.group.AddAndAssignId(&ng);
+    SK.GetGroup(ng.h)->clean = false;
+    GW.activeGroup = ng.h;
+    GenerateAll();
+    SK.GetGroup(ng.h)->Activate();
+    return ng.h;
+}
+
 bool SolveSpaceUI::MakePathsIntoSplines(hGroup hg) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PoseModeActive()) {
@@ -2030,31 +2058,9 @@ bool SolveSpaceUI::MakePathsIntoSplines(hGroup hg) {
         if(w->IsWorkplane()) workplane = w->h;
     }
 
-    // A sketch in 3d, as Group::MenuGroup makes one, after the group, and
-    // active.
     GW.ClearSelection();
     UndoRemember();
-    Group ng = {};
-    ng.visible = true;
-    ng.color = RGBi(100, 100, 100);
-    ng.scale = 1;
-    ng.type = Group::Type::DRAWING_3D;
-    ng.name = "paths";
-    bool afterActive = false;
-    for(hGroup h : SK.groupOrder) {
-        Group *gi = SK.GetGroup(h);
-        if(afterActive) gi->order += 1;
-        if(gi->h == hg) {
-            ng.order = gi->order + 1;
-            afterActive = true;
-        }
-    }
-    SK.group.AddAndAssignId(&ng);
-    SK.GetGroup(ng.h)->clean = false;
-    GW.activeGroup = ng.h;
-    GenerateAll();
-    Group *paths = SK.GetGroup(ng.h);
-    paths->Activate();
+    struct { hGroup h; } ng = { AddSketchGroupAfter(hg, "paths") };
     hRequest before = {};
     for(const Piece &p : pieces) {
         hRequest hr = AddPathSpline(p.through, p.startHandle, p.endHandle, workplane);

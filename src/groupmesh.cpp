@@ -60,6 +60,14 @@ void Group::GenerateLoops() {
     bezierLoops.Clear();
     bezierOpens.Clear();
 
+    // A fixed drawing is only to draw and measure against, never made into
+    // regions to extrude; and as large as one may be, its loops would take
+    // longer to find than all the rest.
+    if(fixedDrawing) {
+        polyError.how = PolyError::GOOD;
+        return;
+    }
+
     if(type == Type::DRAWING_3D || type == Type::DRAWING_WORKPLANE ||
        type == Type::ROTATE || type == Type::TRANSLATE || type == Type::LINKED)
     {

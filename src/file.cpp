@@ -311,6 +311,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.pointMotionH.speed", 'f',    &(SS.sv.g.pointMotion[7].maxSpeed) },
     { 'g',  "Group.pointMotionH.accel", 'f',    &(SS.sv.g.pointMotion[7].maxAccel) },
     { 'g',  "Group.activeMotionSet",    'd',    &(SS.sv.g.activeMotionSet)         },
+    { 'g',  "Group.fixedDrawing",       'd',    &(SS.sv.g.fixedDrawing)            },
     { 'g',  "Group.remap",              'M',    &(SS.sv.g.remap)              },
     { 'g',  "Group.impFile",            'i',    NULL                          },
     { 'g',  "Group.impFileRel",         'P',    &(SS.sv.g.linkFile)           },

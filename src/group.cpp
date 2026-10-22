@@ -48,7 +48,8 @@ void Group::AddParam(ParamList *param, hParam hp, double v) {
 bool Group::IsVisible() {
     if(!visible) return false;
     Group *active = SK.GetGroup(SS.GW.activeGroup);
-    if(order > active->order) return false;
+    // But a fixed drawing is shown after it too, to draw against.
+    if(order > active->order && !fixedDrawing) return false;
     return true;
 }
 

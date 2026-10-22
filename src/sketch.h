@@ -201,6 +201,10 @@ public:
     bool        suppressDofCalculation;
     bool        allDimsReference;
     double      scale;
+    // A fixed drawing, as a large one imported as a rigid body: never solved,
+    // its geometry just where it is, and not dragged; to draw and measure
+    // against, however much of it there is.
+    int         fixedDrawing;
 
     // A list of poses can be taught to a group, A, B, C and so on, each the
     // values of its dimensions. In pose mode, the group moves from each pose

@@ -839,9 +839,18 @@ bool SolveSpaceUI::SolveGroupAgain(hGroup hg, double s) {
 }
 
 void SolveSpaceUI::SolveGroup(hGroup hg, bool andFindFree) {
+    Group *g = SK.GetGroup(hg);
+    // A fixed drawing isn't solved at all, however large: it's just where it
+    // is, which is solved, with nothing free.
+    if(g->fixedDrawing) {
+        g->solved.how = SolveResult::OKAY;
+        g->solved.dof = 0;
+        g->solved.timeout = false;
+        g->solved.remove.Clear();
+        return;
+    }
     // Whether S starts at a pose between two moves, and if so, everything as
     // it starts; for a drag from there, below.
-    Group *g = SK.GetGroup(hg);
     int pose = -1;
     std::vector<double> start;
     if(g->PosesMove() && g->poseSegmentOverride == 0 && !g->poseHoldS) {

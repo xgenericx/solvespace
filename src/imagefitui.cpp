@@ -706,6 +706,42 @@ bool SolveSpaceUI::AskFitImageRotates() {
     }
 }
 
+// Whether a DXF or DWG is imported as a fixed drawing, in a sketch of its own,
+// never solved, as a large layout is; or as geometry to edit, with its ends
+// and dimensions constrained, into the active group. 1, 0, or -1 if that's
+// cancelled; with what was chosen last as the default.
+int SolveSpaceUI::AskImportFixed() {
+    auto settings = Platform::GetSettings();
+    bool fixed = settings->ThawBool("ImportFixed", true);
+    int answer = -1;
+    if(!GW.window) {
+        answer = fixed ? 1 : 0;
+    } else {
+        using Platform::MessageDialog;
+        Platform::MessageDialogRef dialog = CreateMessageDialog(GW.window);
+        dialog->SetType(MessageDialog::Type::QUESTION);
+        dialog->SetTitle(C_("title", "Import"));
+        dialog->SetMessage(C_("dialog", "Import it as a fixed drawing?"));
+        dialog->SetDescription(C_("dialog", "A fixed drawing goes in a sketch of its own, after "
+                                            "the active group, and is never solved or dragged: "
+                                            "for a layout to draw and measure against, however "
+                                            "large. To edit, it's imported into the active group, "
+                                            "with its ends and dimensions constrained."));
+        dialog->AddButton(C_("button", "&Fixed drawing"), MessageDialog::Response::YES,
+                          /*isDefault=*/fixed);
+        dialog->AddButton(C_("button", "&To edit"), MessageDialog::Response::NO,
+                          /*isDefault=*/!fixed);
+        dialog->AddButton(C_("button", "Cancel"), MessageDialog::Response::CANCEL);
+        switch(dialog->RunModal()) {
+            case MessageDialog::Response::YES: answer = 1; break;
+            case MessageDialog::Response::NO:  answer = 0; break;
+            default:                           answer = -1; break;
+        }
+    }
+    if(answer >= 0) settings->FreezeBool("ImportFixed", answer > 0);
+    return answer;
+}
+
 static std::string FeatureName(const ImageFitFeature &f) {
     switch(f.kind) {
         case ImageFitFeature::Kind::LINE:

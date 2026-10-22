@@ -1125,6 +1125,8 @@ public:
     std::vector<hEntity> FollowedPoints(hGroup hg);
     // Their paths made into splines, in a sketch of their own after the group.
     bool MakePathsIntoSplines(hGroup hg);
+    hGroup AddSketchGroupAfter(hGroup after, const std::string &name,
+                               hEntity workplane = Entity::FREE_IN_3D);
     // A distance between two points made a signed one along the line that one
     // of them slides on, as a position along a rail, through zero; with that
     // line, or none if it can't be.
@@ -1337,6 +1339,7 @@ public:
     bool fitImageRotates = true;
     std::function<int()> fitImageRotatesAnswer;
     bool AskFitImageRotates();
+    int AskImportFixed();
     bool FitImageToSketch(hEntity image, const std::vector<hEntity> &chosen,
                           const ImagePlace *start = NULL);
     bool FittedImageLocked();
@@ -1502,8 +1505,9 @@ public:
     }
 };
 
-void ImportDxf(const Platform::Path &file);
-void ImportDwg(const Platform::Path &file);
+// As a fixed drawing, if asked: in a sketch of its own, never solved.
+void ImportDxf(const Platform::Path &file, bool fixed = false);
+void ImportDwg(const Platform::Path &file, bool fixed = false);
 bool LinkIDF(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
 bool LinkStl(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
 

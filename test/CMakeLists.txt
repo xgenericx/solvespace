@@ -18,6 +18,7 @@ set(testsuite_SOURCES
     analysis/contour_area/test.cpp
     analysis/image_fit/test.cpp
     analysis/feature_docs/test.cpp
+    analysis/dxf_import/test.cpp
     core/expr/test.cpp
     core/locale/test.cpp
     core/newer/test.cpp
