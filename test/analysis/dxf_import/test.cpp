@@ -228,6 +228,69 @@ TEST_CASE(dxf_in_3d_read_again) {
     RemoveFile(path);
 }
 
+// A point kept apart from what it's part of in the user's drawing, if given,
+// dragged toward it: how long each step of the drag takes.
+TEST_CASE(overlap_with_drawing_given) {
+    const char *file = getenv("IMPORT_DXF");
+    if(!file) return;
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    ImportDxf(Platform::Path::From(file), /*rigid=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    // A line of the drawing near the middle of it, and a point near it.
+    BBox box = SK.CalculateEntityBBox(/*includeInvisibles=*/true);
+    Vector mid = box.minp.Plus(box.maxp).ScaledBy(0.5);
+    hEntity near = {};
+    double best = VERY_POSITIVE;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || e.type != Entity::Type::LINE_SEGMENT) continue;
+        double d = SK.GetEntity(e.point[0])->PointGetNum().Minus(mid).Magnitude();
+        if(d < best) {
+            best = d;
+            near = e.h;
+        }
+    }
+    CHECK_TRUE(near.v != 0);
+    SS.GW.activeGroup = sketch;
+    SK.GetGroup(sketch)->Activate();
+    Vector at = SK.GetEntity(SK.GetEntity(near)->point[0])->PointGetNum();
+    hRequest hr = SS.GW.AddRequest(Request::Type::DATUM_POINT, /*rememberForUndo=*/false);
+    hEntity p = hr.entity(0);
+    SK.GetEntity(p)->PointForceTo(at.Plus(Vector::From(200, 200, 0)));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Constraint c = {};
+    c.group = sketch;
+    c.workplane = SS.GW.ActiveWorkplane();
+    c.type = Constraint::Type::OVERLAP_APART;
+    c.entityA = p;
+    c.entityB = near;
+    c.valA = 5;
+    hConstraint hc = Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    fprintf(stderr, "against: %s\n", SS.OverlapSideName(*SK.GetConstraint(hc), true).c_str());
+    SS.GW.pending.point = p;
+    Vector from = SK.GetEntity(p)->PointGetNum();
+    double worst = 0, total = 0;
+    for(int i = 1; i <= 20; i++) {
+        SK.GetEntity(p)->PointForceTo(from.Plus(at.Minus(from).ScaledBy(i / 20.0)));
+        SS.MarkGroupDirty(sketch);
+        auto t = std::chrono::steady_clock::now();
+        SS.GenerateAll();
+        double ms = MsSince(t);
+        worst = max(worst, ms);
+        total += ms;
+    }
+    SS.GW.pending.point = {};
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll();
+    fprintf(stderr, "a drag step, held apart from the drawing: %.0f ms on average, %.0f at "
+                    "most; broken %d\n", total / 20, worst,
+            (int)SK.GetConstraint(hc)->overlapBroken);
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+}
+
 // The user's own drawing, if given, as a rigid drawing, timed.
 TEST_CASE(rigid_drawing_given) {
     const char *file = getenv("IMPORT_DXF");

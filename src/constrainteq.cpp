@@ -27,6 +27,10 @@ bool ConstraintBase::HasLabel() const {
         case Type::ARC_LINE_DIFFERENCE:
         case Type::ANGLE:
         case Type::CLEARANCE:
+        case Type::OVERLAP_INSIDE:
+        case Type::OVERLAP_OVERLAPS:
+        case Type::OVERLAP_APART:
+        case Type::OVERLAP_NOT_INSIDE:
         case Type::COMMENT:
             return true;
 
@@ -85,6 +89,10 @@ bool ConstraintBase::IsProjectible() const {
         case Type::EQUAL_RADIUS:
         case Type::CUBIC_CIRCLE_TANGENT:
         case Type::RIGID:
+        case Type::OVERLAP_INSIDE:
+        case Type::OVERLAP_OVERLAPS:
+        case Type::OVERLAP_APART:
+        case Type::OVERLAP_NOT_INSIDE:
             return false;
     }
     ssassert(false, "Impossible");
@@ -336,8 +344,8 @@ Expr *ConstraintBase::ValueExpr() const {
 // only measurements.
 bool ConstraintBase::CanBePosed() const {
     if(!HasLabel() || type == Type::COMMENT) return false;
-    // A clearance only ever measures.
-    if(type == Type::CLEARANCE) return false;
+    // A clearance only ever measures; nor is an overlap rule a value.
+    if(type == Type::CLEARANCE || IsOverlapRule()) return false;
     if(type == Type::ANGLE && jointAngle == 0) return false;
     if(JointLeader()) return false;
     if(Group *g = SK.group.FindByIdNoOops(group)) {
@@ -442,7 +450,7 @@ int ConstraintBase::PoseStateIn(int to) const {
 
 // Whether it can be watched through the moves: anything with a value.
 bool ConstraintBase::CanBeWatched() const {
-    return HasLabel() && type != Type::COMMENT;
+    return HasLabel() && type != Type::COMMENT && !IsOverlapRule();
 }
 
 // Whether it can be a design variable: a dimension that sets something, as a
@@ -450,6 +458,7 @@ bool ConstraintBase::CanBeWatched() const {
 // nor moves the group between its poses, having another value at one.
 bool ConstraintBase::CanBeDesignVariable() const {
     if(!HasLabel() || type == Type::COMMENT || type == Type::CLEARANCE) return false;
+    if(IsOverlapRule()) return false;
     if(reference || JointLeader()) return false;
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || !HasAllPoses()) return true;
@@ -683,7 +692,7 @@ bool ConstraintBase::ActsAsReferenceApartFromDrag() const {
 }
 
 bool ConstraintBase::CanBeLimited() const {
-    return HasLabel() && type != Type::COMMENT;
+    return HasLabel() && type != Type::COMMENT && !IsOverlapRule();
 }
 
 bool ConstraintBase::CanBeHeldAtLimit() const {
@@ -718,6 +727,8 @@ bool ConstraintBase::LimitsAllow(double value) const {
 }
 
 int ConstraintBase::PastLimits() const {
+    // An overlap rule, as broken, as past its one limit.
+    if(IsOverlapRule()) return overlapBroken ? 1 : 0;
     if(limits == 0 || LimitsAllow(valA)) return 0;
     double v = AsLimited(valA);
     if((limits & LIMIT_MAX) && v > limitMax) return 1;
@@ -836,6 +847,9 @@ void ConstraintBase::ModifyToSatisfy() {
         valA = acos(c)*180/PI;
     } else if(type == Type::CLEARANCE) {
         valA = ClearanceBetween(entityA, entityB);
+    } else if(IsOverlapRule()) {
+        // Its value is its margin, as given; what it measures is whether it's
+        // broken.
     } else if(type == Type::PT_ON_LINE) {
         EntityBase *eln = SK.GetEntity(entityA);
         EntityBase *ea = SK.GetEntity(eln->point[0]);
@@ -859,6 +873,52 @@ void ConstraintBase::ModifyToSatisfy() {
         valA += (l[0].e)->Eval();
 
         l.Clear();
+    }
+}
+
+// A place on a point or a curve, as an overlap rule holds it: the point; on a
+// line, as far along it as t; on a circle or an arc, its radius from its
+// centre the way given; and on a cubic, where t is along it.
+ExprVector ConstraintBase::OverlapWitnessExprs(const OverlapWitness &w) {
+    EntityBase *e = SK.GetEntity(w.entity);
+    if(e->IsPoint()) return e->PointGetExprs();
+    switch(e->type) {
+        case EntityBase::Type::LINE_SEGMENT: {
+            ExprVector a = SK.GetEntity(e->point[0])->PointGetExprs(),
+                       b = SK.GetEntity(e->point[1])->PointGetExprs();
+            return a.Plus(b.Minus(a).ScaledBy(Expr::From(w.t)));
+        }
+        case EntityBase::Type::CIRCLE:
+        case EntityBase::Type::ARC_OF_CIRCLE:
+            return SK.GetEntity(e->point[0])->PointGetExprs().Plus(
+                ExprVector::From(w.dir).ScaledBy(e->CircleGetRadiusExpr()));
+        case EntityBase::Type::CUBIC:
+        case EntityBase::Type::CUBIC_PERIODIC:
+            return e->CubicAtExprs(Expr::From(w.t), e->CubicSegmentAt(w.t), 0,
+                                   EntityBase::FREE_IN_3D);
+        default:
+            ssassert(false, "Not a point or a curve");
+    }
+}
+
+Vector ConstraintBase::OverlapWitnessNum(const OverlapWitness &w) {
+    EntityBase *e = SK.GetEntity(w.entity);
+    if(e->IsPoint()) return e->PointGetNum();
+    switch(e->type) {
+        case EntityBase::Type::LINE_SEGMENT: {
+            Vector a = SK.GetEntity(e->point[0])->PointGetNum(),
+                   b = SK.GetEntity(e->point[1])->PointGetNum();
+            return a.Plus(b.Minus(a).ScaledBy(w.t));
+        }
+        case EntityBase::Type::CIRCLE:
+        case EntityBase::Type::ARC_OF_CIRCLE:
+            return SK.GetEntity(e->point[0])->PointGetNum().Plus(
+                w.dir.ScaledBy(e->CircleGetRadiusNum()));
+        case EntityBase::Type::CUBIC:
+        case EntityBase::Type::CUBIC_PERIODIC:
+            return e->CubicAtNum(w.t, 0);
+        default:
+            ssassert(false, "Not a point or a curve");
     }
 }
 
@@ -1579,6 +1639,20 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
 
         case Type::CLEARANCE:
             return;
+
+        // Nothing, but where the solve holds it, at each place where the two
+        // touch: how far apart along the way across, as it's to be there.
+        case Type::OVERLAP_INSIDE:
+        case Type::OVERLAP_OVERLAPS:
+        case Type::OVERLAP_APART:
+        case Type::OVERLAP_NOT_INSIDE: {
+            int i = 0;
+            for(const OverlapContact &oc : overlapContacts) {
+                ExprVector d = OverlapWitnessExprs(oc.a).Minus(OverlapWitnessExprs(oc.b));
+                AddEq(l, d.Dot(ExprVector::From(oc.n))->Minus(Expr::From(oc.offset)), i++);
+            }
+            return;
+        }
 
         case Type::PROJ_PT_DISTANCE: {
             ExprVector pA = SK.GetEntity(ptA)->PointGetExprs(),

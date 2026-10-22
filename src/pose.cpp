@@ -1733,6 +1733,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     std::vector<hConstraint> limited;
     for(const Constraint &c : SK.constraint) {
         if(c.group == hg && c.limits != 0 && c.CanBeLimited()) limited.push_back(c.h);
+        // And its overlap rules, which the moves may break, as past a limit.
+        if(c.group == hg && c.IsOverlapRule()) limited.push_back(c.h);
     }
     bool pastLimit = false;
     // Where each of the group's points is at each step, from the first pose to
@@ -1828,7 +1830,9 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             poseWalk.segmentDof[seg] = max(poseWalk.segmentDof[seg], gg->solved.dof);
             for(hConstraint hc : limited) {
                 Constraint *c = SK.GetConstraint(hc);
-                if(c->LimitsAllow(c->MeasuredValue())) continue;
+                if(c->IsOverlapRule() ? !OverlapBrokenNow(*c) : c->LimitsAllow(c->MeasuredValue())) {
+                    continue;
+                }
                 pastLimit = true;
                 std::vector<hConstraint> &past = poseWalk.pastLimits[seg];
                 if(std::find(past.begin(), past.end(), hc) == past.end()) past.push_back(hc);
@@ -1968,6 +1972,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         addShape(c.poseDefinesOn); addShape(c.poseDefinesOff); addShape(c.designVar);
         addShape(c.limits); add(c.limitMin); add(c.limitMax);
         add(c.other); add(c.other2);
+        // And an overlap rule's two things, and its margin, which change what
+        // it finds broken along the moves.
+        if(c.IsOverlapRule()) {
+            addShape(c.entityA.v);
+            addShape(c.entityB.v);
+            add(c.valA);
+        }
         // What it holds its own value to, through a move that it's held in,
         // or in all of them, for one that takes no part in them; not a
         // reference one, which only measures, or held, is held at its values

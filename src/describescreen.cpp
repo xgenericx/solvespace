@@ -87,6 +87,30 @@ void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+// Of an overlap rule, a for its first, b for its second: just that curve, or
+// what it's part of.
+void TextWindow::ScreenOverlapSide(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsOverlapRule()) return;
+    SS.UndoRemember();
+    c = SK.GetConstraint(hc);
+    bool &flag = (link == 'b') ? c->other2 : c->other;
+    flag = !flag;
+    // And inside, or not, only of what's closed.
+    if(link == 'b' && SolveSpaceUI::OverlapNeedsRegion(c->type) &&
+       !SS.OverlapSideIsRegion(*c, true)) {
+        flag = !flag;
+        Error(_("For the first to be inside the second, or not, the second must be closed, "
+                "to fill."));
+        return;
+    }
+    SS.ForgetOverlapRule(hc);
+    SS.MarkGroupDirty(c->group);
+    SS.ScheduleShowTW();
+    SS.GW.Invalidate();
+}
+
 // s to show its sign, or not; m to make how far apart two points are a signed
 // distance along the line one of them is on.
 void TextWindow::ScreenConstraintSigned(int link, uint32_t v) {
@@ -752,6 +776,28 @@ void TextWindow::DescribeSelection() {
             Printf(false, "  %Fd%f%D%Ll%s  a design variable, for the motion tools to vary",
                    &ScreenConstraintToggleDesignVar, gs.constraint[0].v,
                    c->designVar ? CHECK_TRUE : CHECK_FALSE);
+        }
+        // An overlap rule: what each of its two is, the first and the second,
+        // and whether just that curve; whether it holds now, or how much
+        // it's broken by; and whether it's only checked.
+        if(c->IsOverlapRule()) {
+            uint32_t v = gs.constraint[0].v;
+            for(int second = 0; second < 2; second++) {
+                Printf(second == 0, "  %Ft%s%E  %s", second ? "second" : "first",
+                       SS.OverlapSideName(*c, second != 0).c_str());
+                Printf(false, "    %Fd%f%D%Lp%s  just this curve, not what it's part of",
+                       &ScreenOverlapSide, v, second ? 'b' : 'a',
+                       (second ? c->other2 : c->other) ? CHECK_TRUE : CHECK_FALSE);
+            }
+            if(c->overlapBroken) {
+                Printf(true, "  %Fxbroken%E, by %s", SS.MmToStringSI(c->overlapBy).c_str());
+            } else {
+                Printf(true, "  %Fsholds%E");
+            }
+            Printf(false, "  %Fd%s%E",
+                   c->reference ? "only checked, as a reference: not held"
+                                : "held, as a stop, while solving and dragging; checked "
+                                  "along the moves");
         }
         // And whether it's shown and typed with its sign, as a position along
         // a rail; or, for how far apart two points are, made that.

@@ -440,6 +440,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // its poses, if they may have changed; forgetting first what was found
     // last time, if any of what it was found for has since been deleted.
     if(!genForBBox) {
+        // Each overlap rule as it is now, broken or not, to be shown.
+        UpdateOverlapRules();
         ForgetStalePoseTiming();
         UpdatePoseWalkAfterDrawing();
     }
@@ -644,6 +646,16 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
 // Not while S moves the group along its moves, nor while they're walked: what
 // goes past a limit there is only shown to.
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
+    // And then held to its overlap rules, as against stops, likewise.
+    for(Constraint &c : SK.constraint) {
+        if(c.group == hg) c.overlapContacts.clear();
+    }
+    SolveGroupLimited(hg, andFindFree);
+    if(poseWalk.walking || SK.GetGroup(hg)->PosesMove()) return;
+    EnforceOverlapRules(hg, andFindFree);
+}
+
+void SolveSpaceUI::SolveGroupLimited(hGroup hg, bool andFindFree) {
     for(Constraint &c : SK.constraint) {
         if(c.group == hg) c.limitHeld = 0;
     }

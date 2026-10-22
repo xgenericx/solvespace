@@ -18,6 +18,15 @@ std::string Constraint::Label(bool marked) const {
         result = ssprintf("%.3f:1", valA);
     } else if(type == Type::COMMENT) {
         result = comment;
+    } else if(IsOverlapRule()) {
+        // What it keeps to, by how much, if any; and if it's broken, so.
+        result = (type == Type::OVERLAP_INSIDE)   ? "inside" :
+                 (type == Type::OVERLAP_OVERLAPS) ? "overlapping" :
+                 (type == Type::OVERLAP_APART)    ? "apart" : "not inside";
+        if(valA > LENGTH_EPS) result += " " + SS.MmToStringSI(valA);
+        if(overlapBroken) result += " (broken)";
+        if(reference) result += " (check)";
+        return result;
     } else if(type == Type::DIAMETER) {
         if(!other) {
             result = "⌀" + SS.MmToStringSI(valA);
@@ -832,6 +841,23 @@ void Constraint::DoLayout(DrawAs how, Canvas *canvas,
             Vector ref = ap.Plus(bp).ScaledBy(0.5).Plus(disp.offset);
             if(refs) refs->push_back(ref);
             DoLineWithArrows(canvas, hcs, ref, ap, bp, /*onlyOneExt=*/false);
+            DoLabel(canvas, hcs, ref, labelPos, gr, gu);
+            return;
+        }
+
+        case Type::OVERLAP_INSIDE:
+        case Type::OVERLAP_OVERLAPS:
+        case Type::OVERLAP_APART:
+        case Type::OVERLAP_NOT_INSIDE: {
+            // Between where it's measured on each, as last solved: the
+            // nearest places, or where it's broken, or nearest to it.
+            Vector ap = overlapAt, bp = overlapTo;
+            if(!std::isfinite(ap.x + bp.x)) return;
+            Vector ref = ap.Plus(bp).ScaledBy(0.5).Plus(disp.offset);
+            if(refs) refs->push_back(ref);
+            if(ap.Minus(bp).Magnitude() > LENGTH_EPS) {
+                DoLineWithArrows(canvas, hcs, ref, ap, bp, /*onlyOneExt=*/false);
+            }
             DoLabel(canvas, hcs, ref, labelPos, gr, gu);
             return;
         }
@@ -1782,6 +1808,10 @@ bool Constraint::HasLabel() const {
         case Type::DIAMETER:
         case Type::ANGLE:
         case Type::CLEARANCE:
+        case Type::OVERLAP_INSIDE:
+        case Type::OVERLAP_OVERLAPS:
+        case Type::OVERLAP_APART:
+        case Type::OVERLAP_NOT_INSIDE:
             return true;
 
         default:

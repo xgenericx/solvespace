@@ -153,6 +153,10 @@ static bool Slvs_CanInitiallySatisfy(const ConstraintBase &c) {
     case ConstraintBase::Type::COMMENT:
     case ConstraintBase::Type::CLEARANCE:
     case ConstraintBase::Type::RIGID:
+    case ConstraintBase::Type::OVERLAP_INSIDE:
+    case ConstraintBase::Type::OVERLAP_OVERLAPS:
+    case ConstraintBase::Type::OVERLAP_APART:
+    case ConstraintBase::Type::OVERLAP_NOT_INSIDE:
         // Can't initially satisfy these constraints
         return false;
 

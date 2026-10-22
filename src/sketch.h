@@ -952,6 +952,17 @@ public:
         // One for each of its points but ptB, each holding as many of its
         // coordinates as the body needs; see RigidCount.
         RIGID                  = 240,
+        // Overlap rules between two things, entityA and entityB, each a point
+        // or a curve, or what it's part of: a closed loop, filled, or a rigid
+        // body, as other and other2 say, unless just that curve. The first
+        // always all inside the second, by valA; overlapping it, at least
+        // touching, or by valA; never overlapping it, by valA apart; or never
+        // all inside it, by valA out. Held so where they'd be broken, as a
+        // stop, in solving and dragging; and shown broken along the moves.
+        OVERLAP_INSIDE         = 250,
+        OVERLAP_OVERLAPS       = 251,
+        OVERLAP_APART          = 252,
+        OVERLAP_NOT_INSIDE     = 253,
         COMMENT                = 1000
     };
 
@@ -1065,6 +1076,33 @@ public:
     // Which it's held at, as against a stop, by the solve, since otherwise it
     // would go past it; for the solve, not saved.
     int         limitHeld;
+    // Of an overlap rule, as the solve holds it, against a stop, where it
+    // would otherwise be broken: at each place where the two things touch, a
+    // place on each, on a curve where along it, and on a circle or arc which
+    // way from its centre, held so far apart along the way across, as one
+    // equation. For the solve, not saved; and like the rest of it.
+    struct OverlapWitness {
+        hEntity entity;
+        double  t;
+        Vector  dir;
+    };
+    struct OverlapContact {
+        OverlapWitness a, b;
+        Vector         n;
+        double         offset;
+    };
+    std::vector<OverlapContact> overlapContacts;
+    // And whether it's broken now, as last measured, by how much; and where
+    // it's shown, between the nearest places on the two, or where it's broken.
+    bool        overlapBroken;
+    double      overlapBy;
+    Vector      overlapAt, overlapTo;
+    bool IsOverlapRule() const {
+        return type == Type::OVERLAP_INSIDE || type == Type::OVERLAP_OVERLAPS ||
+               type == Type::OVERLAP_APART || type == Type::OVERLAP_NOT_INSIDE;
+    }
+    static ExprVector OverlapWitnessExprs(const OverlapWitness &w);
+    static Vector OverlapWitnessNum(const OverlapWitness &w);
     // Whether it's watched through the moves between poses: listed and
     // plotted in the motion window, with how fast it changes, as what drives
     // them is, though it may only measure, as a clearance or a transmission

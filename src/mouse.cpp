@@ -884,6 +884,16 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         if(clearance) {
             menu->AddItem(_("Measure Clearance"),
                 []() { Constraint::MenuConstrain(Command::CLEARANCE); });
+            // Or kept to an overlap rule: the first selected to the second.
+            Platform::MenuRef rules = menu->AddSubMenu(_("Overlap Rule"));
+            rules->AddItem(_("Keep Inside"),
+                []() { Constraint::MenuConstrain(Command::KEEP_INSIDE); });
+            rules->AddItem(_("Keep Overlapping"),
+                []() { Constraint::MenuConstrain(Command::KEEP_OVERLAPPING); });
+            rules->AddItem(_("Keep Apart"),
+                []() { Constraint::MenuConstrain(Command::KEEP_APART); });
+            rules->AddItem(_("Keep Not Inside"),
+                []() { Constraint::MenuConstrain(Command::KEEP_NOT_INSIDE); });
         }
         if(paths) {
             // Of these, instead of any previewed already.
@@ -1559,6 +1569,10 @@ bool Constraint::ValueCanBeNegative() const {
     switch(type) {
         case Type::PT_PT_DISTANCE:
         case Type::CLEARANCE:
+        case Type::OVERLAP_INSIDE:
+        case Type::OVERLAP_OVERLAPS:
+        case Type::OVERLAP_APART:
+        case Type::OVERLAP_NOT_INSIDE:
         case Type::DIAMETER:
         case Type::LENGTH_RATIO:
         case Type::ARC_ARC_LEN_RATIO:

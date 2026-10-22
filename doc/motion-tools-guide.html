@@ -58,6 +58,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#export">Exporting for a controller</a></li>
   <li><a href="#overlays">What's drawn over the sketch</a></li>
   <li><a href="#sets">Motion sets: several motions of one mechanism</a></li>
+  <li><a href="#overlap">Overlap rules: inside, overlapping, apart, not inside</a></li>
   <li><a href="#trouble">If something doesn't show</a></li>
 </ol>
 </div>
@@ -129,7 +130,10 @@ as before.</p>
       <span class="menu">Make Signed Along Its Line</span>, for a distance between two
       points where one is on a line; in pose mode, <span class="menu">Lock Against
       Pose Drags</span> or <span class="menu">Unlock for Pose Drags</span></td></tr>
-  <tr><td>two points, lines, arcs, circles or splines</td><td><span class="menu">Measure Clearance</span></td></tr>
+  <tr><td>two points, lines, arcs, circles or splines</td><td><span class="menu">Measure Clearance</span>;
+      <span class="menu">Overlap Rule</span>, with <span class="menu">Keep Inside</span>,
+      <span class="menu">Keep Overlapping</span>, <span class="menu">Keep Apart</span> and
+      <span class="menu">Keep Not Inside</span> (<a href="#overlap">section 15</a>)</td></tr>
   <tr><td>points or lines, in pose mode</td><td><span class="menu">Preview Paths</span></td></tr>
   <tr><td>a point, or a point and a line, out of pose mode</td>
       <td><span class="menu">Dimension Arm as a Chain From Here</span></td></tr>
@@ -950,7 +954,79 @@ motion sets opens such a file with a warning about unrecognized data, and keeps
 only each group's own set.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">15. If something doesn't show</h2>
+<h2 id="overlap">15. Overlap rules: inside, overlapping, apart, not inside</h2>
+
+<p>An overlap rule keeps two things in a relation, whatever else moves: a tool
+point inside the work area, a link clear of a post, a gripper overlapping the
+part it holds. Each of the two can be a point, a line, a circle, an arc or a
+spline, on its own or as part of something bigger.</p>
+
+<table>
+  <tr><th>Rule</th><th>Keeps</th><th>Margin, if given</th></tr>
+  <tr><td><span class="menu">Keep Inside</span></td><td>all of the first inside the second</td>
+      <td>at least that far inside</td></tr>
+  <tr><td><span class="menu">Keep Overlapping</span></td><td>the two overlapping, or at least touching;
+      all of one inside the other counts too</td><td>overlapping at least that deep</td></tr>
+  <tr><td><span class="menu">Keep Apart</span></td><td>the two never overlapping, nor touching</td>
+      <td>at least that far apart</td></tr>
+  <tr><td><span class="menu">Keep Not Inside</span></td><td>some of the first always outside the second</td>
+      <td>sticking out at least that far</td></tr>
+</table>
+
+<p>"Partly but not completely" is two rules on the same pair: <b>Keep
+Overlapping</b> and <b>Keep Not Inside</b>.</p>
+
+<ol class="steps">
+  <li>Select the two things, the first and then the second; the order matters
+      for inside and not inside.</li>
+  <li><span class="menu">Constrain &gt; Keep Inside</span> (or <b>Overlapping</b>,
+      <b>Apart</b>, <b>Not Inside</b>), or right-click, <span class="menu">Overlap
+      Rule</span>. The label sits between the nearest places on the two.</li>
+  <li>Double-click the label to give it a margin, as a distance. 0 means just
+      inside, just touching, or just apart.</li>
+  <li>The rule's page lists what each side counts as, with a <b>just this
+      curve</b> checkbox for each.</li>
+</ol>
+
+<h3>What each side counts as</h3>
+<ul>
+  <li>A <b>point</b> is the point.</li>
+  <li>A curve that's part of a <b>rigid body</b> counts as the whole body.</li>
+  <li>A curve that's part of a <b>closed loop</b>, its ends joined round, counts as
+      the loop, <b>filled</b>. A circle is filled on its own.</li>
+  <li>Anything else counts as <b>just that curve</b>, as does any curve whose
+      <b>just this curve</b> box is ticked. A circle ticked so is just its ring.</li>
+</ul>
+<p>Inside and not inside need the second to be filled: a circle, a closed loop,
+or a body with one. They're refused otherwise, since being inside a bare line
+means nothing.</p>
+
+<h3>How it's held</h3>
+<ul>
+  <li>When a solve or a drag would break a rule, the two are held where they'd
+      touch, as a stop, the way a dimension's limit stops it. Drag a point into
+      a keep-out circle and it stops at the margin and slides round it. Drag a
+      link into a post and the link stops, all of it if it's rigid. A point
+      held inside a square stays in, sliding along the sides into the corner.</li>
+  <li>A drag can't jump straight through a thin line in one step either: it
+      stops at the line, on the side it came from.</li>
+  <li>If a rule can't be kept, because everything that could move is fixed, it's
+      shown <b>broken</b>, in red. A drag that would break it doesn't go there.</li>
+  <li><span class="menu">Constrain &gt; Toggle Reference Dim</span> makes a rule
+      only a <b>check</b>: never held, just shown broken when it is.</li>
+  <li>Along the moves between poses, a rule is checked at every step. A move
+      that breaks it is drawn red, and listed with what goes past its limits, as
+      for a dimension's limits. Sweeps count it the same way.</li>
+</ul>
+
+<p class="note">In a workplane, everything is measured in the workplane, and
+closed shapes are filled. In 3D, distances are true 3D distances, and nothing is
+filled: only <b>apart</b> and <b>overlapping</b> apply, between points and
+curves. Solids, like extrusions and imported meshes, aren't overlap objects; use
+their edges.</p>
+
+<!-- ===================================================================== -->
+<h2 id="trouble">16. If something doesn't show</h2>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>

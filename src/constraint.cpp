@@ -200,6 +200,10 @@ std::string Constraint::HandleDescription() const {
         case Type::CUBIC_CIRCLE_TANGENT: s = C_("constr-name", "cubic-circle-tangent"); break;
         case Type::CUBIC_CUBIC_TANGENT: s = C_("constr-name", "cubic-cubic-tangent"); break;
         case Type::RIGID:               s = C_("constr-name", "rigid"); break;
+        case Type::OVERLAP_INSIDE:      s = C_("constr-name", "inside"); break;
+        case Type::OVERLAP_OVERLAPS:    s = C_("constr-name", "overlapping"); break;
+        case Type::OVERLAP_APART:       s = C_("constr-name", "apart"); break;
+        case Type::OVERLAP_NOT_INSIDE:  s = C_("constr-name", "not-inside"); break;
         case Type::COMMENT:             s = C_("constr-name", "comment"); break;
         default:                        s = "???"; break;
     }
@@ -1263,6 +1267,50 @@ void Constraint::MenuConstrain(Command id) {
             c.entityB = two[1];
             c.reference = true;
             c.ModifyToSatisfy();
+            AddConstraint(&c);
+            newcons.push_back(c);
+            break;
+        }
+
+        // Between two things, each a point or a curve, or what it's part of,
+        // the first and second as selected.
+        case Command::KEEP_INSIDE:
+        case Command::KEEP_OVERLAPPING:
+        case Command::KEEP_APART:
+        case Command::KEEP_NOT_INSIDE: {
+            std::vector<hEntity> two;
+            for(const GraphicsWindow::Selection &s : SS.GW.selection) {
+                Entity *e = SK.entity.FindByIdNoOops(s.entity);
+                if(!e || s.constraint.v) continue;
+                bool shape = e->IsPoint() || e->type == Entity::Type::LINE_SEGMENT ||
+                             e->type == Entity::Type::CIRCLE ||
+                             e->type == Entity::Type::ARC_OF_CIRCLE ||
+                             e->type == Entity::Type::CUBIC ||
+                             e->type == Entity::Type::CUBIC_PERIODIC;
+                if(shape && std::find(two.begin(), two.end(), e->h) == two.end()) {
+                    two.push_back(e->h);
+                }
+            }
+            if(two.size() != 2 || gs.n != 2) {
+                Error(_("Bad selection for an overlap rule. Select two things, each a point, "
+                        "a line segment, a circle, an arc or a cubic: the first, then the "
+                        "second. Each counts as what it's part of, a closed loop, filled, or a "
+                        "rigid body, unless that's turned off on the rule's page."));
+                return;
+            }
+            c.type = (id == Command::KEEP_INSIDE)      ? Type::OVERLAP_INSIDE :
+                     (id == Command::KEEP_OVERLAPPING) ? Type::OVERLAP_OVERLAPS :
+                     (id == Command::KEEP_APART)       ? Type::OVERLAP_APART :
+                                                         Type::OVERLAP_NOT_INSIDE;
+            c.entityA = two[0];
+            c.entityB = two[1];
+            c.valA = 0;
+            if(SolveSpaceUI::OverlapNeedsRegion(c.type) && !SS.OverlapSideIsRegion(c, true)) {
+                Error(_("For the first to be inside the second, or not, the second must be "
+                        "closed, to fill: a circle, a closed loop of curves, or a rigid body "
+                        "with one; in a workplane."));
+                return;
+            }
             AddConstraint(&c);
             newcons.push_back(c);
             break;

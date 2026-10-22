@@ -160,6 +160,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         drivers.cpp
         motiontabs.cpp
         motionsets.cpp
+        overlap.cpp
         toolbar.cpp
         ttf.cpp
         undoredo.cpp

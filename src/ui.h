@@ -169,6 +169,10 @@ enum class Command : uint32_t {
     ANGLE,
     REF_ANGLE,
     CLEARANCE,
+    KEEP_INSIDE,
+    KEEP_OVERLAPPING,
+    KEEP_APART,
+    KEEP_NOT_INSIDE,
     OTHER_ANGLE,
     JOINT_ANGLE,
     REFERENCE,
@@ -531,6 +535,7 @@ public:
     static void ScreenConstraintToggleWatched(int link, uint32_t v);
     static void ScreenConstraintToggleDesignVar(int link, uint32_t v);
     static void ScreenConstraintSigned(int link, uint32_t v);
+    static void ScreenOverlapSide(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);

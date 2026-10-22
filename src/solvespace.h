@@ -1133,6 +1133,20 @@ public:
     hEntity RailOfDistance(hConstraint hc, hEntity line = Entity::NO_ENTITY);
     bool MakeDistanceSigned(hConstraint hc, hEntity line = Entity::NO_ENTITY);
     bool DimensionAsChain(hEntity base, hEntity reference = Entity::NO_ENTITY);
+    // Overlap rules; see overlap.cpp. How one is now; whether it's broken, as
+    // along the moves; each shown as it is, after a solve; and held, as a
+    // stop, where a solve of the group breaks one. Where a group's last held,
+    // to go back to while dragging, where it can't be. And what each side is.
+    struct OverlapVerdict;
+    OverlapVerdict JudgeOverlap(const Constraint &c, bool remember, bool dragging);
+    bool OverlapBrokenNow(const Constraint &c);
+    void UpdateOverlapRules();
+    void EnforceOverlapRules(hGroup hg, bool andFindFree);
+    std::map<uint32_t, std::vector<std::pair<hParam, double>>> overlapGood;
+    static bool OverlapNeedsRegion(Constraint::Type type);
+    std::string OverlapSideName(const Constraint &c, bool second);
+    bool OverlapSideIsRegion(const Constraint &c, bool second);
+    void ForgetOverlapRule(hConstraint hc);
     // Rigid bodies of a group, each as its RIGID constraints have it: its
     // frame's points, first, second, and in 3d, third; all its points, those
     // first; the circles whose radii it holds; its constraints, and the one
@@ -1450,6 +1464,7 @@ public:
                      bool genForBBox = false);
     void SolveGroup(hGroup hg, bool andFindFree);
     void SolveGroupOnce(hGroup hg, bool andFindFree);
+    void SolveGroupLimited(hGroup hg, bool andFindFree);
     void SolveGroupFreely(hGroup hg, bool andFindFree);
     bool SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<double> *start);
     bool SolveGroupAgain(hGroup hg, double s);
