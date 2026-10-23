@@ -6971,3 +6971,91 @@ TEST_CASE(pressure_time_optimal) {
         }
     }
 }
+
+// Where the time of a frame of playing the moves goes, on a file given as
+// POSE_PLAY_FILE: solving, regenerating, the box, and drawing, then again
+// after frames, as the curves entities are drawn with are kept or not.
+TEST_CASE(pose_play_timing) {
+    const char *file = getenv("POSE_PLAY_FILE");
+    if(!file) return;
+    StubUndoMenus();
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+    SS.AfterNewFile();
+    auto now = []() { return std::chrono::steady_clock::now(); };
+    auto ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    hGroup hg = {}, linked = {};
+    for(Group &g : SK.group) {
+        if(g.poseMode) hg = g.h;
+        if(g.type == Group::Type::LINKED) linked = g.h;
+    }
+    SS.GW.activeGroup = hg;
+    fprintf(stderr, "%d entities, %d params, %d constraints\n", SK.entity.n, SK.param.n, SK.constraint.n);
+    double total = SS.PoseTimelineLength(hg);
+    for(int i = 0; i < 6; i++) {
+        auto t = now();
+        CHECK_TRUE(SS.MovePoseToTime(hg, total * (0.3 + 0.01 * i)));
+        fprintf(stderr, "frame %d: %.1f ms\n", i, ms(t));
+    }
+    {
+        auto t = now();
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY, false, /*genForBBox=*/true);
+        fprintf(stderr, "GenerateAll DIRTY, the bbox pass alone: %.1f ms\n", ms(t));
+        t = now();
+        BBox box = SK.CalculateEntityBBox(true);
+        (void)box;
+        fprintf(stderr, "entity bbox: %.1f ms\n", ms(t));
+        t = now();
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+        fprintf(stderr, "GenerateAll DIRTY, both passes: %.1f ms\n", ms(t));
+        t = now();
+        SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
+        fprintf(stderr, "GenerateAll REGEN (no solving): %.1f ms\n", ms(t));
+    }
+    {
+        EntityList el = {};
+        ParamList pl = {};
+        auto t = now();
+        SK.GetGroup(linked)->Generate(&el, &pl);
+        fprintf(stderr, "the drawing's group generating %d entities: %.1f ms\n", el.n, ms(t));
+        el.Clear();
+        pl.Clear();
+        t = now();
+        SS.UpdateOverlapRules();
+        fprintf(stderr, "overlap rules: %.1f ms\n", ms(t));
+        t = now();
+        SS.UpdatePoseWalkAfterDrawing();
+        fprintf(stderr, "pose walk after: %.1f ms\n", ms(t));
+    }
+    {
+        Camera camera = {};
+        camera.pixelRatio = 1;
+        camera.gridFit = true;
+        camera.width = 1200;
+        camera.height = 800;
+        camera.projUp = SS.GW.projUp;
+        camera.projRight = SS.GW.projRight;
+        camera.scale = SS.GW.scale;
+        camera.offset = SS.GW.offset;
+        CairoPixmapRenderer canvas;
+        canvas.SetLighting(SS.GW.GetLighting());
+        canvas.SetCamera(camera);
+        canvas.Init();
+        for(int k = 0; k < 4; k++) {
+            if(k >= 2) CHECK_TRUE(SS.MovePoseToTime(hg, total * (0.5 + 0.01 * k)));
+            canvas.StartFrame();
+            auto t = now();
+            SS.GW.DrawPersistent(&canvas);
+            double p = ms(t);
+            t = now();
+            SS.GW.DrawEntities(&canvas, false);
+            double np = ms(t);
+            canvas.FinishFrame();
+            fprintf(stderr, "draw persistent %.1f ms, non-persistent %.1f ms (cairo, zoomed as saved)\n", p, np);
+        }
+        canvas.Clear();
+    }
+}

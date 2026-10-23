@@ -478,7 +478,10 @@ public:
 
     void Clear();
 
-    BBox CalculateEntityBBox(bool includingInvisible);
+    // Of all the entities, or all but those skipped; and whether there were any.
+    BBox CalculateEntityBBox(bool includingInvisible,
+                             const std::function<bool(const Entity &)> &skip = nullptr,
+                             bool *found = NULL);
     Group *GetRunningMeshGroupFor(hGroup h);
 };
 #undef ENTITY

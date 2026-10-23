@@ -892,6 +892,14 @@ public:
     std::shared_ptr<ViewportCanvas> canvas;
     std::shared_ptr<BatchCanvas>    persistentCanvas;
     bool persistentDirty;
+    // The linked groups whose entities are kept as they were, as a large
+    // drawing is, drawn by themselves: so that they're drawn again only when
+    // how they look changes, not at each frame of a move over them; and what
+    // they were drawn as, to see that. Regenerating marks only the rest dirty.
+    std::shared_ptr<BatchCanvas>    steadyCanvas;
+    uint64_t steadyDrawnAs;
+    bool entitiesDirty;
+    uint64_t SteadyLook();
     // The path preview, which changes only when the moves are walked again:
     // the moves into and out of a pose being edited by themselves, which are
     // all that change as it's shaped; and the rest.
@@ -1208,8 +1216,10 @@ public:
     void UpdateDraggedPoint(hEntity hp, double mx, double my);
 
     void Invalidate(bool clearPersistent = false);
-    void DrawEntities(Canvas *canvas, bool persistent);
-    void DrawPersistent(Canvas *canvas);
+    // All the entities, or just the steady ones, or all but those.
+    enum class Steady { ALL, ONLY, NOT };
+    void DrawEntities(Canvas *canvas, bool persistent, Steady steady = Steady::ALL);
+    void DrawPersistent(Canvas *canvas, Steady steady = Steady::ALL);
     void DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part = PreviewPart::ALL);
     void RedrawPosePreview(BatchCanvas *still, BatchCanvas *edited);
     void DrawImageFit(Canvas *canvas);

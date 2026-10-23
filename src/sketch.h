@@ -452,6 +452,19 @@ public:
     SMesh       impMesh;
     SShell      impShell;
     EntityList  impEntity;
+    // Which load of the linked file impEntity is, counting all of them.
+    uint32_t    impLoaded;
+    // Linked, what its entities were last made from; so that while that's
+    // so, and nothing before it is solved again, they're kept as they are,
+    // with the curves they're drawn with, rather than made again, as each
+    // frame of a move would; whether they were, the last time; and the box
+    // round them, once it's known.
+    uint64_t    madeFrom;
+    bool        entitiesKept;
+    bool        boxKnown;
+    bool        boxFound;
+    BBox        box;
+    uint64_t    LinkedStamp();
 
     std::string     name;
 

@@ -1283,7 +1283,8 @@ void Sketch::Clear() {
     param.Clear();
 }
 
-BBox Sketch::CalculateEntityBBox(bool includingInvisible) {
+BBox Sketch::CalculateEntityBBox(bool includingInvisible,
+                                 const std::function<bool(const Entity &)> &skip, bool *found) {
     BBox box = {};
     bool first = true;
 
@@ -1300,6 +1301,7 @@ BBox Sketch::CalculateEntityBBox(bool includingInvisible) {
     for(const Entity &e : entity) {
         if(e.construction) continue;
         if(!(includingInvisible || e.IsVisible())) continue;
+        if(skip && skip(e)) continue;
 
         // arc center point shouldn't be included in bounding box calculation
         if(e.IsPoint() && e.h.isFromRequest()) {
@@ -1337,6 +1339,7 @@ BBox Sketch::CalculateEntityBBox(bool includingInvisible) {
         }
     }
 
+    if(found) *found = !first;
     return box;
 }
 

@@ -678,9 +678,11 @@ void GraphicsWindow::DrawSnapGrid(Canvas *canvas) {
     }
 }
 
-void GraphicsWindow::DrawEntities(Canvas *canvas, bool persistent) {
+void GraphicsWindow::DrawEntities(Canvas *canvas, bool persistent, Steady steady) {
     for(Entity &e : SK.entity) {
         if(persistent == (e.IsNormal() || e.IsWorkplane())) continue;
+        if(steady != Steady::ALL &&
+           (steady == Steady::ONLY) != SK.GetGroup(e.group)->entitiesKept) continue;
         switch(SS.GW.drawOccludedAs) {
             case DrawOccludedAs::VISIBLE:
                 e.Draw(Entity::DrawAs::OVERLAY, canvas);
@@ -696,12 +698,18 @@ void GraphicsWindow::DrawEntities(Canvas *canvas, bool persistent) {
     }
 }
 
-void GraphicsWindow::DrawPersistent(Canvas *canvas) {
+void GraphicsWindow::DrawPersistent(Canvas *canvas, Steady steady) {
+    // Just the steady entities, by themselves.
+    if(steady == Steady::ONLY) {
+        DrawEntities(canvas, /*persistent=*/true, steady);
+        return;
+    }
+
     // Draw the active group; this does stuff like the mesh and edges.
     SK.GetGroup(activeGroup)->Draw(canvas);
 
     // Now draw the entities that don't change with viewport.
-    DrawEntities(canvas, /*persistent=*/true);
+    DrawEntities(canvas, /*persistent=*/true, steady);
 
     // Draw filled paths in all groups, when those filled paths were requested
     // specially by assigning a style with a fill color, or when the filled
@@ -999,6 +1007,41 @@ void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
     }
 }
 
+// How the steady entities look, as one number: which groups they're of, what
+// those were made from, and how they're shown; and what else they're drawn
+// by, as the active group, and how lines out of sight and curves are drawn.
+uint64_t GraphicsWindow::SteadyLook() {
+    uint64_t look = 1469598103934665603ULL;
+    auto mix = [&](uint64_t x) {
+        look ^= x;
+        look *= 1099511628211ULL;
+    };
+    auto mixDouble = [&](double v) {
+        uint64_t x;
+        memcpy(&x, &v, sizeof(x));
+        mix(x);
+    };
+    mix(activeGroup.v);
+    mix((uint64_t)drawOccludedAs);
+    mix(showPoints);
+    mix(showNormals);
+    mix(showConstruction);
+    mix(showWorkplanes);
+    mixDouble(SS.ChordTolMm());
+    for(Group &g : SK.group) {
+        if(!g.entitiesKept) continue;
+        mix(g.h.v);
+        mix(g.madeFrom);
+        mix(g.IsVisible());
+        mix(g.showPoints);
+        mix(g.showNormals);
+        mix(g.showConstruction);
+        mix(g.showWorkplanes);
+        mix(g.color.ToPackedInt());
+    }
+    return look;
+}
+
 void GraphicsWindow::Draw(Canvas *canvas) {
     const Camera &camera = canvas->GetCamera();
 
@@ -1010,16 +1053,26 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     if(showSnapGrid) DrawSnapGrid(canvas);
 
-    // Draw all the things that don't change when we rotate.
-    if(persistentCanvas != NULL) {
-        if(persistentDirty) {
+    // Draw all the things that don't change when we rotate: the steady
+    // entities by themselves, only as how they look changes; and the rest.
+    if(persistentCanvas != NULL && steadyCanvas != NULL) {
+        uint64_t look = SteadyLook();
+        if(persistentDirty || look != steadyDrawnAs) {
+            steadyDrawnAs = look;
+            steadyCanvas->Clear();
+            DrawPersistent(&*steadyCanvas, Steady::ONLY);
+            steadyCanvas->Finalize();
+        }
+        if(persistentDirty || entitiesDirty) {
             persistentDirty = false;
+            entitiesDirty = false;
 
             persistentCanvas->Clear();
-            DrawPersistent(&*persistentCanvas);
+            DrawPersistent(&*persistentCanvas, Steady::NOT);
             persistentCanvas->Finalize();
         }
 
+        steadyCanvas->Draw();
         persistentCanvas->Draw();
     } else {
         DrawPersistent(canvas);

@@ -1293,6 +1293,9 @@ bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCance
         g.impEntity.Clear();
         g.impMesh.Clear();
         g.impShell.Clear();
+        // So that the entities made from what was loaded before aren't kept.
+        static uint32_t loads = 0;
+        g.impLoaded = ++loads;
 
         // If we prompted for this specific file before, don't ask again.
         if(linkMap.count(g.linkFile)) {

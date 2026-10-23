@@ -492,6 +492,7 @@ void GraphicsWindow::Init() {
                 canvas = NULL;
                 persistentCanvas = NULL;
                 persistentDirty = true;
+                steadyCanvas = NULL;
                 previewCanvas = NULL;
                 previewEditedCanvas = NULL;
                 previewDirty = true;
@@ -514,6 +515,7 @@ void GraphicsWindow::Init() {
         if(canvas) {
             persistentCanvas = canvas->CreateBatch();
             persistentDirty = true;
+            steadyCanvas = canvas->CreateBatch();
             previewCanvas = canvas->CreateBatch();
             previewEditedCanvas = canvas->CreateBatch();
             previewDirty = true;

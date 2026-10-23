@@ -218,10 +218,31 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     }
 
     // If we're generating entities for display, first we need to find
-    // the bounding box to turn relative chord tolerance to absolute.
+    // the bounding box to turn relative chord tolerance to absolute. Of the
+    // linked groups whose entities are kept, the box round them was found
+    // once, and is the same as long as they are.
     if(!SS.exportMode && !genForBBox) {
         GenerateAll(type, andFindFree, /*genForBBox=*/true);
-        BBox box = SK.CalculateEntityBBox(/*includeInvisibles=*/true);
+        bool found;
+        BBox box = SK.CalculateEntityBBox(/*includeInvisibles=*/true,
+            [](const Entity &e) { return SK.GetGroup(e.group)->entitiesKept; }, &found);
+        for(hGroup hg : SK.groupOrder) {
+            Group *g = SK.GetGroup(hg);
+            if(!g->entitiesKept) continue;
+            if(!g->boxKnown) {
+                g->box = SK.CalculateEntityBBox(/*includeInvisibles=*/true,
+                    [&](const Entity &e) { return e.group != hg; }, &g->boxFound);
+                g->boxKnown = true;
+            }
+            if(!g->boxFound) continue;
+            if(found) {
+                box.Include(g->box.minp);
+                box.Include(g->box.maxp);
+            } else {
+                box = g->box;
+                found = true;
+            }
+        }
         Vector size = box.maxp.Minus(box.minp);
         double maxSize = std::max({ size.x, size.y, size.z });
         chordTolCalculated = maxSize * chordTol / 100.0;
@@ -234,13 +255,34 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // And what the motion sets kept of dimensions that are gone.
     PruneMotionSets();
 
+    // The entities of a linked group, before anything to be solved, and
+    // made from what they were, are kept as they are, with the curves they're
+    // drawn with; a large drawing, say, linked in to move something over,
+    // isn't made again at each frame of the move.
+    bool anyKept = false;
+    for(i = 0; i < SK.groupOrder.n; i++) {
+        Group *g = SK.GetGroup(SK.groupOrder[i]);
+        g->entitiesKept = g->type == Group::Type::LINKED && g->madeFrom != 0 &&
+                          (first < 0 || i < first) && g->LinkedStamp() == g->madeFrom;
+        if(!g->entitiesKept) g->boxKnown = false;
+        anyKept = anyKept || g->entitiesKept;
+    }
+
     // Don't lose our numerical guesses when we regenerate.
     ParamList prev = {};
     SK.param.MoveSelfInto(&prev);
     SK.param.ReserveMore(prev.n);
-    int oldEntityCount = SK.entity.n;
-    SK.entity.Clear();
-    SK.entity.ReserveMore(oldEntityCount);
+    if(anyKept) {
+        for(Entity &e : SK.entity) {
+            Group *g = SK.group.FindByIdNoOops(e.group);
+            e.tag = !(g && g->entitiesKept);
+        }
+        SK.entity.RemoveTagged();
+    } else {
+        int oldEntityCount = SK.entity.n;
+        SK.entity.Clear();
+        SK.entity.ReserveMore(oldEntityCount);
+    }
 
     // Not using range-for because we're using the index inside the loop.
     for(i = 0; i < SK.groupOrder.n; i++) {
@@ -266,7 +308,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
 
             c->Generate(&(SK.param));
         }
-        SK.GetGroup(hg)->Generate(&(SK.entity), &(SK.param));
+        Group *gen = SK.GetGroup(hg);
+        gen->Generate(gen->entitiesKept ? NULL : &(SK.entity), &(SK.param));
 
         // The requests and constraints depend on stuff in this or the
         // previous group, so check them after generating.
@@ -322,6 +365,11 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
                 }
             }
         }
+    }
+
+    // And what each linked group's entities are made from now, to keep them.
+    for(Group &g : SK.group) {
+        if(g.type == Group::Type::LINKED) g.madeFrom = g.LinkedStamp();
     }
 
     // And update any reference dimensions with their new values
@@ -448,7 +496,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
 
     Platform::FreeAllTemporary();
     allConsistent = true;
-    SS.GW.persistentDirty = true;
+    SS.GW.entitiesDirty = true;
     SS.centerOfMass.dirty = true;
 
     endMillis = GetMilliseconds();

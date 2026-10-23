@@ -45,6 +45,33 @@ void Group::AddParam(ParamList *param, hParam hp, double v) {
     param->Add(&pa);
 }
 
+// What a linked group's entities are made from, as one number: the load of
+// the file, how it's placed and scaled, and what's mapped; the same, they'd
+// be made the same again.
+uint64_t Group::LinkedStamp() {
+    uint64_t stamp = 1469598103934665603ULL;
+    auto mix = [&](uint64_t x) {
+        stamp ^= x;
+        stamp *= 1099511628211ULL;
+    };
+    auto mixDouble = [&](double v) {
+        uint64_t x;
+        memcpy(&x, &v, sizeof(x));
+        mix(x);
+    };
+    mix(h.v);
+    mix(impLoaded);
+    mix(impEntity.n);
+    mix(remap.size());
+    mix(fixedDrawing);
+    mixDouble(scale);
+    for(int i = 0; i < 7; i++) {
+        Param *p = SK.param.FindByIdNoOops(h.param(i));
+        mixDouble(p ? p->val : 0.0);
+    }
+    return stamp;
+}
+
 bool Group::IsVisible() {
     if(!visible) return false;
     Group *active = SK.GetGroup(SS.GW.activeGroup);
@@ -789,6 +816,8 @@ void Group::Generate(EntityList *entity, ParamList *param)
             AddParam(param, h.param(5), 0);
             AddParam(param, h.param(6), 0);
 
+            // Without a list, as when they're kept from before, just the params.
+            if(!entity) return;
             // Not using range-for here because we're changing the size of entity in the loop.
             for(i = 0; i < impEntity.n; i++) {
                 Entity *ie = &(impEntity[i]);

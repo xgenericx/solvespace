@@ -188,6 +188,105 @@ TEST_CASE(rigid_drawing) {
     RemoveFile(path);
 }
 
+// As the sketch after it is solved again, at each frame of a drag or a move,
+// the drawing's entities are kept as they are, with the curves they're drawn
+// with, and the box round them, rather than made again; and are the same as
+// made again. Moved, or its file loaded again, they're made again.
+TEST_CASE(rigid_drawing_kept_while_moving_over) {
+    const int N = 10;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "kept.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(N)));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    ImportDxf(path, /*rigid=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.GW.activeGroup = sketch;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Group *g = SK.GetGroup(hg);
+    CHECK_TRUE(g->type == Group::Type::LINKED && !g->entitiesKept);
+    hEntity p21 = DrawnAt(hg, Vector::From(2, 1, 0));
+    CHECK_TRUE(p21.v != 0);
+    hEntity line = Entity::NO_ENTITY;
+    int count = 0;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg) continue;
+        count++;
+        if(e.type == Entity::Type::LINE_SEGMENT) line = e.h;
+    }
+    double tol = SS.chordTolCalculated;
+    auto curvesOf = [&]() { return SK.GetEntity(line)->beziers.l.n; };
+    SK.GetEntity(line)->GetOrGenerateBezierCurves();
+    CHECK_TRUE(curvesOf() > 0);
+
+    // The sketch solved again: the drawing's kept, curves and all.
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    g = SK.GetGroup(hg);
+    CHECK_TRUE(g->entitiesKept && g->boxKnown);
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay());
+    CHECK_TRUE(curvesOf() > 0);
+    CHECK_TRUE(EXACT(SS.chordTolCalculated == tol));
+    int kept = 0;
+    for(const Entity &e : SK.entity) kept += (e.group == hg);
+    CHECK_TRUE(kept == count);
+    CHECK_TRUE(At(p21).Equals(Vector::From(2, 1, 0)));
+    uint64_t look = SS.GW.SteadyLook();
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SS.GW.SteadyLook() == look);
+    // Hidden, it looks otherwise, and is drawn again.
+    g->visible = false;
+    CHECK_TRUE(SS.GW.SteadyLook() != look);
+    g->visible = true;
+
+    // And the same as made again, every one where it was.
+    std::vector<std::pair<uint32_t, Vector>> was;
+    for(Entity &e : SK.entity) {
+        if(e.group == hg && e.IsPoint()) was.push_back({ e.h.v, e.PointGetNum() });
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(!SK.GetGroup(hg)->entitiesKept && curvesOf() == 0);
+    bool same = true;
+    for(auto &w : was) {
+        Entity *e = SK.entity.FindByIdNoOops(hEntity{ w.first });
+        same = same && e && e->PointGetNum().Equals(w.second);
+    }
+    CHECK_TRUE(same && !was.empty());
+    CHECK_TRUE(EXACT(SS.chordTolCalculated == tol));
+
+    // Moved, it's made again, where it's moved to; though not marked dirty.
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SK.GetGroup(hg)->entitiesKept);
+    // (Made again as the box is found, and kept after that.)
+    SK.GetEntity(line)->GetOrGenerateBezierCurves();
+    CHECK_TRUE(curvesOf() > 0);
+    SK.GetParam(hg.param(0))->val = 3;
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(curvesOf() == 0);
+    CHECK_TRUE(SK.GetGroup(hg)->madeFrom == SK.GetGroup(hg)->LinkedStamp());
+    CHECK_TRUE(At(p21).Equals(Vector::From(5, 1, 0)));
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SK.GetGroup(hg)->entitiesKept);
+    CHECK_TRUE(At(p21).Equals(Vector::From(5, 1, 0)));
+
+    // Its file loaded again, made again.
+    SK.GetEntity(line)->GetOrGenerateBezierCurves();
+    CHECK_TRUE(curvesOf() > 0);
+    CHECK_TRUE(SS.ReloadAllLinked(SS.saveFile));
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(curvesOf() == 0);
+    kept = 0;
+    for(const Entity &e : SK.entity) kept += (e.group == hg);
+    CHECK_TRUE(kept == count);
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
+}
+
 // Read just the once, checking as it goes whether it's 3d; and one that is,
 // found so only once it's read, isn't left half in the workplane, but all of
 // it in 3d, as construction, as when that was checked first. And as a rigid
