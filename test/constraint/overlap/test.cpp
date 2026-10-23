@@ -1,3 +1,4 @@
+#include <chrono>
 #include "solvespace.h"
 
 #include "harness.h"
@@ -312,6 +313,520 @@ TEST_CASE(rigid_body_apart) {
             Vector x = p.Plus(q.Minus(p).ScaledBy(i / 100.0));
             CHECK_TRUE(x.Magnitude() > 3.5 - 1e-4);
         }
+    }
+}
+
+// A polygon, its sides joined end to end, made a rigid body.
+static std::vector<hRequest> RigidPolygon(const std::vector<Vector> &corners) {
+    std::vector<hRequest> sides;
+    for(size_t i = 0; i < corners.size(); i++) {
+        sides.push_back(AddLine(corners[i], corners[(i + 1) % corners.size()]));
+    }
+    std::vector<hEntity> curves;
+    for(size_t i = 0; i < sides.size(); i++) {
+        Constraint::ConstrainCoincident(sides[i].entity(2), sides[(i + 1) % sides.size()].entity(1));
+        curves.push_back(sides[i].entity(0));
+    }
+    Regenerate();
+    SS.MakeRigid(curves);
+    Regenerate();
+    return sides;
+}
+
+static std::vector<hRequest> RigidTriangle(Vector p, Vector q, Vector r) {
+    return RigidPolygon({ p, q, r });
+}
+
+// A rigid body held where it is, as it is: a corner, and the way of a side
+// that's level already, so it's not turned; or let go.
+static std::vector<hConstraint> Hold(const std::vector<hRequest> &body) {
+    hRequest level = body[0];
+    for(hRequest hr : body) {
+        if(fabs(At(hr.entity(1)).y - At(hr.entity(2)).y) <
+           fabs(At(level.entity(1)).y - At(level.entity(2)).y)) {
+            level = hr;
+        }
+    }
+    std::vector<hConstraint> held;
+    held.push_back(Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, level.entity(1),
+                                         Entity::NO_ENTITY, Entity::NO_ENTITY));
+    held.push_back(Constraint::Constrain(Constraint::Type::HORIZONTAL, Entity::NO_ENTITY,
+                                         Entity::NO_ENTITY, level.entity(0)));
+    Regenerate();
+    return held;
+}
+
+static void LetGo(const std::vector<hConstraint> &held) {
+    for(hConstraint h : held) SK.constraint.RemoveById(h);
+    Regenerate();
+}
+
+// Places all along a polygon's sides, finely.
+static std::vector<Vector> AlongSides(const std::vector<hRequest> &sides) {
+    std::vector<Vector> along;
+    for(hRequest hr : sides) {
+        Vector p = At(hr.entity(1)), q = At(hr.entity(2));
+        for(int i = 0; i <= 200; i++) along.push_back(p.Plus(q.Minus(p).ScaledBy(i / 200.0)));
+    }
+    return along;
+}
+
+static double GapToSides(Vector x, const std::vector<hRequest> &sides) {
+    double gap = VERY_POSITIVE;
+    for(hRequest o : sides) {
+        Vector s = At(o.entity(1)), d = At(o.entity(2)).Minus(s);
+        double t = max(0.0, min(1.0, x.Minus(s).Dot(d) / d.MagSquared()));
+        gap = min(gap, x.Minus(s.Plus(d.ScaledBy(t))).Magnitude());
+    }
+    return gap;
+}
+
+// How near the sides of two polygons come, finely.
+static double PolygonsGap(const std::vector<hRequest> &a, const std::vector<hRequest> &b) {
+    double gap = VERY_POSITIVE;
+    for(Vector x : AlongSides(a)) gap = min(gap, GapToSides(x, b));
+    for(Vector x : AlongSides(b)) gap = min(gap, GapToSides(x, a));
+    return gap;
+}
+
+// By its corners, each where a side starts, so where two meet is one place;
+// and where a side crosses level with x kept along it, however level it is.
+static bool InPolygon(Vector x, const std::vector<hRequest> &sides) {
+    bool in = false;
+    for(size_t i = 0; i < sides.size(); i++) {
+        Vector a = At(sides[i].entity(1)), b = At(sides[(i + 1) % sides.size()].entity(1));
+        if((a.y > x.y) == (b.y > x.y)) continue;
+        double at = a.x + (x.y - a.y) * (b.x - a.x) / (b.y - a.y);
+        if(x.x < max(min(a.x, b.x), min(max(a.x, b.x), at))) in = !in;
+    }
+    return in;
+}
+
+// How far a place is inside a polygon; as negative, how far out. Touching is
+// nothing.
+static double InBy(Vector x, const std::vector<hRequest> &b) {
+    double gap = GapToSides(x, b);
+    return (InPolygon(x, b) || gap < 1e-9) ? gap : -gap;
+}
+
+// How far each place along one polygon is inside another, the least; as
+// negative, how far out the furthest out is: from places along it, then
+// exactly, either side of the least of those.
+static double LeastInside(const std::vector<hRequest> &a, const std::vector<hRequest> &b) {
+    const int STEPS = 200;
+    double least = VERY_POSITIVE, at = 0;
+    hRequest side = a[0];
+    for(hRequest hr : a) {
+        Vector p = At(hr.entity(1)), q = At(hr.entity(2));
+        for(int i = 0; i <= STEPS; i++) {
+            double in = InBy(p.Plus(q.Minus(p).ScaledBy((double)i / STEPS)), b);
+            if(in < least) {
+                least = in;
+                at = (double)i / STEPS;
+                side = hr;
+            }
+        }
+    }
+    Vector p = At(side.entity(1)), q = At(side.entity(2));
+    auto f = [&](double s) { return InBy(p.Plus(q.Minus(p).ScaledBy(s)), b); };
+    const double g = (sqrt(5.0) - 1) / 2;
+    for(double lo0 : { at - 1.0 / STEPS, at }) {
+        double lo = max(0.0, lo0), hi = min(1.0, lo0 + 1.0 / STEPS);
+        double x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo), f1 = f(x1), f2 = f(x2);
+        for(int it = 0; it < 60; it++) {
+            if(f1 < f2) {
+                hi = x2;
+                x2 = x1;
+                f2 = f1;
+                x1 = hi - g * (hi - lo);
+                f1 = f(x1);
+            } else {
+                lo = x1;
+                x1 = x2;
+                f1 = f2;
+                x2 = lo + g * (hi - lo);
+                f2 = f(x2);
+            }
+        }
+        least = min(least, min(f1, f2));
+    }
+    return least;
+}
+
+// Whether all of one polygon is inside another, by a margin at least.
+static bool AllInside(const std::vector<hRequest> &a, const std::vector<hRequest> &b,
+                      double margin) {
+    // As closely as a rule's kept to: within a tenth of a micron.
+    return LeastInside(a, b) > margin - 1.1e-4;
+}
+
+// Two rigid bodies, each as a whole by one of its sides, kept apart: the one
+// dragged stops at the other, held still; or, the other free, pushes it.
+TEST_CASE(rigid_bodies_apart) {
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    std::vector<hRequest> a = RigidTriangle(Vector::From(10, 0, 0), Vector::From(14, 0, 0),
+                                            Vector::From(12, 3, 0));
+    std::vector<hRequest> b = RigidTriangle(Vector::From(-2, -2, 0), Vector::From(2, -2, 0),
+                                            Vector::From(0, 2, 0));
+    CHECK_TRUE(SS.RigidBodiesOf(SS.GW.activeGroup).size() == 2);
+    // The second held where it is.
+    std::vector<hConstraint> held = Hold(b);
+    CHECK_TRUE(Solved());
+    hConstraint hc = Rule(Constraint::Type::OVERLAP_APART, a[0].entity(0), b[1].entity(0), 0.5);
+    CHECK_TRUE(!Broken(hc) && Solved());
+    DragTo(a[0].entity(1), Vector::From(0, 0, 0));
+    CHECK_TRUE(Solved() && !Broken(hc));
+    CHECK_TRUE(PolygonsGap(a, b) > 0.5 - 1e-4);
+    CHECK_EQ_EPS(At(a[0].entity(1)).Minus(At(a[0].entity(2))).Magnitude(), 4);
+
+    // Let go, the second is pushed along, as a whole, still apart.
+    LetGo(held);
+    Vector was = At(b[0].entity(1));
+    DragTo(a[0].entity(1), Vector::From(-10, 0, 0));
+    CHECK_TRUE(Solved() && !Broken(hc));
+    CHECK_TRUE(PolygonsGap(a, b) > 0.5 - 1e-4);
+    CHECK_TRUE(!At(b[0].entity(1)).Equals(was, 1e-3));
+    CHECK_EQ_EPS(At(b[0].entity(1)).Minus(At(b[0].entity(2))).Magnitude(), 4);
+}
+
+// Two rigid bodies joined at a corner, as links of an arm are: they always
+// touch there, so kept apart, the rule's broken, shown so, and the rest solved.
+TEST_CASE(rigid_bodies_joined_cant_be_apart) {
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    std::vector<hRequest> a = RigidTriangle(Vector::From(0, 0, 0), Vector::From(4, 0, 0),
+                                            Vector::From(2, 3, 0));
+    std::vector<hRequest> b = RigidTriangle(Vector::From(4, 0, 0), Vector::From(8, 0, 0),
+                                            Vector::From(6, 3, 0));
+    CHECK_TRUE(SS.RigidBodiesOf(SS.GW.activeGroup).size() == 2);
+    Constraint::ConstrainCoincident(a[0].entity(2), b[0].entity(1));
+    Regenerate();
+    hConstraint hc = Rule(Constraint::Type::OVERLAP_APART, a[1].entity(0), b[1].entity(0));
+    CHECK_TRUE(Broken(hc));
+    CHECK_TRUE(Solved());
+}
+
+// A rigid polygon kept inside another, an L, by a margin: dragged out, it
+// stays in, turning as it must; into the L's notch, it stays at the inside
+// corner; and round it, into the L's other arm. And the L let go, it's
+// carried along by the one inside.
+TEST_CASE(rigid_body_inside_rigid_body) {
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    std::vector<hRequest> l = RigidPolygon({ Vector::From(0, 0, 0), Vector::From(10, 0, 0),
+                                             Vector::From(10, 4, 0), Vector::From(4, 4, 0),
+                                             Vector::From(4, 10, 0), Vector::From(0, 10, 0) });
+    std::vector<hRequest> a = RigidTriangle(Vector::From(6, 1, 0), Vector::From(8, 1, 0),
+                                            Vector::From(7, 2.5, 0));
+    CHECK_TRUE(SS.RigidBodiesOf(SS.GW.activeGroup).size() == 2);
+    std::vector<hConstraint> held = Hold(l);
+    CHECK_TRUE(Solved());
+    hConstraint hc = Rule(Constraint::Type::OVERLAP_INSIDE, a[0].entity(0), l[2].entity(0), 0.5);
+    CHECK_TRUE(SS.OverlapSideIsRegion(*SK.GetConstraint(hc), true));
+    CHECK_TRUE(!Broken(hc) && Solved() && AllInside(a, l, 0.5));
+
+    DragTo(a[0].entity(1), Vector::From(20, 1, 0));
+    CHECK_TRUE(Solved() && !Broken(hc) && AllInside(a, l, 0.5));
+    CHECK_EQ_EPS(At(a[0].entity(1)).Minus(At(a[0].entity(2))).Magnitude(), 2);
+
+    DragTo(a[0].entity(1), Vector::From(8, 8, 0));
+    CHECK_TRUE(Solved() && !Broken(hc) && AllInside(a, l, 0.5));
+
+    DragTo(a[0].entity(1), Vector::From(2, 8, 0));
+    CHECK_TRUE(Solved() && !Broken(hc) && AllInside(a, l, 0.5));
+    Vector mid = At(a[0].entity(1)).Plus(At(a[1].entity(1))).Plus(At(a[2].entity(1)))
+                     .ScaledBy(1.0 / 3);
+    CHECK_TRUE(mid.y > 4.5);
+
+    LetGo(held);
+    Vector was = At(l[0].entity(1));
+    DragTo(a[0].entity(1), Vector::From(-20, 8, 0));
+    CHECK_TRUE(Solved() && !Broken(hc) && AllInside(a, l, 0.5));
+    CHECK_TRUE(At(l[0].entity(1)).x < was.x - 5);
+    CHECK_EQ_EPS(At(l[0].entity(1)).Minus(At(l[0].entity(2))).Magnitude(), 10);
+}
+
+// A polygon of n corners round c, at radius r, turned by turn: as regular as
+// it is, or each corner out or in by up to wobble of r, from a seed; or a
+// star, every other corner in to half the way.
+static std::vector<Vector> Polygon(Vector c, int n, double r, double turn, double wobble,
+                                   bool star, unsigned seed) {
+    std::vector<Vector> corners;
+    for(int k = 0; k < n; k++) {
+        seed = seed * 1103515245u + 12345u;
+        double jitter = wobble * (((seed >> 8) % 2001) / 1000.0 - 1);
+        double rk = r * (1 + jitter) * ((star && k % 2 == 1) ? 0.5 : 1),
+               t = turn + 2 * PI * k / n;
+        corners.push_back(c.Plus(Vector::From(rk * cos(t), rk * sin(t), 0)));
+    }
+    return corners;
+}
+
+struct PolygonShape {
+    int    n;
+    double wobble;
+    bool   star;
+};
+
+// A rigid polygon kept inside another, each of these shapes, by these
+// margins: dragged by its corners every way, out and in, in steps and in one,
+// with the outer one held, or not. How many drags left it so, of how many,
+// and the furthest past the margin any did.
+static void InsideAnyPolygon(Test::Helper *helper, const std::vector<PolygonShape> &outers,
+                             const std::vector<PolygonShape> &inners,
+                             const std::vector<double> &margins, int drags,
+                             int *failed, int *total, double *worst, int from = 0) {
+    *failed = *total = 0;
+    *worst = 0;
+    int ci = from;
+    for(const PolygonShape &o : outers) {
+        for(const PolygonShape &in : inners) {
+            for(double margin : margins) {
+                ci++;
+                if(!helper->CheckLoad(__FILE__, __LINE__, "workplane.slvs")) return;
+                Clean();
+                std::vector<hRequest> b = RigidPolygon(Polygon(Vector::From(0, 0, 0), o.n, 10,
+                                                               PI / 2, o.wobble, o.star, ci));
+                double rIn = o.star ? 1.6 : (o.n == 3 ? 2.5 : 3.5);
+                std::vector<hRequest> a = RigidPolygon(Polygon(Vector::From(0, 0, 0), in.n, rIn,
+                                                               0.3 * ci, in.wobble, false,
+                                                               7 * ci));
+                if(ci % 4 != 0) Hold(b);
+                hConstraint hc = Rule(Constraint::Type::OVERLAP_INSIDE, a[0].entity(0),
+                                      b[0].entity(0), margin);
+                for(int i = 0; i < drags; i++) {
+                    double t = 2 * PI * i / drags + 0.1 * ci;
+                    Vector to = Vector::From(30 * cos(t), 30 * sin(t), 0);
+                    if(i % 3 == 2) to = Vector::From(2 * cos(t), 2 * sin(t), 0);
+                    DragTo(a[i % in.n].entity(1), to, (i % 5 == 4) ? 1 : 10);
+                    (*total)++;
+                    double least = LeastInside(a, b);
+                    if(!Solved() || Broken(hc) || least < margin - 1.1e-4) {
+                        (*failed)++;
+                        *worst = max(*worst, margin - least);
+                        printf("outer %d%s, inner %d, margin %.1f, drag %d: solved=%d "
+                               "broken=%d, least in %.4g\n", o.n, o.star ? " star" : "", in.n,
+                               margin, i, Solved(), Broken(hc), least);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Kept inside polygons of any number of sides, regular or not, convex or
+// not, a rigid polygon dragged every way never leaves, nor comes nearer the
+// edge than its margin.
+TEST_CASE(inside_any_polygon) {
+    CHECK_LOAD("workplane.slvs");
+    int failed, total;
+    double worst;
+    InsideAnyPolygon(helper, { { 3, 0, false }, { 5, 0, false }, { 8, 0, false }, { 12, 0, false },
+                       { 8, 0.3, false }, { 10, 0, true } },
+                     { { 3, 0, false }, { 5, 0, false } }, { 0.0, 0.5 }, 6,
+                     &failed, &total, &worst);
+    CHECK_TRUE(failed == 0);
+    CHECK_TRUE(total == 6 * 2 * 2 * 6);
+}
+
+// Those found to get out, held with a corner level with a side of what
+// they're in, or where two of its sides meet, or a level side, which a line
+// across from there once crossed wrongly: just as they were, now held.
+TEST_CASE(inside_held_level_with_a_side) {
+    CHECK_LOAD("workplane.slvs");
+    int failed, total, all = 0;
+    double worst;
+    InsideAnyPolygon(helper, { { 3, 0, false } }, { { 9, 0, false } }, { 0.0 }, 16,
+                     &failed, &total, &worst, 12);
+    all += failed;
+    InsideAnyPolygon(helper, { { 6, 0, false } }, { { 3, 0, false } }, { 0.0 }, 16,
+                     &failed, &total, &worst, 45);
+    all += failed;
+    InsideAnyPolygon(helper, { { 20, 0, true } }, { { 4, 0, false } }, { 0.0 }, 16,
+                     &failed, &total, &worst, 318);
+    all += failed;
+    InsideAnyPolygon(helper, { { 20, 0, true } }, { { 6, 0.3, false } }, { 0.0 }, 16,
+                     &failed, &total, &worst, 324);
+    all += failed;
+    CHECK_TRUE(all == 0);
+}
+
+// And many more, only if asked for, by OVERLAP_EXPLORE.
+TEST_CASE(inside_every_polygon) {
+    if(!getenv("OVERLAP_EXPLORE")) return;
+    CHECK_LOAD("workplane.slvs");
+    std::vector<PolygonShape> outers;
+    for(int n = 3; n <= 16; n++) outers.push_back({ n, 0, false });
+    for(int n : { 5, 8, 11, 15 }) outers.push_back({ n, 0.3, false });
+    for(int n : { 8, 10, 14, 20 }) outers.push_back({ n, 0, true });
+    outers.push_back({ 12, 0.2, true });
+    int failed, total;
+    double worst;
+    InsideAnyPolygon(helper, outers, { { 3, 0, false }, { 4, 0, false }, { 5, 0, false },
+                               { 6, 0.3, false }, { 9, 0, false } },
+                     { 0.0, 0.25, 0.5 }, 16, &failed, &total, &worst);
+    printf("%d of %d drags failed; worst %.4g past the margin\n", failed, total, worst);
+    CHECK_TRUE(failed == 0);
+}
+
+// Kept apart from polygons, convex or not, a rigid polygon dragged right
+// through them stops outside, never nearer than the margin.
+TEST_CASE(apart_any_polygon) {
+    CHECK_LOAD("workplane.slvs");
+    int ci = 0;
+    for(PolygonShape o : std::vector<PolygonShape>{ { 4, 0, false }, { 7, 0.3, false },
+                                                     { 10, 0, true } }) {
+        for(int m : { 3, 6 }) {
+            ci++;
+            CHECK_LOAD("workplane.slvs");
+            Clean();
+            std::vector<hRequest> b = RigidPolygon(Polygon(Vector::From(0, 0, 0), o.n, 5,
+                                                           PI / 2, o.wobble, o.star, ci));
+            Hold(b);
+            std::vector<hRequest> a = RigidPolygon(Polygon(Vector::From(12, 0, 0), m, 1.5, 0.2,
+                                                           0, false, ci));
+            hConstraint hc = Rule(Constraint::Type::OVERLAP_APART, a[0].entity(0),
+                                  b[0].entity(0), 0.5);
+            CHECK_TRUE(!Broken(hc));
+            for(int i = 0; i < 8; i++) {
+                double t = PI + 2 * PI * i / 8;
+                DragTo(a[0].entity(1), Vector::From(12 * cos(t), 12 * sin(t), 0).ScaledBy(-1),
+                       (i % 4 == 3) ? 1 : 12);
+                CHECK_TRUE(Solved() && !Broken(hc));
+                CHECK_TRUE(PolygonsGap(a, b) > 0.5 - 1.1e-4);
+                CHECK_TRUE(!InPolygon(At(a[0].entity(1)), b));
+            }
+        }
+    }
+}
+
+// Kept not all inside polygons, convex or not, a rigid polygon dragged to
+// their middles keeps a corner out, by the margin at least.
+TEST_CASE(not_inside_any_polygon) {
+    CHECK_LOAD("workplane.slvs");
+    int ci = 0;
+    for(PolygonShape o : std::vector<PolygonShape>{ { 3, 0, false }, { 6, 0, false },
+                                                     { 9, 0.3, false }, { 12, 0, true } }) {
+        ci++;
+        CHECK_LOAD("workplane.slvs");
+        Clean();
+        std::vector<hRequest> b = RigidPolygon(Polygon(Vector::From(0, 0, 0), o.n, 6, PI / 2,
+                                                       o.wobble, o.star, ci));
+        Hold(b);
+        std::vector<hRequest> a = RigidPolygon(Polygon(Vector::From(14, 0, 0), 4, 1.5, 0.4, 0,
+                                                       false, ci));
+        hConstraint hc = Rule(Constraint::Type::OVERLAP_NOT_INSIDE, a[0].entity(0),
+                              b[0].entity(0), 0.5);
+        CHECK_TRUE(!Broken(hc));
+        for(Vector to : { Vector::From(0, 0, 0), Vector::From(1, 1, 0), Vector::From(-1, 0.5, 0) }) {
+            DragTo(a[0].entity(1), to, 15);
+            CHECK_TRUE(Solved() && !Broken(hc));
+            CHECK_TRUE(-LeastInside(a, b) > 0.5 - 1.1e-4);
+        }
+    }
+}
+
+// Kept inside a rigid outline of lines and arcs, a stadium, a rigid triangle
+// dragged every way stays in, by its margin, round the arcs as along the
+// lines.
+TEST_CASE(inside_lines_and_arcs) {
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    // The stadium: round the ends at (-4, 0) and (4, 0), of radius 3.
+    auto arc = [](Vector c, Vector from, Vector to) {
+        hRequest hr = SS.GW.AddRequest(Request::Type::ARC_OF_CIRCLE, /*rememberForUndo=*/false);
+        SK.GetEntity(hr.entity(1))->PointForceTo(c);
+        SK.GetEntity(hr.entity(2))->PointForceTo(from);
+        SK.GetEntity(hr.entity(3))->PointForceTo(to);
+        return hr;
+    };
+    hRequest top = AddLine(Vector::From(4, 3, 0), Vector::From(-4, 3, 0)),
+             left = arc(Vector::From(-4, 0, 0), Vector::From(-4, 3, 0), Vector::From(-4, -3, 0)),
+             bottom = AddLine(Vector::From(-4, -3, 0), Vector::From(4, -3, 0)),
+             right = arc(Vector::From(4, 0, 0), Vector::From(4, -3, 0), Vector::From(4, 3, 0));
+    Constraint::ConstrainCoincident(top.entity(2), left.entity(2));
+    Constraint::ConstrainCoincident(left.entity(3), bottom.entity(1));
+    Constraint::ConstrainCoincident(bottom.entity(2), right.entity(2));
+    Constraint::ConstrainCoincident(right.entity(3), top.entity(1));
+    Regenerate();
+    CHECK_TRUE(SS.MakeRigid({ top.entity(0), left.entity(0), bottom.entity(0), right.entity(0) }));
+    Regenerate();
+    std::vector<hRequest> outline = { top, bottom };
+    std::vector<hConstraint> held = Hold(outline);
+    std::vector<hRequest> a = RigidTriangle(Vector::From(-1, -1, 0), Vector::From(1, -1, 0),
+                                            Vector::From(0, 1, 0));
+    hConstraint hc = Rule(Constraint::Type::OVERLAP_INSIDE, a[0].entity(0), left.entity(0), 0.5);
+    CHECK_TRUE(SS.OverlapSideIsRegion(*SK.GetConstraint(hc), true));
+    CHECK_TRUE(!Broken(hc));
+    // How far in, along the triangle, at least: a stadium is all within its
+    // radius of the line between its ends' centres.
+    auto leastIn = [&]() {
+        Vector c1 = At(left.entity(1)), c2 = At(right.entity(1));
+        double least = VERY_POSITIVE;
+        for(Vector x : AlongSides(a)) {
+            Vector d = c2.Minus(c1);
+            double s = max(0.0, min(1.0, x.Minus(c1).Dot(d) / d.MagSquared()));
+            least = min(least, 3 - x.Minus(c1.Plus(d.ScaledBy(s))).Magnitude());
+        }
+        return least;
+    };
+    for(int i = 0; i < 12; i++) {
+        double t = 2 * PI * i / 12 + 0.2;
+        DragTo(a[i % 3].entity(1), Vector::From(20 * cos(t), 20 * sin(t), 0), (i % 4 == 3) ? 1 : 10);
+        CHECK_TRUE(Solved() && !Broken(hc));
+        CHECK_TRUE(leastIn() > 0.5 - 1.1e-4);
+    }
+}
+
+// How long a rule takes to judge, and a drag step to solve with one, for
+// shapes of so many sides: only asked for, by OVERLAP_TIMING, and shown.
+static double Microseconds(const std::function<void()> &f, int times) {
+    auto start = std::chrono::steady_clock::now();
+    for(int i = 0; i < times; i++) f();
+    std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
+    return took.count() / times;
+}
+
+TEST_CASE(timing) {
+    if(!getenv("OVERLAP_TIMING")) return;
+    struct Case { const char *what; int outer, inner; bool rigidOuter; Constraint::Type type; };
+    std::vector<Case> cases = {
+        { "12-gon in 12-gon, rigid",   12,   12, true,  Constraint::Type::OVERLAP_INSIDE },
+        { "triangle in 100-gon",       100,  3,  false, Constraint::Type::OVERLAP_INSIDE },
+        { "triangle in 1000-gon",      1000, 3,  false, Constraint::Type::OVERLAP_INSIDE },
+        { "40-gon in 400-gon",         400,  40, false, Constraint::Type::OVERLAP_INSIDE },
+        { "triangle apart from 400-gon", 400, 3, false, Constraint::Type::OVERLAP_APART },
+    };
+    for(const Case &k : cases) {
+        CHECK_LOAD("workplane.slvs");
+        Clean();
+        std::vector<Vector> outer = Polygon(Vector::From(0, 0, 0), k.outer, 10, PI / 2, 0, false, 1);
+        std::vector<hRequest> b;
+        if(k.rigidOuter) {
+            b = RigidPolygon(outer);
+        } else {
+            // Fixed where it is, every corner, as a loop of lines.
+            for(size_t i = 0; i < outer.size(); i++) {
+                b.push_back(FixedLine(outer[i], outer[(i + 1) % outer.size()]));
+            }
+            Regenerate();
+        }
+        Vector at = (k.type == Constraint::Type::OVERLAP_APART) ? Vector::From(14, 0, 0)
+                                                                 : Vector::From(0, 0, 0);
+        std::vector<hRequest> a = RigidPolygon(Polygon(at, k.inner, 2, 0.3, 0, false, 2));
+        if(k.rigidOuter) Hold(b);
+        double plain = Microseconds([&]() { Regenerate(); }, 10);
+        hConstraint hc = Rule(k.type, a[0].entity(0), b[0].entity(0), 0.5);
+        double judge = Microseconds([&]() { SS.OverlapBrokenNow(*SK.GetConstraint(hc)); }, 50);
+        double held = Microseconds([&]() { Regenerate(); }, 10);
+        // Dragged out, to be held at the edge, every step.
+        Vector to = (k.type == Constraint::Type::OVERLAP_APART) ? Vector::From(0, 0, 0)
+                                                                 : Vector::From(30, 3, 0);
+        double drag = Microseconds([&]() { DragTo(a[0].entity(1), to, 20); }, 1) / 21;
+        printf("%-30s judge %9.1f us   regenerate %9.1f us (without the rule %9.1f)   "
+               "drag step %9.1f us   broken=%d\n",
+               k.what, judge, held, plain, drag, Broken(hc));
     }
 }
 

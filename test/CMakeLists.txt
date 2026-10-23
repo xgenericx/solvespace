@@ -40,6 +40,7 @@ set(testsuite_SOURCES
     constraint/limits/test.cpp
     constraint/clearance/test.cpp
     constraint/overlap/test.cpp
+    constraint/overlapgeom/test.cpp
     constraint/eq_len_pt_line_d/test.cpp
     constraint/eq_pt_ln_distances/test.cpp
     constraint/equal_angle/test.cpp

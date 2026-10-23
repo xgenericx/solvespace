@@ -2,81 +2,69 @@
 // Overlap rules: between two things, each a point or a curve, or what it's
 // part of, a closed loop, filled, or a rigid body; that the first is always
 // all inside the second, always overlaps it, never overlaps it, or is never
-// all inside it. Measured from the curves as they are, finely, then exactly;
-// and where a solve breaks one, held where the two touch, as a stop, as a
-// limit is: there, the place on each, held so far apart along the way across,
-// as an equation, and solved again; till none is broken, or it can't be.
+// all inside it. Measured from the curves as they are, as pieces, exactly
+// where they can be (see overlapgeom.h); and where a solve breaks one, held
+// where the two touch, as a stop, as a limit is: there, the place on each,
+// held so far apart along the way across, as an equation, and solved again;
+// till none is broken, or it can't be.
+//
+// What each side is, which curves, joined how, is found once, and kept till
+// the sketch is made of something else; and its pieces, made again only when
+// what they're made from has changed, the tree round them refitted, not
+// built again.
 //-----------------------------------------------------------------------------
-#include <functional>
 #include <tuple>
 #include "solvespace.h"
+#include "overlapgeom.h"
 
 namespace SolveSpace {
 
+using OverlapGeom::Piece;
+using OverlapGeom::Hit;
+using OverlapGeom::Geometry;
+using OverlapGeom::PairHit;
+using OverlapGeom::Extreme;
+
 namespace {
 
-// What it's all measured in: a workplane, flattened onto it, where what's
+// What it's all measured in: a workplane, as x and y across it, where what's
 // closed is filled; or 3d, where nothing is.
 struct Frame {
     bool   flat = false;
     Vector o, n, u, v;
-    Vector Flat(Vector p) const {
+    Vector In(Vector p) const {
         if(!flat) return p;
-        return p.Minus(n.ScaledBy(p.Minus(o).Dot(n)));
-    }
-    Point2d In2d(Vector p) const {
         Vector d = p.Minus(o);
-        return Point2d::From(d.Dot(u), d.Dot(v));
+        return Vector::From(d.Dot(u), d.Dot(v), 0);
+    }
+    Vector InWay(Vector d) const {
+        return flat ? Vector::From(d.Dot(u), d.Dot(v), 0) : d;
+    }
+    Vector Out(Vector p) const {
+        return flat ? o.Plus(u.ScaledBy(p.x)).Plus(v.ScaledBy(p.y)) : p;
+    }
+    Vector OutWay(Vector d) const {
+        return flat ? u.ScaledBy(d.x).Plus(v.ScaledBy(d.y)) : d;
+    }
+    bool Same(const Frame &f) const {
+        auto same = [](Vector a, Vector b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        return flat == f.flat && (!flat || (same(o, f.o) && same(n, f.n) &&
+                                            same(u, f.u) && same(v, f.v)));
     }
 };
 
-// A point, or a curve, as a way along it: on a line, 0 to 1; on a circle or
-// an arc, the angle; on a cubic, its own t. And places along it, as close
-// together as finds what's nearest, flattened.
-struct Curve {
-    hEntity             h;
-    int                 type = 0;   // 0 point, 1 line, 2 circle or arc, 3 cubic
-    bool                closed = false;
-    double              t0 = 0, t1 = 0;
-    Vector              p, c, u, v;
-    double              r = 0;
-    std::vector<double> ts;
-    std::vector<Vector> at;
-    Vector              lo, hi;
-
-    Vector At3d(double t) const {
-        switch(type) {
-            case 0: return p;
-            case 1: return SK.GetEntity(SK.GetEntity(h)->point[0])->PointGetNum().Plus(
-                        SK.GetEntity(SK.GetEntity(h)->point[1])->PointGetNum().Minus(
-                            SK.GetEntity(SK.GetEntity(h)->point[0])->PointGetNum()).ScaledBy(t));
-            case 2: return c.Plus(u.ScaledBy(r * cos(t))).Plus(v.ScaledBy(r * sin(t)));
-            default: return SK.GetEntity(h)->CubicAtNum(t, 0);
-        }
+Frame FrameOf(const Constraint &c) {
+    Frame f;
+    Entity *w = SK.entity.FindByIdNoOops(c.workplane);
+    if(w && w->IsWorkplane()) {
+        f.flat = true;
+        f.o = w->WorkplaneGetOffset();
+        f.n = w->Normal()->NormalN();
+        f.u = w->Normal()->NormalU();
+        f.v = w->Normal()->NormalV();
     }
-    double Wrap(double t) const {
-        if(!closed || type != 2) return max(t0, min(t1, t));
-        double span = t1 - t0;
-        while(t < t0) t += span;
-        while(t > t1) t -= span;
-        return t;
-    }
-    ConstraintBase::OverlapWitness Witness(double t) const {
-        ConstraintBase::OverlapWitness w = {};
-        w.entity = h;
-        w.t = t;
-        if(type == 2) w.dir = At3d(t).Minus(c).WithMagnitude(1);
-        return w;
-    }
-};
-
-struct Shape {
-    std::vector<Curve>                  curves;
-    bool                                region = false;
-    std::vector<std::vector<Point2d>>   loops;
-    Vector                              lo, hi;
-    double Size() const { return max(hi.Minus(lo).Magnitude(), 1e3 * LENGTH_EPS); }
-};
+    return f;
+}
 
 bool IsCurveType(const Entity *e) {
     switch(e->type) {
@@ -91,339 +79,41 @@ bool IsCurveType(const Entity *e) {
     }
 }
 
-// Its places, flattened, and the box round them.
-bool MakeCurve(hEntity he, const Frame &f, Curve *cv) {
-    Entity *e = SK.entity.FindByIdNoOops(he);
-    if(!e) return false;
-    cv->h = he;
-    if(e->IsPoint()) {
-        cv->type = 0;
-        cv->p = e->PointGetNum();
-        cv->ts = { 0 };
-    } else if(e->type == Entity::Type::LINE_SEGMENT) {
-        cv->type = 1;
-        cv->t0 = 0;
-        cv->t1 = 1;
-        cv->ts = { 0, 1 };
-    } else if(e->type == Entity::Type::CIRCLE || e->type == Entity::Type::ARC_OF_CIRCLE) {
-        cv->type = 2;
-        Quaternion q = e->Normal()->NormalGetNum();
-        cv->u = q.RotationU();
-        cv->v = q.RotationV();
-        cv->c = SK.GetEntity(e->point[0])->PointGetNum();
-        cv->r = e->CircleGetRadiusNum();
-        double dtheta = 2 * PI;
-        if(e->type == Entity::Type::ARC_OF_CIRCLE) {
-            double ta, tb;
-            e->ArcGetAngles(&ta, &tb, &dtheta);
-            cv->t0 = ta;
-        } else {
-            cv->t0 = 0;
-            cv->closed = true;
-        }
-        cv->t1 = cv->t0 + dtheta;
-        int n = max(4, (int)ceil(96 * dtheta / (2 * PI)));
-        for(int i = 0; i <= n; i++) cv->ts.push_back(cv->t0 + dtheta * i / n);
-    } else if(e->type == Entity::Type::CUBIC || e->type == Entity::Type::CUBIC_PERIODIC) {
-        cv->type = 3;
-        cv->closed = (e->type == Entity::Type::CUBIC_PERIODIC);
-        int segments = e->CubicSegments();
-        cv->t0 = 0;
-        cv->t1 = segments;
-        int n = 24 * segments;
-        for(int i = 0; i <= n; i++) cv->ts.push_back((double)segments * i / n);
-    } else {
-        return false;
-    }
-    cv->lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
-    cv->hi = cv->lo.ScaledBy(-1);
-    for(double t : cv->ts) {
-        Vector p = f.Flat(cv->At3d(t));
-        cv->at.push_back(p);
-        cv->lo = Vector::From(min(cv->lo.x, p.x), min(cv->lo.y, p.y), min(cv->lo.z, p.z));
-        cv->hi = Vector::From(max(cv->hi.x, p.x), max(cv->hi.y, p.y), max(cv->hi.z, p.z));
-    }
-    return true;
-}
-
-double BoxGap(const Vector &alo, const Vector &ahi, const Vector &blo, const Vector &bhi) {
-    double dx = max(0.0, max(alo.x - bhi.x, blo.x - ahi.x)),
-           dy = max(0.0, max(alo.y - bhi.y, blo.y - ahi.y)),
-           dz = max(0.0, max(alo.z - bhi.z, blo.z - ahi.z));
-    return sqrt(dx * dx + dy * dy + dz * dz);
-}
-
-// The nearest places on two short lines, as how far along each.
-double SegmentGap(Vector p1, Vector q1, Vector p2, Vector q2, double *s, double *t) {
-    Vector d1 = q1.Minus(p1), d2 = q2.Minus(p2), r = p1.Minus(p2);
-    double a = d1.Dot(d1), e = d2.Dot(d2), ff = d2.Dot(r);
-    if(a <= 1e-30 && e <= 1e-30) {
-        *s = *t = 0;
-        return r.Magnitude();
-    }
-    if(a <= 1e-30) {
-        *s = 0;
-        *t = max(0.0, min(1.0, ff / e));
-    } else {
-        double c = d1.Dot(r);
-        if(e <= 1e-30) {
-            *t = 0;
-            *s = max(0.0, min(1.0, -c / a));
-        } else {
-            double b = d1.Dot(d2), den = a * e - b * b;
-            *s = (den > 1e-30) ? max(0.0, min(1.0, (b * ff - c * e) / den)) : 0;
-            *t = (b * *s + ff) / e;
-            if(*t < 0) {
-                *t = 0;
-                *s = max(0.0, min(1.0, -c / a));
-            } else if(*t > 1) {
-                *t = 1;
-                *s = max(0.0, min(1.0, (b - c) / a));
-            }
-        }
-    }
-    return p1.Plus(d1.ScaledBy(*s)).Minus(p2.Plus(d2.ScaledBy(*t))).Magnitude();
-}
-
-// Least of f between lo and hi, near where it's least: by golden sections.
-double Golden(const std::function<double(double)> &f, double lo, double hi, double *best) {
-    const double g = (sqrt(5.0) - 1) / 2;
-    double x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo), f1 = f(x1), f2 = f(x2);
-    for(int i = 0; i < 40 && hi - lo > 1e-12; i++) {
-        if(f1 < f2) {
-            hi = x2;
-            x2 = x1;
-            f2 = f1;
-            x1 = hi - g * (hi - lo);
-            f1 = f(x1);
-        } else {
-            lo = x1;
-            x1 = x2;
-            f1 = f2;
-            x2 = lo + g * (hi - lo);
-            f2 = f(x2);
-        }
-    }
-    double x = (f1 < f2) ? x1 : x2;
-    *best = min(f1, f2);
-    return x;
-}
-
-// Between the places either side of the one at i.
-void Bracket(const Curve &cv, int i, double *lo, double *hi) {
-    int n = (int)cv.ts.size();
-    *lo = cv.ts[max(0, i - 1)];
-    *hi = cv.ts[min(n - 1, i + 1)];
-    if(cv.closed && cv.type == 2) {
-        double step = (cv.t1 - cv.t0) / (n - 1);
-        *lo = cv.ts[i] - step;
-        *hi = cv.ts[i] + step;
-    }
-}
-
-// The nearest place on any of a shape's curves to p: which, where along it,
-// and how far.
-struct Near {
-    int    curve = -1;
-    double t = 0, d = VERY_POSITIVE;
-    Vector at;
-};
-Near NearestTo(const Shape &s, Vector p, const Frame &f) {
-    Near best;
-    for(size_t i = 0; i < s.curves.size(); i++) {
-        const Curve &cv = s.curves[i];
-        if(BoxGap(cv.lo, cv.hi, p, p) > best.d) continue;
-        if(cv.type == 0) {
-            double d = cv.at[0].Minus(p).Magnitude();
-            if(d < best.d) {
-                best.curve = (int)i;
-                best.d = d;
-                best.at = cv.at[0];
-            }
-            continue;
-        }
-        int bi = -1;
-        double bs = 0, bd = VERY_POSITIVE, dummy;
-        for(size_t k = 0; k + 1 < cv.at.size(); k++) {
-            double s1;
-            double d = SegmentGap(cv.at[k], cv.at[k + 1], p, p, &s1, &dummy);
-            if(d < bd) {
-                bd = d;
-                bi = (int)k;
-                bs = s1;
-            }
-        }
-        if(bi < 0 || bd > best.d + 1e-9) continue;
-        // Then exactly, along the curve itself.
-        int ki = (bs < 0.5) ? bi : bi + 1;
-        double lo, hi, fbest;
-        Bracket(cv, ki, &lo, &hi);
-        double t = Golden([&](double x) {
-            return f.Flat(cv.At3d(cv.Wrap(x))).Minus(p).MagSquared();
-        }, lo, hi, &fbest);
-        t = cv.Wrap(t);
-        Vector at = f.Flat(cv.At3d(t));
-        double d = at.Minus(p).Magnitude();
-        if(d < best.d) {
-            best.curve = (int)i;
-            best.t = t;
-            best.d = d;
-            best.at = at;
-        }
-    }
-    return best;
-}
-
-// The nearest places on two shapes' curves, exactly, and how far apart.
-struct Pair {
-    Near a, b;
-    double d = VERY_POSITIVE;
-};
-Pair NearestPair(const Shape &A, const Shape &B, const Frame &f) {
-    Pair best;
-    int ia = -1, ib = -1, ka = 0, kb = 0;
-    double sa = 0, sb = 0;
-    for(size_t i = 0; i < A.curves.size(); i++) {
-        const Curve &ca = A.curves[i];
-        for(size_t j = 0; j < B.curves.size(); j++) {
-            const Curve &cb = B.curves[j];
-            if(BoxGap(ca.lo, ca.hi, cb.lo, cb.hi) > best.d) continue;
-            size_t na = max((size_t)1, ca.at.size() - 1), nb = max((size_t)1, cb.at.size() - 1);
-            for(size_t k = 0; k < na; k++) {
-                Vector a0 = ca.at[k], a1 = ca.at[min(k + 1, ca.at.size() - 1)];
-                for(size_t m = 0; m < nb; m++) {
-                    Vector b0 = cb.at[m], b1 = cb.at[min(m + 1, cb.at.size() - 1)];
-                    double s, t, d = SegmentGap(a0, a1, b0, b1, &s, &t);
-                    if(d < best.d) {
-                        best.d = d;
-                        ia = (int)i;
-                        ib = (int)j;
-                        ka = (int)k;
-                        kb = (int)m;
-                        sa = s;
-                        sb = t;
-                    }
-                }
-            }
-        }
-    }
-    if(ia < 0) return best;
-    const Curve &ca = A.curves[ia], &cb = B.curves[ib];
-    auto start = [](const Curve &cv, int k, double s) {
-        if(cv.type == 0) return 0.0;
-        int n = (int)cv.ts.size();
-        double t0 = cv.ts[k], t1 = cv.ts[min(k + 1, n - 1)];
-        return t0 + (t1 - t0) * s;
+// What the sketch is made of, as one number: what's drawn, what's held
+// rigid, the groups; not where any of it is. The same, a side found in it is
+// still what it was.
+uint64_t StructureStamp() {
+    uint64_t h = 1469598103934665603ULL;
+    auto mix = [&](uint64_t x) {
+        h ^= x;
+        h *= 1099511628211ULL;
     };
-    double ta = start(ca, ka, sa), tb = start(cb, kb, sb);
-    // Nearer, each along its curve in turn, from where the other is.
-    // Within two places either way of where it is.
-    auto along = [&](const Curve &cv, double t, Vector to) {
-        if(cv.type == 0) return 0.0;
-        double step = (cv.t1 - cv.t0) / max(1, (int)cv.ts.size() - 1), fbest;
-        double x = Golden([&](double y) {
-            return f.Flat(cv.At3d(cv.Wrap(y))).Minus(to).MagSquared();
-        }, t - 2 * step, t + 2 * step, &fbest);
-        return cv.Wrap(x);
-    };
-    for(int it = 0; it < 8; it++) {
-        Vector pb = f.Flat(cb.At3d(tb));
-        ta = along(ca, ta, pb);
-        Vector pa = f.Flat(ca.At3d(ta));
-        tb = along(cb, tb, pa);
+    mix(SK.entity.n);
+    mix(SK.request.n);
+    for(const Request &r : SK.request) {
+        mix(r.h.v);
+        mix((uint64_t)r.type);
+        mix(r.construction);
+        mix(r.group.v);
+        mix(r.workplane.v);
+        mix((uint64_t)r.extraPoints);
     }
-    best.a.curve = ia;
-    best.a.t = ta;
-    best.a.at = f.Flat(ca.At3d(ta));
-    best.b.curve = ib;
-    best.b.t = tb;
-    best.b.at = f.Flat(cb.At3d(tb));
-    best.d = best.a.at.Minus(best.b.at).Magnitude();
-    return best;
-}
-
-bool InLoops(const Shape &s, const Frame &f, Vector p) {
-    Point2d q = f.In2d(p);
-    bool in = false;
-    for(const std::vector<Point2d> &loop : s.loops) {
-        size_t n = loop.size();
-        for(size_t i = 0, j = n - 1; i < n; j = i++) {
-            const Point2d &a = loop[i], &b = loop[j];
-            if((a.y > q.y) != (b.y > q.y) &&
-               q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) {
-                in = !in;
-            }
-        }
+    for(const Constraint &c : SK.constraint) {
+        if(c.type != Constraint::Type::RIGID) continue;
+        mix(c.h.v);
+        mix(c.ptA.v);
+        mix(c.ptB.v);
+        mix(c.entityA.v);
+        mix(c.entityB.v);
+        mix(c.entityC.v);
     }
-    return in;
-}
-
-// The way out of a region from a place on its edge: square to the curve
-// there, in the plane, away from inside.
-Vector OutwardAt(const Shape &s, const Frame &f, const Near &at) {
-    const Curve &cv = s.curves[at.curve];
-    double h = max(1e-7, 1e-6 * (cv.t1 - cv.t0));
-    Vector tangent = f.Flat(cv.At3d(cv.Wrap(at.t + h))).Minus(f.Flat(cv.At3d(cv.Wrap(at.t - h))));
-    Vector n = tangent.Cross(f.n);
-    if(n.Magnitude() < 1e-30) return Vector::From(0, 0, 0);
-    n = n.WithMagnitude(1);
-    double probe = max(1e2 * LENGTH_EPS, 1e-3 * s.Size());
-    if(InLoops(s, f, at.at.Plus(n.ScaledBy(probe)))) n = n.ScaledBy(-1);
-    return n;
-}
-
-// How far p is outside a region, or as negative, inside; with the nearest
-// place on its edge, and the way out there.
-double SignedGap(const Shape &s, const Frame &f, Vector p, Near *edge, Vector *out) {
-    *edge = NearestTo(s, p, f);
-    *out = OutwardAt(s, f, *edge);
-    double band = max(1e2 * LENGTH_EPS, 2e-3 * s.Size());
-    bool outside = (edge->d > band) ? !InLoops(s, f, p) : (p.Minus(edge->at).Dot(*out) >= 0);
-    return outside ? edge->d : -edge->d;
-}
-
-// Of a shape's places, the one furthest out of a region, or deepest in, and
-// how far; exactly, along its curve.
-struct Extreme {
-    int    curve = -1;
-    double t = 0, gap = 0;
-    Vector at;
-    Near   edge;
-    Vector out;
-};
-Extreme ExtremeGap(const Shape &A, const Shape &B, const Frame &f, bool outermost) {
-    Extreme best;
-    double sign = outermost ? -1 : 1;
-    double bestKey = VERY_POSITIVE;
-    int bestK = 0;
-    for(size_t i = 0; i < A.curves.size(); i++) {
-        const Curve &ca = A.curves[i];
-        for(size_t k = 0; k < ca.at.size(); k++) {
-            Near e;
-            Vector out;
-            double g = SignedGap(B, f, ca.at[k], &e, &out);
-            if(sign * g < bestKey) {
-                bestKey = sign * g;
-                best.curve = (int)i;
-                bestK = (int)k;
-                best.t = ca.ts[k];
-            }
-        }
+    for(const Group &g : SK.group) {
+        mix(g.h.v);
+        mix((uint64_t)g.type);
+        mix(g.impEntity.n);
+        mix(g.fixedDrawing);
     }
-    if(best.curve < 0) return best;
-    const Curve &ca = A.curves[best.curve];
-    if(ca.type != 0) {
-        double lo, hi, fbest;
-        Bracket(ca, bestK, &lo, &hi);
-        best.t = ca.Wrap(Golden([&](double x) {
-            Near e;
-            Vector out;
-            return sign * SignedGap(B, f, f.Flat(ca.At3d(ca.Wrap(x))), &e, &out);
-        }, lo, hi, &fbest));
-    }
-    best.at = f.Flat(ca.At3d(best.t));
-    best.gap = SignedGap(B, f, best.at, &best.edge, &best.out);
-    return best;
+    return h;
 }
 
 // The curves of a group, and where their ends are, to find those joined end
@@ -458,6 +148,33 @@ bool EndsOf(const Entity *e, Ends *ends) {
     }
 }
 
+const double JOIN = 1e3 * LENGTH_EPS;
+
+// Grid cells round where ends are, to find those that meet quickly.
+struct EndGrid {
+    std::map<std::tuple<long long, long long, long long>, std::vector<int>> cells;
+    std::tuple<long long, long long, long long> Cell(Vector p) const {
+        return std::make_tuple((long long)floor(p.x / JOIN), (long long)floor(p.y / JOIN),
+                               (long long)floor(p.z / JOIN));
+    }
+    void Add(Vector p, int i) { cells[Cell(p)].push_back(i); }
+    template<class F>
+    void Near(Vector p, const F &f) const {
+        auto c = Cell(p);
+        for(long long dx = -1; dx <= 1; dx++) for(long long dy = -1; dy <= 1; dy++)
+        for(long long dz = -1; dz <= 1; dz++) {
+            auto it = cells.find(std::make_tuple(std::get<0>(c) + dx, std::get<1>(c) + dy,
+                                                 std::get<2>(c) + dz));
+            if(it == cells.end()) continue;
+            for(int j : it->second) f(j);
+        }
+    }
+};
+
+bool Meet(Vector p, Vector q) {
+    return p.Minus(q).MagSquared() < JOIN * JOIN;
+}
+
 // The open curves joined end to end with he, if they make a closed loop, all
 // of them, each end meeting just one other; or none.
 std::vector<hEntity> LoopThrough(hEntity he) {
@@ -469,31 +186,17 @@ std::vector<hEntity> LoopThrough(hEntity he) {
         if(!EndsOf(&o, &ends) || ends.closed) continue;
         all.push_back(ends);
     }
-    const double eps = 1e3 * LENGTH_EPS;
-    auto same = [&](Vector p, Vector q) { return p.Minus(q).MagSquared() < eps * eps; };
-    // Grid cells of the ends, to find those that meet quickly.
-    std::map<std::tuple<long long, long long, long long>, std::vector<int>> cells;
-    auto cell = [&](Vector p) {
-        return std::make_tuple((long long)floor(p.x / eps), (long long)floor(p.y / eps),
-                               (long long)floor(p.z / eps));
-    };
+    EndGrid grid;
     for(size_t i = 0; i < all.size(); i++) {
-        cells[cell(all[i].a)].push_back((int)i);
-        cells[cell(all[i].b)].push_back((int)i);
+        grid.Add(all[i].a, (int)i);
+        grid.Add(all[i].b, (int)i);
     }
     auto meeting = [&](Vector p, int not_) {
         std::vector<int> found;
-        auto c = cell(p);
-        for(long long dx = -1; dx <= 1; dx++) for(long long dy = -1; dy <= 1; dy++)
-        for(long long dz = -1; dz <= 1; dz++) {
-            auto it = cells.find(std::make_tuple(std::get<0>(c) + dx, std::get<1>(c) + dy,
-                                                 std::get<2>(c) + dz));
-            if(it == cells.end()) continue;
-            for(int j : it->second) {
-                if(j == not_ || std::find(found.begin(), found.end(), j) != found.end()) continue;
-                if(same(all[j].a, p) || same(all[j].b, p)) found.push_back(j);
-            }
-        }
+        grid.Near(p, [&](int j) {
+            if(j == not_ || std::find(found.begin(), found.end(), j) != found.end()) return;
+            if(Meet(all[j].a, p) || Meet(all[j].b, p)) found.push_back(j);
+        });
         return found;
     };
     int first = -1;
@@ -508,87 +211,123 @@ std::vector<hEntity> LoopThrough(hEntity he) {
         if(next.size() != 1) return {};
         int j = next[0];
         if(j == first) {
-            if(!same(end, all[first].a)) return {};
+            if(!Meet(end, all[first].a)) return {};
             return loop;
         }
         loop.push_back(all[j].h);
-        end = same(all[j].a, end) ? all[j].b : all[j].a;
+        end = Meet(all[j].a, end) ? all[j].b : all[j].a;
         at = j;
     }
     return {};
 }
 
-// The loops of a shape's curves, as polygons, flattened: each closed curve,
-// and each run of open ones joined end to end round to where it started.
-void FindLoops(Shape *s, const Frame &f) {
-    if(!f.flat) return;
-    const double eps = 1e3 * LENGTH_EPS;
-    std::vector<int> open;
+// A side of a rule, as it's found: which curves; of those, which are joined
+// round into loops, each going whichever way along each; what they're made
+// from, and so its pieces, as they were last made; and in what.
+struct Side {
+    struct Part {
+        int  curve;
+        bool forward;
+    };
+    uint64_t                        stamp = 0;
+    hEntity                         from;
+    bool                            curveOnly = false;
+    bool                            flat = false;
+    std::vector<hEntity>            curves;
+    std::vector<std::vector<Part>>  loops;
+    bool                            region = false;
+
+    // What the pieces are made from: parameters, and the numbers of points,
+    // normals and distances copied from elsewhere.
+    std::vector<hParam>             params;
+    std::vector<hEntity>            copied;
+    std::vector<double>             values;
+    Frame                           frame;
+    bool                            made = false;
+    Geometry                        geom;
+    // Where each piece, in the order they're made in, is in the tree's.
+    std::vector<int>                order;
+};
+
+// The loops of the curves, each closed curve, and each run of open ones
+// joined end to end round to where it started; as they are now.
+void FindLoops(Side *s) {
+    s->loops.clear();
+    std::vector<Ends> ends(s->curves.size());
+    std::vector<char> open(s->curves.size(), 0);
+    EndGrid grid;
     for(size_t i = 0; i < s->curves.size(); i++) {
-        const Curve &cv = s->curves[i];
-        if(cv.type == 0) continue;
-        if(cv.closed) {
-            std::vector<Point2d> loop;
-            for(const Vector &p : cv.at) loop.push_back(f.In2d(p));
-            s->loops.push_back(loop);
-        } else {
-            open.push_back((int)i);
+        Entity *e = SK.GetEntity(s->curves[i]);
+        if(e->IsPoint() || !EndsOf(e, &ends[i])) continue;
+        if(ends[i].closed) {
+            s->loops.push_back({ { (int)i, true } });
+            continue;
         }
+        open[i] = 1;
+        grid.Add(ends[i].a, (int)i);
+        grid.Add(ends[i].b, (int)i);
     }
     std::vector<char> used(s->curves.size(), 0);
-    for(int start : open) {
-        if(used[start]) continue;
-        std::vector<Point2d> loop;
-        std::vector<int> taken;
-        int at = start;
-        bool forward = true, closed = false;
-        Vector begin = s->curves[start].at.front();
-        for(size_t steps = 0; steps <= open.size(); steps++) {
-            const Curve &cv = s->curves[at];
-            taken.push_back(at);
-            if(forward) {
-                for(const Vector &p : cv.at) loop.push_back(f.In2d(p));
-            } else {
-                for(size_t k = cv.at.size(); k-- > 0;) loop.push_back(f.In2d(cv.at[k]));
-            }
-            Vector end = forward ? cv.at.back() : cv.at.front();
-            if(end.Minus(begin).Magnitude() < eps && steps > 0) {
+    for(size_t start = 0; start < s->curves.size(); start++) {
+        if(!open[start] || used[start]) continue;
+        std::vector<Side::Part> loop = { { (int)start, true } };
+        std::vector<char> taken(s->curves.size(), 0);
+        taken[start] = 1;
+        Vector begin = ends[start].a, end = ends[start].b;
+        bool closed = false;
+        for(size_t steps = 0; steps < s->curves.size(); steps++) {
+            if(loop.size() > 1 && Meet(end, begin)) {
                 closed = true;
                 break;
             }
             int next = -1;
-            for(int j : open) {
-                if(used[j] || std::find(taken.begin(), taken.end(), j) != taken.end()) continue;
-                const Curve &o = s->curves[j];
-                if(o.at.front().Minus(end).Magnitude() < eps) {
+            bool forward = true;
+            grid.Near(end, [&](int j) {
+                if(next >= 0 || used[j] || taken[j]) return;
+                if(Meet(ends[j].a, end)) {
                     next = j;
                     forward = true;
-                    break;
-                }
-                if(o.at.back().Minus(end).Magnitude() < eps) {
+                } else if(Meet(ends[j].b, end)) {
                     next = j;
                     forward = false;
-                    break;
                 }
-            }
+            });
             if(next < 0) break;
-            at = next;
+            taken[next] = 1;
+            loop.push_back({ next, forward });
+            end = forward ? ends[next].b : ends[next].a;
         }
+        // One curve that comes round to where it starts is a loop too.
+        if(!closed && loop.size() == 1 && Meet(end, begin)) closed = true;
         if(!closed) continue;
-        for(int j : taken) used[j] = 1;
+        for(const Side::Part &p : loop) used[p.curve] = 1;
         s->loops.push_back(loop);
     }
-    s->region = !s->loops.empty();
+    s->region = s->flat && !s->loops.empty();
+}
+
+// Each of a list of handles, once.
+template<class H>
+void Once(std::vector<H> *list) {
+    std::sort(list->begin(), list->end(), [](const H &a, const H &b) { return a.v < b.v; });
+    list->erase(std::unique(list->begin(), list->end()), list->end());
 }
 
 // What a thing is to a rule: the point; or the curve, just it, if asked; or
-// else what it's part of: the rigid body it's of, all its curves; or the
-// closed loop of curves joined end to end that it's in; and what's closed of
-// those filled, in a workplane.
-bool ResolveShape(hEntity he, bool curveOnly, const Frame &f, Shape *s) {
+// else what it's part of: the rigid body it's of, all its curves but those
+// for construction; or the closed loop of curves joined end to end that it's
+// in; and what's closed of those filled, in a workplane.
+bool ResolveSide(hEntity he, bool curveOnly, bool flat, Side *s) {
+    s->from = he;
+    s->curveOnly = curveOnly;
+    s->flat = flat;
+    s->curves.clear();
+    s->loops.clear();
+    s->region = false;
+    s->made = false;
     Entity *e = SK.entity.FindByIdNoOops(he);
     if(!e || !(e->IsPoint() || IsCurveType(e))) return false;
-    std::vector<hEntity> curves = { he };
+    s->curves = { he };
     if(!e->IsPoint() && !curveOnly) {
         bool inBody = false;
         if(e->group.v != 0) {
@@ -605,9 +344,11 @@ bool ResolveShape(hEntity he, bool curveOnly, const Frame &f, Shape *s) {
                     return true;
                 };
                 if(!ofBody(e)) continue;
-                curves.clear();
+                s->curves.clear();
                 for(const Entity &o : SK.entity) {
-                    if(o.group == e->group && IsCurveType(&o) && ofBody(&o)) curves.push_back(o.h);
+                    if(o.group != e->group || !IsCurveType(&o) || !ofBody(&o)) continue;
+                    if(o.construction && o.h != he) continue;
+                    s->curves.push_back(o.h);
                 }
                 inBody = true;
                 break;
@@ -616,34 +357,251 @@ bool ResolveShape(hEntity he, bool curveOnly, const Frame &f, Shape *s) {
         if(!inBody && e->type != Entity::Type::CIRCLE &&
            e->type != Entity::Type::CUBIC_PERIODIC) {
             std::vector<hEntity> loop = LoopThrough(he);
-            if(!loop.empty()) curves = loop;
+            if(!loop.empty()) s->curves = loop;
         }
     }
-    s->lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
-    s->hi = s->lo.ScaledBy(-1);
-    for(hEntity h : curves) {
-        Curve cv;
-        if(!MakeCurve(h, f, &cv)) continue;
-        s->lo = Vector::From(min(s->lo.x, cv.lo.x), min(s->lo.y, cv.lo.y), min(s->lo.z, cv.lo.z));
-        s->hi = Vector::From(max(s->hi.x, cv.hi.x), max(s->hi.y, cv.hi.y), max(s->hi.z, cv.hi.z));
-        s->curves.push_back(cv);
-    }
-    if(s->curves.empty()) return false;
-    if(!curveOnly) FindLoops(s, f);
+    if(!curveOnly) FindLoops(s);
+    // And what the pieces will be made from, all of it, once each.
+    s->params.clear();
+    s->copied.clear();
+    std::function<void(hEntity, int)> from = [&](hEntity h, int depth) {
+        Entity *x = SK.entity.FindByIdNoOops(h);
+        if(!x || depth > 4) return;
+        for(int i = 0; i < 8; i++) if(x->param[i].v) s->params.push_back(x->param[i]);
+        switch(x->type) {
+            case Entity::Type::POINT_N_TRANS:
+            case Entity::Type::POINT_N_ROT_TRANS:
+            case Entity::Type::POINT_N_COPY:
+            case Entity::Type::POINT_N_ROT_AA:
+            case Entity::Type::POINT_N_ROT_AXIS_TRANS:
+            case Entity::Type::NORMAL_N_COPY:
+            case Entity::Type::NORMAL_N_ROT:
+            case Entity::Type::NORMAL_N_ROT_AA:
+            case Entity::Type::DISTANCE_N_COPY:
+                s->copied.push_back(h);
+                break;
+            default:
+                break;
+        }
+        for(int i = 0; i < MAX_POINTS_IN_ENTITY; i++) if(x->point[i].v) from(x->point[i], depth + 1);
+        if(x->normal.v) from(x->normal, depth + 1);
+        if(x->distance.v) from(x->distance, depth + 1);
+        if(x->workplane.v && x->workplane != Entity::FREE_IN_3D) from(x->workplane, depth + 1);
+    };
+    for(hEntity h : s->curves) from(h, 0);
+    Once(&s->params);
+    Once(&s->copied);
     return true;
 }
 
-Frame FrameOf(const Constraint &c) {
-    Frame f;
-    Entity *w = SK.entity.FindByIdNoOops(c.workplane);
-    if(w && w->IsWorkplane()) {
-        f.flat = true;
-        f.o = w->WorkplaneGetOffset();
-        f.n = w->Normal()->NormalN();
-        f.u = w->Normal()->NormalU();
-        f.v = w->Normal()->NormalV();
+// Of a list kept in order, those with these handles, also in order, each as
+// found, or NULL: one by one, if they're few; or else all along the list at
+// once, which is quicker for many.
+template<class T, class H, class F>
+void EachOf(IdList<T, H> &list, const std::vector<H> &handles, const F &f) {
+    size_t many = (size_t)list.n / 16;
+    if(handles.size() <= many) {
+        for(H h : handles) f(list.FindByIdNoOops(h));
+        return;
     }
-    return f;
+    auto it = list.begin();
+    for(H h : handles) {
+        while(it != list.end() && it->h.v < h.v) ++it;
+        f((it != list.end() && it->h.v == h.v) ? &*it : (T *)NULL);
+    }
+}
+
+// The numbers the pieces are made from, as they are now.
+void ValuesNow(const Side &s, std::vector<double> *values) {
+    values->clear();
+    values->reserve(s.params.size() + 9 * s.copied.size());
+    EachOf(SK.param, s.params, [&](Param *p) { values->push_back(p ? p->val : 0); });
+    EachOf(SK.entity, s.copied, [&](Entity *e) {
+        if(!e) {
+            values->push_back(0);
+            return;
+        }
+        Vector p = e->numPoint;
+        Quaternion q = e->numNormal;
+        for(double x : { p.x, p.y, p.z, q.w, q.vx, q.vy, q.vz, e->numDistance,
+                         (double)e->timesApplied }) {
+            values->push_back(x);
+        }
+    });
+}
+
+// The pieces of a curve, as they are now, in the frame.
+void PiecesOf(const Side &s, int curve, const Frame &f, std::vector<Piece> *out) {
+    Entity *e = SK.GetEntity(s.curves[curve]);
+    Piece pc;
+    pc.curve = curve;
+    if(e->IsPoint()) {
+        pc.kind = Piece::Kind::POINT;
+        pc.p[0] = f.In(e->PointGetNum());
+        out->push_back(pc);
+        return;
+    }
+    switch(e->type) {
+        case Entity::Type::LINE_SEGMENT:
+            pc.kind = Piece::Kind::SEGMENT;
+            pc.p[0] = f.In(SK.GetEntity(e->point[0])->PointGetNum());
+            pc.p[1] = f.In(SK.GetEntity(e->point[1])->PointGetNum());
+            pc.t0 = 0;
+            pc.t1 = 1;
+            out->push_back(pc);
+            return;
+        case Entity::Type::CIRCLE:
+        case Entity::Type::ARC_OF_CIRCLE: {
+            Quaternion q = e->Normal()->NormalGetNum();
+            Vector c = SK.GetEntity(e->point[0])->PointGetNum(),
+                   u = q.RotationU(), v = q.RotationV();
+            double r = e->CircleGetRadiusNum(), t0 = 0, span = 2 * PI;
+            if(e->type == Entity::Type::ARC_OF_CIRCLE) {
+                double tb;
+                e->ArcGetAngles(&t0, &tb, &span);
+            }
+            if(!f.flat || fabs(q.RotationN().Dot(f.n)) > 1 - 1e-9) {
+                pc.kind = Piece::Kind::ARC;
+                pc.c = f.In(c);
+                pc.u = f.InWay(u);
+                pc.v = f.InWay(v);
+                pc.r = r;
+                pc.t0 = t0;
+                pc.t1 = t0 + span;
+                out->push_back(pc);
+                return;
+            }
+            // Tilted to the workplane, flattened, it's not round: as lines,
+            // finely, still by angle.
+            int n = max(4, (int)ceil(96 * span / (2 * PI)));
+            for(int i = 0; i < n; i++) {
+                double a = t0 + span * i / n, b = t0 + span * (i + 1) / n;
+                pc.kind = Piece::Kind::SEGMENT;
+                pc.p[0] = f.In(c.Plus(u.ScaledBy(r * cos(a))).Plus(v.ScaledBy(r * sin(a))));
+                pc.p[1] = f.In(c.Plus(u.ScaledBy(r * cos(b))).Plus(v.ScaledBy(r * sin(b))));
+                pc.t0 = a;
+                pc.t1 = b;
+                out->push_back(pc);
+            }
+            return;
+        }
+        case Entity::Type::CUBIC:
+        case Entity::Type::CUBIC_PERIODIC:
+            for(int k = 0; k < e->CubicSegments(); k++) {
+                Vector q[4];
+                e->CubicSegmentNum(k, q);
+                pc.kind = Piece::Kind::BEZIER;
+                for(int i = 0; i < 4; i++) pc.p[i] = f.In(q[i]);
+                pc.t0 = k;
+                pc.t1 = k + 1;
+                out->push_back(pc);
+            }
+            return;
+        default:
+            return;
+    }
+}
+
+// Whether the loops still go round, each curve's end where the next starts.
+bool LoopsClosed(const Side &s, const std::vector<Piece> &pieces) {
+    std::vector<int> first(s.curves.size(), -1), last(s.curves.size(), -1);
+    for(int i = 0; i < (int)pieces.size(); i++) {
+        if(first[pieces[i].curve] < 0) first[pieces[i].curve] = i;
+        last[pieces[i].curve] = i;
+    }
+    auto startOf = [&](const Side::Part &p) {
+        return p.forward ? pieces[first[p.curve]].At(pieces[first[p.curve]].t0)
+                         : pieces[last[p.curve]].At(pieces[last[p.curve]].t1);
+    };
+    auto endOf = [&](const Side::Part &p) {
+        return p.forward ? pieces[last[p.curve]].At(pieces[last[p.curve]].t1)
+                         : pieces[first[p.curve]].At(pieces[first[p.curve]].t0);
+    };
+    for(const std::vector<Side::Part> &loop : s.loops) {
+        for(size_t i = 0; i < loop.size(); i++) {
+            if(first[loop[i].curve] < 0) return false;
+            if(!Meet(endOf(loop[i]), startOf(loop[(i + 1) % loop.size()]))) return false;
+        }
+    }
+    return true;
+}
+
+// Its pieces, as it is now: as they were, if nothing they're made from has
+// changed; or made again, in the tree as it was, refitted, if they're the
+// same pieces; or the tree built again, if not. False if what it was found
+// to be isn't so any more, as a loop that's come open.
+bool MakeGeometry(Side *s, const Frame &f) {
+    std::vector<double> now;
+    ValuesNow(*s, &now);
+    if(s->made && s->frame.Same(f) && now == s->values) return true;
+    std::vector<Piece> pieces;
+    for(int i = 0; i < (int)s->curves.size(); i++) PiecesOf(*s, i, f, &pieces);
+    if(pieces.empty()) return false;
+    if(!LoopsClosed(*s, pieces)) return false;
+    std::vector<int> loopOf(s->curves.size(), -1), along(s->curves.size(), 1);
+    for(int l = 0; l < (int)s->loops.size(); l++) {
+        for(const Side::Part &p : s->loops[l]) {
+            loopOf[p.curve] = l;
+            along[p.curve] = p.forward ? 1 : -1;
+        }
+    }
+    for(Piece &pc : pieces) {
+        pc.loop = s->region ? loopOf[pc.curve] : -1;
+        pc.along = along[pc.curve];
+    }
+    Geometry &g = s->geom;
+    if(s->made && pieces.size() == g.pieces.size() && s->order.size() == pieces.size() &&
+       g.flat == f.flat) {
+        for(size_t i = 0; i < pieces.size(); i++) g.pieces[s->order[i]] = pieces[i];
+        g.Refit();
+    } else {
+        g.flat = f.flat;
+        g.loops = s->region ? (int)s->loops.size() : 0;
+        g.pieces = pieces;
+        g.Build(&s->order);
+    }
+    // Which way's out, which can change, as a loop's turned over.
+    g.FindOutward();
+    s->values = now;
+    s->frame = f;
+    s->made = true;
+    return true;
+}
+
+std::map<std::pair<uint32_t, int>, Side> sides;
+
+// A side of a rule, found and made as it is now; or none, if it's of
+// nothing that can be.
+Side *SideOf(const Constraint &c, bool second, const Frame &f, uint64_t stamp) {
+    Side &s = sides[{ c.h.v, second ? 1 : 0 }];
+    hEntity he = second ? c.entityB : c.entityA;
+    bool curveOnly = second ? c.other2 : c.other;
+    for(int attempt = 0; attempt < 2; attempt++) {
+        if(attempt > 0 || s.stamp != stamp || s.from != he || s.curveOnly != curveOnly ||
+           s.flat != f.flat) {
+            s.stamp = 0;
+            if(!ResolveSide(he, curveOnly, f.flat, &s)) return NULL;
+            s.stamp = stamp;
+        }
+        if(MakeGeometry(&s, f)) return &s;
+    }
+    s.stamp = 0;
+    return NULL;
+}
+
+// The place on a side, as the curve, and where along it, that a rule's held
+// at: on a circle or an arc, the way from its centre, too.
+ConstraintBase::OverlapWitness WitnessOf(const Side &s, const Hit &h) {
+    ConstraintBase::OverlapWitness w = {};
+    const Piece &pc = s.geom.pieces[h.piece];
+    w.entity = s.curves[pc.curve];
+    w.t = h.t;
+    Entity *e = SK.GetEntity(w.entity);
+    if(e->type == Entity::Type::CIRCLE || e->type == Entity::Type::ARC_OF_CIRCLE) {
+        Quaternion q = e->Normal()->NormalGetNum();
+        w.dir = q.RotationU().ScaledBy(cos(h.t)).Plus(q.RotationV().ScaledBy(sin(h.t)));
+    }
+    return w;
 }
 
 // Where it was last held, unbroken, by the nearest places on the two, for a
@@ -678,70 +636,64 @@ bool SolveSpaceUI::OverlapNeedsRegion(Constraint::Type type) {
 
 // What a side of a rule is, in words.
 std::string SolveSpaceUI::OverlapSideName(const Constraint &c, bool second) {
-    Shape s;
-    Frame f = FrameOf(c);
-    hEntity he = second ? c.entityB : c.entityA;
-    bool curveOnly = second ? c.other2 : c.other;
-    if(!ResolveShape(he, curveOnly, f, &s)) return "(missing)";
-    Entity *e = SK.GetEntity(he);
+    Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
+    if(!s) return "(missing)";
+    Entity *e = SK.GetEntity(second ? c.entityB : c.entityA);
     if(e->IsPoint()) return ssprintf("the point %s", e->DescriptionString().c_str());
-    if(s.curves.size() == 1) {
-        return ssprintf("%s%s", e->DescriptionString().c_str(),
-                        s.region ? ", filled" : "");
+    if(s->curves.size() == 1) {
+        return ssprintf("%s%s", e->DescriptionString().c_str(), s->region ? ", filled" : "");
     }
-    return ssprintf("%d curves with %s%s", (int)s.curves.size(),
+    return ssprintf("%d curves with %s%s", (int)s->curves.size(),
                     e->DescriptionString().c_str(),
-                    s.region ? ssprintf(", %d closed, filled", (int)s.loops.size()).c_str() : "");
+                    s->region ? ssprintf(", %d closed, filled", (int)s->loops.size()).c_str() : "");
 }
 
 bool SolveSpaceUI::OverlapSideIsRegion(const Constraint &c, bool second) {
-    Shape s;
-    return ResolveShape(second ? c.entityB : c.entityA, second ? c.other2 : c.other,
-                        FrameOf(c), &s) && s.region;
+    Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
+    return s && s->region;
 }
 
 void SolveSpaceUI::ForgetOverlapRule(hConstraint hc) {
     remembered.erase(hc.v);
+    sides.erase({ hc.v, 0 });
+    sides.erase({ hc.v, 1 });
 }
 
 SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, bool remember,
-                                                        bool dragging) {
+                                                        bool dragging, uint64_t stamp) {
     OverlapVerdict v;
     Frame f = FrameOf(c);
-    Shape A, B;
-    if(!ResolveShape(c.entityA, c.other, f, &A) || !ResolveShape(c.entityB, c.other2, f, &B)) {
-        return v;
-    }
-    Pair pair = NearestPair(A, B, f);
-    if(pair.a.curve < 0 || pair.b.curve < 0) return v;
+    if(stamp == 0) stamp = StructureStamp();
+    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
+    if(!sa || !sb) return v;
+    const Side &A = *sa, &B = *sb;
+    const Geometry &GA = A.geom, &GB = B.geom;
+    PairHit pair = OverlapGeom::NearestPair(GA, GB, /*bEdge=*/false), swapped;
+    if(pair.a.piece < 0 || pair.b.piece < 0) return v;
+    swapped.a = pair.b;
+    swapped.b = pair.a;
+    swapped.d = pair.d;
     v.measured = true;
     const double tol = 1e2 * LENGTH_EPS;
     double g = max(0.0, c.valA);
-    auto contact = [&](const Shape &S1, const Near &w1, const Shape &S2, const Near &w2,
+    auto contact = [&](const Side &S1, const Hit &w1, const Side &S2, const Hit &w2,
                        Vector n, double offset) {
         v.hold = n.Magnitude() > 0.5;
-        v.contact.a = S1.curves[w1.curve].Witness(w1.t);
-        v.contact.b = S2.curves[w2.curve].Witness(w2.t);
-        v.contact.n = n;
+        v.contact.a = WitnessOf(S1, w1);
+        v.contact.b = WitnessOf(S2, w2);
+        v.contact.n = f.OutWay(n);
         v.contact.offset = offset;
     };
-    auto nearOf = [&](const Extreme &x) {
-        Near n;
-        n.curve = x.curve;
-        n.t = x.t;
-        n.at = x.at;
-        return n;
-    };
-    v.at = pair.a.at;
-    v.to = pair.b.at;
+    v.at = f.Out(pair.a.at);
+    v.to = f.Out(pair.b.at);
 
     switch(c.type) {
         case Constraint::Type::OVERLAP_APART: {
             Extreme ab, ba;
-            if(B.region) ab = ExtremeGap(A, B, f, /*outermost=*/false);
-            if(A.region) ba = ExtremeGap(B, A, f, /*outermost=*/false);
-            bool abIn = B.region && ab.curve >= 0 && ab.gap < -tol,
-                 baIn = A.region && ba.curve >= 0 && ba.gap < -tol;
+            if(B.region) ab = OverlapGeom::ExtremeGap(GA, GB, /*outermost=*/false, tol, &pair);
+            if(A.region) ba = OverlapGeom::ExtremeGap(GB, GA, /*outermost=*/false, tol, &swapped);
+            bool abIn = ab.found && ab.gap < -tol,
+                 baIn = ba.found && ba.gap < -tol;
             bool crossing = pair.d < tol;
             // Apart at least just, since touching is overlapping.
             g = max(g, 10 * tol);
@@ -756,23 +708,24 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
                          SK.entity.FindByIdNoOops(it->second.b.entity);
             if(known) {
                 const Remembered &r = it->second;
-                Vector a1 = f.Flat(ConstraintBase::OverlapWitnessNum(r.a)),
-                       b1 = f.Flat(ConstraintBase::OverlapWitnessNum(r.b));
-                double s = a1.Minus(b1).Dot(r.n);
+                Vector a1 = f.In(ConstraintBase::OverlapWitnessNum(r.a)),
+                       b1 = f.In(ConstraintBase::OverlapWitnessNum(r.b)),
+                       n = f.InWay(r.n);
+                double s = a1.Minus(b1).Dot(n);
                 // Dragged through, though it's apart again: where it went,
-                // as B sees it, crosses B.
+                // as B sees it, crosses B; which a point has nothing to.
                 bool through = false;
-                if(dragging && !v.broken && s < -tol) {
-                    Vector from = b1.Plus(r.rel), to = a1;
-                    for(const Curve &cb : B.curves) {
-                        if(cb.type == 0) continue;
-                        for(size_t k = 0; k + 1 < cb.at.size() && !through; k++) {
-                            double x, y;
-                            if(SegmentGap(from, to, cb.at[k], cb.at[k + 1], &x, &y) < tol) {
-                                through = true;
-                            }
-                        }
-                    }
+                if(dragging && !v.broken && s < -tol && GB.pieces[0].kind != Piece::Kind::POINT) {
+                    Geometry path;
+                    path.flat = f.flat;
+                    Piece step;
+                    step.kind = Piece::Kind::SEGMENT;
+                    step.p[0] = b1.Plus(f.InWay(r.rel));
+                    step.p[1] = a1;
+                    step.t1 = 1;
+                    path.pieces = { step };
+                    path.Build();
+                    through = OverlapGeom::NearestPair(path, GB, /*bEdge=*/false, tol).d < tol;
                 }
                 if(through) {
                     v.broken = true;
@@ -799,26 +752,23 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
                 break;
             }
             if(abIn && (!baIn || -ab.gap >= -ba.gap)) {
-                contact(A, nearOf(ab), B, ab.edge, ab.out, g);
-                v.at = ab.at;
-                v.to = ab.edge.at;
+                contact(A, ab.at, B, ab.edge, ab.out, g);
+                v.at = f.Out(ab.at.at);
+                v.to = f.Out(ab.edge.at);
             } else if(baIn) {
-                contact(B, nearOf(ba), A, ba.edge, ba.out, g);
-                v.at = ba.edge.at;
-                v.to = ba.at;
+                contact(B, ba.at, A, ba.edge, ba.out, g);
+                v.at = f.Out(ba.edge.at);
+                v.to = f.Out(ba.at.at);
             } else if(!crossing) {
                 contact(A, pair.a, B, pair.b, pair.a.at.Minus(pair.b.at).WithMagnitude(1), g);
-            } else {
+            } else if(f.flat) {
                 // Crossing, with nothing to go by: square to the second there,
                 // toward the first, as most of it is.
-                const Curve &cb = B.curves[pair.b.curve];
-                double h = max(1e-7, 1e-6 * (cb.t1 - cb.t0));
-                Vector tangent = f.Flat(cb.At3d(cb.Wrap(pair.b.t + h))).Minus(
-                                 f.Flat(cb.At3d(cb.Wrap(pair.b.t - h))));
-                Vector n = f.flat ? tangent.Cross(f.n) : Vector::From(0, 0, 0);
+                Vector t = GB.pieces[pair.b.piece].Tangent(pair.b.t),
+                       n = Vector::From(t.y, -t.x, 0);
                 if(n.Magnitude() > 1e-30) {
                     n = n.WithMagnitude(1);
-                    Vector mid = A.lo.Plus(A.hi).ScaledBy(0.5);
+                    Vector mid = GA.Lo().Plus(GA.Hi()).ScaledBy(0.5);
                     if(mid.Minus(pair.b.at).Dot(n) < 0) n = n.ScaledBy(-1);
                     contact(A, pair.a, B, pair.b, n, g);
                 }
@@ -829,11 +779,11 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
         case Constraint::Type::OVERLAP_OVERLAPS: {
             bool touching = pair.d <= tol;
             Extreme ab, ba;
-            if(B.region) ab = ExtremeGap(A, B, f, /*outermost=*/false);
-            if(A.region) ba = ExtremeGap(B, A, f, /*outermost=*/false);
+            if(B.region) ab = OverlapGeom::ExtremeGap(GA, GB, /*outermost=*/false, tol, &pair);
+            if(A.region) ba = OverlapGeom::ExtremeGap(GB, GA, /*outermost=*/false, tol, &swapped);
             double depth = 0;
-            if(B.region && ab.curve >= 0) depth = max(depth, -ab.gap);
-            if(A.region && ba.curve >= 0) depth = max(depth, -ba.gap);
+            if(ab.found) depth = max(depth, -ab.gap);
+            if(ba.found) depth = max(depth, -ba.gap);
             bool regions = A.region || B.region;
             if(g <= tol || !regions) {
                 v.broken = !(touching || depth > tol);
@@ -845,20 +795,20 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
             if(!v.broken) break;
             if(!touching && depth <= tol) {
                 if(B.region) {
-                    contact(A, pair.a, B, pair.b, OutwardAt(B, f, pair.b), regions ? -g : 0);
+                    contact(A, pair.a, B, pair.b, GB.OutwardAt(pair.b), regions ? -g : 0);
                 } else if(A.region) {
-                    contact(B, pair.b, A, pair.a, OutwardAt(A, f, pair.a), -g);
+                    contact(B, pair.b, A, pair.a, GA.OutwardAt(pair.a), -g);
                 } else {
                     contact(A, pair.a, B, pair.b, pair.a.at.Minus(pair.b.at).WithMagnitude(1), 0);
                 }
-            } else if(B.region && ab.curve >= 0) {
-                contact(A, nearOf(ab), B, ab.edge, ab.out, -g);
-                v.at = ab.at;
-                v.to = ab.edge.at;
-            } else if(A.region && ba.curve >= 0) {
-                contact(B, nearOf(ba), A, ba.edge, ba.out, -g);
-                v.at = ba.edge.at;
-                v.to = ba.at;
+            } else if(ab.found) {
+                contact(A, ab.at, B, ab.edge, ab.out, -g);
+                v.at = f.Out(ab.at.at);
+                v.to = f.Out(ab.edge.at);
+            } else if(ba.found) {
+                contact(B, ba.at, A, ba.edge, ba.out, -g);
+                v.at = f.Out(ba.edge.at);
+                v.to = f.Out(ba.at.at);
             }
             break;
         }
@@ -869,22 +819,22 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
                 v.measured = false;
                 break;
             }
-            Extreme out = ExtremeGap(A, B, f, /*outermost=*/true);
-            if(out.curve < 0) break;
-            v.at = out.at;
-            v.to = out.edge.at;
+            Extreme out = OverlapGeom::ExtremeGap(GA, GB, /*outermost=*/true, tol, &pair);
+            if(!out.found) break;
+            v.at = f.Out(out.at.at);
+            v.to = f.Out(out.edge.at);
             // Held where it's furthest out, either way; with how much more
             // it keeps to, unbroken, than it must.
             if(c.type == Constraint::Type::OVERLAP_INSIDE) {
                 v.broken = out.gap > -g + tol;
                 v.by = out.gap + g;
                 v.slack = -g - out.gap;
-                contact(A, nearOf(out), B, out.edge, out.out, -g);
+                contact(A, out.at, B, out.edge, out.out, -g);
             } else {
                 v.broken = out.gap < g - tol;
                 v.by = g - out.gap;
                 v.slack = out.gap - g;
-                contact(A, nearOf(out), B, out.edge, out.out, g);
+                contact(A, out.at, B, out.edge, out.out, g);
             }
             break;
         }
@@ -896,30 +846,43 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
     // Remembered as held apart, as the nearest places, for when they cross.
     if(remember && c.type == Constraint::Type::OVERLAP_APART && !v.broken && pair.d > tol) {
         Remembered r;
-        r.a = A.curves[pair.a.curve].Witness(pair.a.t);
-        r.b = B.curves[pair.b.curve].Witness(pair.b.t);
-        r.n = pair.a.at.Minus(pair.b.at).WithMagnitude(1);
-        r.rel = pair.a.at.Minus(pair.b.at);
+        r.a = WitnessOf(A, pair.a);
+        r.b = WitnessOf(B, pair.b);
+        r.n = f.OutWay(pair.a.at.Minus(pair.b.at).WithMagnitude(1));
+        r.rel = f.OutWay(pair.a.at.Minus(pair.b.at));
         remembered[c.h.v] = r;
     }
     // What it would hold must be where the places are, or it's not held.
     if(v.hold) {
-        Vector a = f.Flat(ConstraintBase::OverlapWitnessNum(v.contact.a)),
-               b = f.Flat(ConstraintBase::OverlapWitnessNum(v.contact.b));
-        if(!std::isfinite(a.x + b.x) || !std::isfinite(v.contact.n.x)) v.hold = false;
+        Vector a = ConstraintBase::OverlapWitnessNum(v.contact.a),
+               b = ConstraintBase::OverlapWitnessNum(v.contact.b);
+        if(!std::isfinite(a.x + a.y + a.z + b.x + b.y + b.z) ||
+           !std::isfinite(v.contact.n.x + v.contact.n.y + v.contact.n.z)) {
+            v.hold = false;
+        }
     }
     return v;
 }
 
-// Shown as each is now, for every rule; after it's all solved.
+// Shown as each is now, for every rule; after it's all solved. And what's
+// kept of rules that are gone, let go.
 void SolveSpaceUI::UpdateOverlapRules() {
+    uint64_t stamp = StructureStamp();
     for(Constraint &c : SK.constraint) {
         if(!c.IsOverlapRule()) continue;
-        OverlapVerdict v = JudgeOverlap(c, /*remember=*/true, /*dragging=*/false);
+        OverlapVerdict v = JudgeOverlap(c, /*remember=*/true, /*dragging=*/false, stamp);
         c.overlapBroken = v.measured && v.broken;
         c.overlapBy = v.by;
         c.overlapAt = v.at;
         c.overlapTo = v.to;
+    }
+    for(auto it = sides.begin(); it != sides.end();) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ it->first.first });
+        if(!c || !c->IsOverlapRule()) {
+            it = sides.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -934,19 +897,21 @@ bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c) {
 // so many. Where that can't be solved, or still breaks one, while dragging,
 // back where it all last held; otherwise as it is, shown broken.
 void SolveSpaceUI::EnforceOverlapRules(hGroup hg, bool andFindFree) {
+    uint64_t stamp = StructureStamp();
     std::vector<hConstraint> rules;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.IsOverlapRule() || c.reference) continue;
         // Only one that something of this group is of, which can move.
         Frame f = FrameOf(c);
-        Shape A, B;
-        if(!ResolveShape(c.entityA, c.other, f, &A) || !ResolveShape(c.entityB, c.other2, f, &B)) {
-            continue;
-        }
         bool moves = false;
-        for(const Shape *s : { &A, &B }) {
-            for(const Curve &cv : s->curves) {
-                Entity *e = SK.GetEntity(cv.h);
+        for(bool second : { false, true }) {
+            Side *s = SideOf(c, second, f, stamp);
+            if(!s) {
+                moves = false;
+                break;
+            }
+            for(hEntity h : s->curves) {
+                Entity *e = SK.GetEntity(h);
                 if(e->group == hg) moves = true;
                 if(e->IsPoint()) continue;
                 for(int i = 0; i < ConstraintBase::CurvePoints(e); i++) {
@@ -975,7 +940,7 @@ void SolveSpaceUI::EnforceOverlapRules(hGroup hg, bool andFindFree) {
         std::vector<std::pair<hConstraint, std::vector<ConstraintBase::OverlapContact>>> was;
         for(hConstraint hc : rules) {
             Constraint *c = SK.GetConstraint(hc);
-            OverlapVerdict v = JudgeOverlap(*c, /*remember=*/false, dragging);
+            OverlapVerdict v = JudgeOverlap(*c, /*remember=*/false, dragging, stamp);
             if(!v.measured || !v.hold) continue;
             // Broken, or held but more than it must be, as where what's held
             // curves away: held as it is now, where it's held already, the
@@ -1013,7 +978,8 @@ void SolveSpaceUI::EnforceOverlapRules(hGroup hg, bool andFindFree) {
 
     bool broken = failed;
     for(hConstraint hc : rules) {
-        OverlapVerdict v = JudgeOverlap(*SK.GetConstraint(hc), /*remember=*/!failed, dragging);
+        OverlapVerdict v = JudgeOverlap(*SK.GetConstraint(hc), /*remember=*/!failed, dragging,
+                                        stamp);
         if(v.measured && v.broken) broken = true;
     }
     auto &good = overlapGood[hg.v];

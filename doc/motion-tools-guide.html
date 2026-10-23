@@ -991,9 +991,11 @@ Overlapping</b> and <b>Keep Not Inside</b>.</p>
 <h3>What each side counts as</h3>
 <ul>
   <li>A <b>point</b> is the point.</li>
-  <li>A curve that's part of a <b>rigid body</b> counts as the whole body.</li>
+  <li>A curve that's part of a <b>rigid body</b> counts as the whole body, all
+      but its construction curves.</li>
   <li>A curve that's part of a <b>closed loop</b>, its ends joined round, counts as
-      the loop, <b>filled</b>. A circle is filled on its own.</li>
+      the loop, <b>filled</b>: any polygon, of lines, arcs and splines, convex or
+      not. A circle is filled on its own. A loop inside another is a hole in it.</li>
   <li>Anything else counts as <b>just that curve</b>, as does any curve whose
       <b>just this curve</b> box is ticked. A circle ticked so is just its ring.</li>
 </ul>
@@ -1024,6 +1026,13 @@ closed shapes are filled. In 3D, distances are true 3D distances, and nothing is
 filled: only <b>apart</b> and <b>overlapping</b> apply, between points and
 curves. Solids, like extrusions and imported meshes, aren't overlap objects; use
 their edges.</p>
+
+<p class="note">Lines and arcs are measured exactly, splines to within a small
+fraction of their size, so a rule held at a margin is held at it, at corners
+too. Checking a rule between shapes of hundreds of sides takes well under a
+millisecond, and what each side counts as is only worked out again when the
+sketch changes. One gap: a shape kept inside one with a hole is kept from
+crossing into the hole, but could still cover it whole.</p>
 
 <!-- ===================================================================== -->
 <h2 id="trouble">16. If something doesn't show</h2>

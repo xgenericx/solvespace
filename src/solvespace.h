@@ -1138,7 +1138,9 @@ public:
     // stop, where a solve of the group breaks one. Where a group's last held,
     // to go back to while dragging, where it can't be. And what each side is.
     struct OverlapVerdict;
-    OverlapVerdict JudgeOverlap(const Constraint &c, bool remember, bool dragging);
+    // Of the sketch as it's made, if known; else found.
+    OverlapVerdict JudgeOverlap(const Constraint &c, bool remember, bool dragging,
+                                uint64_t stamp = 0);
     bool OverlapBrokenNow(const Constraint &c);
     void UpdateOverlapRules();
     void EnforceOverlapRules(hGroup hg, bool andFindFree);
