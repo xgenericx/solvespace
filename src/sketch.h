@@ -201,6 +201,18 @@ public:
     bool        suppressDofCalculation;
     bool        allDimsReference;
     double      scale;
+    // Of its own points, normals, construction and workplanes, which are
+    // shown: as the toolbar has it, or always, or never, whatever the toolbar
+    // has. Its workplanes, as by the toolbar, are only ever hidden while
+    // another group is active. Ints, so they aren't saved unless they're set.
+    enum { SHOW_AS_TOOLBAR = 0, SHOW_ALWAYS = 1, SHOW_NEVER = 2 };
+    int         showPoints;
+    int         showNormals;
+    int         showConstruction;
+    int         showWorkplanes;
+    static bool Shows(int own, bool toolbar) {
+        return (own == SHOW_AS_TOOLBAR) ? toolbar : (own == SHOW_ALWAYS);
+    }
     // A drawing, as a large DXF, imported as a rigid body: linked, so that all
     // of it is placed by the group's position and rotation alone, which start
     // where it was drawn; and never made into loops, however much of it there

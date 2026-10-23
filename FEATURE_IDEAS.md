@@ -61,6 +61,7 @@ where this says, and get a line here.
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
 | Rigid drawing: a DXF/DWG linked as one rigid body, just before the active group, held in its plane, to constrain both ways | File > Import, "Rigid drawing" | — |
 | Overlap rules: keep inside / overlapping / apart / not inside, held as stops in solves and drags, checked along the moves | Constrain menu | Right-click two things, Overlap Rule; the rule's page |
+| A group's own display: its points, normals, construction and workplane, as the toolbar, always or never; saved with it | Property Browser, group page, under "show entities from this group" | Toolbar tooltips say how many groups set their own |
 | Dimension a drawn arm as a chain (lengths, joint angles, base) | Motion menu | Right-click a point |
 | Lock dimensions against pose drags | Property Browser, lock column in pose mode | Right-click a dimension; Motion menu |
 | Make rigid / unrigid; shape freedoms | Property Browser, selection page (shape line) | Right-click lines; Motion menu |

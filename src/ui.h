@@ -558,6 +558,7 @@ public:
     static void ScreenSelectConstraint(int link, uint32_t v);
 
     static void ScreenChangeGroupOption(int link, uint32_t v);
+    static void ScreenChangeGroupShow(int link, uint32_t v);
     static void ScreenColor(int link, uint32_t v);
     static void ScreenOpacity(int link, uint32_t v);
 

@@ -91,6 +91,7 @@ set(testsuite_SOURCES
     group/poselock/test.cpp
     group/envelope/test.cpp
     group/rigid/test.cpp
+    group/display/test.cpp
     group/branches/test.cpp
     group/dragposes/test.cpp
     group/in_3d/test.cpp
