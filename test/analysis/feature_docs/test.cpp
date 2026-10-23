@@ -735,5 +735,5 @@ TEST_CASE(docs_group_display) {
     SS.TW.shown.group = a;
     SS.TW.Show();
     ShootRows(&SS.TW, "group_display_page.png", "show entities from this group",
-              "force NURBS");
+              "force NURBS", 620);
 }
