@@ -158,11 +158,12 @@ bool Entity::IsVisible() const {
     }
     if(!(g->IsVisible())) return false;
 
-    if(IsPoint() && !SS.GW.showPoints) return false;
-    if(IsNormal() && !SS.GW.showNormals) return false;
-    if(construction && !SS.GW.showConstruction) return false;
+    // As the group has them, if it has them its own way; else as the toolbar.
+    if(IsPoint() && !Group::Shows(g->showPoints, SS.GW.showPoints)) return false;
+    if(IsNormal() && !Group::Shows(g->showNormals, SS.GW.showNormals)) return false;
+    if(construction && !Group::Shows(g->showConstruction, SS.GW.showConstruction)) return false;
 
-    if(!SS.GW.showWorkplanes) {
+    if(!Group::Shows(g->showWorkplanes, SS.GW.showWorkplanes)) {
         if(IsWorkplane() && !h.isFromRequest()) {
             if(g->h != SS.GW.activeGroup) {
                 // The group-associated workplanes are hidden outside
@@ -514,7 +515,10 @@ void Entity::Draw(DrawAs how, Canvas *canvas) {
                 if(asReference) {
                     if(!h.request().IsFromReferences()) continue;
                 } else {
-                    if(!SK.GetGroup(group)->IsVisible() || !SS.GW.showNormals) continue;
+                    Group *g = SK.GetGroup(group);
+                    if(!g->IsVisible() || !Group::Shows(g->showNormals, SS.GW.showNormals)) {
+                        continue;
+                    }
                 }
 
                 stroke.layer = (asReference) ? Canvas::Layer::FRONT : Canvas::Layer::NORMAL;

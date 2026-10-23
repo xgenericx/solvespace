@@ -39,12 +39,24 @@ public:
     std::string tooltip;
     std::string iconName;
     std::shared_ptr<Pixmap> icon;
+    // What a group can have its own way, over this, if anything.
+    int Group::*own;
 
-    ShowHideButton(bool *variable, std::string iconName, std::string tooltip)
-            : variable(variable), tooltip(tooltip), iconName(iconName) {}
+    ShowHideButton(bool *variable, std::string iconName, std::string tooltip,
+                   int Group::*own = NULL)
+            : variable(variable), tooltip(tooltip), iconName(iconName), own(own) {}
 
     std::string Tooltip() override {
-        return ((*variable) ? "Hide " : "Show ") + tooltip;
+        std::string tip = ((*variable) ? "Hide " : "Show ") + tooltip;
+        int n = 0;
+        if(own) {
+            for(const Group &g : SK.group) {
+                if(g.*own != Group::SHOW_AS_TOOLBAR) n++;
+            }
+        }
+        if(n == 1) tip += " (1 group sets its own)";
+        if(n > 1) tip += ssprintf(" (%d groups set their own)", n);
+        return tip;
     }
 
     void Draw(UiCanvas *uiCanvas, int x, int y, bool asHovered) override {
@@ -148,13 +160,17 @@ public:
 static SpacerButton   spacerButton;
 
 static ShowHideButton workplanesButton =
-    { &(SS.GW.showWorkplanes),   "workplane",     "workplanes from inactive groups" };
+    { &(SS.GW.showWorkplanes),   "workplane",     "workplanes from inactive groups",
+      &Group::showWorkplanes };
 static ShowHideButton normalsButton =
-    { &(SS.GW.showNormals),      "normal",        "normals"                         };
+    { &(SS.GW.showNormals),      "normal",        "normals",
+      &Group::showNormals };
 static ShowHideButton pointsButton =
-    { &(SS.GW.showPoints),       "point",         "points"                          };
+    { &(SS.GW.showPoints),       "point",         "points",
+      &Group::showPoints };
 static ShowHideButton constructionButton =
-    { &(SS.GW.showConstruction), "construction",  "construction entities"           };
+    { &(SS.GW.showConstruction), "construction",  "construction entities",
+      &Group::showConstruction };
 static TriStateButton constraintsButton  = {
     (unsigned *)(&(SS.GW.showConstraints)),
     {(unsigned)GraphicsWindow::ShowConstraintMode::SCM_SHOW_ALL,

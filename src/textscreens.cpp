@@ -1273,6 +1273,23 @@ void TextWindow::ScreenChangeGroupOption(int link, uint32_t v) {
     SS.GW.ClearSuper();
 }
 
+// Of the group's own points, normals, construction and workplanes, in that
+// order, three choices each: as the toolbar has it, always shown, or never.
+void TextWindow::ScreenChangeGroupShow(int link, uint32_t v) {
+    Group *g = SK.GetGroup(SS.TW.shown.group);
+    int *own[] = { &g->showPoints, &g->showNormals, &g->showConstruction,
+                   &g->showWorkplanes };
+    if(v / 3 >= sizeof(own) / sizeof(own[0])) return;
+    if(*own[v / 3] == (int)(v % 3)) return;
+    SS.UndoRemember();
+    *own[v / 3] = (int)(v % 3);
+    // Nothing hidden now stays selected or hovered; and it's only drawn
+    // differently, so there's nothing to solve again.
+    SS.GW.ClearSuper();
+    SS.GW.Invalidate(/*clearPersistent=*/true);
+    SS.ScheduleShowTW();
+}
+
 void TextWindow::ScreenColor(int link, uint32_t v) {
     SS.UndoRemember();
 
@@ -1514,6 +1531,43 @@ void TextWindow::ShowGroupInfo() {
     Printf(false, " %f%Lv%Fd%s  show entities from this group",
         &TextWindow::ScreenChangeGroupOption,
         g->visible ? CHECK_TRUE : CHECK_FALSE);
+
+    // And of them, its points, normals, construction and workplanes, as the
+    // toolbar has them, or always, or never; its workplanes only if it has
+    // one of its own, since only those are hidden, while it isn't active.
+    // That's only ever its first entity, as a sketch in a new workplane
+    // makes it, since workplanes aren't copied; so found, not searched for.
+    // (In a block of its own, since the references' page jumps past it.)
+    {
+        Entity *wp = SK.entity.FindByIdNoOops(g->h.entity(0));
+        bool ownWorkplane = (wp && wp->IsWorkplane());
+        struct {
+            const char *what;
+            int         own;
+            const char *note;
+        } shows[] = {
+            { "points",       g->showPoints,       "" },
+            { "normals",      g->showNormals,      "" },
+            { "construction", g->showConstruction, "" },
+            { "workplane",    g->showWorkplanes,   "  when inactive" },
+        };
+        for(uint32_t i = 0; i < 4; i++) {
+            if(i == 3 && !ownWorkplane) continue;
+            int own = shows[i].own;
+            Printf(false, "%Bp     %Ft%s%E"
+                          "%f%D%LS%Fd%s as toolbar%E  "
+                          "%f%D%LS%Fd%s always%E  "
+                          "%f%D%LS%Fd%s never%E%s",
+                (i % 2) ? 'd' : 'a', ssprintf("%-14s", shows[i].what).c_str(),
+                &TextWindow::ScreenChangeGroupShow, i * 3 + Group::SHOW_AS_TOOLBAR,
+                (own == Group::SHOW_AS_TOOLBAR) ? RADIO_TRUE : RADIO_FALSE,
+                &TextWindow::ScreenChangeGroupShow, i * 3 + Group::SHOW_ALWAYS,
+                (own == Group::SHOW_ALWAYS) ? RADIO_TRUE : RADIO_FALSE,
+                &TextWindow::ScreenChangeGroupShow, i * 3 + Group::SHOW_NEVER,
+                (own == Group::SHOW_NEVER) ? RADIO_TRUE : RADIO_FALSE,
+                shows[i].note);
+        }
+    }
 
     if(!g->IsForcedToMeshBySource() && !g->IsTriangleMeshAssembly()) {
         Printf(false, " %f%Lf%Fd%s  force NURBS surfaces to triangle mesh",

@@ -701,3 +701,39 @@ TEST_CASE(docs_near_singular_and_laws) {
     ShootRows(&SS.MW, "cam_law_moves.png", "moves", "dimensions", 1120);
     ShootRows(&SS.MW, "cam_law_plots.png", "plots", "", 900);
 }
+
+// A group's own points, normals, construction and workplanes: shown its own
+// way, over the toolbar. The sketch's points never, its workplane always,
+// while a sketch in 3d after it is active, with its points as the toolbar.
+TEST_CASE(docs_group_display) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    hGroup a = SS.GW.activeGroup;
+    AddLine(Vector::From(0, 0, 0), Vector::From(20, 0, 0));
+    hRequest c = AddLine(Vector::From(0, 0, 0), Vector::From(12, 12, 0));
+    SK.GetRequest(c)->construction = true;
+    Group g = {};
+    g.type = Group::Type::DRAWING_3D;
+    g.name = "sketch-in-3d";
+    g.visible = true;
+    g.color = RGBi(100, 100, 100);
+    g.scale = 1;
+    g.order = G()->order + 1;
+    SK.group.AddAndAssignId(&g);
+    SS.GW.activeGroup = g.h;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    G()->Activate();
+    AddLine(Vector::From(4, 8, 0), Vector::From(22, 14, 0));
+    SK.GetGroup(a)->showPoints = Group::SHOW_NEVER;
+    SK.GetGroup(a)->showWorkplanes = Group::SHOW_ALWAYS;
+    Regenerate();
+    View(10, 6, 14);
+    ShootGraphics("group_display.png", 460, 320);
+    SS.TW.GoToScreen(TextWindow::Screen::GROUP_INFO);
+    SS.TW.shown.group = a;
+    SS.TW.Show();
+    ShootRows(&SS.TW, "group_display_page.png", "show entities from this group",
+              "force NURBS");
+}
