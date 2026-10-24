@@ -7073,6 +7073,19 @@ TEST_CASE(pose_play_timing) {
         SS.UndoUndo();
         fprintf(stderr, "undo: %.1f ms\n", ms(t));
     }
+    {
+        // Saving, and autosaving, beside the tests.
+        Platform::Path saved = helper->GetAssetPath(__FILE__, "timing.slvs", "out");
+        auto t = now();
+        CHECK_TRUE(SS.SaveToFile(saved));
+        fprintf(stderr, "save: %.1f ms\n", ms(t));
+        SS.Refresh();
+        t = now();
+        CHECK_TRUE(SS.SaveToFile(saved.WithExtension(SolveSpaceUI::BACKUP_EXT), /*autosave=*/true));
+        fprintf(stderr, "autosave: %.1f ms\n", ms(t));
+        RemoveFile(saved);
+        RemoveFile(saved.WithExtension(SolveSpaceUI::BACKUP_EXT));
+    }
 }
 
 

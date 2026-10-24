@@ -524,10 +524,18 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
     }
 }
 
-bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
-    // Make sure all the entities are regenerated up to date, since they will be exported.
-    SS.ScheduleShowTW();
-    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
+    // An autosave is only loaded as the sketch, not linked, and what's made
+    // on loading isn't read but made again: the entities, and the mesh or
+    // shell. So it's saved without them; and isn't made again first, unless
+    // something waits to be, without which what's saved wouldn't be what is.
+    bool waiting = scheduledGenerateAll;
+    for(Group &g : SK.group) waiting = waiting || !g.clean;
+    if(!autosave || waiting) {
+        // Make sure all the entities are regenerated up to date, since they will be exported.
+        SS.ScheduleShowTW();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
 
     for(Group &g : SK.group) {
         if(g.type != Group::Type::LINKED) continue;
@@ -582,6 +590,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     }
 
     for(auto &e : SK.entity) {
+        if(autosave) break;
         e.CalculateNumerical(/*forExport=*/true);
         sv.e = e;
         SaveUsingTable(filename, 'e');
@@ -607,9 +616,12 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
 
     // A group will have either a mesh or a shell, but not both; but the code
     // to print either of those just does nothing if the mesh/shell is empty.
+    // An autosave has neither, as if both were.
 
     Group *g = SK.GetGroup(*SK.groupOrder.Last());
-    SMesh *m = &g->runningMesh;
+    SMesh noMesh = {};
+    SShell noShell = {};
+    SMesh *m = autosave ? &noMesh : &g->runningMesh;
     for(i = 0; i < m->l.n; i++) {
         STriangle *tr = &(m->l[i]);
         fprintf(fh, "Triangle %08x %08x "
@@ -618,7 +630,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
             CO(tr->a), CO(tr->b), CO(tr->c));
     }
 
-    SShell *s = &g->runningShell;
+    SShell *s = autosave ? &noShell : &g->runningShell;
     for(SSurface &srf : s->surface) {
         fprintf(fh, "Surface %08x %08x %08x %d %d\n",
             srf.h.v, srf.color.ToPackedInt(), srf.face, srf.degm, srf.degn);
