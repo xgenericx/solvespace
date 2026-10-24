@@ -471,31 +471,25 @@ public:
     }
 
     void Add(T *t) {
-        // Look to see if we already have something with the same handle value.
-        ssassert(FindByIdNoOops(t->h) == nullptr, "Handle isn't unique");
-
-        // Find out where the added element should be.
+        // Find out where the added element should be; which is also where
+        // one with the same handle would be, if we already had it.
         auto pos = std::lower_bound(elemidx.begin(), elemidx.end(), *t, Compare(this));
+        ssassert(pos == elemidx.end() || elemstore[*pos].h.v != t->h.v,
+                 "Handle isn't unique");
 
         if(freelist.empty()) { // Add a new element to the store
             elemstore.push_back(*t);
             // Insert a pointer to the element at the correct position
-            if(elemidx.empty()) {
-                // The list is empty so pos, begin and end are all null.
-                // insert does not work in this case.
-                elemidx.push_back(elemstore.size()-1);
-            } else {
-                elemidx.insert(pos, elemstore.size() - 1);
-            }
+            elemidx.insert(pos, elemstore.size() - 1);
         } else { // Use the last element from the freelist
-            // Insert an index to the element at the correct position
-            elemidx.insert(pos, freelist.back());
-            // Remove the element from the freelist
+            int idx = freelist.back();
             freelist.pop_back();
-
+            // Insert an index to the element at the correct position. That
+            // may move elemidx, after which pos is no good; so the element is
+            // found by its index, not through pos.
+            elemidx.insert(pos, idx);
             // Copy-construct to the element storage.
-            elemstore[*pos] = T(*t);
-            //            *elemptr[pos] = *t;   // PAR@@@@@@ maybe this?
+            elemstore[idx] = T(*t);
         }
 
         ++n;
@@ -559,10 +553,15 @@ public:
         n = dest;
         elemidx.resize(n);  // Clear left over elements at the end.
     }
-    void RemoveById(H h) {  // PAR@@@@@ this can be optimized
-        ClearTags();
-        FindById(h)->tag = 1;
-        RemoveTagged();
+    // Remove the one element with that handle, which must exist. The others
+    // stay as they were, in order, and with their tags.
+    void RemoveById(H h) {
+        auto it = std::lower_bound(elemidx.begin(), elemidx.end(), h, Compare(this));
+        ssassert(it != elemidx.end() && elemstore[*it].h.v == h.v, "Cannot find handle");
+        elemstore[*it].Clear();
+        freelist.push_back(*it);
+        elemidx.erase(it);
+        n--;
     }
 
     void MoveSelfInto(IdList<T,H> *l) {

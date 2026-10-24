@@ -21,6 +21,7 @@ set(testsuite_SOURCES
     analysis/dxf_import/test.cpp
     analysis/export/test.cpp
     core/expr/test.cpp
+    core/idlist/test.cpp
     core/locale/test.cpp
     core/newer/test.cpp
     core/path/test.cpp
