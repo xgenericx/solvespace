@@ -837,7 +837,7 @@ public:
     // POD members with indeterminate value.
     Entity() : EntityBase({}), forceHidden(), actPoint(), actNormal(),
         actDistance(), actVisible(), style(), construction(),
-        beziers(), edges(), edgesChordTol(), screenBBox(), screenBBoxValid() {};
+        beziers(), edges(), edgesChordTol(), screenBBox(), screenBBoxOf(), screenBBoxAhead() {};
 
     // A linked entity that was hidden in the source file ends up hidden
     // here too.
@@ -858,8 +858,13 @@ public:
     SBezierList beziers;
     SEdgeList   edges;
     double      edgesChordTol;
+    // The box round it on the screen; the view it was found for, counting
+    // each change of the view (see GraphicsWindow::NoteView), none if 0; and
+    // whether all of it was in front of the eye, so that what's drawn of it
+    // is within the box.
     BBox        screenBBox;
-    bool        screenBBoxValid;
+    uint32_t    screenBBoxOf;
+    bool        screenBBoxAhead;
 
     bool IsStylable() const;
     bool IsVisible() const;
@@ -1482,6 +1487,7 @@ public:
     static double Width(hStyle hs);
     static double Width(int hs);
     static double WidthMm(int hs);
+    static double WidestStroke();
     static double TextHeight(hStyle hs);
     static double DefaultTextHeight();
     static Canvas::Stroke Stroke(hStyle hs);

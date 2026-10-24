@@ -956,14 +956,30 @@ public:
         bool    startedMoving;
     }       orig;
     // We need to detect when the projection is changed to invalidate
-    // caches for drawn items.
+    // caches for drawn items: which view it is, counting each change of it,
+    // so that the boxes round entities on the screen found for another are
+    // seen to be out of date, without going through them all.
     struct {
-        Vector  offset;
-        Vector  projRight;
-        Vector  projUp;
-        double  scale;
+        Vector   offset;
+        Vector   projRight;
+        Vector   projUp;
+        double   scale;
+        double   tangent;
+        uint32_t view;
     }       cached;
+    void NoteView();
     void ListedAt(hGroup hg, int *start, int *end);
+    // Of each group whose entities are kept, the boxes round them on the
+    // screen, as they're listed, for hovering (see HitTestMakeSelection): for
+    // the view they were found for, and what the group's entities were made
+    // from then. And, for testing, whether to try every entity anyway.
+    struct PickBoxes {
+        uint32_t            view;
+        uint64_t            madeFrom;
+        std::vector<BBox>   box;
+    };
+    std::map<uint32_t, PickBoxes> pickBoxes;
+    bool pickWithoutCulling;
     // Of each group whose entities are kept, which of them are drawn as the
     // view changes, the normals and workplanes, as they're listed after the
     // group's first (see DrawEntities): for what the group's entities were

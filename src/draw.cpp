@@ -210,6 +210,7 @@ void GraphicsWindow::MakeSelected(Selection *stog) {
 // Select everything that lies within the marquee view-aligned rectangle.
 //-----------------------------------------------------------------------------
 void GraphicsWindow::SelectByMarquee() {
+    NoteView();
     Point2d marqueePoint = ProjectPoint(orig.marqueePoint);
     BBox marqueeBBox = BBox::From({marqueePoint.x, marqueePoint.y, VERY_NEGATIVE},
                                   {orig.mouse.x, orig.mouse.y, VERY_POSITIVE});
@@ -433,23 +434,38 @@ void GraphicsWindow::ListedAt(hGroup hg, int *start, int *end) {
     *end   = at(first + 0x10000);
 }
 
-void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
-    hoverList = {};
-    Selection sel = {};
-
-    // Did the view projection change? If so, invalidate bounding boxes.
-    if(!offset.EqualsExactly(cached.offset) ||
+// Did the view projection change? If so, the boxes round entities on the
+// screen are for another view, and out of date.
+void GraphicsWindow::NoteView() {
+    double tangent = SS.CameraTangent();
+    if(cached.view == 0 ||
+           !offset.EqualsExactly(cached.offset) ||
            !projRight.EqualsExactly(cached.projRight) ||
            !projUp.EqualsExactly(cached.projUp) ||
-           EXACT(scale != cached.scale)) {
+           EXACT(scale != cached.scale) ||
+           EXACT(tangent != cached.tangent)) {
         cached.offset = offset;
         cached.projRight = projRight;
         cached.projUp = projUp;
         cached.scale = scale;
-        for(Entity &e : SK.entity) {
-            e.screenBBoxValid = false;
+        cached.tangent = tangent;
+        cached.view++;
+        if(cached.view == 0) {
+            // Round again, past what no view is; any box found that long ago
+            // goes with this one only by chance, so all are found again.
+            for(Entity &e : SK.entity) {
+                e.screenBBoxOf = 0;
+            }
+            cached.view = 1;
         }
     }
+}
+
+void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
+    hoverList = {};
+    Selection sel = {};
+
+    NoteView();
 
     ObjectPicker canvas = {};
     canvas.camera    = GetCamera();
@@ -457,25 +473,101 @@ void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
     canvas.point     = mp;
     canvas.maxZIndex = -1;
 
-    // Always do the entities; we might be dragging something that should
-    // be auto-constrained, and we need the hover for that.
-    for(Entity &e : SK.entity) {
-        if(!e.IsVisible()) continue;
+    // What's picked only near where it's drawn, as a point or a curve is,
+    // isn't tried when the box round it on the screen, made larger by as
+    // far as the pick reaches and as wide as any line or point is drawn,
+    // doesn't hold the mouse; it couldn't be picked. A curve's box is round
+    // the curves it's drawn with, so is as they are; but not when it's drawn
+    // out of place, exploded, or part of it's behind the eye. Any other
+    // point is tried, since it could have been moved, as by a drag, since
+    // it was boxed.
+    double reach = canvas.selRadius + std::max(14.0, Style::WidestStroke()) / 2 + 1;
+    auto outOfReach = [&](const BBox &box) {
+        return mp.x < box.minp.x - reach || mp.x > box.maxp.x + reach ||
+               mp.y < box.minp.y - reach || mp.y > box.maxp.y + reach;
+    };
+    auto isCurve = [](const Entity &e) {
+        switch(e.type) {
+            case Entity::Type::LINE_SEGMENT:
+            case Entity::Type::CIRCLE:
+            case Entity::Type::ARC_OF_CIRCLE:
+            case Entity::Type::CUBIC:
+            case Entity::Type::CUBIC_PERIODIC:
+            case Entity::Type::TTF_TEXT:
+                return true;
+            default:
+                return false;
+        }
+    };
+    auto curveOutOfReach = [&](Entity &e) {
+        if(!isCurve(e)) return false;
+        if(SS.explode && e.group == activeGroup) return false;
+        bool hasBBox;
+        BBox box = e.GetOrGenerateScreenBBox(&hasBBox);
+        return hasBBox && e.screenBBoxAhead && outOfReach(box);
+    };
+
+    // Of a group whose entities are kept, as a large drawing's are, and that
+    // hasn't been moved since they were made, the points too are boxed; and
+    // the boxes are kept, in the order the entities are listed, for as long
+    // as the view and the group's entities are as they were, so that a hover
+    // over the drawing goes through a list of boxes, not all of its entities.
+    struct Run {
+        int start, end;
+        PickBoxes *boxes;
+    };
+    std::vector<Run> runs;
+    for(auto it = pickBoxes.begin(); it != pickBoxes.end();) {
+        if(SK.IsKept(hGroup{ it->first })) it++; else it = pickBoxes.erase(it);
+    }
+    for(hGroup hg : SK.keptGroups) {
+        if(pickWithoutCulling) break;
+        Group *g = SK.group.FindByIdNoOops(hg);
+        if(g == NULL || g->LinkedStamp() != g->madeFrom) continue;
+        if(SS.explode && hg == activeGroup) continue;
+        Run run;
+        ListedAt(hg, &run.start, &run.end);
+        run.boxes = &pickBoxes[hg.v];
+        PickBoxes *pb = run.boxes;
+        if(pb->view != cached.view || pb->madeFrom != g->madeFrom ||
+           (int)pb->box.size() != run.end - run.start) {
+            pb->view     = cached.view;
+            pb->madeFrom = g->madeFrom;
+            pb->box.clear();
+            for(int i = run.start; i < run.end; i++) {
+                Entity &e = SK.entity[i];
+                BBox box = BBox::From(Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, 0),
+                                      Vector::From(VERY_POSITIVE, VERY_POSITIVE, 0));
+                if(e.IsPoint() || isCurve(e)) {
+                    bool hasBBox;
+                    BBox eb = e.GetOrGenerateScreenBBox(&hasBBox);
+                    if(hasBBox && e.screenBBoxAhead) box = eb;
+                }
+                pb->box.push_back(box);
+            }
+        }
+        runs.push_back(run);
+    }
+    std::sort(runs.begin(), runs.end(),
+              [](const Run &a, const Run &b) { return a.start < b.start; });
+
+    auto tryEntity = [&](Entity &e) {
+        if(!e.IsVisible()) return;
 
         // If faces aren't selectable, image entities aren't either.
-        if(e.type == Entity::Type::IMAGE && !showFaces) continue;
+        if(e.type == Entity::Type::IMAGE && !showFaces) return;
 
         // Don't hover whatever's being dragged.
         if(IsFromPending(e.h.request())) {
             // The one exception is when we're creating a new cubic; we
             // want to be able to hover the first point, because that's
             // how we turn it into a periodic spline.
-            if(!e.IsPoint()) continue;
-            if(!e.h.isFromRequest()) continue;
+            if(!e.IsPoint()) return;
+            if(!e.h.isFromRequest()) return;
             Request *r = SK.GetRequest(e.h.request());
-            if(r->type != Request::Type::CUBIC) continue;
-            if(r->extraPoints < 2) continue;
-            if(e.h.v != r->h.entity(1).v) continue;
+            if(r->type != Request::Type::CUBIC) return;
+            if(r->extraPoints < 2) return;
+            if(e.h.v != r->h.entity(1).v) return;
         }
 
         if(canvas.Pick([&]{ e.Draw(Entity::DrawAs::DEFAULT, &canvas); })) {
@@ -486,6 +578,24 @@ void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
             hov.selection.entity = e.h;
             hoverList.Add(&hov);
         }
+    };
+
+    // Always do the entities; we might be dragging something that should
+    // be auto-constrained, and we need the hover for that.
+    size_t r = 0;
+    for(int i = 0; i < SK.entity.n; i++) {
+        if(r < runs.size() && i == runs[r].start) {
+            const std::vector<BBox> &box = runs[r].boxes->box;
+            for(size_t j = 0; j < box.size(); j++) {
+                if(!outOfReach(box[j])) tryEntity(SK.entity[i + (int)j]);
+            }
+            i = runs[r].end - 1;
+            r++;
+            continue;
+        }
+        Entity &e = SK.entity[i];
+        if(!pickWithoutCulling && curveOutOfReach(e)) continue;
+        tryEntity(e);
     }
 
     // The constraints and faces happen only when nothing's in progress.

@@ -59,25 +59,33 @@ BBox Entity::GetOrGenerateScreenBBox(bool *hasBBox) {
     *hasBBox = (IsPoint() || IsNormal() || !sbl->l.IsEmpty());
     if(!*hasBBox) return {};
 
-    if(screenBBoxValid)
+    if(screenBBoxOf != 0 && screenBBoxOf == SS.GW.cached.view)
         return screenBBox;
 
+    // As GraphicsWindow::ProjectPoint3; and whether it's in front of the eye.
+    screenBBoxAhead = true;
+    auto project = [&](Vector p) {
+        double w;
+        Vector r = SS.GW.ProjectPoint4(p, &w);
+        if(!(w > 0)) screenBBoxAhead = false;
+        return r.ScaledBy(SS.GW.scale/w);
+    };
     if(IsPoint()) {
-        Vector proj = SS.GW.ProjectPoint3(PointGetNum());
+        Vector proj = project(PointGetNum());
         screenBBox = BBox::From(proj, proj);
     } else if(IsNormal()) {
-        Vector proj = SS.GW.ProjectPoint3(SK.GetEntity(point[0])->PointGetNum());
+        Vector proj = project(SK.GetEntity(point[0])->PointGetNum());
         screenBBox = BBox::From(proj, proj);
     } else if(!sbl->l.IsEmpty()) {
-        Vector first = SS.GW.ProjectPoint3(sbl->l[0].ctrl[0]);
+        Vector first = project(sbl->l[0].ctrl[0]);
         screenBBox = BBox::From(first, first);
         for(auto &sb : sbl->l) {
-            for(int i = 0; i <= sb.deg; ++i) { screenBBox.Include(SS.GW.ProjectPoint3(sb.ctrl[i])); }
+            for(int i = 0; i <= sb.deg; ++i) { screenBBox.Include(project(sb.ctrl[i])); }
         }
     } else
         ssassert(false, "Expected entity to be a point or have beziers");
 
-    screenBBoxValid = true;
+    screenBBoxOf = SS.GW.cached.view;
     return screenBBox;
 }
 

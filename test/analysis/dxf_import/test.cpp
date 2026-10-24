@@ -287,6 +287,142 @@ TEST_CASE(rigid_drawing_kept_while_moving_over) {
     RemoveFile(path);
 }
 
+// A drawing kept, set up to hover over: the grid, with a circle and an arc
+// over it; linked as a rigid drawing just before the sketch, which is solved
+// again so that the drawing's entities are kept; viewed square on, the
+// drawing across the middle of the view.
+static void KeptDrawingToHover(Test::Helper *helper, Platform::Path path, hGroup *drawing) {
+    std::string dxf = GridDxf(10);
+    dxf.erase(dxf.find("0\nENDSEC"));
+    dxf += "0\nCIRCLE\n8\n0\n10\n5\n20\n5\n30\n0\n40\n2.5\n";
+    dxf += "0\nARC\n8\n0\n10\n3\n20\n7\n30\n0\n40\n1.5\n50\n30\n51\n200\n";
+    dxf += "0\nENDSEC\n0\nEOF\n";
+    CHECK_TRUE(WriteFile(path, dxf));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    ImportDxf(path, /*rigid=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    *drawing = hg;
+    SS.GW.activeGroup = sketch;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SK.GetGroup(hg)->entitiesKept && SK.IsKept(hg));
+    SS.GW.offset    = Vector::From(-5, -5, 0);
+    SS.GW.projRight = Vector::From(1, 0, 0);
+    SS.GW.projUp    = Vector::From(0, 1, 0);
+    SS.GW.scale     = 20;
+}
+
+// Hovered all over the view: what's hovered, and all that could have been,
+// in order, as near and as deep, the same whether every entity is tried or
+// only those whose boxes on the screen are near enough the mouse; and how
+// often it's the drawing's, and of those a point, or a curve.
+static void HoverAllOver(Test::Helper *helper, hGroup drawing,
+                         int *hovers, int *points, int *curves) {
+    *hovers = *points = *curves = 0;
+    bool same = true;
+    for(double x = -150; x <= 150; x += 2.5) {
+        for(double y = -105; y <= 105; y += 2.5) {
+            Point2d mp = Point2d::From(x, y);
+            SS.GW.pickWithoutCulling = true;
+            SS.GW.HitTestMakeSelection(mp);
+            std::vector<GraphicsWindow::Hover> every(SS.GW.hoverList.begin(),
+                                                     SS.GW.hoverList.end());
+            GraphicsWindow::Selection all = SS.GW.hover;
+            SS.GW.pickWithoutCulling = false;
+            SS.GW.HitTestMakeSelection(mp);
+            same = same && SS.GW.hover.Equals(&all) &&
+                   SS.GW.hoverList.n == (int)every.size();
+            for(int i = 0; same && i < SS.GW.hoverList.n; i++) {
+                GraphicsWindow::Hover &a = SS.GW.hoverList[i], &b = every[i];
+                same = a.selection.Equals(&b.selection) && a.zIndex == b.zIndex &&
+                       EXACT(a.distance == b.distance) && EXACT(a.depth == b.depth);
+            }
+            Entity *e = SK.entity.FindByIdNoOops(SS.GW.hover.entity);
+            if(e != NULL && e->group == drawing) {
+                *hovers += 1;
+                *points += e->IsPoint();
+                *curves += (e->type == Entity::Type::LINE_SEGMENT ||
+                            e->type == Entity::Type::CIRCLE ||
+                            e->type == Entity::Type::ARC_OF_CIRCLE);
+            }
+        }
+    }
+    SS.GW.hover = {};
+    CHECK_TRUE(same);
+}
+
+// Hovering over a large drawing tries only what's near the mouse; and picks
+// just what it would have trying everything: points before lines, the active
+// group's before others', nothing hidden. So too zoomed, turned, seen in
+// perspective, its lines drawn wider, the group hidden, or moved since its
+// entities were made.
+TEST_CASE(kept_drawing_hovered_as_if_all_tried) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "hovered.dxf", "out");
+    hGroup hg;
+    KeptDrawingToHover(helper, path, &hg);
+    int count = 0;
+    for(const Entity &e : SK.entity) count += (e.group == hg);
+
+    int hovers, points, curves;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(hovers > 0 && points > 0 && curves > 0);
+    // The drawing's boxes were found, all of its entities', and kept.
+    CHECK_TRUE(SS.GW.pickBoxes.count(hg.v) == 1);
+    CHECK_TRUE((int)SS.GW.pickBoxes[hg.v].box.size() == count);
+    uint32_t view = SS.GW.cached.view;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(SS.GW.cached.view == view && SS.GW.pickBoxes[hg.v].view == view);
+
+    // Zoomed in, so that much of it's out of the view.
+    SS.GW.scale = 90;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(hovers > 0 && SS.GW.cached.view != view);
+    SS.GW.scale = 20;
+
+    // Turned, and in perspective.
+    SS.GW.projRight = Vector::From(1, 0.3, 0.2).WithMagnitude(1);
+    SS.GW.projUp    = Vector::From(-0.2, 1, 0.4);
+    SS.GW.NormalizeProjectionVectors();
+    SS.usePerspectiveProj = true;
+    double tangent = SS.cameraTangent;
+    SS.cameraTangent = 0.01;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(hovers > 0);
+    SS.usePerspectiveProj = false;
+    SS.cameraTangent = tangent;
+    SS.GW.projRight = Vector::From(1, 0, 0);
+    SS.GW.projUp    = Vector::From(0, 1, 0);
+
+    // The lines of an inactive group drawn wide, so that they're picked
+    // further from them.
+    Style *s = Style::Get({ Style::INACTIVE_GRP });
+    double width = s->width;
+    s->width = 30;
+    int narrower = hovers;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(hovers > narrower);
+    s->width = width;
+
+    // Hidden, nothing of it's hovered.
+    SK.GetGroup(hg)->visible = false;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(hovers == 0);
+    SK.GetGroup(hg)->visible = true;
+
+    // Moved, as by a drag, its entities not made again yet: its points are
+    // tried where they are now, not where their boxes were found.
+    SK.GetParam(hg.param(0))->val = 2;
+    HoverAllOver(helper, hg, &hovers, &points, &curves);
+    CHECK_TRUE(hovers > 0);
+    SK.GetParam(hg.param(0))->val = 0;
+
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
+}
+
 // Read just the once, checking as it goes whether it's 3d; and one that is,
 // found so only once it's read, isn't left half in the workplane, but all of
 // it in 3d, as construction, as when that was checked first. And as a rigid

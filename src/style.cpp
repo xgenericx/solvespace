@@ -283,6 +283,27 @@ double Style::Width(hStyle h) {
 }
 
 //-----------------------------------------------------------------------------
+// The widest a line of any style is stroked, as the number it's given as: of
+// the styles there are, and of any not made yet, as it would be made.
+//-----------------------------------------------------------------------------
+double Style::WidestStroke() {
+    static double unmade = -1;
+    if(unmade < 0) {
+        unmade = 0;
+        for(const Default *d = &(Defaults[0]); d->h.v; d++) {
+            Style s = {};
+            FillDefaultStyle(&s, d);
+            unmade = std::max(unmade, s.width);
+        }
+    }
+    double widest = unmade;
+    for(const Style &s : SK.style) {
+        widest = std::max(widest, s.width);
+    }
+    return widest;
+}
+
+//-----------------------------------------------------------------------------
 // Return the width associated with our style in millimeters..
 //-----------------------------------------------------------------------------
 double Style::WidthMm(int hs) {
