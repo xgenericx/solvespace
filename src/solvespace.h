@@ -483,6 +483,32 @@ public:
                              const std::function<bool(const Entity &)> &skip = nullptr,
                              bool *found = NULL);
     Group *GetRunningMeshGroupFor(hGroup h);
+
+    // Each of a group's entities, in order, as going through all of them and
+    // passing by the rest would: those of each of its requests, whose handles
+    // are a range of their own, and then those the group makes itself, which
+    // are too; rather than through all of them, as many as a large drawing
+    // linked in has. Through all of them, if there are so many requests that
+    // the handles of their entities don't keep to their own ranges, or in the
+    // library, whose entities have whatever handles they're given.
+    template<class F> void ForEachEntityOf(hGroup hg, F f) {
+        auto of = [&](ENTITY &e) {
+            if(e.group == hg) f(e);
+        };
+#ifdef LIBRARY
+        if(true) {
+#else
+        if(request.MaximumId() >= 0x8000) {
+#endif
+            for(ENTITY &e : entity) of(e);
+            return;
+        }
+        for(const Request &r : request) {
+            if(r.group == hg) entity.ForEachIn(r.h.v << 16, (r.h.v + 1) << 16, of);
+        }
+        uint32_t first = hg.entity(0).v;
+        entity.ForEachIn(first, first + 0x10000, of);
+    }
 };
 #undef ENTITY
 #undef CONSTRAINT

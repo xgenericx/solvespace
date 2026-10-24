@@ -93,10 +93,9 @@ void Group::KeepConfig(Config *config) const {
         if(hp.v == 0 || !seen.insert(hp.v).second) return;
         if(const Param *p = SK.param.FindByIdNoOops(hp)) config->push_back({ hp.v, p->val });
     };
-    for(const Entity &e : SK.entity) {
-        if(e.group != h) continue;
+    SK.ForEachEntityOf(h, [&](const Entity &e) {
         for(hParam hp : e.param) keep(hp);
-    }
+    });
     for(const Constraint &c : SK.constraint) {
         if(c.group != h) continue;
         for(int i = 0; i <= 8; i++) keep(c.h.param(i));
@@ -1673,9 +1672,9 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         posePreview.points = points;
     }
     std::vector<hEntity> groupPoints;
-    for(const Entity &e : SK.entity) {
-        if(e.group == hg && e.IsPoint()) groupPoints.push_back(e.h);
-    }
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(e.IsPoint()) groupPoints.push_back(e.h);
+    });
     auto positions = [&]() {
         std::vector<Vector> at;
         for(hEntity he : groupPoints) at.push_back(SK.GetEntity(he)->PointGetNum());
@@ -1686,12 +1685,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     bool previewing = (posePreview.group == hg);
     std::vector<hEntity> curves;
     if(previewing) {
-        for(const Entity &e : SK.entity) {
-            if(e.group != hg || e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) {
-                continue;
-            }
+        SK.ForEachEntityOf(hg, [&](const Entity &e) {
+            if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) return;
             curves.push_back(e.h);
-        }
+        });
     }
     auto piecesOf = [&](hEntity he) {
         Pieces pieces;

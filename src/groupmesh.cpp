@@ -16,16 +16,10 @@ void Group::AssembleLoops(bool *allClosed,
     SBezierList sbl = {};
 
     int i;
-    for(auto &e : SK.entity) {
-        if(e.group != h)
-            continue;
-        if(e.construction)
-            continue;
-        if(e.forceHidden)
-            continue;
-
+    SK.ForEachEntityOf(h, [&](Entity &e) {
+        if(e.construction || e.forceHidden) return;
         e.GenerateBezierCurves(&sbl);
-    }
+    });
 
     SBezier *sb;
     *allNonZeroLen = true;

@@ -226,9 +226,9 @@ void SolveSpaceUI::RecordPoseTrail(hGroup hg) {
     Group::Config now;
     g->KeepConfig(&now);
     double size = 1;
-    for(const Entity &e : SK.entity) {
-        if(e.group == hg && e.IsPoint()) size = std::max(size, Where(e.h).Magnitude());
-    }
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(e.IsPoint()) size = std::max(size, Where(e.h).Magnitude());
+    });
     if(trail.frames.empty() || Distance(trail.frames.back(), now) > 1e-9 * size) {
         trail.frames.push_back(now);
         // Every other one, once there are too many, but for the first and last.
@@ -249,8 +249,8 @@ void SolveSpaceUI::RecordPoseTrail(hGroup hg) {
     const Group::Config &from = trail.frames.front();
     std::map<uint32_t, double> was;
     for(const auto &p : from) was[p.first] = p.second;
-    for(const Entity &e : SK.entity) {
-        if(e.group != hg || e.IsPoint() || !e.h.isFromRequest()) continue;
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(e.IsPoint() || !e.h.isFromRequest()) return;
         bool moved = false;
         for(int i = 0; i < MAX_POINTS_IN_ENTITY && !moved; i++) {
             Entity *p = SK.entity.FindByIdNoOops(e.point[i]);
@@ -262,7 +262,7 @@ void SolveSpaceUI::RecordPoseTrail(hGroup hg) {
             }
         }
         if(moved) trail.moved.insert(e.h.v);
-    }
+    });
 }
 
 // Add the dimensions that drive the moves between the active group's poses,
