@@ -706,16 +706,18 @@ public:
     void UpdateWindowTitles();
     void ClearExisting();
     void NewFile();
-    bool SaveToFile(const Platform::Path &filename);
+    bool SaveToFile(const Platform::Path &filename, bool autosave = false);
     bool LoadAutosaveFor(const Platform::Path &filename);
     std::function<void(const Platform::Path &filename, bool is_saveAs, bool is_autosave)> OnSaveFinished;
     bool LoadFromFile(const Platform::Path &filename, bool canCancel = false);
     void UpgradeLegacyData();
     bool LoadEntitiesFromFile(const Platform::Path &filename, EntityList *le,
-                              SMesh *m, SShell *sh);
+                              SMesh *m, SShell *sh, std::vector<Style> *styles = NULL);
     bool LoadEntitiesFromSlvs(const Platform::Path &filename, EntityList *le,
-                              SMesh *m, SShell *sh);
+                              SMesh *m, SShell *sh, std::vector<Style> *styles = NULL);
     bool ReloadAllLinked(const Platform::Path &filename, bool canCancel = false);
+    // What was loaded of linked files, kept to load them again from, let go.
+    void ForgetLinkedLoads();
     // And the various export options
     void ExportAsPngTo(const Platform::Path &filename);
     void ExportMeshTo(const Platform::Path &filename);

@@ -457,7 +457,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
 };
 
 struct SAVEDptr {
-    EntityMap      &M() { return *((EntityMap *)this); }
+    EntityRemap    &M() { return *((EntityRemap *)this); }
     std::string    &S() { return *((std::string *)this); }
     Platform::Path &P() { return *((Platform::Path *)this); }
     bool      &b() { return *((bool *)this); }
@@ -524,10 +524,18 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
     }
 }
 
-bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
-    // Make sure all the entities are regenerated up to date, since they will be exported.
-    SS.ScheduleShowTW();
-    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
+    // An autosave is only loaded as the sketch, not linked, and what's made
+    // on loading isn't read but made again: the entities, and the mesh or
+    // shell. So it's saved without them; and isn't made again first, unless
+    // something waits to be, without which what's saved wouldn't be what is.
+    bool waiting = scheduledGenerateAll;
+    for(Group &g : SK.group) waiting = waiting || !g.clean;
+    if(!autosave || waiting) {
+        // Make sure all the entities are regenerated up to date, since they will be exported.
+        SS.ScheduleShowTW();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
 
     for(Group &g : SK.group) {
         if(g.type != Group::Type::LINKED) continue;
@@ -582,6 +590,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
     }
 
     for(auto &e : SK.entity) {
+        if(autosave) break;
         e.CalculateNumerical(/*forExport=*/true);
         sv.e = e;
         SaveUsingTable(filename, 'e');
@@ -607,9 +616,12 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
 
     // A group will have either a mesh or a shell, but not both; but the code
     // to print either of those just does nothing if the mesh/shell is empty.
+    // An autosave has neither, as if both were.
 
     Group *g = SK.GetGroup(*SK.groupOrder.Last());
-    SMesh *m = &g->runningMesh;
+    SMesh noMesh = {};
+    SShell noShell = {};
+    SMesh *m = autosave ? &noMesh : &g->runningMesh;
     for(i = 0; i < m->l.n; i++) {
         STriangle *tr = &(m->l[i]);
         fprintf(fh, "Triangle %08x %08x "
@@ -618,7 +630,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename) {
             CO(tr->a), CO(tr->b), CO(tr->c));
     }
 
-    SShell *s = &g->runningShell;
+    SShell *s = autosave ? &noShell : &g->runningShell;
     for(SSurface &srf : s->surface) {
         fprintf(fh, "Surface %08x %08x %08x %d %d\n",
             srf.h.v, srf.color.ToPackedInt(), srf.face, srf.degm, srf.degn);
@@ -694,67 +706,81 @@ bool SolveSpaceUI::SaveEntitiesToFile(const Platform::Path &filename,
 }
 
 bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
-    int i;
-    for(i = 0; SAVED[i].type != 0; i++) {
-        if(strcmp(SAVED[i].desc, key)==0) {
-            SAVEDptr *p = (SAVEDptr *)SAVED[i].ptr;
-            unsigned int u = 0;
-            switch(SAVED[i].fmt) {
-                case 'S': p->S() = val;                     break;
-                case 'b': p->b() = (atoi(val) != 0);        break;
-                case 'd': p->d() = atoi(val);               break;
-                case 'f': p->f() = atof(val);               break;
-                case 'x': sscanf(val, "%x", &u); p->x()= u; break;
+    // The table's entries by name, to find each line's without comparing it
+    // with every name before it, as there are hundreds.
+    struct NameHash {
+        size_t operator()(const char *s) const {
+            size_t h = 2166136261u;
+            for(; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+            return h;
+        }
+    };
+    struct NameEqual {
+        bool operator()(const char *a, const char *b) const { return strcmp(a, b) == 0; }
+    };
+    static const std::unordered_map<const char *, int, NameHash, NameEqual> byName = []() {
+        std::unordered_map<const char *, int, NameHash, NameEqual> m;
+        for(int i = 0; SAVED[i].type != 0; i++) m.insert({ SAVED[i].desc, i });
+        return m;
+    }();
+    auto found = byName.find(key);
+    if(found == byName.end()) return false;
+    int i = found->second;
+    SAVEDptr *p = (SAVEDptr *)SAVED[i].ptr;
+    unsigned int u = 0;
+    switch(SAVED[i].fmt) {
+        case 'S': p->S() = val;                     break;
+        case 'b': p->b() = (atoi(val) != 0);        break;
+        case 'd': p->d() = atoi(val);               break;
+        case 'f': p->f() = atof(val);               break;
+        case 'x': sscanf(val, "%x", &u); p->x()= u; break;
 
-                case 'P': {
-                    Platform::Path path = Platform::Path::FromPortable(val);
-                    if(!path.IsEmpty()) {
-                        p->P() = filename.Parent().Join(path).Expand();
-                    }
-                    break;
-                }
-
-                case 'c':
-                    sscanf(val, "%x", &u);
-                    p->c() = RgbaColor::FromPackedInt(u);
-                    break;
-
-                case 'M': {
-                    p->M().clear();
-                    for(;;) {
-                        EntityKey ek;
-                        EntityId ei;
-                        char line2[1024];
-                        if (fgets(line2, (int)sizeof(line2), fh) == NULL)
-                            break;
-                        if(sscanf(line2, "%d %x %d", &(ei.v), &(ek.input.v),
-                                                     &(ek.copyNumber)) == 3) {
-                            if(ei.v == Entity::NO_ENTITY.v) {
-                                // Commit bd84bc1a mistakenly introduced code that would remap
-                                // some entities to NO_ENTITY. This was fixed in commit bd84bc1a,
-                                // but files created meanwhile are corrupt, and can cause crashes.
-                                //
-                                // To fix this, we skip any such remaps when loading; they will be
-                                // recreated on the next regeneration. Any resulting orphans will
-                                // be pruned in the usual way, recovering to a well-defined state.
-                                continue;
-                            }
-                            p->M().insert({ ek, ei });
-                        } else {
-                            break;
-                        }
-                    }
-                    break;
-                }
-
-                case 'i': break;
-
-                default: ssassert(false, "Unexpected value format");
+        case 'P': {
+            Platform::Path path = Platform::Path::FromPortable(val);
+            if(!path.IsEmpty()) {
+                p->P() = filename.Parent().Join(path).Expand();
             }
             break;
         }
+
+        case 'c':
+            sscanf(val, "%x", &u);
+            p->c() = RgbaColor::FromPackedInt(u);
+            break;
+
+        case 'M': {
+            p->M().clear();
+            for(;;) {
+                EntityKey ek;
+                EntityId ei;
+                char line2[1024];
+                if (fgets(line2, (int)sizeof(line2), fh) == NULL)
+                    break;
+                if(sscanf(line2, "%d %x %d", &(ei.v), &(ek.input.v),
+                                             &(ek.copyNumber)) == 3) {
+                    if(ei.v == Entity::NO_ENTITY.v) {
+                        // Commit bd84bc1a mistakenly introduced code that would remap
+                        // some entities to NO_ENTITY. This was fixed in commit bd84bc1a,
+                        // but files created meanwhile are corrupt, and can cause crashes.
+                        //
+                        // To fix this, we skip any such remaps when loading; they will be
+                        // recreated on the next regeneration. Any resulting orphans will
+                        // be pruned in the usual way, recovering to a well-defined state.
+                        continue;
+                    }
+                    p->M().insert({ ek, ei });
+                } else {
+                    break;
+                }
+            }
+            break;
+        }
+
+        case 'i': break;
+
+        default: ssassert(false, "Unexpected value format");
     }
-    return SAVED[i].type != 0;
+    return true;
 }
 
 // A line that a newer version may write, of a kind this one doesn't know: a
@@ -1000,7 +1026,6 @@ void SolveSpaceUI::UpgradeLegacyData() {
     // so force them where they belong.
     ParamList oldParam = {};
     SK.param.DeepCopyInto(&oldParam);
-    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
 
     auto AllParamsExistFor = [&](Constraint &c) {
         ParamList param = {};
@@ -1014,6 +1039,28 @@ void SolveSpaceUI::UpgradeLegacyData() {
         param.Clear();
         return allParamsExist;
     };
+
+    // Which needs the sketch made, to find where they belong; so it's made
+    // only if one hasn't them, as one saved by this version never doesn't.
+    bool upgrade = false;
+    for(Constraint &c : SK.constraint) {
+        switch(c.type) {
+            case Constraint::Type::PT_ON_LINE:
+            case Constraint::Type::CUBIC_LINE_TANGENT:
+            case Constraint::Type::SAME_ORIENTATION:
+            case Constraint::Type::PARALLEL:
+                upgrade = upgrade || !AllParamsExistFor(c);
+                break;
+
+            default:
+                break;
+        }
+    }
+    if(!upgrade) {
+        oldParam.Clear();
+        return;
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
 
     for(Constraint &c : SK.constraint) {
         switch(c.type) {
@@ -1089,7 +1136,7 @@ void SolveSpaceUI::UpgradeLegacyData() {
 }
 
 bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityList *le,
-                                        SMesh *m, SShell *sh)
+                                        SMesh *m, SShell *sh, std::vector<Style> *styles)
 {
     if(strcmp(filename.Extension().c_str(), "emn")==0) {
         return LinkIDF(filename, le, m, sh);
@@ -1100,12 +1147,12 @@ bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityLi
     } else if(strcmp(filename.Extension().c_str(), "STL")==0) {
         return LinkStl(filename, le, m, sh);    
     } else {
-        return LoadEntitiesFromSlvs(filename, le, m, sh);
+        return LoadEntitiesFromSlvs(filename, le, m, sh, styles);
     }
 }
 
 bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityList *le,
-                                        SMesh *m, SShell *sh)
+                                        SMesh *m, SShell *sh, std::vector<Style> *styles)
 {
     SSurface srf = {};
     SCurve crv = {};
@@ -1150,6 +1197,7 @@ bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityLi
         } else if(strcmp(line, "AddStyle")==0) {
             // Linked file contains a style that we don't have yet,
             // so import it.
+            if(styles) styles->push_back(sv.s);
             if (SK.style.FindByIdNoOops(sv.s.h) == nullptr) {
                 SK.style.Add(&(sv.s));
             }
@@ -1280,6 +1328,89 @@ static Platform::MessageDialog::Response LocateImportedFile(const Platform::Path
     return dialog->RunModal();
 }
 
+// What was loaded of a linked file, kept while the file has what it had when
+// it was loaded, as long as it's linked; so that undo, which loads every
+// linked file again, needn't parse a large one each time, and the entities
+// made from what was loaded can be kept, it being the same load. What it has
+// is read to tell, not when it was written: a file can be written twice in
+// the time a file system counts as one.
+struct LinkedFileLoad {
+    size_t              size;
+    size_t              hash;
+    // Which load of a linked file this is, counting all of them.
+    uint32_t            loaded;
+    EntityList          entity;
+    SMesh               mesh;
+    SShell              shell;
+    // All the styles the file has, to import those that we don't have yet.
+    std::vector<Style>  styles;
+    bool                linked;
+
+    void Clear() {
+        entity.Clear();
+        mesh.Clear();
+        shell.Clear();
+        styles.clear();
+    }
+};
+static std::map<Platform::Path, LinkedFileLoad, Platform::PathLess> linkedLoads;
+static uint32_t linkedLoadCount = 0;
+
+// Into a group, what a linked file has, from when it was loaded before if it
+// hasn't been written since, or else loaded now; false if it can't be.
+static bool LoadLinkedFile(Group *g) {
+    std::string data;
+    if(!ReadFile(g->linkFile, &data)) {
+        auto it = linkedLoads.find(g->linkFile);
+        if(it != linkedLoads.end()) {
+            it->second.Clear();
+            linkedLoads.erase(it);
+        }
+        return false;
+    }
+    size_t size = data.size(), hash = std::hash<std::string>()(data);
+    data.clear();
+    data.shrink_to_fit();
+    auto it = linkedLoads.find(g->linkFile);
+    if(it != linkedLoads.end() && it->second.size == size && it->second.hash == hash) {
+        LinkedFileLoad &load = it->second;
+        load.entity.DeepCopyInto(&g->impEntity);
+        g->impMesh.MakeFromCopyOf(&load.mesh);
+        g->impShell.MakeFromCopyOf(&load.shell);
+        for(Style &s : load.styles) {
+            if(SK.style.FindByIdNoOops(s.h) == nullptr) SK.style.Add(&s);
+        }
+        g->impLoaded = load.loaded;
+        load.linked = true;
+        return true;
+    }
+    if(it != linkedLoads.end()) {
+        it->second.Clear();
+        linkedLoads.erase(it);
+    }
+
+    std::vector<Style> styles;
+    if(!SS.LoadEntitiesFromFile(g->linkFile, &g->impEntity, &g->impMesh, &g->impShell,
+                                &styles)) {
+        return false;
+    }
+    LinkedFileLoad &load = linkedLoads[g->linkFile];
+    load.size = size;
+    load.hash = hash;
+    load.loaded = g->impLoaded;
+    g->impEntity.DeepCopyInto(&load.entity);
+    load.mesh.MakeFromCopyOf(&g->impMesh);
+    load.shell.MakeFromCopyOf(&g->impShell);
+    load.styles = std::move(styles);
+    load.linked = true;
+    return true;
+}
+
+void SolveSpaceUI::ForgetLinkedLoads() {
+    for(auto &it : linkedLoads) it.second.Clear();
+    linkedLoads.clear();
+}
+
 bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCancel) {
     Platform::SettingsRef settings = Platform::GetSettings();
 
@@ -1287,15 +1418,17 @@ bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCance
 
     allConsistent = false;
 
+    for(auto &it : linkedLoads) it.second.linked = false;
+
     for(Group &g : SK.group) {
         if(g.type != Group::Type::LINKED) continue;
 
         g.impEntity.Clear();
         g.impMesh.Clear();
         g.impShell.Clear();
-        // So that the entities made from what was loaded before aren't kept.
-        static uint32_t loads = 0;
-        g.impLoaded = ++loads;
+        // So that the entities made from what was loaded before aren't kept,
+        // unless what's loaded now is that again.
+        g.impLoaded = ++linkedLoadCount;
 
         // If we prompted for this specific file before, don't ask again.
         if(linkMap.count(g.linkFile)) {
@@ -1303,7 +1436,7 @@ bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCance
         }
 
 try_again:
-        if(LoadEntitiesFromFile(g.linkFile, &g.impEntity, &g.impMesh, &g.impShell)) {
+        if(LoadLinkedFile(&g)) {
             // We loaded the data, good. Now import its dependencies as well.
             for(Entity &e : g.impEntity) {
                 if(e.type != Entity::Type::IMAGE) continue;
@@ -1355,6 +1488,16 @@ try_again:
 
         if(!ReloadLinkedImage(saveFile, &r.file, canCancel)) {
             return false;
+        }
+    }
+
+    // And what was loaded of files no longer linked is let go.
+    for(auto it = linkedLoads.begin(); it != linkedLoads.end();) {
+        if(it->second.linked) {
+            ++it;
+        } else {
+            it->second.Clear();
+            it = linkedLoads.erase(it);
         }
     }
 

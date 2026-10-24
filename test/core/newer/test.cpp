@@ -105,3 +105,41 @@ TEST_CASE(newer_lines_in_linked_sketch) {
     mesh.Clear();
     shell.Clear();
 }
+
+// Every name in the table of what's saved is found, by the whole of it, and
+// what's given put where it says; nothing else is.
+TEST_CASE(every_saved_name_found) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "angle.slvs");
+    int names = 0;
+    for(int i = 0; SS.SAVED[i].type != 0; i++) {
+        const SolveSpaceUI::SaveTable &t = SS.SAVED[i];
+        // A map reads the lines after it, from a file being loaded.
+        if(t.fmt == 'M') continue;
+        std::string key = t.desc, val;
+        switch(t.fmt) {
+            case 'd': val = "7";        break;
+            case 'f': val = "2.5";      break;
+            case 'x': val = "1f";       break;
+            case 'b': val = "1";        break;
+            case 'c': val = "ff0000ff"; break;
+            case 'S': val = "named";    break;
+            default:  val = "";         break;
+        }
+        CHECK_TRUE(SS.LoadUsingTable(path, &key[0], &val[0]));
+        switch(t.fmt) {
+            case 'd': CHECK_TRUE(*(int *)t.ptr == 7);                   break;
+            case 'f': CHECK_TRUE(*(double *)t.ptr == 2.5);              break;
+            case 'x': CHECK_TRUE(*(uint32_t *)t.ptr == 0x1f);           break;
+            case 'b': CHECK_TRUE(*(bool *)t.ptr);                       break;
+            case 'S': CHECK_TRUE(*(std::string *)t.ptr == "named");     break;
+            default:                                                    break;
+        }
+        names++;
+    }
+    CHECK_TRUE(names > 300);
+    for(std::string key : { "Group.nonesuch", "Group.h", "Group.h.v.w", "group.h.v", "" }) {
+        std::string val = "1";
+        CHECK_FALSE(SS.LoadUsingTable(path, &key[0], &val[0]));
+    }
+    SS.sv = {};
+}

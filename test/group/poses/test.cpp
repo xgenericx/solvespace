@@ -7126,12 +7126,18 @@ TEST_CASE(pose_play_timing) {
     const char *file = getenv("POSE_PLAY_FILE");
     if(!file) return;
     StubUndoMenus();
-    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
-    SS.AfterNewFile();
     auto now = []() { return std::chrono::steady_clock::now(); };
     auto ms = [](std::chrono::steady_clock::time_point since) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
     };
+    {
+        auto t = now();
+        CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+        fprintf(stderr, "load: %.1f ms\n", ms(t));
+        t = now();
+        SS.AfterNewFile();
+        fprintf(stderr, "after loading: %.1f ms\n", ms(t));
+    }
     hGroup hg = {}, linked = {};
     for(Group &g : SK.group) {
         if(g.poseMode) hg = g.h;
@@ -7273,6 +7279,19 @@ TEST_CASE(pose_play_timing) {
             fprintf(stderr, "walked again, nothing changed: %.1f ms\n", again);
             fprintf(stderr, "walked again, a pose's value changed: %.1f ms\n", edited);
         }
+    }
+    {
+        // Saving, and autosaving, beside the tests.
+        Platform::Path saved = helper->GetAssetPath(__FILE__, "timing.slvs", "out");
+        auto t = now();
+        CHECK_TRUE(SS.SaveToFile(saved));
+        fprintf(stderr, "save: %.1f ms\n", ms(t));
+        SS.Refresh();
+        t = now();
+        CHECK_TRUE(SS.SaveToFile(saved.WithExtension(SolveSpaceUI::BACKUP_EXT), /*autosave=*/true));
+        fprintf(stderr, "autosave: %.1f ms\n", ms(t));
+        RemoveFile(saved);
+        RemoveFile(saved.WithExtension(SolveSpaceUI::BACKUP_EXT));
     }
 }
 

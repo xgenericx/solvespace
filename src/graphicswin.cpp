@@ -1359,6 +1359,7 @@ void GraphicsWindow::MenuEdit(Command id) {
 
         case Command::REGEN_ALL:
             SS.images.clear();
+            SS.ForgetLinkedLoads();
             SS.ReloadAllLinked(SS.saveFile);
             SS.GenerateAll(SolveSpaceUI::Generate::UNTIL_ACTIVE);
             SS.ScheduleShowTW();
