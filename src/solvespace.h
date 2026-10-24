@@ -1194,7 +1194,10 @@ public:
     // Of the sketch as it's made, if known; else found.
     OverlapVerdict JudgeOverlap(const Constraint &c, bool remember, bool dragging,
                                 uint64_t stamp = 0);
-    bool OverlapBrokenNow(const Constraint &c);
+    // Of the sketch as it's made, as one number, to give those that follow,
+    // for as long as nothing's made or deleted, rather than each finding it.
+    uint64_t OverlapStructureStamp();
+    bool OverlapBrokenNow(const Constraint &c, uint64_t stamp = 0);
     void UpdateOverlapRules();
     void EnforceOverlapRules(hGroup hg, bool andFindFree);
     std::map<uint32_t, std::vector<std::pair<hParam, double>>> overlapGood;

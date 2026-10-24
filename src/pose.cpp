@@ -1737,6 +1737,14 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         if(c.group == hg && c.IsOverlapRule()) limited.push_back(c.h);
     }
     bool pastLimit = false;
+    // And of the sketch as it's made, which the walk doesn't change, for its
+    // overlap rules, if it has any.
+    uint64_t overlapStamp = 0;
+    for(hConstraint hc : limited) {
+        if(overlapStamp == 0 && SK.GetConstraint(hc)->IsOverlapRule()) {
+            overlapStamp = OverlapStructureStamp();
+        }
+    }
     // Where each of the group's points is at each step, from the first pose to
     // the last, to tell if a drag has changed that.
     poseWalk.points = groupPoints;
@@ -1830,7 +1838,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             poseWalk.segmentDof[seg] = max(poseWalk.segmentDof[seg], gg->solved.dof);
             for(hConstraint hc : limited) {
                 Constraint *c = SK.GetConstraint(hc);
-                if(c->IsOverlapRule() ? !OverlapBrokenNow(*c) : c->LimitsAllow(c->MeasuredValue())) {
+                if(c->IsOverlapRule() ? !OverlapBrokenNow(*c, overlapStamp)
+                                      : c->LimitsAllow(c->MeasuredValue())) {
                     continue;
                 }
                 pastLimit = true;

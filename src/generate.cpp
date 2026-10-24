@@ -418,9 +418,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
             poseWalk.posesChanged = true;
         }
     }
-    // And the drag that shapes it, along the way, from the pose before.
+    // And the drag that shapes it, along the way, from the pose before: once,
+    // after both passes, the second of which finds it where the first did.
     if(Group *g = SK.group.FindByIdNoOops(GW.activeGroup)) {
-        if(g->IsSolvedOkay()) RecordPoseTrail(g->h);
+        if(!genForBBox && g->IsSolvedOkay()) RecordPoseTrail(g->h);
     }
 
     // Make sure the point that we're tracing exists.
