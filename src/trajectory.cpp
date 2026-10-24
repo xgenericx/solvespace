@@ -1281,7 +1281,7 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
         if(from) {
             key = from->key;
             auto add = [&](double v) { key.push_back(v); };
-            add(at); add(n); add(steps); add(sys.jacobianByAD);
+            add(at); add(n); add(steps); add(sys.jacobianByAD); add(poseWalk.quickly);
             for(int k : { at - 1, at }) {
                 const PoseMoveTiming &m = tm.moves[k];
                 add(m.time); add(m.accel); add(m.jerk); add(m.law);
@@ -1328,18 +1328,25 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
             bw.h = T / WINDOW;
             bw.solved = true;
             // Along move k, from S of k + from at sample 0 to k + to at the
-            // last, solved from the end of it nearest the pose.
+            // last, solved from the end of it nearest the pose: each step after
+            // one solved well, as the walk solves along a move, only by
+            // Newton's method, with the equations as that one wrote them.
             auto along = [&](int k, double from, double to, bool fromEnd,
                              std::vector<std::vector<double>> *y) {
                 y->assign(tm.joints.size(), std::vector<double>(STEPS + 1, NAN));
+                bool again = false;
                 for(int j = 0; j <= STEPS; j++) {
                     int i = fromEnd ? STEPS - j : j;
                     Group *gg = SK.GetGroup(hg);
                     gg->poseBlendAt = 0;
-                    gg->poseS = k + from + (to - from) * i / STEPS;
                     gg->poseSegmentOverride = k + 1;
-                    SolveGroup(hg, /*andFindFree=*/false);
+                    double s = k + from + (to - from) * i / STEPS;
+                    if(!(again && poseWalk.quickly && SolveGroupAgain(hg, s))) {
+                        gg->poseS = s;
+                        SolveGroup(hg, /*andFindFree=*/false);
+                    }
                     gg = SK.GetGroup(hg);
+                    again = gg->IsSolvedOkay() && sys.canSolveAgain;
                     gg->poseSegmentOverride = 0;
                     if(!gg->IsSolvedOkay()) {
                         bw.solved = false;

@@ -3993,8 +3993,9 @@ TEST_CASE(pose_page) {
 // fewer solves in full.
 static void CheckWalkedQuicklyAsInFull(Test::Helper *helper) {
     struct Walked {
-        std::vector<std::vector<Vector>> paths, pointsAt;
-        std::vector<int> flags, dof, solved, mismatch;
+        std::vector<std::vector<Vector>> paths, pointsAt, blendPaths;
+        std::vector<std::vector<double>> blendJoints;
+        std::vector<int> flags, dof, solved, mismatch, blends;
         int full;
     };
     auto walk = [&](bool quickly) {
@@ -4010,6 +4011,15 @@ static void CheckWalkedQuicklyAsInFull(Test::Helper *helper) {
         w.solved = SS.poseWalk.segmentSolved;
         w.mismatch = SS.poseWalk.mismatch;
         w.full = SS.poseWalk.solvedFully;
+        // And through the blends, if any: the paths, and the joints along
+        // each move and the dimensions through each blend.
+        w.blendPaths = SS.posePreview.blendPaths;
+        for(const auto &bw : SS.poseTiming.blendWindows) {
+            w.blends.push_back(bw.solved);
+            for(const auto *rows : { &bw.before, &bw.after, &bw.value }) {
+                for(const std::vector<double> &row : *rows) w.blendJoints.push_back(row);
+            }
+        }
         return w;
     };
     Walked full = walk(false), quick = walk(true);
@@ -4036,7 +4046,23 @@ static void CheckWalkedQuicklyAsInFull(Test::Helper *helper) {
     };
     compare(full.paths, quick.paths);
     compare(full.pointsAt, quick.pointsAt);
+    compare(full.blendPaths, quick.blendPaths);
     CHECK_TRUE(worst < 1e3 * LENGTH_EPS);
+    CHECK_TRUE(quick.blends == full.blends);
+    CHECK_TRUE(quick.blendJoints.size() == full.blendJoints.size());
+    double worstJoint = 0;
+    for(size_t i = 0; i < full.blendJoints.size() && i < quick.blendJoints.size(); i++) {
+        CHECK_TRUE(quick.blendJoints[i].size() == full.blendJoints[i].size());
+        for(size_t j = 0; j < full.blendJoints[i].size(); j++) {
+            double a = full.blendJoints[i][j], b = quick.blendJoints[i][j];
+            if(std::isnan(a)) {
+                CHECK_TRUE(std::isnan(b));
+                continue;
+            }
+            worstJoint = max(worstJoint, fabs(a - b));
+        }
+    }
+    CHECK_TRUE(worstJoint < 1e3 * LENGTH_EPS);
     CHECK_TRUE(quick.full * 3 < full.full);
 }
 
