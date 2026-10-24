@@ -203,6 +203,19 @@ public:
     void InverseTransformInto(SPolygon *sp, Vector u, Vector v, Vector n) const;
 };
 
+// How far each contour of a polygon reaches, projected as
+// SContour::ContainsPointProjdToNormal projects it; so that a point that
+// couldn't be inside a contour needn't be tested against all its edges.
+class SContourExtents {
+public:
+    Vector              u, v;
+    std::vector<double> vmin, vmax, umax;
+
+    void From(const SPolygon *sp, Vector n);
+    // False only if contour i doesn't contain p, projected to n.
+    bool CouldContain(int i, Vector p) const;
+};
+
 class STriangle {
 public:
     int         tag;

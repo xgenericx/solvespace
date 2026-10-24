@@ -691,6 +691,9 @@ void SBezierLoopSetSet::FindOuterFacesFrom(SBezierList *sbl, SPolygon *spxyz,
     // Fix the contour directions; we do this properly, in uv space, so it
     // works for curved surfaces too (important for STEP export).
     spuv.FixContourDirections();
+    SContourExtents extents = {};
+    const bool hasExtents = (spuv.l.n >= 8);
+    if(hasExtents) extents.From(&spuv, spuv.normal);
     for(i = 0; i < spuv.l.n; i++) {
         SContour    *contour = &(spuv.l[i]);
         SBezierLoop *bl = &(sbls.l[i]);
@@ -723,7 +726,8 @@ void SBezierLoopSetSet::FindOuterFacesFrom(SBezierList *sbl, SPolygon *spxyz,
                 if(outer->tag != OUTER_LOOP) continue;
 
                 Vector p = spuv.l[j].AnyEdgeMidpoint();
-                if(spuv.l[i].ContainsPointProjdToNormal(spuv.normal, p)) {
+                if((!hasExtents || extents.CouldContain(i, p)) &&
+                   spuv.l[i].ContainsPointProjdToNormal(spuv.normal, p)) {
                     break;
                 }
             }
@@ -746,7 +750,8 @@ void SBezierLoopSetSet::FindOuterFacesFrom(SBezierList *sbl, SPolygon *spxyz,
                 if(inner->l[0].auxA != auxA) continue;
 
                 Vector p = spuv.l[j].AnyEdgeMidpoint();
-                if(spuv.l[i].ContainsPointProjdToNormal(spuv.normal, p)) {
+                if((!hasExtents || extents.CouldContain(i, p)) &&
+                   spuv.l[i].ContainsPointProjdToNormal(spuv.normal, p)) {
                     outerAndInners.l.Add(inner);
                     inner->tag = USED_LOOP;
                 }

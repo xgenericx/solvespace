@@ -779,6 +779,34 @@ void SContour::Reverse() {
     l.Reverse();
 }
 
+void SContourExtents::From(const SPolygon *sp, Vector n) {
+    u = n.Normal(0);
+    v = n.Normal(1);
+    vmin.assign(sp->l.n, VERY_POSITIVE);
+    vmax.assign(sp->l.n, VERY_NEGATIVE);
+    umax.assign(sp->l.n, VERY_NEGATIVE);
+    for(int i = 0; i < sp->l.n; i++) {
+        const SContour &sc = sp->l[i];
+        // The points that ContainsPointProjdToNormal goes round, as it does;
+        // the last is the first again.
+        for(int j = 0; j < sc.l.n - 1; j++) {
+            double up = (sc.l[j].p).Dot(u), vp = (sc.l[j].p).Dot(v);
+            vmin[i] = min(vmin[i], vp);
+            vmax[i] = max(vmax[i], vp);
+            umax[i] = max(umax[i], up);
+        }
+    }
+}
+
+bool SContourExtents::CouldContain(int i, Vector p) const {
+    double up = p.Dot(u), vp = p.Dot(v);
+    // An edge counts only if p is level with it, from its lower end and not
+    // including its upper; and only if p is before where it crosses, which
+    // is between its ends, give or take the rounding.
+    if(!(vp >= vmin[i] && vp < vmax[i])) return false;
+    return !(up > umax[i] + 1e-9 * (1 + fabs(umax[i])));
+}
+
 
 void SPolygon::Clear() {
     int i;
@@ -831,6 +859,12 @@ void SPolygon::FixContourDirections() {
     // At output, the contour's tag will be 1 if we reversed it, else 0.
     l.ClearTags();
 
+    // With many contours, those a point is clearly outside of aren't
+    // tested edge by edge; for a few, testing is quicker.
+    SContourExtents extents = {};
+    const bool hasExtents = (l.n >= 8);
+    if(hasExtents) extents.From(this, normal);
+
     // Outside curve looks counterclockwise, projected against our normal.
     int i, j;
     for(i = 0; i < l.n; i++) {
@@ -846,6 +880,7 @@ void SPolygon::FixContourDirections() {
         for(j = 0; j < l.n; j++) {
             if(i == j) continue;
             SContour *sct = &(l[j]);
+            if(hasExtents && !extents.CouldContain(j, pt)) continue;
             if(sct->ContainsPointProjdToNormal(normal, pt)) {
                 outer = !outer;
                 (sc->timesEnclosed)++;

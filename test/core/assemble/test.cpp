@@ -197,3 +197,91 @@ TEST_CASE(loops_as_looking_at_all) {
         CHECK_TRUE(same);
     }
 }
+
+// Contours of all sizes and shapes, inside and across each other, and points
+// on their corners, their edges, level with them and far off: no point that
+// a contour contains is passed over as one it couldn't, and the directions
+// are fixed as testing every point against every contour did.
+TEST_CASE(contour_extents_pass_over_only_what_is_outside) {
+    std::mt19937 rng(5);
+    auto coord = [&]() { return (double)((int)(rng() % 41) - 20) / 4; };
+    for(int round = 0; round < 30; round++) {
+        Vector n = (round % 3 == 0) ? Vector::From(0, 0, 1)
+                                    : Vector::From(coord(), coord(), 1 + fabs(coord()));
+        Vector u = n.Normal(0), v = n.Normal(1);
+        SPolygon sp = {};
+        sp.normal = n;
+        std::vector<Vector> pts;
+        int contours = 1 + (int)(rng() % 40);
+        for(int c = 0; c < contours; c++) {
+            sp.AddEmptyContour();
+            int corners = (rng() % 8 == 0) ? (int)(rng() % 2) : 3 + (int)(rng() % 6);
+            double cu = coord(), cv = coord(), r = 0.25 + fabs(coord());
+            Vector first = {};
+            for(int k = 0; k < corners; k++) {
+                double a = 2 * PI * k / corners + (double)(rng() % 100) / 100;
+                Vector p = u.ScaledBy(cu + r * cos(a)).Plus(v.ScaledBy(cv + r * sin(a)));
+                if(rng() % 5 == 0) p = u.ScaledBy(coord()).Plus(v.ScaledBy(coord()));
+                if(k == 0) first = p;
+                sp.l.Last()->AddPoint(p);
+                pts.push_back(p);
+            }
+            if(corners > 0) sp.l.Last()->AddPoint(first);
+        }
+        SContourExtents extents = {};
+        extents.From(&sp, n);
+        // The corners, the middles of edges, and points all round.
+        std::vector<Vector> tries = pts;
+        for(size_t k = 0; k + 1 < pts.size(); k++) {
+            tries.push_back(pts[k].Plus(pts[k + 1]).ScaledBy(0.5));
+        }
+        for(int k = 0; k < 300; k++) {
+            tries.push_back(u.ScaledBy(coord() * 1.5).Plus(v.ScaledBy(coord() * 1.5)));
+        }
+        bool sound = true;
+        for(const Vector &p : tries) {
+            for(int i = 0; i < sp.l.n; i++) {
+                if(sp.l[i].ContainsPointProjdToNormal(n, p) && !extents.CouldContain(i, p)) {
+                    sound = false;
+                }
+            }
+        }
+        // Directions fixed as before, on a copy.
+        SPolygon ref = {};
+        ref.normal = n;
+        for(const SContour &sc : sp.l) {
+            ref.AddEmptyContour();
+            for(const SPoint &pt : sc.l) ref.l.Last()->AddPoint(pt.p);
+        }
+        ref.l.ClearTags();
+        for(int i = 0; i < ref.l.n; i++) {
+            SContour *sc = &ref.l[i];
+            if(sc->l.n < 2) continue;
+            Vector pt = sc->l[0].p.Plus(sc->l[1].p).ScaledBy(0.5);
+            sc->timesEnclosed = 0;
+            bool outer = true;
+            for(int j = 0; j < ref.l.n; j++) {
+                if(i == j) continue;
+                if(ref.l[j].ContainsPointProjdToNormal(n, pt)) {
+                    outer = !outer;
+                    sc->timesEnclosed++;
+                }
+            }
+            bool clockwise = sc->IsClockwiseProjdToNormal(n);
+            if((clockwise && outer) || (!clockwise && !outer)) {
+                sc->Reverse();
+                sc->tag = 1;
+            }
+        }
+        sp.FixContourDirections();
+        bool same = SamePolygon(sp, ref);
+        for(int i = 0; same && i < sp.l.n; i++) {
+            same = sp.l[i].tag == ref.l[i].tag &&
+                   (sp.l[i].l.n < 2 || sp.l[i].timesEnclosed == ref.l[i].timesEnclosed);
+        }
+        sp.Clear();
+        ref.Clear();
+        CHECK_TRUE(sound);
+        CHECK_TRUE(same);
+    }
+}
