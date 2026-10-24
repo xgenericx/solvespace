@@ -19,6 +19,7 @@ set(testsuite_SOURCES
     analysis/image_fit/test.cpp
     analysis/feature_docs/test.cpp
     analysis/dxf_import/test.cpp
+    analysis/export/test.cpp
     core/expr/test.cpp
     core/locale/test.cpp
     core/newer/test.cpp
