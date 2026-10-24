@@ -49,8 +49,15 @@ void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
     *ut = {};
     ut->group.ReserveMore(SK.group.n);
     for(Group &src : SK.group) {
-        // Shallow copy
+        // Shallow copy; but for what's loaded of a linked file, which isn't
+        // remembered, and whose lists would be copied, entity by entity.
+        EntityList impEntity = {};
+        SShell impShell = {};
+        std::swap(impEntity, src.impEntity);
+        std::swap(impShell, src.impShell);
         Group dest(src);
+        std::swap(impEntity, src.impEntity);
+        std::swap(impShell, src.impShell);
         // And then clean up all the stuff that needs to be a deep copy,
         // and zero out all the dynamic stuff that will get regenerated.
         dest.clean = false;
@@ -66,7 +73,7 @@ void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
         dest.displayMesh = {};
         dest.displayOutlines = {};
 
-        dest.remap = src.remap;
+        // The remap, shared, is copied only if either maps something more.
 
         dest.impMesh = {};
         dest.impShell = {};

@@ -345,6 +345,9 @@ TEST_CASE(rigid_drawing_through_undo) {
     SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     CHECK_TRUE(RequestsIn(sketch) == requests + 1);
+    // What the drawing's group maps since isn't in what's remembered.
+    SK.GetGroup(hg)->Remap(hEntity{ 0x7fff0001 }, 3);
+    CHECK_TRUE(SK.GetGroup(hg)->remap.size() == mapped + 1);
     SS.UndoUndo();
     g = SK.GetGroup(hg);
     CHECK_TRUE(RequestsIn(sketch) == requests);

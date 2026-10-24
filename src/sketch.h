@@ -161,6 +161,39 @@ struct EntityKeyEqual {
 };
 typedef std::unordered_map<EntityKey, EntityId, EntityKeyHash, EntityKeyEqual> EntityMap;
 
+// A group's map of entities, shared by copies of the group, as an undo state
+// is one, until one of them maps something more, or is cleared; so a copy of
+// a large one costs nothing, and what's done to one isn't done to another.
+class EntityRemap {
+    std::shared_ptr<EntityMap> map;
+
+    static const EntityMap &Empty() {
+        static const EntityMap empty;
+        return empty;
+    }
+    const EntityMap &Map() const { return map ? *map : Empty(); }
+
+public:
+    typedef EntityMap::const_iterator const_iterator;
+
+    const_iterator begin() const { return Map().begin(); }
+    const_iterator end() const { return Map().end(); }
+    const_iterator find(const EntityKey &k) const { return Map().find(k); }
+    size_t size() const { return map ? map->size() : 0; }
+    // Whether it's what another is, not a copy.
+    bool SharedWith(const EntityRemap &other) const { return map && map == other.map; }
+
+    void clear() { map.reset(); }
+    std::pair<const_iterator, bool> insert(const EntityMap::value_type &v) {
+        if(!map) {
+            map = std::make_shared<EntityMap>();
+        } else if(map.use_count() > 1) {
+            map = std::make_shared<EntityMap>(*map);
+        }
+        return map->insert(v);
+    }
+};
+
 // A set of requests. Every request must have an associated group.
 class Group {
 public:
@@ -446,7 +479,7 @@ public:
 
     bool forceToMesh;
 
-    EntityMap remap;
+    EntityRemap remap;
 
     Platform::Path linkFile;
     SMesh       impMesh;

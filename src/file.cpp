@@ -457,7 +457,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
 };
 
 struct SAVEDptr {
-    EntityMap      &M() { return *((EntityMap *)this); }
+    EntityRemap    &M() { return *((EntityRemap *)this); }
     std::string    &S() { return *((std::string *)this); }
     Platform::Path &P() { return *((Platform::Path *)this); }
     bool      &b() { return *((bool *)this); }
