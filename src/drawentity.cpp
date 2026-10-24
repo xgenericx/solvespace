@@ -657,10 +657,13 @@ void Entity::Draw(DrawAs how, Canvas *canvas) {
                 beziers = &offsetBeziers;
             }
 
+            // The edges, made when a canvas can't draw the curves as curves:
+            // for the curves, or for the free circle drawn over them below,
+            // whichever asks first.
             SEdgeList *edges = nullptr;
             SEdgeList offsetEdges = {};
-
-            if(!canvas->DrawBeziers(*beziers, hcs)) {
+            auto getEdges = [&]() {
+                if(edges != nullptr) return edges;
                 edges = GetOrGenerateEdges();
                 if(shouldExplode) {
                     for(const SEdge &e : edges->l) {
@@ -668,7 +671,11 @@ void Entity::Draw(DrawAs how, Canvas *canvas) {
                     }
                     edges = &offsetEdges;
                 }
-                canvas->DrawEdges(*edges, hcs);
+                return edges;
+            };
+
+            if(!canvas->DrawBeziers(*beziers, hcs)) {
+                canvas->DrawEdges(*getEdges(), hcs);
             }
             if(type == Type::CIRCLE) {
                 Entity *dist = SK.GetEntity(distance);
@@ -679,7 +686,7 @@ void Entity::Draw(DrawAs how, Canvas *canvas) {
                         analyzeStroke.layer = Canvas::Layer::FRONT;
                         Canvas::hStroke hcsAnalyze = canvas->GetStroke(analyzeStroke);
                         if(!canvas->DrawBeziers(*beziers, hcsAnalyze)) {
-                            canvas->DrawEdges(*edges, hcsAnalyze);
+                            canvas->DrawEdges(*getEdges(), hcsAnalyze);
                         }
                     }
                 }
