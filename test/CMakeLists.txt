@@ -101,6 +101,7 @@ set(testsuite_SOURCES
     group/in_3d/test.cpp
     group/translate_asy/test.cpp
     group/translate_nd/test.cpp
+    group/extrude_faces/test.cpp
 )
 
 add_executable(solvespace-testsuite

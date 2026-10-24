@@ -264,6 +264,17 @@ void Group::GenerateShellAndMesh() {
             tbot = translate.ScaledBy(-1); ttop = translate.ScaledBy(1);
         }
 
+        // The sketch's line segments, where they'd be on top, filed by where
+        // their ends are; so the side extruded from each is found without
+        // looking through all of them for every side.
+        struct SideLine {
+            hEntity h;
+            Vector  a, b;
+        };
+        std::vector<SideLine> lines;
+        SPointHash lineEnds = {};
+        bool linesFiled = false;
+
         SBezierLoopSetSet *sblss = &(src->bezierLoops);
         SBezierLoopSet *sbls;
         for(sbls = sblss->l.First(); sbls; sbls = sblss->l.NextAfter(sbls)) {
@@ -301,24 +312,37 @@ void Group::GenerateShellAndMesh() {
                 // So these are the sides
                 if(ss->degm != 1 || ss->degn != 1) continue;
 
-                for(Entity &e : SK.entity) {
-                    if(e.group != opA) continue;
-                    if(e.type != Entity::Type::LINE_SEGMENT) continue;
+                if(!linesFiled) {
+                    for(Entity &e : SK.entity) {
+                        if(e.group != opA) continue;
+                        if(e.type != Entity::Type::LINE_SEGMENT) continue;
 
-                    Vector a = SK.GetEntity(e.point[0])->PointGetNum(),
-                           b = SK.GetEntity(e.point[1])->PointGetNum();
-                    a = a.Plus(ttop);
-                    b = b.Plus(ttop);
-                    // Could get taken backwards, so check all cases.
-                    if((a.Equals(ss->ctrl[0][0]) && b.Equals(ss->ctrl[1][0])) ||
-                       (b.Equals(ss->ctrl[0][0]) && a.Equals(ss->ctrl[1][0])) ||
-                       (a.Equals(ss->ctrl[0][1]) && b.Equals(ss->ctrl[1][1])) ||
-                       (b.Equals(ss->ctrl[0][1]) && a.Equals(ss->ctrl[1][1])))
-                    {
-                        face = Remap(e.h, REMAP_LINE_TO_FACE);
-                        ss->face = face.v;
-                        break;
+                        Vector a = SK.GetEntity(e.point[0])->PointGetNum(),
+                               b = SK.GetEntity(e.point[1])->PointGetNum();
+                        int k = (int)lines.size();
+                        lines.push_back({ e.h, a.Plus(ttop), b.Plus(ttop) });
+                        lineEnds.Add(lines.back().a, k);
+                        lineEnds.Add(lines.back().b, k);
                     }
+                    linesFiled = true;
+                }
+                // Could get taken backwards, so check all cases. Each has an
+                // end of the line at a corner of the side, so only the lines
+                // with an end near one need be looked at; and the first of
+                // them that fits is the one, as in order.
+                auto fits = [&](int k) {
+                    const Vector &a = lines[k].a, &b = lines[k].b;
+                    return (a.Equals(ss->ctrl[0][0]) && b.Equals(ss->ctrl[1][0])) ||
+                           (b.Equals(ss->ctrl[0][0]) && a.Equals(ss->ctrl[1][0])) ||
+                           (a.Equals(ss->ctrl[0][1]) && b.Equals(ss->ctrl[1][1])) ||
+                           (b.Equals(ss->ctrl[0][1]) && a.Equals(ss->ctrl[1][1]));
+                };
+                int at0 = lineEnds.First(ss->ctrl[0][0], 0, fits),
+                    at1 = lineEnds.First(ss->ctrl[0][1], 0, fits);
+                int k = (at1 >= 0 && (at0 < 0 || at1 < at0)) ? at1 : at0;
+                if(k >= 0) {
+                    face = Remap(lines[k].h, REMAP_LINE_TO_FACE);
+                    ss->face = face.v;
                 }
             }
         }
