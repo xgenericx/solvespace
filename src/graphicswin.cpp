@@ -516,6 +516,8 @@ void GraphicsWindow::Init() {
             persistentCanvas = canvas->CreateBatch();
             persistentDirty = true;
             steadyCanvas = canvas->CreateBatch();
+            // Drawn as nothing looks, so that it's drawn.
+            steadyDrawnAs = 0;
             previewCanvas = canvas->CreateBatch();
             previewEditedCanvas = canvas->CreateBatch();
             previewDirty = true;

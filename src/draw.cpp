@@ -1186,7 +1186,10 @@ void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
 
 // How the steady entities look, as one number: which groups they're of, what
 // those were made from, and how they're shown; and what else they're drawn
-// by, as the active group, and how lines out of sight and curves are drawn.
+// by, as the active group, how lines out of sight and curves are drawn, and
+// the styles they're drawn in. All that, the same, they'd be drawn the same,
+// so a change to anything else (a selection cleared, a mesh shown) doesn't
+// draw them again.
 uint64_t GraphicsWindow::SteadyLook() {
     uint64_t look = 1469598103934665603ULL;
     auto mix = [&](uint64_t x) {
@@ -1216,6 +1219,23 @@ uint64_t GraphicsWindow::SteadyLook() {
         mix(g.showWorkplanes);
         mix(g.color.ToPackedInt());
     }
+    for(const Style &s : SK.style) {
+        mix(s.h.v);
+        mix(s.color.ToPackedInt());
+        mixDouble(s.width);
+        mix((uint64_t)s.widthAs);
+        mix((uint64_t)s.stippleType);
+        mixDouble(s.stippleScale);
+        mix(s.visible);
+        mix(s.zIndex);
+        mixDouble(s.textHeight);
+        mix((uint64_t)s.textHeightAs);
+    }
+    // And what's shown as moved, of a kept group being shaped into a pose.
+    if(SS.poseTrail.group == activeGroup && SK.IsKept(activeGroup)) {
+        mix(SS.poseTrail.moved.size());
+        for(uint32_t v : SS.poseTrail.moved) mix(v);
+    }
     return look;
 }
 
@@ -1234,7 +1254,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // entities by themselves, only as how they look changes; and the rest.
     if(persistentCanvas != NULL && steadyCanvas != NULL) {
         uint64_t look = SteadyLook();
-        if(persistentDirty || look != steadyDrawnAs) {
+        if(look != steadyDrawnAs) {
             steadyDrawnAs = look;
             steadyCanvas->Clear();
             DrawPersistent(&*steadyCanvas, Steady::ONLY);

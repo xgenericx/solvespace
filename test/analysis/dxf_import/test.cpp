@@ -423,6 +423,136 @@ TEST_CASE(kept_drawing_hovered_as_if_all_tried) {
     RemoveFile(path);
 }
 
+// A batch that counts how many times it's drawn into, and what of entities.
+class CountedBatch : public BatchCanvas {
+public:
+    int finalized = 0;
+    int edges     = 0;
+    int points    = 0;
+
+    void Clear() override {
+        Canvas::Clear();
+        edges = points = 0;
+    }
+    void DrawLine(const Vector &a, const Vector &b, hStroke hcs) override {}
+    void DrawEdges(const SEdgeList &el, hStroke hcs) override { edges += el.l.n; }
+    bool DrawBeziers(const SBezierList &bl, hStroke hcs) override { return false; }
+    void DrawOutlines(const SOutlineList &ol, hStroke hcs, DrawOutlinesAs drawAs) override {}
+    void DrawVectorText(const std::string &text, double height,
+                        const Vector &o, const Vector &u, const Vector &v,
+                        hStroke hcs) override {}
+    void DrawQuad(const Vector &a, const Vector &b, const Vector &c, const Vector &d,
+                  hFill hcf) override {}
+    void DrawPoint(const Vector &o, hStroke hcs) override { points++; }
+    void DrawPolygon(const SPolygon &p, hFill hcf) override {}
+    void DrawMesh(const SMesh &m, hFill hcfFront, hFill hcfBack) override {}
+    void DrawFaces(const SMesh &m, const std::vector<uint32_t> &faces, hFill hcf) override {}
+    void DrawPixmap(std::shared_ptr<const Pixmap> pm,
+                    const Vector &o, const Vector &u, const Vector &v,
+                    const Point2d &ta, const Point2d &tb, hFill hcf) override {}
+    void InvalidatePixmap(std::shared_ptr<const Pixmap> pm) override {}
+    void Finalize() override { finalized++; }
+    void Draw() override {}
+};
+
+static void DrawWithBatches() {
+    Camera camera = {};
+    camera.pixelRatio = 1;
+    camera.width = 300;
+    camera.height = 300;
+    camera.projUp = SS.GW.projUp;
+    camera.projRight = SS.GW.projRight;
+    camera.offset = SS.GW.offset;
+    camera.scale = SS.GW.scale;
+    CairoPixmapRenderer canvas;
+    canvas.SetLighting(SS.GW.GetLighting());
+    canvas.SetCamera(camera);
+    canvas.Init();
+    canvas.StartFrame();
+    SS.GW.Draw(&canvas);
+    canvas.FlushFrame();
+    canvas.FinishFrame();
+    canvas.Clear();
+}
+
+// The drawing's batch is drawn again only as how it looks changes: not as a
+// selection's cleared, or anything else is drawn again, but as a style it's
+// drawn in, or how it's shown, changes. And as it is, with the rest drawn
+// by themselves.
+TEST_CASE(kept_drawing_batch_drawn_again_as_it_looks_otherwise) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "batched.dxf", "out");
+    hGroup hg;
+    KeptDrawingToHover(helper, path, &hg);
+    auto steady = std::make_shared<CountedBatch>();
+    auto rest = std::make_shared<CountedBatch>();
+    SS.GW.steadyCanvas = steady;
+    SS.GW.persistentCanvas = rest;
+    SS.GW.steadyDrawnAs = 0;
+    SS.GW.persistentDirty = true;
+
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == 1 && rest->finalized == 1);
+    int edges = steady->edges, points = steady->points;
+    CHECK_TRUE(edges > 0 && points > 0);
+    // Of the drawing's lines, none but in the drawing's batch.
+    int lines = 0;
+    for(const Entity &e : SK.entity) {
+        lines += (e.group == hg && e.type == Entity::Type::LINE_SEGMENT);
+    }
+    CHECK_TRUE(lines == 220 && edges >= lines);
+    CHECK_TRUE(rest->edges < lines);
+    // A style lazily made as it's first drawn in, drawn again the once.
+    DrawWithBatches();
+    int finalized = steady->finalized;
+
+    // Esc, a line of the drawing selected: the rest drawn again; the
+    // drawing not.
+    for(const Entity &e : SK.entity) {
+        if(e.group == hg && e.type == Entity::Type::LINE_SEGMENT) {
+            SS.GW.MakeSelected(e.h);
+            break;
+        }
+    }
+    SS.GW.MenuEdit(Command::UNSELECT_ALL);
+    CHECK_TRUE(SS.GW.selection.IsEmpty());
+    CHECK_TRUE(SS.GW.persistentDirty);
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == finalized && rest->finalized > 1);
+    CHECK_TRUE(steady->edges == edges);
+    // Nor when the mesh is shown otherwise, which marks it all dirty.
+    SS.GW.showMesh = !SS.GW.showMesh;
+    SS.GW.persistentDirty = true;
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == finalized);
+    SS.GW.showMesh = !SS.GW.showMesh;
+    // Nor after the sketch is solved again.
+    SS.MarkGroupDirty(SS.GW.activeGroup);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == finalized);
+
+    // A style's colour changed: drawn again; and changed back, again.
+    Style *s = Style::Get({ Style::INACTIVE_GRP });
+    RgbaColor color = s->color;
+    s->color = RGBi(10, 200, 30);
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == finalized + 1 && steady->edges == edges);
+    s->color = color;
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == finalized + 2);
+    // And its points hidden: drawn again, without them.
+    SS.GW.showPoints = !SS.GW.showPoints;
+    DrawWithBatches();
+    CHECK_TRUE(steady->finalized == finalized + 3);
+    CHECK_TRUE(steady->points == 0 && steady->edges == edges);
+    SS.GW.showPoints = !SS.GW.showPoints;
+
+    SS.GW.steadyCanvas = NULL;
+    SS.GW.persistentCanvas = NULL;
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
+}
+
 // Read just the once, checking as it goes whether it's 3d; and one that is,
 // found so only once it's read, isn't left half in the workplane, but all of
 // it in 3d, as construction, as when that was checked first. And as a rigid
