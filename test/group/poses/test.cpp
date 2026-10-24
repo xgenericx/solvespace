@@ -2,6 +2,7 @@
 #include <chrono>
 #include <thread>
 #include "solvespace.h"
+#include <Eigen/QR>
 
 #include "harness.h"
 
@@ -7072,4 +7073,449 @@ TEST_CASE(pose_play_timing) {
         SS.UndoUndo();
         fprintf(stderr, "undo: %.1f ms\n", ms(t));
     }
+}
+
+
+//-----------------------------------------------------------------------------
+// PROTOTYPE pressure tests for A1 (follow a sketch curve) and A2 (smooth paths
+// through poses). Only with PRESSURE_TESTS set; they print what they measure.
+//-----------------------------------------------------------------------------
+static bool Pressure() { return getenv("PRESSURE_TESTS") != NULL; }
+
+static void LockPoint(hEntity he) {
+    Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, he,
+                          Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+}
+
+// A spline through these, its handles a third of the way to the next, held.
+static hEntity AddHeldSpline(const std::vector<Vector> &through) {
+    hRequest hr = SS.GW.AddRequest(Request::Type::CUBIC, /*rememberForUndo=*/false);
+    SK.GetRequest(hr)->extraPoints = (int)through.size() - 2;
+    Retime();
+    std::vector<Vector> pts;
+    pts.push_back(through.front());
+    pts.push_back(through[0].Plus(through[1].Minus(through[0]).ScaledBy(1.0 / 3)));
+    for(size_t i = 1; i + 1 < through.size(); i++) pts.push_back(through[i]);
+    size_t n = through.size();
+    pts.push_back(through[n - 1].Minus(through[n - 1].Minus(through[n - 2]).ScaledBy(1.0 / 3)));
+    pts.push_back(through.back());
+    for(size_t i = 0; i < pts.size(); i++) SK.GetEntity(hr.entity(1 + (int)i))->PointForceTo(pts[i]);
+    for(size_t i = 0; i < pts.size(); i++) LockPoint(hr.entity(1 + (int)i));
+    Retime();
+    return hr.entity(0);
+}
+
+// The walk, from scratch: the time of one, in ms, as the average of many.
+static double TimeWalk(int *full, int *samples) {
+    const int N = 20;
+    int64_t t0 = GetMilliseconds();
+    for(int i = 0; i < N; i++) {
+        SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+    }
+    double each = (double)(GetMilliseconds() - t0) / N;
+    *full = SS.poseWalk.solvedFully;
+    *samples = SS.poseWalk.samplesSolved;
+    return each;
+}
+
+static std::vector<Vector> TipPath(hEntity tip) {
+    const auto &w = SS.poseWalk;
+    size_t i = std::find(w.points.begin(), w.points.end(), tip) - w.points.begin();
+    return (i < w.pointsAt.size()) ? w.pointsAt[i] : std::vector<Vector>();
+}
+
+// How far along it each step goes: the most against the least.
+static double SpeedRatio(const std::vector<Vector> &p, int from, int to) {
+    double lo = 1e9, hi = 0;
+    for(int k = from; k < to; k++) {
+        double d = p[k + 1].Minus(p[k]).Magnitude();
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
+    }
+    return hi / lo;
+}
+
+TEST_CASE(pressure_a1_follow_curve) {
+    if(!Pressure()) return;
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Vector tip0 = Reach(30, 45, 10, 8);
+    std::vector<Vector> through = { tip0, Vector::From(12, 10.5, 0), Vector::From(15, 3, 0),
+                                    Vector::From(15.5, 1, 0) };
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    hEntity cubic = AddHeldSpline(through);
+    Entity *ce = SK.GetEntity(cubic);
+    fprintf(stderr, "A1: spline segments, by length:");
+    for(int s = 0; s < ce->CubicSegments(); s++) {
+        double L = 0;
+        Vector before = ce->CubicAtNum(s);
+        for(int i = 1; i <= 200; i++) {
+            Vector p = ce->CubicAtNum(s + i / 200.0);
+            L += p.Minus(before).Magnitude();
+            before = p;
+        }
+        fprintf(stderr, " %.2f", L);
+    }
+    fprintf(stderr, "\n");
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) Get(hc)->reference = true;
+    hConstraint on = AddConstraint(Constraint::Type::PT_ON_CUBIC, arm.tip, {}, cubic, {}, 0);
+    Get(on)->followsCurve = 1;
+    Retime();
+    CHECK_TRUE(Solved());
+    double t0 = Get(on)->MeasuredValue();
+    fprintf(stderr, "A1: t at A %.6f, tip off the curve %.2g\n", t0,
+            ce->CubicAtNum(t0).Minus(PointAt(arm.tip)).Magnitude());
+    SS.TeachPose(hg, 0);
+    SS.TeachPose(hg, 1);
+    const double t1 = 2.95;
+    Get(on)->poseValue[1] = t1;
+    Get(on)->poseFree &= ~(1 << 1);
+    Get(on)->poseHeld &= ~(1 << 1);
+    // The joints only measure, and the lengths are held.
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+        CHECK_TRUE(Get(hc)->PoseStateIn(1) == Constraint::POSE_FREE);
+    }
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    CHECK_TRUE(Solved());
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    int steps = G()->PoseSteps();
+    auto check = [&](const char *how) {
+        int full, samples;
+        double ms = TimeWalk(&full, &samples);
+        const auto &w = SS.poseWalk;
+        CHECK_TRUE(w.group == hg && w.segmentSolved.size() == 1);
+        std::vector<Vector> p = TipPath(arm.tip);
+        CHECK_TRUE((int)p.size() == steps + 1);
+        double worstOff = 0;
+        std::string ts;
+        for(int k = 0; k <= steps; k++) {
+            double t = ce->CubicNearestT(p[k]);
+            worstOff = std::max(worstOff, ce->CubicAtNum(t).Minus(p[k]).Magnitude());
+            if(k % 2 == 0) ts += ssprintf(" %.3f", t);
+        }
+        size_t i = std::find(SS.poseTiming.dims.begin(), SS.poseTiming.dims.end(), on) -
+                   SS.poseTiming.dims.begin();
+        double tEnd = (i < SS.poseTiming.values.size()) ? SS.poseTiming.values[i][steps] : NAN;
+        fprintf(stderr, "A1 %s: solved %d, dof %d, tip off curve at most %.2g, t at B %.6f, "
+                "step lengths most/least %.2f, walk %.2f ms (%d steps, %d solved in full)\n",
+                how, w.segmentSolved[0], w.segmentDof[0], worstOff, tEnd,
+                SpeedRatio(p, 0, steps), ms, samples, full);
+        fprintf(stderr, "A1 %s: t along the walk:%s\n", how, ts.c_str());
+    };
+    check("t linear in S");
+    Constraint::curveByLength = true;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    check("by length");
+    Constraint::curveByLength = false;
+
+    // By length, as a polynomial in S over the move, which would be the same
+    // equation for every S along it: how near each degree comes.
+    {
+        const int M = 400;
+        std::vector<double> tl(M + 1), Lt(M + 1);
+        double total = 0;
+        Vector before = ce->CubicAtNum(t0);
+        std::vector<double> fineT, fineL;
+        for(int i = 0; i <= 20000; i++) {
+            double t = t0 + (t1 - t0) * i / 20000;
+            Vector p = ce->CubicAtNum(t);
+            total += p.Minus(before).Magnitude();
+            before = p;
+            fineT.push_back(t);
+            fineL.push_back(total);
+        }
+        for(int i = 0; i <= M; i++) {
+            double L = total * i / M;
+            size_t j = std::lower_bound(fineL.begin(), fineL.end(), L) - fineL.begin();
+            j = std::min(j, fineL.size() - 1);
+            tl[i] = fineT[j];
+        }
+        for(int degree : { 3, 5, 7, 9 }) {
+            Eigen::MatrixXd A(M + 1, degree + 1);
+            Eigen::VectorXd b(M + 1);
+            for(int i = 0; i <= M; i++) {
+                double s = (double)i / M;
+                for(int d = 0; d <= degree; d++) A(i, d) = pow(s, d);
+                b[i] = tl[i];
+            }
+            Eigen::VectorXd c = A.colPivHouseholderQr().solve(b);
+            double worstT = 0, worstP = 0;
+            for(int i = 0; i <= M; i++) {
+                double s = (double)i / M, t = 0;
+                for(int d = 0; d <= degree; d++) t += c[d] * pow(s, d);
+                worstT = std::max(worstT, fabs(t - tl[i]));
+                worstP = std::max(worstP, ce->CubicAtNum(t).Minus(ce->CubicAtNum(tl[i])).Magnitude());
+            }
+            fprintf(stderr, "A1 by length as a polynomial in S of degree %d: t off by %.2g, "
+                    "the tip by %.2g mm, of %.2f mm along\n", degree, worstT, worstP, total);
+        }
+    }
+    // And shown, as any dimension that drives a move is.
+    {
+        WindowsShown shownWindows;
+        SS.MW.Show();
+        SS.TW.Show();
+        int r = FindRow(&SS.MW, ssprintf("c%03x-", on.v));
+        fprintf(stderr, "A1 motion window row: %s\n",
+                (r >= 0) ? RowText(&SS.MW, r).c_str() : "(none)");
+    }
+
+    // The baseline: joints driving, from about the same place, no curve.
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm plain = MakeArm(30, 45, 10, 8);
+    hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(plain.shoulderAngle, 5);
+    SetValue(plain.elbowAngle, 40);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(plain.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    int full, samples;
+    double ms = TimeWalk(&full, &samples);
+    fprintf(stderr, "A1 baseline, joints driving: walk %.2f ms (%d steps, %d solved in full)\n",
+            ms, samples, full);
+}
+
+// Through five poses by the joints: the corner at each pose between two
+// moves, as the angle between the steps either side, straight from pose to
+// pose and smoothly; against the most between steps elsewhere.
+TEST_CASE(pressure_a2_smooth_through_poses) {
+    if(!Pressure()) return;
+    for(int smooth = 0; smooth <= 1; smooth++) {
+        Constraint::smoothThroughPoses = (smooth != 0);
+        CHECK_LOAD("workplane.slvs");
+        StubUndoMenus();
+        Arm arm = MakeArm(30, 45, 10, 8);
+        hGroup hg = SS.GW.activeGroup;
+        double shoulder[5] = { 30, 60, 90, 120, 150 }, elbow[5] = { 45, 60, 40, 30, 20 };
+        for(int i = 0; i < 5; i++) {
+            SetValue(arm.shoulderAngle, shoulder[i]);
+            SetValue(arm.elbowAngle, elbow[i]);
+            SS.TeachPose(hg, i);
+        }
+        for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+            Get(hc)->maxSpeed = 30;
+            Get(hc)->maxAccel = 60;
+        }
+        SS.SetPoseMode(hg, true);
+        SS.MovePoseTo(hg, 0);
+        Retime();
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(arm.tip);
+        SS.TogglePosePreview(hg);
+        SS.GW.ClearSelection();
+        int full, samples;
+        double ms = TimeWalk(&full, &samples);
+        int steps = G()->PoseSteps();
+        std::vector<Vector> p = TipPath(arm.tip);
+        CHECK_TRUE((int)p.size() == 4 * steps + 1);
+        auto turn = [&](int k) {
+            Vector a = p[k].Minus(p[k - 1]), b = p[k + 1].Minus(p[k]);
+            double c = a.Dot(b) / (a.Magnitude() * b.Magnitude());
+            return acos(std::max(-1.0, std::min(1.0, c))) * 180 / PI;
+        };
+        std::string corners;
+        for(int j = 1; j <= 3; j++) corners += ssprintf(" %.2f", turn(j * steps));
+        double elsewhere = 0;
+        for(int k = 1; k < 4 * steps; k++) {
+            if(k % steps != 0) elsewhere = std::max(elsewhere, turn(k));
+        }
+        bool solved = true;
+        for(int ok : SS.poseWalk.segmentSolved) solved = solved && ok;
+        // Through the poses themselves.
+        double atPoses = 0;
+        for(int j = 0; j < 5; j++) {
+            atPoses = std::max(atPoses, p[j * steps].Minus(Reach(shoulder[j], elbow[j], 10, 8))
+                                            .Magnitude());
+        }
+        // How fast the shoulder goes along S at most in each move, against
+        // how far it goes, which is what the timing takes it to be.
+        const auto &tm = SS.poseTiming;
+        size_t si = std::find(tm.dims.begin(), tm.dims.end(), arm.shoulderAngle) - tm.dims.begin();
+        std::string ratios, times, peaks;
+        double total = 0;
+        for(int m = 0; m < 4; m++) {
+            double most = 0, d = fabs(shoulder[m + 1] - shoulder[m]);
+            for(int k = m * steps; k < (m + 1) * steps; k++) {
+                most = std::max(most, fabs(tm.values[si][k + 1] - tm.values[si][k]) * steps);
+            }
+            ratios += ssprintf(" %.2f", most / d);
+            times += ssprintf(" %.3g", tm.moves[m].time);
+            peaks += ssprintf(" %.3g", tm.moves[m].peakSpeed[si]);
+            total += tm.moves[m].time;
+        }
+        // At the pose between the first two moves, S stops, as each move is
+        // timed from rest to rest.
+        double sd;
+        SS.PoseSAtTime(hg, tm.start[1], &sd);
+        fprintf(stderr, "A2 %s: solved %d, off the poses %.2g, corners at B C D (deg):%s, "
+                "most elsewhere %.2f; walk %.2f ms (%d steps, %d solved in full)\n",
+                smooth ? "smooth" : "straight", solved, atPoses, corners.c_str(), elsewhere,
+                ms, samples, full);
+        fprintf(stderr, "A2 %s: shoulder most dS-rate / its change, each move:%s; move "
+                "times:%s (%.3g s in all); shoulder peak speed as timed:%s; S speed at B %.3g\n",
+                smooth ? "smooth" : "straight", ratios.c_str(), times.c_str(), total,
+                peaks.c_str(), sd);
+
+        // One profile for the whole span, A to E, stopping only there: as a
+        // trapezoid speeding up for a quarter of it, scaled till the joints'
+        // limits are met, from how fast each changes along S, by the walk.
+        // And the elbow, which turns back at B: how far past its poses each
+        // move takes it, as it overshoots.
+        {
+            size_t ei = std::find(tm.dims.begin(), tm.dims.end(), arm.elbowAngle) - tm.dims.begin();
+            std::string over, rates;
+            for(int m = 0; m < 4; m++) {
+                double lo = std::min(elbow[m], elbow[m + 1]), hi = std::max(elbow[m], elbow[m + 1]);
+                double past = 0, most = 0, d = fabs(elbow[m + 1] - elbow[m]);
+                for(int k = m * steps; k <= (m + 1) * steps; k++) {
+                    double v = tm.values[ei][k];
+                    past = std::max(past, std::max(lo - v, v - hi));
+                    if(k < (m + 1) * steps) {
+                        most = std::max(most, fabs(tm.values[ei][k + 1] - v) * steps);
+                    }
+                }
+                over += ssprintf(" %.2f", past);
+                rates += ssprintf(" %.2f", most / d);
+            }
+            fprintf(stderr, "A2 %s: elbow past its poses (deg), each move:%s; most dS-rate / its "
+                    "change:%s\n", smooth ? "smooth" : "straight", over.c_str(), rates.c_str());
+        }
+        if(smooth) {
+            int N = 4 * steps;
+            double h = 1.0 / steps;
+            // The ramp as the move timing would choose it, from the limits
+            // as on S: as fast as the fastest changing joint allows.
+            double most1 = 0;
+            for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+                size_t di = std::find(tm.dims.begin(), tm.dims.end(), hc) - tm.dims.begin();
+                for(int k = 1; k < N; k++) {
+                    most1 = std::max(most1, fabs(tm.values[di][k + 1] - tm.values[di][k - 1]) /
+                                                (2 * h));
+                }
+            }
+            double Vs = 30 / most1, As = 60 / most1;
+            double taFrac = std::min(0.5, (Vs / As) / (4 / Vs + Vs / As));
+            fprintf(stderr, "A2 span: S at most %.3g/s, speeding up at %.3g/s^2, so speeding up "
+                    "for %.2f of it\n", Vs, As, taFrac);
+            double scaleV = 0, scaleA = 0;
+            auto sOf = [&](double tau, double *v, double *a) {
+                double ta = taFrac, vmax = 4 / (1 - ta), acc = vmax / ta;
+                if(tau < ta) { *v = acc * tau; *a = acc; return acc * tau * tau / 2; }
+                if(tau <= 1 - ta) { *v = vmax; *a = 0; return vmax * ta / 2 + vmax * (tau - ta); }
+                double u = 1 - tau;
+                *v = acc * u; *a = -acc;
+                return 4 - acc * u * u / 2;
+            };
+            for(int i = 0; i <= 400; i++) {
+                double tau = i / 400.0, v, a;
+                double s = sOf(tau, &v, &a);
+                int k = std::max(1, std::min(N - 1, (int)floor(s / h + 0.5)));
+                for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+                    size_t di = std::find(tm.dims.begin(), tm.dims.end(), hc) - tm.dims.begin();
+                    const std::vector<double> &y = tm.values[di];
+                    double d1 = (y[k + 1] - y[k - 1]) / (2 * h),
+                           d2 = (y[k + 1] - 2 * y[k] + y[k - 1]) / (h * h);
+                    scaleV = std::max(scaleV, fabs(d1 * v) / 30);
+                    scaleA = std::max(scaleA, sqrt(fabs(d2 * v * v + d1 * a) / 60));
+                }
+            }
+            double T = std::max(scaleV, scaleA);
+            fprintf(stderr, "A2 one span A to E, no stops: %.3g s (by speed %.3g, by "
+                    "acceleration %.3g), against %.3g s stopping at each pose\n",
+                    T, scaleV, scaleA, total);
+        }
+        // As quick as the limits allow along the path, slowing where it must
+        // but stopping only where told to: by the phase plane, x = (dS/dt)^2
+        // at each step, forward as hard as can be, then back.
+        {
+            int N = 4 * steps;
+            double h = 1.0 / steps;
+            std::vector<std::vector<double>> d1, d2;
+            for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+                size_t di = std::find(tm.dims.begin(), tm.dims.end(), hc) - tm.dims.begin();
+                const std::vector<double> &y = tm.values[di];
+                std::vector<double> a(N + 1), b(N + 1);
+                for(int k = 0; k <= N; k++) {
+                    // Within a move, from its own steps, as it stops at its
+                    // ends when straight.
+                    int lo = std::max(0, k - 1), hi = std::min(N, k + 1);
+                    a[k] = (y[hi] - y[lo]) / ((hi - lo) * h);
+                    b[k] = (lo < k && k < hi) ? (y[hi] - 2 * y[k] + y[lo]) / (h * h) : 0;
+                }
+                d1.push_back(a);
+                d2.push_back(b);
+            }
+            auto uRange = [&](int k, double x, double *umin, double *umax) {
+                *umin = -1e18;
+                *umax = 1e18;
+                for(size_t i = 0; i < d1.size(); i++) {
+                    double a = d1[i][k], b = d2[i][k];
+                    if(fabs(a) < 1e-12) {
+                        if(fabs(b * x) > 60) { *umin = 1; *umax = -1; }
+                        continue;
+                    }
+                    double u1 = (60 - b * x) / a, u2 = (-60 - b * x) / a;
+                    *umax = std::min(*umax, std::max(u1, u2));
+                    *umin = std::max(*umin, std::min(u1, u2));
+                }
+            };
+            auto maxX = [&](int k) {
+                double lim = 1e18;
+                for(size_t i = 0; i < d1.size(); i++) {
+                    if(fabs(d1[i][k]) > 1e-12) lim = std::min(lim, pow(30 / d1[i][k], 2));
+                }
+                double lo = 0, hi = std::min(lim, 1e6);
+                for(int it = 0; it < 60; it++) {
+                    double mid = (lo + hi) / 2, umin, umax;
+                    uRange(k, mid, &umin, &umax);
+                    if(umin <= umax) lo = mid; else hi = mid;
+                }
+                return lo;
+            };
+            for(int stops = 0; stops <= 1; stops++) {
+                std::vector<double> x(N + 1);
+                for(int k = 0; k <= N; k++) x[k] = maxX(k);
+                x[0] = x[N] = 0;
+                if(stops) for(int j = 1; j < 4; j++) x[j * steps] = 0;
+                for(int k = 0; k < N; k++) {
+                    double umin, umax;
+                    uRange(k, x[k], &umin, &umax);
+                    x[k + 1] = std::min(x[k + 1], x[k] + 2 * h * std::max(0.0, umax));
+                }
+                for(int k = N; k > 0; k--) {
+                    double umin, umax;
+                    uRange(k, x[k], &umin, &umax);
+                    x[k - 1] = std::min(x[k - 1], x[k] - 2 * h * std::min(0.0, umin));
+                }
+                double T = 0;
+                for(int k = 0; k < N; k++) {
+                    double v = sqrt(std::max(0.0, x[k])) + sqrt(std::max(0.0, x[k + 1]));
+                    if(v > 0) T += 2 * h / v;
+                }
+                std::string atPoses;
+                for(int j = 1; j < 4; j++) atPoses += ssprintf(" %.2f", sqrt(x[j * steps]));
+                fprintf(stderr, "A2 %s, quickest along the path %s: %.3g s; dS/dt at B C D:%s\n",
+                        smooth ? "smooth" : "straight",
+                        stops ? "stopping at each pose" : "stopping only at A and E", T,
+                        atPoses.c_str());
+            }
+        }
+    }
+    Constraint::smoothThroughPoses = false;
 }

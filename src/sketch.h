@@ -1140,6 +1140,15 @@ public:
     // them, or else a fifth either way.
     int         designVar;
     bool CanBeDesignVariable() const;
+    // PROTOTYPE (A1): a place on a spline whose curve parameter takes part in
+    // the moves, taught at each pose, and driven by S as a dimension is.
+    int         followsCurve;
+    bool FollowsCurve() const { return type == Type::PT_ON_CUBIC && followsCurve != 0; }
+    // PROTOTYPE (A1): driven so as to go evenly along the curve, by length.
+    static bool curveByLength;
+    // PROTOTYPE (A2): drivers go through the poses smoothly, by a Catmull-Rom
+    // spline in S, not in a straight line from each to the next.
+    static bool smoothThroughPoses;
     void DesignRange(double now, double *lo, double *hi) const;
     // Whether a signed distance, which can be negative, is shown and typed
     // with its sign, as a position along a rail is, through zero; rather than

@@ -22,6 +22,7 @@ namespace SolveSpace {
 static const double MAX_JOINT_STEP = 30;
 
 static double CurrentValue(const Constraint &c) {
+    if(c.FollowsCurve()) return c.ParamValueNow(c.ParamAt(0), c.valA);
     return c.IsJointAngle() ? c.JointAngleValue() : c.valA;
 }
 
@@ -286,7 +287,8 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     int bit = 1 << index;
     bool changed = !(g->posesTaught & bit);
     for(Constraint &c : SK.constraint) {
-        if(c.group != hg || !c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
+        if(c.group != hg || (!c.HasLabel() && !c.FollowsCurve()) ||
+           c.type == Constraint::Type::COMMENT) continue;
         double v = CurrentValue(c);
         if(!(c.poseTaught & bit)) {
             int state;
