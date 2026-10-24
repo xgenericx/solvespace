@@ -1,0 +1,3 @@
+# What the export makes, byte for byte.
+*.svg binary
+*.dxf binary

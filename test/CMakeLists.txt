@@ -19,7 +19,10 @@ set(testsuite_SOURCES
     analysis/image_fit/test.cpp
     analysis/feature_docs/test.cpp
     analysis/dxf_import/test.cpp
+    analysis/export/test.cpp
+    core/assemble/test.cpp
     core/expr/test.cpp
+    core/idlist/test.cpp
     core/locale/test.cpp
     core/newer/test.cpp
     core/path/test.cpp
@@ -98,6 +101,7 @@ set(testsuite_SOURCES
     group/in_3d/test.cpp
     group/translate_asy/test.cpp
     group/translate_nd/test.cpp
+    group/extrude_faces/test.cpp
 )
 
 add_executable(solvespace-testsuite
