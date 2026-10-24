@@ -6980,12 +6980,18 @@ TEST_CASE(pose_play_timing) {
     const char *file = getenv("POSE_PLAY_FILE");
     if(!file) return;
     StubUndoMenus();
-    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
-    SS.AfterNewFile();
     auto now = []() { return std::chrono::steady_clock::now(); };
     auto ms = [](std::chrono::steady_clock::time_point since) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
     };
+    {
+        auto t = now();
+        CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+        fprintf(stderr, "load: %.1f ms\n", ms(t));
+        t = now();
+        SS.AfterNewFile();
+        fprintf(stderr, "after loading: %.1f ms\n", ms(t));
+    }
     hGroup hg = {}, linked = {};
     for(Group &g : SK.group) {
         if(g.poseMode) hg = g.h;

@@ -706,67 +706,81 @@ bool SolveSpaceUI::SaveEntitiesToFile(const Platform::Path &filename,
 }
 
 bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
-    int i;
-    for(i = 0; SAVED[i].type != 0; i++) {
-        if(strcmp(SAVED[i].desc, key)==0) {
-            SAVEDptr *p = (SAVEDptr *)SAVED[i].ptr;
-            unsigned int u = 0;
-            switch(SAVED[i].fmt) {
-                case 'S': p->S() = val;                     break;
-                case 'b': p->b() = (atoi(val) != 0);        break;
-                case 'd': p->d() = atoi(val);               break;
-                case 'f': p->f() = atof(val);               break;
-                case 'x': sscanf(val, "%x", &u); p->x()= u; break;
+    // The table's entries by name, to find each line's without comparing it
+    // with every name before it, as there are hundreds.
+    struct NameHash {
+        size_t operator()(const char *s) const {
+            size_t h = 2166136261u;
+            for(; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+            return h;
+        }
+    };
+    struct NameEqual {
+        bool operator()(const char *a, const char *b) const { return strcmp(a, b) == 0; }
+    };
+    static const std::unordered_map<const char *, int, NameHash, NameEqual> byName = []() {
+        std::unordered_map<const char *, int, NameHash, NameEqual> m;
+        for(int i = 0; SAVED[i].type != 0; i++) m.insert({ SAVED[i].desc, i });
+        return m;
+    }();
+    auto found = byName.find(key);
+    if(found == byName.end()) return false;
+    int i = found->second;
+    SAVEDptr *p = (SAVEDptr *)SAVED[i].ptr;
+    unsigned int u = 0;
+    switch(SAVED[i].fmt) {
+        case 'S': p->S() = val;                     break;
+        case 'b': p->b() = (atoi(val) != 0);        break;
+        case 'd': p->d() = atoi(val);               break;
+        case 'f': p->f() = atof(val);               break;
+        case 'x': sscanf(val, "%x", &u); p->x()= u; break;
 
-                case 'P': {
-                    Platform::Path path = Platform::Path::FromPortable(val);
-                    if(!path.IsEmpty()) {
-                        p->P() = filename.Parent().Join(path).Expand();
-                    }
-                    break;
-                }
-
-                case 'c':
-                    sscanf(val, "%x", &u);
-                    p->c() = RgbaColor::FromPackedInt(u);
-                    break;
-
-                case 'M': {
-                    p->M().clear();
-                    for(;;) {
-                        EntityKey ek;
-                        EntityId ei;
-                        char line2[1024];
-                        if (fgets(line2, (int)sizeof(line2), fh) == NULL)
-                            break;
-                        if(sscanf(line2, "%d %x %d", &(ei.v), &(ek.input.v),
-                                                     &(ek.copyNumber)) == 3) {
-                            if(ei.v == Entity::NO_ENTITY.v) {
-                                // Commit bd84bc1a mistakenly introduced code that would remap
-                                // some entities to NO_ENTITY. This was fixed in commit bd84bc1a,
-                                // but files created meanwhile are corrupt, and can cause crashes.
-                                //
-                                // To fix this, we skip any such remaps when loading; they will be
-                                // recreated on the next regeneration. Any resulting orphans will
-                                // be pruned in the usual way, recovering to a well-defined state.
-                                continue;
-                            }
-                            p->M().insert({ ek, ei });
-                        } else {
-                            break;
-                        }
-                    }
-                    break;
-                }
-
-                case 'i': break;
-
-                default: ssassert(false, "Unexpected value format");
+        case 'P': {
+            Platform::Path path = Platform::Path::FromPortable(val);
+            if(!path.IsEmpty()) {
+                p->P() = filename.Parent().Join(path).Expand();
             }
             break;
         }
+
+        case 'c':
+            sscanf(val, "%x", &u);
+            p->c() = RgbaColor::FromPackedInt(u);
+            break;
+
+        case 'M': {
+            p->M().clear();
+            for(;;) {
+                EntityKey ek;
+                EntityId ei;
+                char line2[1024];
+                if (fgets(line2, (int)sizeof(line2), fh) == NULL)
+                    break;
+                if(sscanf(line2, "%d %x %d", &(ei.v), &(ek.input.v),
+                                             &(ek.copyNumber)) == 3) {
+                    if(ei.v == Entity::NO_ENTITY.v) {
+                        // Commit bd84bc1a mistakenly introduced code that would remap
+                        // some entities to NO_ENTITY. This was fixed in commit bd84bc1a,
+                        // but files created meanwhile are corrupt, and can cause crashes.
+                        //
+                        // To fix this, we skip any such remaps when loading; they will be
+                        // recreated on the next regeneration. Any resulting orphans will
+                        // be pruned in the usual way, recovering to a well-defined state.
+                        continue;
+                    }
+                    p->M().insert({ ek, ei });
+                } else {
+                    break;
+                }
+            }
+            break;
+        }
+
+        case 'i': break;
+
+        default: ssassert(false, "Unexpected value format");
     }
-    return SAVED[i].type != 0;
+    return true;
 }
 
 // A line that a newer version may write, of a kind this one doesn't know: a
@@ -1012,7 +1026,6 @@ void SolveSpaceUI::UpgradeLegacyData() {
     // so force them where they belong.
     ParamList oldParam = {};
     SK.param.DeepCopyInto(&oldParam);
-    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
 
     auto AllParamsExistFor = [&](Constraint &c) {
         ParamList param = {};
@@ -1026,6 +1039,28 @@ void SolveSpaceUI::UpgradeLegacyData() {
         param.Clear();
         return allParamsExist;
     };
+
+    // Which needs the sketch made, to find where they belong; so it's made
+    // only if one hasn't them, as one saved by this version never doesn't.
+    bool upgrade = false;
+    for(Constraint &c : SK.constraint) {
+        switch(c.type) {
+            case Constraint::Type::PT_ON_LINE:
+            case Constraint::Type::CUBIC_LINE_TANGENT:
+            case Constraint::Type::SAME_ORIENTATION:
+            case Constraint::Type::PARALLEL:
+                upgrade = upgrade || !AllParamsExistFor(c);
+                break;
+
+            default:
+                break;
+        }
+    }
+    if(!upgrade) {
+        oldParam.Clear();
+        return;
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
 
     for(Constraint &c : SK.constraint) {
         switch(c.type) {
