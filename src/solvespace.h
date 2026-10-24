@@ -467,6 +467,16 @@ public:
     // These are generated from the above.
     IdList<ENTITY,hEntity>          entity;
     ParamList                       param;
+    // The groups whose entities were kept from before, the last time they
+    // were generated (see Group::entitiesKept): a short list, so that whether
+    // an entity's among them is seen without looking up its group.
+    std::vector<hGroup>             keptGroups;
+    bool IsKept(hGroup h) const {
+        for(hGroup k : keptGroups) {
+            if(k == h) return true;
+        }
+        return false;
+    }
 
     inline CONSTRAINT *GetConstraint(hConstraint h)
         { return constraint.FindById(h); }

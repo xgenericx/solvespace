@@ -417,6 +417,22 @@ GraphicsWindow::Selection GraphicsWindow::ChooseFromHoverToDrag() {
     return sel;
 }
 
+// Where a group's own entities are listed, from start to before end: all
+// together, since their handles are the group's.
+void GraphicsWindow::ListedAt(hGroup hg, int *start, int *end) {
+    auto at = [](uint64_t v) {
+        int lo = 0, hi = SK.entity.n;
+        while(lo < hi) {
+            int mid = (lo + hi) / 2;
+            if((uint64_t)SK.entity[mid].h.v < v) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    };
+    uint64_t first = hg.entity(0).v;
+    *start = at(first);
+    *end   = at(first + 0x10000);
+}
+
 void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
     hoverList = {};
     Selection sel = {};
@@ -679,10 +695,9 @@ void GraphicsWindow::DrawSnapGrid(Canvas *canvas) {
 }
 
 void GraphicsWindow::DrawEntities(Canvas *canvas, bool persistent, Steady steady) {
-    for(Entity &e : SK.entity) {
-        if(persistent == (e.IsNormal() || e.IsWorkplane())) continue;
-        if(steady != Steady::ALL &&
-           (steady == Steady::ONLY) != SK.GetGroup(e.group)->entitiesKept) continue;
+    auto draw = [&](Entity &e) {
+        if(persistent == (e.IsNormal() || e.IsWorkplane())) return;
+        if(steady != Steady::ALL && (steady == Steady::ONLY) != SK.IsKept(e.group)) return;
         switch(SS.GW.drawOccludedAs) {
             case DrawOccludedAs::VISIBLE:
                 e.Draw(Entity::DrawAs::OVERLAY, canvas);
@@ -695,6 +710,58 @@ void GraphicsWindow::DrawEntities(Canvas *canvas, bool persistent, Steady steady
                 e.Draw(Entity::DrawAs::DEFAULT, canvas);
                 break;
         }
+    };
+
+    // The entities of a group whose entities are kept are listed together;
+    // so they're passed over all at once when they're not to be drawn, and
+    // when just what's drawn as the view changes is, of them only the normals
+    // and workplanes are gone through, as found once: so that at each frame
+    // the rest of a large drawing isn't.
+    struct Run {
+        int start, end;
+        const std::vector<int> *only;
+    };
+    static const std::vector<int> none;
+    std::vector<Run> runs;
+    for(auto it = viewDrawn.begin(); it != viewDrawn.end();) {
+        if(SK.IsKept(hGroup{ it->first })) it++; else it = viewDrawn.erase(it);
+    }
+    if(steady == Steady::NOT || !persistent) {
+        for(hGroup hg : SK.keptGroups) {
+            Group *g = SK.group.FindByIdNoOops(hg);
+            if(g == NULL) continue;
+            Run run;
+            ListedAt(hg, &run.start, &run.end);
+            if(steady == Steady::NOT) {
+                run.only = &none;
+            } else {
+                ViewDrawn *vd = &viewDrawn[hg.v];
+                if(vd->madeFrom != g->madeFrom || vd->n != run.end - run.start) {
+                    vd->madeFrom = g->madeFrom;
+                    vd->n        = run.end - run.start;
+                    vd->at.clear();
+                    for(int i = run.start; i < run.end; i++) {
+                        Entity &e = SK.entity[i];
+                        if(e.IsNormal() || e.IsWorkplane()) vd->at.push_back(i - run.start);
+                    }
+                }
+                run.only = &vd->at;
+            }
+            runs.push_back(run);
+        }
+        std::sort(runs.begin(), runs.end(),
+                  [](const Run &a, const Run &b) { return a.start < b.start; });
+    }
+
+    size_t r = 0;
+    for(int i = 0; i < SK.entity.n; i++) {
+        if(r < runs.size() && i == runs[r].start) {
+            for(int j : *runs[r].only) draw(SK.entity[i + j]);
+            i = runs[r].end - 1;
+            r++;
+            continue;
+        }
+        draw(SK.entity[i]);
     }
 }
 

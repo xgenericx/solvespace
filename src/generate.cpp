@@ -225,7 +225,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         GenerateAll(type, andFindFree, /*genForBBox=*/true);
         bool found;
         BBox box = SK.CalculateEntityBBox(/*includeInvisibles=*/true,
-            [](const Entity &e) { return SK.GetGroup(e.group)->entitiesKept; }, &found);
+            [](const Entity &e) { return SK.IsKept(e.group); }, &found);
         for(hGroup hg : SK.groupOrder) {
             Group *g = SK.GetGroup(hg);
             if(!g->entitiesKept) continue;
@@ -259,23 +259,22 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // made from what they were, are kept as they are, with the curves they're
     // drawn with; a large drawing, say, linked in to move something over,
     // isn't made again at each frame of the move.
-    bool anyKept = false;
+    SK.keptGroups.clear();
     for(i = 0; i < SK.groupOrder.n; i++) {
         Group *g = SK.GetGroup(SK.groupOrder[i]);
         g->entitiesKept = g->type == Group::Type::LINKED && g->madeFrom != 0 &&
                           (first < 0 || i < first) && g->LinkedStamp() == g->madeFrom;
         if(!g->entitiesKept) g->boxKnown = false;
-        anyKept = anyKept || g->entitiesKept;
+        if(g->entitiesKept) SK.keptGroups.push_back(g->h);
     }
 
     // Don't lose our numerical guesses when we regenerate.
     ParamList prev = {};
     SK.param.MoveSelfInto(&prev);
     SK.param.ReserveMore(prev.n);
-    if(anyKept) {
+    if(!SK.keptGroups.empty()) {
         for(Entity &e : SK.entity) {
-            Group *g = SK.group.FindByIdNoOops(e.group);
-            e.tag = !(g && g->entitiesKept);
+            e.tag = !SK.IsKept(e.group);
         }
         SK.entity.RemoveTagged();
     } else {

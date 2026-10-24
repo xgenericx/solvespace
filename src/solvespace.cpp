@@ -1281,6 +1281,7 @@ void Sketch::Clear() {
     style.Clear();
     entity.Clear();
     param.Clear();
+    keptGroups.clear();
 }
 
 BBox Sketch::CalculateEntityBBox(bool includingInvisible,

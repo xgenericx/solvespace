@@ -963,6 +963,17 @@ public:
         Vector  projUp;
         double  scale;
     }       cached;
+    void ListedAt(hGroup hg, int *start, int *end);
+    // Of each group whose entities are kept, which of them are drawn as the
+    // view changes, the normals and workplanes, as they're listed after the
+    // group's first (see DrawEntities): for what the group's entities were
+    // made from, and how many there were.
+    struct ViewDrawn {
+        uint64_t            madeFrom;
+        int                 n;
+        std::vector<int>    at;
+    };
+    std::map<uint32_t, ViewDrawn> viewDrawn;
 
     // Most recent mouse position, updated every time the mouse moves.
     Point2d currentMousePosition;
