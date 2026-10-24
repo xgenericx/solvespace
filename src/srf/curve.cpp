@@ -502,10 +502,67 @@ SBezierLoopSet SBezierLoopSet::From(SBezierList *sbl, SPolygon *poly,
     SBezierLoopSet ret = {};
 
     *allClosed = true;
-    while(!sbl->l.IsEmpty()) {
+    // With many curves, find each next one by where it is, rather than by
+    // looking through all of them; for a few, looking is quicker. Either
+    // takes the curves in the same order, and leaves sbl empty.
+    const bool hashed = (sbl->l.n >= 64);
+    SPointHash starts = {}, finishes = {};
+    int remaining = sbl->l.n, firstLeft = 0;
+    if(hashed) {
+        sbl->l.ClearTags();
+        for(int i = 0; i < sbl->l.n; i++) {
+            starts.Add(sbl->l[i].Start(), i);
+            finishes.Add(sbl->l[i].Finish(), i);
+        }
+    }
+    auto take = [&](int i, SBezierLoop *loop) {
+        SBezier *sb = &(sbl->l[i]);
+        sb->tag = 1;
+        starts.Remove(sb->Start(), i);
+        finishes.Remove(sb->Finish(), i);
+        remaining--;
+        loop->l.Add(sb);
+    };
+    while(hashed ? (remaining > 0) : !sbl->l.IsEmpty()) {
         bool thisClosed;
-        SBezierLoop loop;
-        loop = SBezierLoop::FromCurves(sbl, &thisClosed, errorAt);
+        SBezierLoop loop = {};
+        if(hashed) {
+            // As SBezierLoop::FromCurves does: the first curve left, and then
+            // each time the first left, of the same style, that starts where
+            // the loop has got to, or that finishes there, turned around.
+            while(sbl->l[firstLeft].tag) firstLeft++;
+            SBezier *first = &(sbl->l[firstLeft]);
+            Vector start = first->Start();
+            Vector hanging = first->Finish();
+            int auxA = first->auxA;
+            take(firstLeft, &loop);
+            while(remaining > 0 && !hanging.Equals(start)) {
+                int fwd = starts.First(hanging, 0, [&](int j) {
+                    const SBezier &sb = sbl->l[j];
+                    return !sb.tag && sb.auxA == auxA && sb.Start().Equals(hanging);
+                });
+                int bwd = finishes.First(hanging, 0, [&](int j) {
+                    const SBezier &sb = sbl->l[j];
+                    return !sb.tag && sb.auxA == auxA && sb.Finish().Equals(hanging);
+                });
+                int i = (bwd >= 0 && (fwd < 0 || bwd <= fwd)) ? bwd : fwd;
+                if(i < 0) break;
+                // Taken as it was filed, then turned around if it must be.
+                take(i, &loop);
+                if(i == bwd) loop.l.Last()->Reverse();
+                hanging = loop.l.Last()->Finish();
+            }
+            if(hanging.Equals(start)) {
+                thisClosed = true;
+            } else {
+                errorAt->a = hanging;
+                errorAt->b = start;
+                thisClosed = false;
+            }
+            if(remaining == 0) sbl->l.RemoveTagged();
+        } else {
+            loop = SBezierLoop::FromCurves(sbl, &thisClosed, errorAt);
+        }
         if(!thisClosed) {
             // Record open loops in a separate list, if requested.
             *allClosed = false;

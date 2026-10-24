@@ -56,6 +56,31 @@ public:
     bool EdgeCrosses(Vector a, Vector b, Vector *pi=NULL, SPointList *spl=NULL) const;
 };
 
+// Points, each with a number, filed by where they are; so that those equal
+// to a point, within LENGTH_EPS, are found without looking at all of them.
+// One that's equal can be across the edge of a cell, so all the cells it
+// could be in are looked in.
+class SPointHash {
+public:
+    std::unordered_map<uint64_t, std::vector<int>> cells;
+    // Those not finite, or too far out to file, are looked at every time.
+    std::vector<int>    everywhere;
+    int                 most = -1;
+
+    // Each cell's numbers stay in order if they're added in order.
+    void Add(Vector p, int i);
+    void Remove(Vector p, int i);
+    // The least number, at or after from, of a point that could equal p and
+    // for which accept is true; or -1 if there's none.
+    int First(Vector p, int from, const std::function<bool(int)> &accept) const;
+};
+
+// The edges of a list by where they start and where they finish.
+class SEdgeEnds {
+public:
+    SPointHash  a, b;
+};
+
 class SEdgeList {
 public:
     List<SEdge>     l;
@@ -64,7 +89,8 @@ public:
     void AddEdge(Vector a, Vector b, int auxA=0, int auxB=0, int tag=0);
     bool AssemblePolygon(SPolygon *dest, SEdge *errorAt, bool keepDir=false) const;
     bool AssembleContour(Vector first, Vector last, SContour *dest,
-                            SEdge *errorAt, bool keepDir, int start) const;
+                            SEdge *errorAt, bool keepDir, int start,
+                            SEdgeEnds *ends=NULL) const;
     int AnyEdgeCrossings(Vector a, Vector b,
         Vector *pi=NULL, SPointList *spl=NULL) const;
     bool ContainsEdgeFrom(const SEdgeList *sel) const;

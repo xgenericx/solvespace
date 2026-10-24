@@ -225,8 +225,86 @@ void SEdgeList::AddEdge(Vector a, Vector b, int auxA, int auxB, int tag) {
     l.Add(&e);
 }
 
+// Cells many times the tolerance, so a point is mostly in one; and points
+// further out than this from the origin aren't filed, as their cells would
+// be past what an integer holds.
+static const double POINT_HASH_CELL = 1000 * LENGTH_EPS;
+static const double POINT_HASH_FAR  = 1e12;
+
+static bool Fileable(Vector p) {
+    return fabs(p.x) < POINT_HASH_FAR && fabs(p.y) < POINT_HASH_FAR &&
+           fabs(p.z) < POINT_HASH_FAR;
+}
+
+static uint64_t PointHashKey(int64_t x, int64_t y, int64_t z) {
+    return ((uint64_t)x * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)y * 0xC2B2AE3D27D4EB4Full) ^
+           (uint64_t)z;
+}
+
+static int64_t PointHashCell(double v) {
+    return (int64_t)floor(v / POINT_HASH_CELL);
+}
+
+void SPointHash::Add(Vector p, int i) {
+    most = max(most, i);
+    if(!Fileable(p)) {
+        everywhere.push_back(i);
+        return;
+    }
+    cells[PointHashKey(PointHashCell(p.x), PointHashCell(p.y), PointHashCell(p.z))]
+        .push_back(i);
+}
+
+void SPointHash::Remove(Vector p, int i) {
+    std::vector<int> *in = &everywhere;
+    if(Fileable(p)) {
+        auto it = cells.find(
+            PointHashKey(PointHashCell(p.x), PointHashCell(p.y), PointHashCell(p.z)));
+        if(it == cells.end()) return;
+        in = &it->second;
+    }
+    auto at = std::lower_bound(in->begin(), in->end(), i);
+    if(at != in->end() && *at == i) in->erase(at);
+}
+
+int SPointHash::First(Vector p, int from, const std::function<bool(int)> &accept) const {
+    if(!Fileable(p)) {
+        // It could be anywhere, so look at everything.
+        for(int i = from; i <= most; i++) {
+            if(accept(i)) return i;
+        }
+        return -1;
+    }
+    int best = -1;
+    auto look = [&](const std::vector<int> &in) {
+        for(auto it = std::lower_bound(in.begin(), in.end(), from); it != in.end(); ++it) {
+            if(best >= 0 && *it >= best) break;
+            if(accept(*it)) {
+                best = *it;
+                break;
+            }
+        }
+    };
+    // Twice the tolerance, against rounding at the edge of a cell.
+    const double tol = 2 * LENGTH_EPS;
+    int64_t x0 = PointHashCell(p.x - tol), x1 = PointHashCell(p.x + tol),
+            y0 = PointHashCell(p.y - tol), y1 = PointHashCell(p.y + tol),
+            z0 = PointHashCell(p.z - tol), z1 = PointHashCell(p.z + tol);
+    for(int64_t x = x0; x <= x1; x++) {
+        for(int64_t y = y0; y <= y1; y++) {
+            for(int64_t z = z0; z <= z1; z++) {
+                auto it = cells.find(PointHashKey(x, y, z));
+                if(it != cells.end()) look(it->second);
+            }
+        }
+    }
+    look(everywhere);
+    return best;
+}
+
 bool SEdgeList::AssembleContour(Vector first, Vector last, SContour *dest,
-                                SEdge *errorAt, bool keepDir, int start) const
+                                SEdge *errorAt, bool keepDir, int start,
+                                SEdgeEnds *ends) const
 {
     int i;
 
@@ -234,23 +312,52 @@ bool SEdgeList::AssembleContour(Vector first, Vector last, SContour *dest,
     dest->AddPoint(last);
 
     do {
-        for(i = start; i < l.n; i++) {
-            /// @todo fix const!
-            SEdge *se = const_cast<SEdge*>(&(l[i]));
-            if(se->tag) continue;
-
-            if(se->a.Equals(last)) {
-                dest->AddPoint(se->b);
-                last = se->b;
+        if(ends) {
+            // The first untagged edge that starts where we are, or finishes
+            // there if it can be taken backwards; one that does both counts
+            // as starting there, as it would looking at each in turn.
+            int fwd = ends->a.First(last, start, [&](int j) {
+                return !l[j].tag && l[j].a.Equals(last);
+            });
+            int bwd = keepDir ? -1 : ends->b.First(last, start, [&](int j) {
+                return !l[j].tag && l[j].b.Equals(last);
+            });
+            i = (bwd >= 0 && (fwd < 0 || bwd < fwd)) ? bwd : fwd;
+            if(i >= 0) {
+                /// @todo fix const!
+                SEdge *se = const_cast<SEdge*>(&(l[i]));
+                if(i == fwd) {
+                    dest->AddPoint(se->b);
+                    last = se->b;
+                } else {
+                    dest->AddPoint(se->a);
+                    last = se->a;
+                }
                 se->tag = 1;
-                break;
+                ends->a.Remove(se->a, i);
+                ends->b.Remove(se->b, i);
+            } else {
+                i = l.n;
             }
-            // Don't allow backwards edges if keepDir is true.
-            if(!keepDir && se->b.Equals(last)) {
-                dest->AddPoint(se->a);
-                last = se->a;
-                se->tag = 1;
-                break;
+        } else {
+            for(i = start; i < l.n; i++) {
+                /// @todo fix const!
+                SEdge *se = const_cast<SEdge*>(&(l[i]));
+                if(se->tag) continue;
+
+                if(se->a.Equals(last)) {
+                    dest->AddPoint(se->b);
+                    last = se->b;
+                    se->tag = 1;
+                    break;
+                }
+                // Don't allow backwards edges if keepDir is true.
+                if(!keepDir && se->b.Equals(last)) {
+                    dest->AddPoint(se->a);
+                    last = se->a;
+                    se->tag = 1;
+                    break;
+                }
             }
         }
         if(i >= l.n) {
@@ -270,6 +377,18 @@ bool SEdgeList::AssembleContour(Vector first, Vector last, SContour *dest,
 bool SEdgeList::AssemblePolygon(SPolygon *dest, SEdge *errorAt, bool keepDir) const {
     dest->Clear();
 
+    // With many edges, find each next one by where it is, rather than by
+    // looking through all of them; for a few, looking is quicker.
+    SEdgeEnds ends = {};
+    const bool hashed = (l.n >= 64);
+    if(hashed) {
+        for(int i = 0; i < l.n; i++) {
+            if(l[i].tag) continue;
+            ends.a.Add(l[i].a, i);
+            ends.b.Add(l[i].b, i);
+        }
+    }
+
     bool allClosed = true;
     Vector first = {};
     Vector last  = {};
@@ -280,10 +399,15 @@ bool SEdgeList::AssemblePolygon(SPolygon *dest, SEdge *errorAt, bool keepDir) co
             last = l[i].b;
             /// @todo fix const!
             const_cast<SEdge*>(&(l[i]))->tag = 1;
+            if(hashed) {
+                ends.a.Remove(l[i].a, i);
+                ends.b.Remove(l[i].b, i);
+            }
             // Create a new empty contour in our polygon, and finish assembling
             // into that contour.
             dest->AddEmptyContour();
-            if(!AssembleContour(first, last, dest->l.Last(), errorAt, keepDir, i+1)) {
+            if(!AssembleContour(first, last, dest->l.Last(), errorAt, keepDir, i+1,
+                                hashed ? &ends : NULL)) {
                 allClosed = false;
             }
             // But continue assembling, even if some of the contours are open
