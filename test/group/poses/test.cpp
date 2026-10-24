@@ -3182,6 +3182,121 @@ TEST_CASE(blend_plots_as_solved) {
     }
 }
 
+// All that's found of the blends, as numbers, in order, to compare.
+static std::vector<double> BlendsFound() {
+    const auto &tm = SS.poseTiming;
+    std::vector<double> v;
+    auto add = [&](double x) { v.push_back(x); };
+    auto addPoint = [&](Vector p) { add(p.x); add(p.y); add(p.z); };
+    for(const auto &bw : tm.blendWindows) {
+        add(bw.solved); add(bw.t0); add(bw.h);
+        add(bw.beforeFrom); add(bw.beforeTo); add(bw.afterFrom); add(bw.afterTo);
+        for(const auto *rows : { &bw.before, &bw.after, &bw.value }) {
+            add((double)rows->size());
+            for(const auto &row : *rows) for(double x : row) add(x);
+        }
+        for(const auto &row : bw.where) for(Vector p : row) addPoint(p);
+        for(const auto *row : { &bw.peakSpeed, &bw.peakAccel, &bw.pointPeakSpeed,
+                                &bw.pointPeakAccel }) {
+            add((double)row->size());
+            for(double x : *row) add(x);
+        }
+    }
+    for(const auto &miss : tm.blendMiss) for(double x : miss) add(x);
+    for(const auto *row : { &tm.peakSpeed, &tm.peakAccel, &tm.pointPeakSpeed,
+                            &tm.pointPeakAccel }) {
+        for(double x : *row) add(x);
+    }
+    for(const auto &path : SS.posePreview.blendPaths) {
+        add((double)path.size());
+        for(Vector p : path) addPoint(p);
+    }
+    return v;
+}
+
+static bool SameBlends(const std::vector<double> &a, const std::vector<double> &b, double tol) {
+    if(a.size() != b.size()) return false;
+    for(size_t i = 0; i < a.size(); i++) {
+        if(std::isnan(a[i]) && std::isnan(b[i])) continue;
+        if(!(fabs(a[i] - b[i]) <= tol * (1 + fabs(a[i])))) return false;
+    }
+    return true;
+}
+
+// What's found of each blend is kept with all that it's found from, and used
+// again only while that's the same: walked again with nothing changed, it's as
+// it was, and no blend is solved through again, nor after the motion tools
+// walk the moves otherwise; after a pose's value changes, it's as walking from
+// nothing finds it; and while a pose is edited, the blend away from it is as
+// it was, and the one next to it found again, as walking from nothing would.
+TEST_CASE(blends_kept_while_unchanged) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(SS.poseTiming.points[0]);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    auto walk = [&](bool fromNothing) {
+        if(fromNothing) SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.UpdatePoseWalk();
+    };
+    walk(/*fromNothing=*/true);
+    CHECK_TRUE(SS.poseTiming.blendWindows[1].solved);
+    CHECK_TRUE(SS.poseTiming.blendWindows[2].solved);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 2);
+    CHECK_TRUE(!SS.posePreview.blendPaths.empty());
+    std::vector<double> found = BlendsFound();
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    CHECK_TRUE(SameBlends(BlendsFound(), found, 0));
+    SolveSpaceUI::PoseWalkResult result;
+    CHECK_TRUE(SS.WalkPoseWith(hg, {}, &result));
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    CHECK_TRUE(SameBlends(BlendsFound(), found, 0));
+
+    // A value of the pose between the two blends.
+    Constraint *driver = NULL;
+    for(Constraint &c : SK.constraint) {
+        if(c.group == hg && c.HasAllPoses() && c.TimedStateIn(3) == Constraint::POSE_DRIVES &&
+           c.IsJointAngle()) {
+            driver = &c;
+        }
+    }
+    CHECK_TRUE(driver != NULL);
+    hConstraint hd = driver->h;
+    double was = driver->poseValue[2];
+    driver->poseValue[2] = was + 5;
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 2);
+    std::vector<double> changed = BlendsFound();
+    CHECK_TRUE(!SameBlends(changed, found, 1e-9));
+    walk(/*fromNothing=*/true);
+    CHECK_TRUE(SameBlends(BlendsFound(), changed, 0));
+    SK.GetConstraint(hd)->poseValue[2] = was;
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SameBlends(BlendsFound(), found, 1e-9));
+
+    // And while the last pose is edited, which only the move into it, and
+    // so only the blend at the pose before, is found from.
+    SS.EditPose(hg, 3);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->PoseEditing() == 3);
+    walk(/*fromNothing=*/false);
+    std::vector<double> editing = BlendsFound();
+    SK.GetConstraint(hd)->poseValue[3] += 5;
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 1);
+    std::vector<double> edited = BlendsFound();
+    CHECK_TRUE(!SameBlends(edited, editing, 1e-9));
+    walk(/*fromNothing=*/true);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 2);
+    CHECK_TRUE(SameBlends(BlendsFound(), edited, 1e-9));
+}
+
 // A blend goes faster, and speeds up and slows down harder, than either move
 // does alone: so it's held to the limits too, and shown over them, in red.
 // The longer it overlaps, the gentler; more than all that either move speeds
@@ -6404,6 +6519,11 @@ TEST_CASE(pose_edit_timing) {
     CHECK_TRUE(hg.v != 0);
     SS.GW.activeGroup = hg;
     Group *g = SK.GetGroup(hg);
+    // And with POSE_TIMING_BLEND, the moves blended at each pose between two,
+    // by as much.
+    if(const char *blend = getenv("POSE_TIMING_BLEND")) {
+        for(int i = 1; i + 1 < g->PoseCount(); i++) g->poseBlend[i] = atof(blend);
+    }
     fprintf(stderr, "%d poses, %d steps a move\n", g->PoseCount(), g->PoseSteps());
     SS.GW.ClearSelection();
     if(SS.posePreview.group != hg) SS.TogglePosePreview(hg);
@@ -7072,6 +7192,61 @@ TEST_CASE(pose_play_timing) {
         t = now();
         SS.UndoUndo();
         fprintf(stderr, "undo: %.1f ms\n", ms(t));
+    }
+    {
+        // Walking the moves: from nothing, then again with nothing changed,
+        // and after a pose's value is, each the least of several; with the
+        // paths of the group's points previewed. Then again with the moves
+        // blended at each pose between two.
+        SS.GW.activeGroup = hg;
+        if(SS.posePreview.group != hg) {
+            SS.GW.ClearSelection();
+            SS.TogglePosePreview(hg);
+        }
+        Constraint *driver = NULL;
+        for(Constraint &c : SK.constraint) {
+            if(c.group == hg && c.HasAllPoses() && !c.reference && driver == NULL) driver = &c;
+        }
+        for(bool blended : { false, true }) {
+            Group *g = SK.GetGroup(hg);
+            if(blended) {
+                for(int i = 1; i + 1 < g->PoseCount(); i++) g->poseBlend[i] = 1;
+            }
+            double cold = 1e9, again = 1e9, edited = 1e9;
+            int solved = 0, samples = 0;
+            for(int k = 0; k < 5; k++) {
+                SS.ForgetPoseWalkCache();
+                SS.poseWalk.dirty = true;
+                auto t = now();
+                SS.UpdatePoseWalk();
+                cold = min(cold, ms(t));
+                solved = SS.poseWalk.solvedFully;
+                samples = SS.poseWalk.samplesSolved;
+                SS.poseWalk.dirty = true;
+                t = now();
+                SS.UpdatePoseWalk();
+                again = min(again, ms(t));
+                if(driver) {
+                    double was = driver->poseValue[1];
+                    driver->poseValue[1] = was + 0.01 * (k + 1);
+                    SS.poseWalk.dirty = true;
+                    t = now();
+                    SS.UpdatePoseWalk();
+                    edited = min(edited, ms(t));
+                    driver->poseValue[1] = was;
+                    SS.poseWalk.dirty = true;
+                    SS.UpdatePoseWalk();
+                }
+            }
+            int blends = 0;
+            for(const auto &bw : SS.poseTiming.blendWindows) blends += bw.solved;
+            fprintf(stderr, "%d poses, %d steps a move, %d blends solved for\n",
+                    g->PoseCount(), g->PoseSteps(), blends);
+            fprintf(stderr, "a whole walk from nothing: %.1f ms (%d samples, %d solved in full)\n",
+                    cold, samples, solved);
+            fprintf(stderr, "walked again, nothing changed: %.1f ms\n", again);
+            fprintf(stderr, "walked again, a pose's value changed: %.1f ms\n", edited);
+        }
     }
 }
 

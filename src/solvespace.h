@@ -852,7 +852,28 @@ public:
     void TimePoseBlends(Group *g);
     void ForgetStalePoseTiming();
     double PoseSAlong(int move, double local);
-    void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed);
+    // What the walk has each blend solved from: all that it found the steps
+    // either side of the pose from, as numbers, to tell if that's changed; and
+    // where everything was solved to at the pose, to start from, or NULL for
+    // where everything is now.
+    struct PoseBlendFrom {
+        std::vector<double>                 key;
+        const std::vector<double>           *start;
+    };
+    // And what was found of a blend, kept with all that it was found from,
+    // to be used again while that's the same: the blend, the paths of those
+    // previewed through it, if it got that far, and how far each point
+    // misses the pose, if it was solved.
+    struct PoseBlendSolved {
+        std::vector<double>                 key;
+        PoseBlendWindow                     window;
+        bool                                pathsAdded;
+        std::vector<std::vector<Vector>>    paths;
+        std::vector<double>                 miss;
+    };
+    std::vector<PoseBlendSolved> poseBlendsSolved;
+    void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
+                         const std::vector<PoseBlendFrom> &from = {});
     PoseWhen PoseWhenAt(hGroup hg, double t);
     bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                            std::vector<std::pair<hConstraint, double>> *joints);
@@ -930,6 +951,9 @@ public:
         // along a move from one of those, were only by Newton's method, unless
         // that's turned off, to compare.
         int                 solvedFully;
+        // And how many of the blends between moves it solved through again,
+        // rather than found as before.
+        int                 blendsSolved;
         bool                quickly = true;
         // And whether the solves find the Jacobian from the equations as
         // they're evaluated, unless that's turned off, to compare.
