@@ -104,12 +104,15 @@ TEST_CASE(export_timing_given) {
     // And its lines assembled into contours, as for the cutter's radius:
     // finding each next line where it is, and looking through all of them.
     SEdgeList sel = {}, all = {};
+    auto t = std::chrono::steady_clock::now();
     for(Entity &e : SK.entity) {
         if(e.IsVisible()) e.GenerateEdges(&sel);
     }
+    fprintf(stderr, "its lines made in %.0f ms\n", std::chrono::duration<double, std::milli>(
+                                                     std::chrono::steady_clock::now() - t).count());
     for(const SEdge &e : sel.l) all.AddEdge(e.a, e.b, e.auxA, e.auxB);
     SPolygon sp = {}, spAll = {};
-    auto t = std::chrono::steady_clock::now();
+    t = std::chrono::steady_clock::now();
     sel.AssemblePolygon(&sp, NULL);
     double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t).count();
