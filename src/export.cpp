@@ -311,6 +311,259 @@ void SolveSpaceUI::ExportWireframeCurves(SEdgeList *sel, SBezierList *sbl,
     sblss.Clear();
 }
 
+//-----------------------------------------------------------------------------
+// Where the edges are, in the xy plane, so that the clean up before an export
+// compares each edge only with those near it. Each edge is filed under the
+// cells of a grid that it passes through; one that's changed is filed again
+// where it is now, and where it was before just finds it once more, to be
+// looked at and passed over.
+//-----------------------------------------------------------------------------
+class ExportEdgeGrid {
+public:
+    double                                         cell;
+    std::unordered_map<uint64_t, std::vector<int>> cells;
+    // Those with too many cells to file, or not finite, are near everything.
+    std::vector<int>                               everywhere;
+    std::vector<int>                               seen;
+    int                                            stamp = 0;
+
+    static const int MAX_CELLS = 1 << 16;
+
+    static uint64_t Key(int64_t x, int64_t y) {
+        return ((uint64_t)x * 0x9E3779B97F4A7C15ull) ^ (uint64_t)y;
+    }
+
+    // Calls fn with the key of each cell that the segment from a to b, grown
+    // by margin all round, reaches; or returns false, having called nothing,
+    // if there are too many to list.
+    template<class F>
+    bool ForEachCell(Vector a, Vector b, double margin, F fn) const {
+        const double big = 1e15 * cell;
+        if(!(fabs(a.x) < big && fabs(a.y) < big && fabs(b.x) < big && fabs(b.y) < big)) {
+            return false;
+        }
+        double len = sqrt((b.x - a.x)*(b.x - a.x) + (b.y - a.y)*(b.y - a.y));
+        double count = ceil(len / cell);
+        if(count > MAX_CELLS) return false;
+        int pieces = max(1, (int)count);
+        // Each piece is no longer than a cell, so a few cells hold it.
+        for(int k = 0; k < pieces; k++) {
+            double t0 = (double)k / pieces, t1 = (double)(k + 1) / pieces;
+            double x0 = a.x + (b.x - a.x)*t0, x1 = a.x + (b.x - a.x)*t1,
+                   y0 = a.y + (b.y - a.y)*t0, y1 = a.y + (b.y - a.y)*t1;
+            int64_t cx0 = (int64_t)floor((min(x0, x1) - margin) / cell),
+                    cx1 = (int64_t)floor((max(x0, x1) + margin) / cell),
+                    cy0 = (int64_t)floor((min(y0, y1) - margin) / cell),
+                    cy1 = (int64_t)floor((max(y0, y1) + margin) / cell);
+            for(int64_t cx = cx0; cx <= cx1; cx++) {
+                for(int64_t cy = cy0; cy <= cy1; cy++) {
+                    fn(Key(cx, cy));
+                }
+            }
+        }
+        return true;
+    }
+
+    void File(const SEdge &e, int i) {
+        // A little more than where it is, against rounding.
+        bool filed = ForEachCell(e.a, e.b, LENGTH_EPS, [&](uint64_t key) {
+            std::vector<int> &in = cells[key];
+            if(in.empty() || in.back() != i) in.push_back(i);
+        });
+        if(!filed) everywhere.push_back(i);
+    }
+
+    // The edges after i that could be within margin of the segment from a to
+    // b, in order, each once; or all of them after i, if that's too far to
+    // look.
+    void Near(Vector a, Vector b, double margin, int i, int n, std::vector<int> *found) {
+        found->clear();
+        if(seen.size() < (size_t)n) seen.resize(n, 0);
+        stamp++;
+        auto add = [&](int j) {
+            if(j <= i || j >= n || seen[j] == stamp) return;
+            seen[j] = stamp;
+            found->push_back(j);
+        };
+        bool listed = ForEachCell(a, b, margin, [&](uint64_t key) {
+            auto it = cells.find(key);
+            if(it == cells.end()) return;
+            for(int j : it->second) add(j);
+        });
+        if(!listed) {
+            for(int j = i + 1; j < n; j++) found->push_back(j);
+            return;
+        }
+        for(int j : everywhere) add(j);
+        std::sort(found->begin(), found->end());
+    }
+};
+
+//-----------------------------------------------------------------------------
+// Remove overlapping line segments, and segments with zero-length projections,
+// from what's about to be exported; where segments of different styles
+// overlap, the one drawn on top is kept. Each segment is compared with the
+// later ones, in order, but only with those that come near it; those that
+// don't couldn't overlap it.
+//-----------------------------------------------------------------------------
+void SolveSpaceUI::CleanUpEdgesForExport(SEdgeList *sel) {
+    const double eps = 1e-6;
+    ExportEdgeGrid grid = {};
+    // Cells twice as big as the average segment, so a segment is mostly in
+    // a few cells, and there's about one cell for each segment.
+    double total = 0;
+    int counted = 0;
+    for(const SEdge &e : sel->l) {
+        double len = sqrt((e.b.x - e.a.x)*(e.b.x - e.a.x) + (e.b.y - e.a.y)*(e.b.y - e.a.y));
+        if(!std::isfinite(len)) continue;
+        total += len;
+        counted++;
+    }
+    grid.cell = max(counted ? 2 * total / counted : 0.0, 1000 * LENGTH_EPS);
+    for(int i = 0; i < sel->l.n; i++) grid.File(sel->l[i], i);
+
+    std::vector<int> near;
+    sel->l.ClearTags();
+    for(int i = 0; i < sel->l.n; ++i) {
+        SEdge *sei = &sel->l[i];
+        hStyle hsi = { (uint32_t)sei->auxA };
+        int zi = Style::Get(hsi)->zIndex;
+        if(sei->tag != 0) continue;
+
+        // Remove segments with zero length projections.
+        Vector ai = sei->a;
+        ai.z = 0.0;
+        Vector bi = sei->b;
+        bi.z = 0.0;
+        Vector di = bi.Minus(ai);
+        if(fabs(di.x) < LENGTH_EPS && fabs(di.y) < LENGTH_EPS) {
+            sei->tag = 1;
+            continue;
+        }
+
+        // A segment that this one changes is within eps of its line, and
+        // overlaps it, or one eps of its length past either end.
+        double margin = 2 * (eps + eps * di.Magnitude()) + LENGTH_EPS;
+        int n = sel->l.n;
+        grid.Near(ai, bi, margin, i, n, &near);
+        for(size_t k = 0; ; k++) {
+            // And after those, any that were added while comparing with this
+            // one, as they're last in the list.
+            int j = (k < near.size()) ? near[k] : n + (int)(k - near.size());
+            if(j >= sel->l.n) break;
+            SEdge *sej = &sel->l[j];
+            if(sej->tag != 0) continue;
+
+            bool swapped = false;
+            Vector *pAj = &sej->a;
+            Vector *pBj = &sej->b;
+
+            // Remove segments with zero length projections.
+            Vector aj = sej->a;
+            aj.z = 0.0;
+            Vector bj = sej->b;
+            bj.z = 0.0;
+            Vector dj = bj.Minus(aj);
+            if(fabs(dj.x) < LENGTH_EPS && fabs(dj.y) < LENGTH_EPS) {
+                sej->tag = 1;
+                continue;
+            }
+
+            // Skip non-collinear segments.
+            if(aj.DistanceToLine(ai, di) > eps) continue;
+            if(bj.DistanceToLine(ai, di) > eps) continue;
+
+            double ta = aj.Minus(ai).Dot(di) / di.Dot(di);
+            double tb = bj.Minus(ai).Dot(di) / di.Dot(di);
+            if(ta > tb) {
+                std::swap(pAj, pBj);
+                std::swap(ta, tb);
+                swapped = true;
+            }
+
+            hStyle hsj = { (uint32_t)sej->auxA };
+            int zj = Style::Get(hsj)->zIndex;
+
+            bool canRemoveI = sej->auxA == sei->auxA || zi < zj;
+            bool canRemoveJ = sej->auxA == sei->auxA || zj < zi;
+
+            if(canRemoveJ) {
+                // j-segment inside i-segment
+                if(ta > 0.0 - eps && tb < 1.0 + eps) {
+                    sej->tag = 1;
+                    continue;
+                }
+
+                // cut segment
+                bool aInside = ta > 0.0 - eps && ta < 1.0 + eps;
+                if(tb > 1.0 - eps && aInside) {
+                    *pAj = sei->b;
+                    grid.File(*sej, j);
+                    continue;
+                }
+
+                // cut segment
+                bool bInside = tb > 0.0 - eps && tb < 1.0 + eps;
+                if(ta < 0.0 - eps && bInside) {
+                    *pBj = sei->a;
+                    grid.File(*sej, j);
+                    continue;
+                }
+
+                // split segment
+                if(ta < 0.0 - eps && tb > 1.0 + eps) {
+                    sel->AddEdge(sei->b, *pBj, sej->auxA, sej->auxB);
+                    grid.File(sel->l[sel->l.n - 1], sel->l.n - 1);
+                    // Adding may have moved the list.
+                    sei = &sel->l[i];
+                    sej = &sel->l[j];
+                    pBj = swapped ? &sej->a : &sej->b;
+                    *pBj = sei->a;
+                    grid.File(*sej, j);
+                    continue;
+                }
+            }
+
+            if(canRemoveI) {
+                // j-segment inside i-segment
+                if(ta < 0.0 + eps && tb > 1.0 - eps) {
+                    sei->tag = 1;
+                    break;
+                }
+
+                // cut segment
+                bool aInside = ta > 0.0 + eps && ta < 1.0 - eps;
+                if(tb > 1.0 - eps && aInside) {
+                    sei->b = *pAj;
+                    i--;
+                    break;
+                }
+
+                // cut segment
+                bool bInside = tb > 0.0 + eps && tb < 1.0 - eps;
+                if(ta < 0.0 + eps && bInside) {
+                    sei->a = *pBj;
+                    i--;
+                    break;
+                }
+
+                // split segment
+                if(ta > 0.0 + eps && tb < 1.0 - eps) {
+                    sel->AddEdge(*pBj, sei->b, sei->auxA, sei->auxB);
+                    grid.File(sel->l[sel->l.n - 1], sel->l.n - 1);
+                    sei = &sel->l[i];
+                    sej = &sel->l[j];
+                    pAj = swapped ? &sej->b : &sej->a;
+                    sei->b = *pAj;
+                    i--;
+                    break;
+                }
+            }
+        }
+    }
+    sel->l.RemoveTagged();
+}
+
 void SolveSpaceUI::ExportLinesAndMesh(SEdgeList *sel, SBezierList *sbl, SMesh *sm,
                                       Vector u, Vector v, Vector n,
                                       Vector origin, double cameraTan,
@@ -454,123 +707,7 @@ void SolveSpaceUI::ExportLinesAndMesh(SEdgeList *sel, SBezierList *sbl, SMesh *s
 
     // Clean up: remove overlapping line segments and
     // segments with zero-length projections.
-    sel->l.ClearTags();
-    for(int i = 0; i < sel->l.n; ++i) {
-        SEdge *sei = &sel->l[i];
-        hStyle hsi = { (uint32_t)sei->auxA };
-        Style *si = Style::Get(hsi);
-        if(sei->tag != 0) continue;
-
-        // Remove segments with zero length projections.
-        Vector ai = sei->a;
-        ai.z = 0.0;
-        Vector bi = sei->b;
-        bi.z = 0.0;
-        Vector di = bi.Minus(ai);
-        if(fabs(di.x) < LENGTH_EPS && fabs(di.y) < LENGTH_EPS) {
-            sei->tag = 1;
-            continue;
-        }
-
-        for(int j = i + 1; j < sel->l.n; ++j) {
-            SEdge *sej = &sel->l[j];
-            if(sej->tag != 0) continue;
-
-            Vector *pAj = &sej->a;
-            Vector *pBj = &sej->b;
-
-            // Remove segments with zero length projections.
-            Vector aj = sej->a;
-            aj.z = 0.0;
-            Vector bj = sej->b;
-            bj.z = 0.0;
-            Vector dj = bj.Minus(aj);
-            if(fabs(dj.x) < LENGTH_EPS && fabs(dj.y) < LENGTH_EPS) {
-                sej->tag = 1;
-                continue;
-            }
-
-            // Skip non-collinear segments.
-            const double eps = 1e-6;
-            if(aj.DistanceToLine(ai, di) > eps) continue;
-            if(bj.DistanceToLine(ai, di) > eps) continue;
-
-            double ta = aj.Minus(ai).Dot(di) / di.Dot(di);
-            double tb = bj.Minus(ai).Dot(di) / di.Dot(di);
-            if(ta > tb) {
-                std::swap(pAj, pBj);
-                std::swap(ta, tb);
-            }
-
-            hStyle hsj = { (uint32_t)sej->auxA };
-            Style *sj = Style::Get(hsj);
-
-            bool canRemoveI = sej->auxA == sei->auxA || si->zIndex < sj->zIndex;
-            bool canRemoveJ = sej->auxA == sei->auxA || sj->zIndex < si->zIndex;
-
-            if(canRemoveJ) {
-                // j-segment inside i-segment
-                if(ta > 0.0 - eps && tb < 1.0 + eps) {
-                    sej->tag = 1;
-                    continue;
-                }
-
-                // cut segment
-                bool aInside = ta > 0.0 - eps && ta < 1.0 + eps;
-                if(tb > 1.0 - eps && aInside) {
-                    *pAj = sei->b;
-                    continue;
-                }
-
-                // cut segment
-                bool bInside = tb > 0.0 - eps && tb < 1.0 + eps;
-                if(ta < 0.0 - eps && bInside) {
-                    *pBj = sei->a;
-                    continue;
-                }
-
-                // split segment
-                if(ta < 0.0 - eps && tb > 1.0 + eps) {
-                    sel->AddEdge(sei->b, *pBj, sej->auxA, sej->auxB);
-                    *pBj = sei->a;
-                    continue;
-                }
-            }
-
-            if(canRemoveI) {
-                // j-segment inside i-segment
-                if(ta < 0.0 + eps && tb > 1.0 - eps) {
-                    sei->tag = 1;
-                    break;
-                }
-
-                // cut segment
-                bool aInside = ta > 0.0 + eps && ta < 1.0 - eps;
-                if(tb > 1.0 - eps && aInside) {
-                    sei->b = *pAj;
-                    i--;
-                    break;
-                }
-
-                // cut segment
-                bool bInside = tb > 0.0 + eps && tb < 1.0 - eps;
-                if(ta < 0.0 + eps && bInside) {
-                    sei->a = *pBj;
-                    i--;
-                    break;
-                }
-
-                // split segment
-                if(ta > 0.0 + eps && tb < 1.0 - eps) {
-                    sel->AddEdge(*pBj, sei->b, sei->auxA, sei->auxB);
-                    sei->b = *pAj;
-                    i--;
-                    break;
-                }
-            }
-        }
-    }
-    sel->l.RemoveTagged();
+    CleanUpEdgesForExport(sel);
 
     // We kept the line segments and Beziers separate until now; but put them
     // all together, and also project everything into the xy plane, since not

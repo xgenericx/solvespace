@@ -692,6 +692,7 @@ public:
     void ExportSectionTo(const Platform::Path &filename);
     void ExportWireframeCurves(SEdgeList *sel, SBezierList *sbl,
                                VectorFileWriter *out);
+    static void CleanUpEdgesForExport(SEdgeList *sel);
     void ExportLinesAndMesh(SEdgeList *sel, SBezierList *sbl, SMesh *sm,
                             Vector u, Vector v,
                             Vector n, Vector origin,
