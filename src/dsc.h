@@ -525,6 +525,15 @@ public:
     T &Get(size_t i) { return elemstore[elemidx[i]]; }
     T &operator[](size_t i) { return Get(i); }
 
+    // Each of those whose handles are from lo up to but not including hi, in
+    // order, found by handle rather than by going through all of them.
+    template<class F> void ForEachIn(uint32_t lo, uint32_t hi, F f) {
+        H h;
+        h.v = lo;
+        auto it = std::lower_bound(elemidx.begin(), elemidx.end(), h, Compare(this));
+        for(; it != elemidx.end() && elemstore[*it].h.v < hi; ++it) f(elemstore[*it]);
+    }
+
     iterator begin() { return IsEmpty() ? nullptr : iterator(this); }
     iterator end() { return IsEmpty() ? nullptr : iterator(this, elemidx.size()); }
 

@@ -672,12 +672,7 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
         c->GenerateEquations(&eq);
     }
     // And the equations from entities
-    for(auto &ent : SK.entity) {
-        EntityBase *e = &ent;
-        if(e->group != g->h) continue;
-
-        e->GenerateEquations(&eq);
-    }
+    SK.ForEachEntityOf(g->h, [&](EntityBase &e) { e.GenerateEquations(&eq); });
     // And from the groups themselves
     g->GenerateEquations(&eq);
 

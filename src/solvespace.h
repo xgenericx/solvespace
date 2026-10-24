@@ -493,6 +493,32 @@ public:
                              const std::function<bool(const Entity &)> &skip = nullptr,
                              bool *found = NULL);
     Group *GetRunningMeshGroupFor(hGroup h);
+
+    // Each of a group's entities, in order, as going through all of them and
+    // passing by the rest would: those of each of its requests, whose handles
+    // are a range of their own, and then those the group makes itself, which
+    // are too; rather than through all of them, as many as a large drawing
+    // linked in has. Through all of them, if there are so many requests that
+    // the handles of their entities don't keep to their own ranges, or in the
+    // library, whose entities have whatever handles they're given.
+    template<class F> void ForEachEntityOf(hGroup hg, F f) {
+        auto of = [&](ENTITY &e) {
+            if(e.group == hg) f(e);
+        };
+#ifdef LIBRARY
+        if(true) {
+#else
+        if(request.MaximumId() >= 0x8000) {
+#endif
+            for(ENTITY &e : entity) of(e);
+            return;
+        }
+        for(const Request &r : request) {
+            if(r.group == hg) entity.ForEachIn(r.h.v << 16, (r.h.v + 1) << 16, of);
+        }
+        uint32_t first = hg.entity(0).v;
+        entity.ForEachIn(first, first + 0x10000, of);
+    }
 };
 #undef ENTITY
 #undef CONSTRAINT
@@ -862,7 +888,28 @@ public:
     void TimePoseBlends(Group *g);
     void ForgetStalePoseTiming();
     double PoseSAlong(int move, double local);
-    void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed);
+    // What the walk has each blend solved from: all that it found the steps
+    // either side of the pose from, as numbers, to tell if that's changed; and
+    // where everything was solved to at the pose, to start from, or NULL for
+    // where everything is now.
+    struct PoseBlendFrom {
+        std::vector<double>                 key;
+        const std::vector<double>           *start;
+    };
+    // And what was found of a blend, kept with all that it was found from,
+    // to be used again while that's the same: the blend, the paths of those
+    // previewed through it, if it got that far, and how far each point
+    // misses the pose, if it was solved.
+    struct PoseBlendSolved {
+        std::vector<double>                 key;
+        PoseBlendWindow                     window;
+        bool                                pathsAdded;
+        std::vector<std::vector<Vector>>    paths;
+        std::vector<double>                 miss;
+    };
+    std::vector<PoseBlendSolved> poseBlendsSolved;
+    void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
+                         const std::vector<PoseBlendFrom> &from = {});
     PoseWhen PoseWhenAt(hGroup hg, double t);
     bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                            std::vector<std::pair<hConstraint, double>> *joints);
@@ -940,6 +987,9 @@ public:
         // along a move from one of those, were only by Newton's method, unless
         // that's turned off, to compare.
         int                 solvedFully;
+        // And how many of the blends between moves it solved through again,
+        // rather than found as before.
+        int                 blendsSolved;
         bool                quickly = true;
         // And whether the solves find the Jacobian from the equations as
         // they're evaluated, unless that's turned off, to compare.
@@ -1154,7 +1204,10 @@ public:
     // Of the sketch as it's made, if known; else found.
     OverlapVerdict JudgeOverlap(const Constraint &c, bool remember, bool dragging,
                                 uint64_t stamp = 0);
-    bool OverlapBrokenNow(const Constraint &c);
+    // Of the sketch as it's made, as one number, to give those that follow,
+    // for as long as nothing's made or deleted, rather than each finding it.
+    uint64_t OverlapStructureStamp();
+    bool OverlapBrokenNow(const Constraint &c, uint64_t stamp = 0);
     void UpdateOverlapRules();
     void EnforceOverlapRules(hGroup hg, bool andFindFree);
     std::map<uint32_t, std::vector<std::pair<hParam, double>>> overlapGood;

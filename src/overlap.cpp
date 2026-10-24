@@ -867,9 +867,11 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
 // Shown as each is now, for every rule; after it's all solved. And what's
 // kept of rules that are gone, let go.
 void SolveSpaceUI::UpdateOverlapRules() {
-    uint64_t stamp = StructureStamp();
+    // Found only if there are any.
+    uint64_t stamp = 0;
     for(Constraint &c : SK.constraint) {
         if(!c.IsOverlapRule()) continue;
+        if(stamp == 0) stamp = StructureStamp();
         OverlapVerdict v = JudgeOverlap(c, /*remember=*/true, /*dragging=*/false, stamp);
         c.overlapBroken = v.measured && v.broken;
         c.overlapBy = v.by;
@@ -886,9 +888,13 @@ void SolveSpaceUI::UpdateOverlapRules() {
     }
 }
 
+uint64_t SolveSpaceUI::OverlapStructureStamp() {
+    return StructureStamp();
+}
+
 // Whether a rule is broken as it is now, along the moves.
-bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c) {
-    OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false);
+bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c, uint64_t stamp) {
+    OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
     return v.measured && v.broken;
 }
 
@@ -897,10 +903,12 @@ bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c) {
 // so many. Where that can't be solved, or still breaks one, while dragging,
 // back where it all last held; otherwise as it is, shown broken.
 void SolveSpaceUI::EnforceOverlapRules(hGroup hg, bool andFindFree) {
-    uint64_t stamp = StructureStamp();
+    // Found only if there are any rules.
+    uint64_t stamp = 0;
     std::vector<hConstraint> rules;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.IsOverlapRule() || c.reference) continue;
+        if(stamp == 0) stamp = StructureStamp();
         // Only one that something of this group is of, which can move.
         Frame f = FrameOf(c);
         bool moves = false;

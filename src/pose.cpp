@@ -93,10 +93,9 @@ void Group::KeepConfig(Config *config) const {
         if(hp.v == 0 || !seen.insert(hp.v).second) return;
         if(const Param *p = SK.param.FindByIdNoOops(hp)) config->push_back({ hp.v, p->val });
     };
-    for(const Entity &e : SK.entity) {
-        if(e.group != h) continue;
+    SK.ForEachEntityOf(h, [&](const Entity &e) {
         for(hParam hp : e.param) keep(hp);
-    }
+    });
     for(const Constraint &c : SK.constraint) {
         if(c.group != h) continue;
         for(int i = 0; i <= 8; i++) keep(c.h.param(i));
@@ -1599,6 +1598,7 @@ bool SolveSpaceUI::PoseSampleEdited(size_t j) {
 
 void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
+    poseBlendsSolved.clear();
 }
 
 void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
@@ -1672,9 +1672,9 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         posePreview.points = points;
     }
     std::vector<hEntity> groupPoints;
-    for(const Entity &e : SK.entity) {
-        if(e.group == hg && e.IsPoint()) groupPoints.push_back(e.h);
-    }
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(e.IsPoint()) groupPoints.push_back(e.h);
+    });
     auto positions = [&]() {
         std::vector<Vector> at;
         for(hEntity he : groupPoints) at.push_back(SK.GetEntity(he)->PointGetNum());
@@ -1685,12 +1685,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     bool previewing = (posePreview.group == hg);
     std::vector<hEntity> curves;
     if(previewing) {
-        for(const Entity &e : SK.entity) {
-            if(e.group != hg || e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) {
-                continue;
-            }
+        SK.ForEachEntityOf(hg, [&](const Entity &e) {
+            if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) return;
             curves.push_back(e.h);
-        }
+        });
     }
     auto piecesOf = [&](hEntity he) {
         Pieces pieces;
@@ -1739,6 +1737,14 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         if(c.group == hg && c.IsOverlapRule()) limited.push_back(c.h);
     }
     bool pastLimit = false;
+    // And of the sketch as it's made, which the walk doesn't change, for its
+    // overlap rules, if it has any.
+    uint64_t overlapStamp = 0;
+    for(hConstraint hc : limited) {
+        if(overlapStamp == 0 && SK.GetConstraint(hc)->IsOverlapRule()) {
+            overlapStamp = OverlapStructureStamp();
+        }
+    }
     // Where each of the group's points is at each step, from the first pose to
     // the last, to tell if a drag has changed that.
     poseWalk.points = groupPoints;
@@ -1832,7 +1838,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             poseWalk.segmentDof[seg] = max(poseWalk.segmentDof[seg], gg->solved.dof);
             for(hConstraint hc : limited) {
                 Constraint *c = SK.GetConstraint(hc);
-                if(c->IsOverlapRule() ? !OverlapBrokenNow(*c) : c->LimitsAllow(c->MeasuredValue())) {
+                if(c->IsOverlapRule() ? !OverlapBrokenNow(*c, overlapStamp)
+                                      : c->LimitsAllow(c->MeasuredValue())) {
                     continue;
                 }
                 pastLimit = true;
@@ -2413,9 +2420,31 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         }
     }
 
-    // Timed, and solved for through the blends, which are made from that.
+    // Timed, and solved for through the blends, which are made from that:
+    // each from all that the walk found the steps of the moves either side
+    // from, with the values of the poses edited, if either is a move into or
+    // out of one; and from where it found everything at the pose, by which
+    // solve found it there, or else from where everything is.
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
-    SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>());
+    std::vector<PoseBlendFrom> blendFrom(n);
+    for(int at = 1; at + 1 < n; at++) {
+        PoseBlendFrom &from = blendFrom[at];
+        from.key = print;
+        bool edits = moveEdited(at - 1) || moveEdited(at);
+        from.key.push_back(edits);
+        if(edits) from.key.insert(from.key.end(), editedValues.begin(), editedValues.end());
+        int j = at * steps - kmin;
+        from.start = NULL;
+        if(j >= 0 && j < count && solveOf[j] != 0 &&
+           walkCache.params[j].size() == (size_t)SK.param.n) {
+            from.start = &walkCache.params[j];
+            from.key.push_back((double)solveOf[j]);
+        } else {
+            from.key.push_back(-1);
+            for(const Param &p : SK.param) from.key.push_back(p.val);
+        }
+    }
+    SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>(), blendFrom);
 
     // And where the group is at S, as the moves have it: solved there from
     // the step before, toward the first pose; for the group's own walk to put
@@ -2730,11 +2759,13 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     auto shownWalk = poseWalk;
     auto shownTiming = poseTiming;
     WalkCache shownCache = std::move(walkCache);
+    std::vector<PoseBlendSolved> shownBlends = std::move(poseBlendsSolved);
     bool previewDirty = GW.previewDirty, previewEditedDirty = GW.previewEditedDirty;
     bool editDrag = g->poseEditDrag, sFree = g->poseSFree;
 
     posePreview = {};
     walkCache = {};
+    poseBlendsSolved.clear();
     poseWalk.dirty = true;
     poseWalk.inProgress = false;
     poseWalk.walking = true;
@@ -2777,6 +2808,7 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     poseWalk = std::move(shownWalk);
     poseTiming = std::move(shownTiming);
     walkCache = std::move(shownCache);
+    poseBlendsSolved = std::move(shownBlends);
     GW.previewDirty = previewDirty;
     GW.previewEditedDirty = previewEditedDirty;
     for(const Constraint &was : valuesWere) {

@@ -1247,8 +1247,11 @@ static void PointRatesOf(const std::vector<Vector> &y, int i, double h, Vector *
 // for everything, from where it starts. Then everything as it was. From these
 // the blend is made, and plotted, and the most that each dimension and point
 // goes, and speeds up, in it found, and how far each point misses the pose,
-// and the paths of those previewed through it.
-void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed) {
+// and the paths of those previewed through it. Each from where the walk found
+// everything at the pose, if that's given; and as it was found before, if all
+// that it's found from is as it was then, rather than solved for again.
+void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
+                                   const std::vector<PoseBlendFrom> &walked) {
     auto &tm = poseTiming;
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount(), steps = tm.steps;
@@ -1261,135 +1264,212 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
         for(Param &p : SK.param) p.val = saved[i++];
     };
     size_t dims = tm.dims.size(), points = tm.points.size();
+    // Kept, one for each pose, if what each is found from is given.
+    if(!walked.empty()) poseBlendsSolved.resize(n);
+    poseWalk.blendsSolved = 0;
     for(int at = 1; at + 1 < n && at < (int)tm.blend.size(); at++) {
         if(tm.blend[at] <= 0 || at >= (int)tm.blendWindows.size()) continue;
         PoseBlendWindow &bw = tm.blendWindows[at];
         double T = tm.blend[at];
-        bw.t0 = tm.start[at];
-        bw.h = T / WINDOW;
-        bw.solved = true;
-        // Along move k, from S of k + from at sample 0 to k + to at the last,
-        // solved from the end of it nearest the pose.
-        auto along = [&](int k, double from, double to, bool fromEnd,
-                         std::vector<std::vector<double>> *y) {
-            y->assign(tm.joints.size(), std::vector<double>(STEPS + 1, NAN));
-            for(int j = 0; j <= STEPS; j++) {
-                int i = fromEnd ? STEPS - j : j;
-                Group *gg = SK.GetGroup(hg);
-                gg->poseBlendAt = 0;
-                gg->poseS = k + from + (to - from) * i / STEPS;
-                gg->poseSegmentOverride = k + 1;
-                SolveGroup(hg, /*andFindFree=*/false);
-                gg = SK.GetGroup(hg);
-                gg->poseSegmentOverride = 0;
-                if(!gg->IsSolvedOkay()) {
-                    bw.solved = false;
-                    continue;
+        // All that it's found from: what the walk found the steps of both
+        // moves from, and everything at the pose; and how they're timed,
+        // which says where along each move it is when, with the joints and
+        // the rest that it finds, and where each point is at the pose; and
+        // what's previewed.
+        const PoseBlendFrom *from = (at < (int)walked.size()) ? &walked[at] : NULL;
+        std::vector<double> key;
+        if(from) {
+            key = from->key;
+            auto add = [&](double v) { key.push_back(v); };
+            add(at); add(n); add(steps); add(sys.jacobianByAD); add(poseWalk.quickly);
+            for(int k : { at - 1, at }) {
+                const PoseMoveTiming &m = tm.moves[k];
+                add(m.time); add(m.accel); add(m.jerk); add(m.law);
+                add(tm.start[k]);
+            }
+            // And of the move after, which the last step of the blend may
+            // be found just into, as it's rounded.
+            for(int k = at - 1; k <= at + 1; k++) add((k < (int)tm.blend.size()) ? tm.blend[k] : -1);
+            add((at + 1 < (int)tm.start.size()) ? tm.start[at + 1] : -1);
+            for(const std::vector<hConstraint> *list : { &tm.dims, &tm.joints }) {
+                add((double)list->size());
+                for(hConstraint hc : *list) add(hc.v);
+            }
+            const std::vector<hEntity> &timed = tm.points;
+            for(const std::vector<hEntity> *list : { &timed, &previewed }) {
+                add((double)list->size());
+                for(hEntity he : *list) add(he.v);
+            }
+            for(const std::vector<double> &y : tm.values) {
+                for(int k = (at - 1) * steps; k <= (at + 1) * steps; k++) {
+                    add((k < (int)y.size()) ? y[k] : -1);
                 }
+            }
+            for(const std::vector<Vector> &y : tm.pointValues) {
+                Vector v = (at * steps < (int)y.size()) ? y[at * steps] : Vector::From(-1, -1, -1);
+                add(v.x); add(v.y); add(v.z);
+            }
+        }
+        PoseBlendSolved once, *kept = from ? &poseBlendsSolved[at] : &once;
+        if(!from || kept->key.empty() || kept->key != key) {
+            PoseBlendSolved solved = {};
+            solved.key = key;
+            poseWalk.blendsSolved++;
+            // Each move from the pose, as the walk found everything there.
+            auto startAt = [&]() {
+                if(!from || !from->start || from->start->size() != (size_t)SK.param.n) {
+                    restore();
+                    return;
+                }
+                size_t i = 0;
+                for(Param &p : SK.param) p.val = (*from->start)[i++];
+            };
+            bw.t0 = tm.start[at];
+            bw.h = T / WINDOW;
+            bw.solved = true;
+            // Along move k, from S of k + from at sample 0 to k + to at the
+            // last, solved from the end of it nearest the pose: each step after
+            // one solved well, as the walk solves along a move, only by
+            // Newton's method, with the equations as that one wrote them.
+            auto along = [&](int k, double from, double to, bool fromEnd,
+                             std::vector<std::vector<double>> *y) {
+                y->assign(tm.joints.size(), std::vector<double>(STEPS + 1, NAN));
+                bool again = false;
+                for(int j = 0; j <= STEPS; j++) {
+                    int i = fromEnd ? STEPS - j : j;
+                    Group *gg = SK.GetGroup(hg);
+                    gg->poseBlendAt = 0;
+                    gg->poseSegmentOverride = k + 1;
+                    double s = k + from + (to - from) * i / STEPS;
+                    if(!(again && poseWalk.quickly && SolveGroupAgain(hg, s))) {
+                        gg->poseS = s;
+                        SolveGroup(hg, /*andFindFree=*/false);
+                    }
+                    gg = SK.GetGroup(hg);
+                    again = gg->IsSolvedOkay() && sys.canSolveAgain;
+                    gg->poseSegmentOverride = 0;
+                    if(!gg->IsSolvedOkay()) {
+                        bw.solved = false;
+                        continue;
+                    }
+                    for(size_t ji = 0; ji < tm.joints.size(); ji++) {
+                        (*y)[ji][i] = SK.GetConstraint(tm.joints[ji])->MeasuredValue();
+                    }
+                }
+            };
+            // Where along each move it is, by S, through the overlap.
+            bw.beforeFrom = PoseSAlong(at - 1, tm.moves[at - 1].time - T) - (at - 1);
+            bw.beforeTo = 1;
+            bw.afterFrom = 0;
+            bw.afterTo = PoseSAlong(at, T) - at;
+            startAt();
+            along(at, bw.afterFrom, bw.afterTo, /*fromEnd=*/false, &bw.after);
+            startAt();
+            along(at - 1, bw.beforeFrom, bw.beforeTo, /*fromEnd=*/true, &bw.before);
+            if(bw.solved) {
+                // Then the blend, from where it starts, where the move to the
+                // pose just solved for left everything.
+                bw.value.assign(dims, std::vector<double>(WINDOW + 1, NAN));
+                bw.where.assign(points, std::vector<Vector>(WINDOW + 1, Vector::From(NAN, NAN, NAN)));
+                solved.pathsAdded = true;
+                solved.paths.resize(previewed.size());
+                for(int j = 0; j <= WINDOW && bw.solved; j++) {
+                    double t = bw.t0 + j * bw.h;
+                    PoseWhen w = PoseWhenAt(hg, t);
+                    std::vector<std::pair<hConstraint, double>> joints;
+                    if(w.next < 0 || !PoseBlendedJoints(hg, w, &joints)) {
+                        bw.solved = false;
+                        break;
+                    }
+                    HoldPoseBlended(hg, w, t, joints);
+                    SolveGroup(hg, /*andFindFree=*/false);
+                    if(!SK.GetGroup(hg)->IsSolvedOkay()) {
+                        bw.solved = false;
+                        break;
+                    }
+                    for(size_t d = 0; d < dims; d++) {
+                        bw.value[d][j] = SK.GetConstraint(tm.dims[d])->MeasuredValue();
+                    }
+                    for(size_t d = 0; d < points; d++) {
+                        bw.where[d][j] = SK.GetEntity(tm.points[d])->PointGetNum();
+                    }
+                    for(size_t d = 0; d < previewed.size(); d++) {
+                        solved.paths[d].push_back(SK.GetEntity(previewed[d])->PointGetNum());
+                    }
+                }
+                SK.GetGroup(hg)->poseBlendAt = 0;
+            }
+            if(bw.solved) {
+                // The most each goes, and speeds up, in the blend; and how far
+                // each point misses the pose.
+                bw.peakSpeed.assign(dims, 0);
+                bw.peakAccel.assign(dims, 0);
+                // Of the joints, just as they're blended, at finer steps still.
+                std::vector<size_t> jointOf(dims, (size_t)-1);
                 for(size_t ji = 0; ji < tm.joints.size(); ji++) {
-                    (*y)[ji][i] = SK.GetConstraint(tm.joints[ji])->MeasuredValue();
+                    size_t d = std::find(tm.dims.begin(), tm.dims.end(), tm.joints[ji]) - tm.dims.begin();
+                    if(d < dims) jointOf[d] = ji;
+                }
+                const int FINE = 4 * STEPS;
+                for(int j = 0; j <= FINE; j++) {
+                    std::vector<double> jv, js, ja;
+                    if(!BlendedJoints(WhenAt(bw.t0 + T * j / FINE), &jv, &js, &ja)) continue;
+                    for(size_t d = 0; d < dims; d++) {
+                        if(jointOf[d] == (size_t)-1) continue;
+                        bw.peakSpeed[d] = max(bw.peakSpeed[d], fabs(js[jointOf[d]]));
+                        bw.peakAccel[d] = max(bw.peakAccel[d], fabs(ja[jointOf[d]]));
+                    }
+                }
+                for(size_t d = 0; d < dims; d++) {
+                    for(int j = 0; j <= WINDOW && jointOf[d] == (size_t)-1; j++) {
+                        double v, a;
+                        RatesOf(bw.value[d], j, bw.h, &v, &a);
+                        bw.peakSpeed[d] = max(bw.peakSpeed[d], fabs(v));
+                        bw.peakAccel[d] = max(bw.peakAccel[d], fabs(a));
+                    }
+                }
+                bw.pointPeakSpeed.assign(points, 0);
+                bw.pointPeakAccel.assign(points, 0);
+                solved.miss.assign(points, 0);
+                for(size_t d = 0; d < points; d++) {
+                    Vector pose = Vector::From(NAN, NAN, NAN);
+                    if(d < tm.pointValues.size() && at * steps < (int)tm.pointValues[d].size()) {
+                        pose = tm.pointValues[d][at * steps];
+                    }
+                    for(int j = 0; j <= WINDOW; j++) {
+                        Vector v, a;
+                        PointRatesOf(bw.where[d], j, bw.h, &v, &a);
+                        bw.pointPeakSpeed[d] = max(bw.pointPeakSpeed[d], v.Magnitude());
+                        bw.pointPeakAccel[d] = max(bw.pointPeakAccel[d], a.Magnitude());
+                        if(Finite(pose)) {
+                            solved.miss[d] = max(solved.miss[d],
+                                                 bw.where[d][j].Minus(pose).Magnitude());
+                        }
+                    }
                 }
             }
-        };
-        // Where along each move it is, by S, through the overlap.
-        bw.beforeFrom = PoseSAlong(at - 1, tm.moves[at - 1].time - T) - (at - 1);
-        bw.beforeTo = 1;
-        bw.afterFrom = 0;
-        bw.afterTo = PoseSAlong(at, T) - at;
-        restore();
-        along(at, bw.afterFrom, bw.afterTo, /*fromEnd=*/false, &bw.after);
-        restore();
-        along(at - 1, bw.beforeFrom, bw.beforeTo, /*fromEnd=*/true, &bw.before);
-        if(!bw.solved) continue;
+            solved.window = bw;
+            *kept = std::move(solved);
+        } else {
+            bw = kept->window;
+        }
 
-        // Then the blend, from where it starts, where the move to the pose
-        // just solved for left everything.
-        bw.value.assign(dims, std::vector<double>(WINDOW + 1, NAN));
-        bw.where.assign(points, std::vector<Vector>(WINDOW + 1, Vector::From(NAN, NAN, NAN)));
-        size_t firstPath = posePreview.blendPaths.size();
-        posePreview.blendPaths.resize(firstPath + previewed.size());
-        for(int j = 0; j <= WINDOW && bw.solved; j++) {
-            double t = bw.t0 + j * bw.h;
-            PoseWhen w = PoseWhenAt(hg, t);
-            std::vector<std::pair<hConstraint, double>> joints;
-            if(w.next < 0 || !PoseBlendedJoints(hg, w, &joints)) {
-                bw.solved = false;
-                break;
-            }
-            HoldPoseBlended(hg, w, t, joints);
-            SolveGroup(hg, /*andFindFree=*/false);
-            if(!SK.GetGroup(hg)->IsSolvedOkay()) {
-                bw.solved = false;
-                break;
-            }
-            for(size_t d = 0; d < dims; d++) {
-                bw.value[d][j] = SK.GetConstraint(tm.dims[d])->MeasuredValue();
-            }
-            for(size_t d = 0; d < points; d++) {
-                bw.where[d][j] = SK.GetEntity(tm.points[d])->PointGetNum();
-            }
-            for(size_t d = 0; d < previewed.size(); d++) {
-                posePreview.blendPaths[firstPath + d].push_back(
-                    SK.GetEntity(previewed[d])->PointGetNum());
-            }
+        // And what it found, with the rest: the paths of those previewed, the
+        // most each goes and speeds up, and how far each point misses the
+        // pose.
+        if(kept->pathsAdded) {
+            posePreview.blendPaths.insert(posePreview.blendPaths.end(),
+                                          kept->paths.begin(), kept->paths.end());
         }
-        SK.GetGroup(hg)->poseBlendAt = 0;
         if(!bw.solved) continue;
-
-        // The most each goes, and speeds up, in the blend; and how far each
-        // point misses the pose.
-        bw.peakSpeed.assign(dims, 0);
-        bw.peakAccel.assign(dims, 0);
-        // Of the joints, just as they're blended, at finer steps still.
-        std::vector<size_t> jointOf(dims, (size_t)-1);
-        for(size_t ji = 0; ji < tm.joints.size(); ji++) {
-            size_t d = std::find(tm.dims.begin(), tm.dims.end(), tm.joints[ji]) - tm.dims.begin();
-            if(d < dims) jointOf[d] = ji;
+        for(size_t d = 0; d < dims && d < tm.peakSpeed.size(); d++) {
+            tm.peakSpeed[d] = max(tm.peakSpeed[d], bw.peakSpeed[d]);
+            tm.peakAccel[d] = max(tm.peakAccel[d], bw.peakAccel[d]);
         }
-        const int FINE = 4 * STEPS;
-        for(int j = 0; j <= FINE; j++) {
-            std::vector<double> jv, js, ja;
-            if(!BlendedJoints(WhenAt(bw.t0 + T * j / FINE), &jv, &js, &ja)) continue;
-            for(size_t d = 0; d < dims; d++) {
-                if(jointOf[d] == (size_t)-1) continue;
-                bw.peakSpeed[d] = max(bw.peakSpeed[d], fabs(js[jointOf[d]]));
-                bw.peakAccel[d] = max(bw.peakAccel[d], fabs(ja[jointOf[d]]));
-            }
-        }
-        for(size_t d = 0; d < dims; d++) {
-            for(int j = 0; j <= WINDOW && jointOf[d] == (size_t)-1; j++) {
-                double v, a;
-                RatesOf(bw.value[d], j, bw.h, &v, &a);
-                bw.peakSpeed[d] = max(bw.peakSpeed[d], fabs(v));
-                bw.peakAccel[d] = max(bw.peakAccel[d], fabs(a));
-            }
-            if(d < tm.peakSpeed.size()) {
-                tm.peakSpeed[d] = max(tm.peakSpeed[d], bw.peakSpeed[d]);
-                tm.peakAccel[d] = max(tm.peakAccel[d], bw.peakAccel[d]);
-            }
-        }
-        bw.pointPeakSpeed.assign(points, 0);
-        bw.pointPeakAccel.assign(points, 0);
-        tm.blendMiss[at].assign(points, 0);
-        for(size_t d = 0; d < points; d++) {
-            Vector pose = Vector::From(NAN, NAN, NAN);
-            if(d < tm.pointValues.size() && at * steps < (int)tm.pointValues[d].size()) {
-                pose = tm.pointValues[d][at * steps];
-            }
-            for(int j = 0; j <= WINDOW; j++) {
-                Vector v, a;
-                PointRatesOf(bw.where[d], j, bw.h, &v, &a);
-                bw.pointPeakSpeed[d] = max(bw.pointPeakSpeed[d], v.Magnitude());
-                bw.pointPeakAccel[d] = max(bw.pointPeakAccel[d], a.Magnitude());
-                if(Finite(pose)) {
-                    tm.blendMiss[at][d] = max(tm.blendMiss[at][d],
-                                              bw.where[d][j].Minus(pose).Magnitude());
-                }
-            }
-            if(d < tm.pointPeakSpeed.size()) {
-                tm.pointPeakSpeed[d] = max(tm.pointPeakSpeed[d], bw.pointPeakSpeed[d]);
-                tm.pointPeakAccel[d] = max(tm.pointPeakAccel[d], bw.pointPeakAccel[d]);
-            }
+        tm.blendMiss[at] = kept->miss;
+        for(size_t d = 0; d < points && d < tm.pointPeakSpeed.size(); d++) {
+            tm.pointPeakSpeed[d] = max(tm.pointPeakSpeed[d], bw.pointPeakSpeed[d]);
+            tm.pointPeakAccel[d] = max(tm.pointPeakAccel[d], bw.pointPeakAccel[d]);
         }
     }
     restore();

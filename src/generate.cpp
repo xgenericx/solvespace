@@ -417,9 +417,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
             poseWalk.posesChanged = true;
         }
     }
-    // And the drag that shapes it, along the way, from the pose before.
+    // And the drag that shapes it, along the way, from the pose before: once,
+    // after both passes, the second of which finds it where the first did.
     if(Group *g = SK.group.FindByIdNoOops(GW.activeGroup)) {
-        if(g->IsSolvedOkay()) RecordPoseTrail(g->h);
+        if(!genForBBox && g->IsSolvedOkay()) RecordPoseTrail(g->h);
     }
 
     // Make sure the point that we're tracing exists.
@@ -640,7 +641,7 @@ void SolveSpaceUI::SolveGroupAndReport(hGroup hg, bool andFindFree) {
     if(!andFindFree && hg == GW.activeGroup && shaping->PoseShaping() &&
        shaping->solved.dof > 0 && GW.pending.operation == GraphicsWindow::Pending::NONE) {
         int points = 0;
-        for(const Entity &e : SK.entity) points += (e.group == hg && e.IsPoint());
+        SK.ForEachEntityOf(hg, [&](const Entity &e) { points += e.IsPoint(); });
         andFindFree = points <= 60;
     }
     SolveGroup(hg, andFindFree);
