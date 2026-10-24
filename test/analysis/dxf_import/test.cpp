@@ -273,10 +273,22 @@ TEST_CASE(rigid_drawing_kept_while_moving_over) {
     CHECK_TRUE(SK.GetGroup(hg)->entitiesKept);
     CHECK_TRUE(At(p21).Equals(Vector::From(5, 1, 0)));
 
-    // Its file loaded again, made again.
+    // Its file loaded again, as it was, it's the same load, and kept.
     SK.GetEntity(line)->GetOrGenerateBezierCurves();
     CHECK_TRUE(curvesOf() > 0);
+    uint32_t loaded = SK.GetGroup(hg)->impLoaded;
     CHECK_TRUE(SS.ReloadAllLinked(SS.saveFile));
+    CHECK_TRUE(SK.GetGroup(hg)->impLoaded == loaded);
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SK.GetGroup(hg)->entitiesKept && curvesOf() > 0);
+
+    // Written since, though to no difference, made again.
+    std::string data;
+    CHECK_TRUE(ReadFile(SK.GetGroup(hg)->linkFile, &data));
+    CHECK_TRUE(WriteFile(SK.GetGroup(hg)->linkFile, data + "\n"));
+    CHECK_TRUE(SS.ReloadAllLinked(SS.saveFile));
+    CHECK_TRUE(SK.GetGroup(hg)->impLoaded != loaded);
     SS.MarkGroupDirty(sketch);
     SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
     CHECK_TRUE(curvesOf() == 0);
@@ -284,6 +296,103 @@ TEST_CASE(rigid_drawing_kept_while_moving_over) {
     for(const Entity &e : SK.entity) kept += (e.group == hg);
     CHECK_TRUE(kept == count);
     RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
+}
+
+// Where the drawing's points are, by handle.
+static std::map<uint32_t, Vector> PointsOf(hGroup hg) {
+    std::map<uint32_t, Vector> points;
+    for(Entity &e : SK.entity) {
+        if(e.group == hg && e.IsPoint()) points[e.h.v] = e.PointGetNum();
+    }
+    return points;
+}
+
+static bool SamePoints(const std::map<uint32_t, Vector> &a,
+                       const std::map<uint32_t, Vector> &b) {
+    if(a.size() != b.size()) return false;
+    for(auto &it : a) {
+        auto jt = b.find(it.first);
+        if(jt == b.end() || !jt->second.Equals(it.second)) return false;
+    }
+    return true;
+}
+
+// Undo, of a change to the sketch drawn over a drawing, loads the drawing's
+// file again only if it's been written since, to something else: the same,
+// it's the same load, and everything is as it was; else what's there now.
+TEST_CASE(rigid_drawing_through_undo) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "undone.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(6)));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    ImportDxf(path, /*rigid=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.GW.activeGroup = sketch;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Group *g = SK.GetGroup(hg);
+    Platform::Path linked = g->linkFile;
+    uint32_t loaded = g->impLoaded;
+    int imported = g->impEntity.n;
+    size_t mapped = g->remap.size();
+    std::map<uint32_t, Vector> points = PointsOf(hg);
+    CHECK_TRUE(!points.empty());
+    int requests = RequestsIn(sketch);
+
+    // A line drawn in the sketch, and undone, and done again.
+    SS.UndoRemember();
+    SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(RequestsIn(sketch) == requests + 1);
+    SS.UndoUndo();
+    g = SK.GetGroup(hg);
+    CHECK_TRUE(RequestsIn(sketch) == requests);
+    CHECK_TRUE(g->impLoaded == loaded && g->impEntity.n == imported);
+    CHECK_TRUE(g->remap.size() == mapped && g->IsSolvedOkay());
+    CHECK_TRUE(SamePoints(PointsOf(hg), points));
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay());
+    SS.UndoRedo();
+    CHECK_TRUE(RequestsIn(sketch) == requests + 1);
+    CHECK_TRUE(SK.GetGroup(hg)->impLoaded == loaded);
+    CHECK_TRUE(SamePoints(PointsOf(hg), points));
+    // And kept after, as the sketch is solved again.
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SK.GetGroup(hg)->entitiesKept);
+
+    // The file written since, the same length, a point of it elsewhere: what's
+    // there now is loaded.
+    std::string data;
+    CHECK_TRUE(ReadFile(linked, &data));
+    size_t at = data.find("Entity.actPoint.x=2.");
+    CHECK_TRUE(at != std::string::npos);
+    data[at + strlen("Entity.actPoint.x=")] = '9';
+    CHECK_TRUE(WriteFile(linked, data));
+    SS.UndoUndo();
+    g = SK.GetGroup(hg);
+    CHECK_TRUE(RequestsIn(sketch) == requests);
+    CHECK_TRUE(g->impLoaded != loaded && g->impEntity.n == imported);
+    std::map<uint32_t, Vector> moved = PointsOf(hg);
+    CHECK_TRUE(moved.size() == points.size() && !SamePoints(moved, points));
+    loaded = g->impLoaded;
+
+    // And with a line fewer, one fewer.
+    std::vector<Entity> fewer;
+    bool dropped = false;
+    for(const Entity &e : g->impEntity) {
+        if(!dropped && e.type == Entity::Type::LINE_SEGMENT) {
+            dropped = true;
+            continue;
+        }
+        fewer.push_back(e);
+    }
+    CHECK_TRUE(SS.SaveEntitiesToFile(linked, fewer));
+    SS.UndoRedo();
+    g = SK.GetGroup(hg);
+    CHECK_TRUE(RequestsIn(sketch) == requests + 1);
+    CHECK_TRUE(g->impLoaded != loaded && g->impEntity.n == imported - 1);
+    RemoveFile(linked);
     RemoveFile(path);
 }
 

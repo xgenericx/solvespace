@@ -1089,7 +1089,7 @@ void SolveSpaceUI::UpgradeLegacyData() {
 }
 
 bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityList *le,
-                                        SMesh *m, SShell *sh)
+                                        SMesh *m, SShell *sh, std::vector<Style> *styles)
 {
     if(strcmp(filename.Extension().c_str(), "emn")==0) {
         return LinkIDF(filename, le, m, sh);
@@ -1100,12 +1100,12 @@ bool SolveSpaceUI::LoadEntitiesFromFile(const Platform::Path &filename, EntityLi
     } else if(strcmp(filename.Extension().c_str(), "STL")==0) {
         return LinkStl(filename, le, m, sh);    
     } else {
-        return LoadEntitiesFromSlvs(filename, le, m, sh);
+        return LoadEntitiesFromSlvs(filename, le, m, sh, styles);
     }
 }
 
 bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityList *le,
-                                        SMesh *m, SShell *sh)
+                                        SMesh *m, SShell *sh, std::vector<Style> *styles)
 {
     SSurface srf = {};
     SCurve crv = {};
@@ -1150,6 +1150,7 @@ bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityLi
         } else if(strcmp(line, "AddStyle")==0) {
             // Linked file contains a style that we don't have yet,
             // so import it.
+            if(styles) styles->push_back(sv.s);
             if (SK.style.FindByIdNoOops(sv.s.h) == nullptr) {
                 SK.style.Add(&(sv.s));
             }
@@ -1280,6 +1281,89 @@ static Platform::MessageDialog::Response LocateImportedFile(const Platform::Path
     return dialog->RunModal();
 }
 
+// What was loaded of a linked file, kept while the file has what it had when
+// it was loaded, as long as it's linked; so that undo, which loads every
+// linked file again, needn't parse a large one each time, and the entities
+// made from what was loaded can be kept, it being the same load. What it has
+// is read to tell, not when it was written: a file can be written twice in
+// the time a file system counts as one.
+struct LinkedFileLoad {
+    size_t              size;
+    size_t              hash;
+    // Which load of a linked file this is, counting all of them.
+    uint32_t            loaded;
+    EntityList          entity;
+    SMesh               mesh;
+    SShell              shell;
+    // All the styles the file has, to import those that we don't have yet.
+    std::vector<Style>  styles;
+    bool                linked;
+
+    void Clear() {
+        entity.Clear();
+        mesh.Clear();
+        shell.Clear();
+        styles.clear();
+    }
+};
+static std::map<Platform::Path, LinkedFileLoad, Platform::PathLess> linkedLoads;
+static uint32_t linkedLoadCount = 0;
+
+// Into a group, what a linked file has, from when it was loaded before if it
+// hasn't been written since, or else loaded now; false if it can't be.
+static bool LoadLinkedFile(Group *g) {
+    std::string data;
+    if(!ReadFile(g->linkFile, &data)) {
+        auto it = linkedLoads.find(g->linkFile);
+        if(it != linkedLoads.end()) {
+            it->second.Clear();
+            linkedLoads.erase(it);
+        }
+        return false;
+    }
+    size_t size = data.size(), hash = std::hash<std::string>()(data);
+    data.clear();
+    data.shrink_to_fit();
+    auto it = linkedLoads.find(g->linkFile);
+    if(it != linkedLoads.end() && it->second.size == size && it->second.hash == hash) {
+        LinkedFileLoad &load = it->second;
+        load.entity.DeepCopyInto(&g->impEntity);
+        g->impMesh.MakeFromCopyOf(&load.mesh);
+        g->impShell.MakeFromCopyOf(&load.shell);
+        for(Style &s : load.styles) {
+            if(SK.style.FindByIdNoOops(s.h) == nullptr) SK.style.Add(&s);
+        }
+        g->impLoaded = load.loaded;
+        load.linked = true;
+        return true;
+    }
+    if(it != linkedLoads.end()) {
+        it->second.Clear();
+        linkedLoads.erase(it);
+    }
+
+    std::vector<Style> styles;
+    if(!SS.LoadEntitiesFromFile(g->linkFile, &g->impEntity, &g->impMesh, &g->impShell,
+                                &styles)) {
+        return false;
+    }
+    LinkedFileLoad &load = linkedLoads[g->linkFile];
+    load.size = size;
+    load.hash = hash;
+    load.loaded = g->impLoaded;
+    g->impEntity.DeepCopyInto(&load.entity);
+    load.mesh.MakeFromCopyOf(&g->impMesh);
+    load.shell.MakeFromCopyOf(&g->impShell);
+    load.styles = std::move(styles);
+    load.linked = true;
+    return true;
+}
+
+void SolveSpaceUI::ForgetLinkedLoads() {
+    for(auto &it : linkedLoads) it.second.Clear();
+    linkedLoads.clear();
+}
+
 bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCancel) {
     Platform::SettingsRef settings = Platform::GetSettings();
 
@@ -1287,15 +1371,17 @@ bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCance
 
     allConsistent = false;
 
+    for(auto &it : linkedLoads) it.second.linked = false;
+
     for(Group &g : SK.group) {
         if(g.type != Group::Type::LINKED) continue;
 
         g.impEntity.Clear();
         g.impMesh.Clear();
         g.impShell.Clear();
-        // So that the entities made from what was loaded before aren't kept.
-        static uint32_t loads = 0;
-        g.impLoaded = ++loads;
+        // So that the entities made from what was loaded before aren't kept,
+        // unless what's loaded now is that again.
+        g.impLoaded = ++linkedLoadCount;
 
         // If we prompted for this specific file before, don't ask again.
         if(linkMap.count(g.linkFile)) {
@@ -1303,7 +1389,7 @@ bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCance
         }
 
 try_again:
-        if(LoadEntitiesFromFile(g.linkFile, &g.impEntity, &g.impMesh, &g.impShell)) {
+        if(LoadLinkedFile(&g)) {
             // We loaded the data, good. Now import its dependencies as well.
             for(Entity &e : g.impEntity) {
                 if(e.type != Entity::Type::IMAGE) continue;
@@ -1355,6 +1441,16 @@ try_again:
 
         if(!ReloadLinkedImage(saveFile, &r.file, canCancel)) {
             return false;
+        }
+    }
+
+    // And what was loaded of files no longer linked is let go.
+    for(auto it = linkedLoads.begin(); it != linkedLoads.end();) {
+        if(it->second.linked) {
+            ++it;
+        } else {
+            it->second.Clear();
+            it = linkedLoads.erase(it);
         }
     }
 

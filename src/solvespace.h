@@ -676,10 +676,12 @@ public:
     bool LoadFromFile(const Platform::Path &filename, bool canCancel = false);
     void UpgradeLegacyData();
     bool LoadEntitiesFromFile(const Platform::Path &filename, EntityList *le,
-                              SMesh *m, SShell *sh);
+                              SMesh *m, SShell *sh, std::vector<Style> *styles = NULL);
     bool LoadEntitiesFromSlvs(const Platform::Path &filename, EntityList *le,
-                              SMesh *m, SShell *sh);
+                              SMesh *m, SShell *sh, std::vector<Style> *styles = NULL);
     bool ReloadAllLinked(const Platform::Path &filename, bool canCancel = false);
+    // What was loaded of linked files, kept to load them again from, let go.
+    void ForgetLinkedLoads();
     // And the various export options
     void ExportAsPngTo(const Platform::Path &filename);
     void ExportMeshTo(const Platform::Path &filename);
