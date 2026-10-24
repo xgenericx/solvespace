@@ -7058,4 +7058,18 @@ TEST_CASE(pose_play_timing) {
         }
         canvas.Clear();
     }
+    {
+        // Hovering, the mouse over the middle of the view; and undo.
+        for(int k = 0; k < 3; k++) {
+            auto t = now();
+            SS.GW.HitTestMakeSelection(Point2d::From(10.0 * k, 5.0 * k));
+            fprintf(stderr, "hover hit test: %.1f ms\n", ms(t));
+        }
+        auto t = now();
+        SS.UndoRemember();
+        fprintf(stderr, "remember for undo: %.1f ms\n", ms(t));
+        t = now();
+        SS.UndoUndo();
+        fprintf(stderr, "undo: %.1f ms\n", ms(t));
+    }
 }
