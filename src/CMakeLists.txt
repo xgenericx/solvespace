@@ -114,6 +114,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         solvespace.cpp)
 
     add_library(solvespace-core STATIC
+        leastchange.h
         overlapgeom.h
         polygon.h
         sketch.h
@@ -164,6 +165,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motiontabs.cpp
         motionsets.cpp
         overlap.cpp
+        leastchange.cpp
         overlapgeom.cpp
         toolbar.cpp
         ttf.cpp
