@@ -892,9 +892,58 @@ uint64_t SolveSpaceUI::OverlapStructureStamp() {
     return StructureStamp();
 }
 
-double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp) {
+double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp, Vector *way) {
     OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
+    if(way) *way = (v.measured && v.hold) ? v.contact.n : Vector::From(0, 0, 0);
     return v.measured ? -v.by : NAN;
+}
+
+// The least and the most of a piece, along d: of a point, a line or an arc,
+// exactly; of a cubic, of its control points, which it's all within.
+static void ExtentAlong(const Piece &pc, Vector d, double *lo, double *hi) {
+    auto take = [&](Vector p) {
+        double x = p.Dot(d);
+        *lo = min(*lo, x);
+        *hi = max(*hi, x);
+    };
+    switch(pc.kind) {
+        case Piece::Kind::POINT:
+            take(pc.p[0]);
+            break;
+        case Piece::Kind::SEGMENT:
+            take(pc.p[0]);
+            take(pc.p[1]);
+            break;
+        case Piece::Kind::ARC: {
+            take(pc.At(pc.t0));
+            take(pc.At(pc.t1));
+            double theta = atan2(pc.v.Dot(d), pc.u.Dot(d)), at;
+            for(double th : { theta, theta + PI }) {
+                if(pc.OnArc(th, &at)) take(pc.At(at));
+            }
+            break;
+        }
+        case Piece::Kind::BEZIER:
+            for(int i = 0; i < 4; i++) take(pc.p[i]);
+            break;
+    }
+}
+
+double SolveSpaceUI::OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp) {
+    if(c.type != Constraint::Type::OVERLAP_APART) return NAN;
+    Frame f = FrameOf(c);
+    if(stamp == 0) stamp = StructureStamp();
+    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
+    if(!sa || !sb || sa->geom.pieces.empty() || sb->geom.pieces.empty()) return NAN;
+    Vector d = f.InWay(way);
+    if(d.Magnitude() < 1e-12) return NAN;
+    d = d.WithMagnitude(1);
+    double aLo = VERY_POSITIVE, aHi = -VERY_POSITIVE, bLo = VERY_POSITIVE, bHi = -VERY_POSITIVE;
+    for(const Piece &pc : sa->geom.pieces) ExtentAlong(pc, d, &aLo, &aHi);
+    for(const Piece &pc : sb->geom.pieces) ExtentAlong(pc, d, &bLo, &bHi);
+    // As much apart as it must be, as JudgeOverlap has it.
+    double g = max(max(0.0, c.valA), 10 * 1e2 * LENGTH_EPS);
+    return aLo - bHi - g;
 }
 
 // Whether a rule is broken as it is now, along the moves.

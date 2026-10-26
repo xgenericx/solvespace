@@ -1,3 +1,4 @@
+#include <chrono>
 #include "solvespace.h"
 
 #include "harness.h"
@@ -314,14 +315,15 @@ struct Prodded {
     hConstraint prod;
 };
 
-static Prodded ProddedArm() {
+// So far from A to B, u, the shoulder going from 30 to 60 and the elbow from
+// 45 to 30; a post of radius r, a little off the way, kept apart by so much.
+static Prodded ProddedArm(double u = 0.5, double r = 1, double margin = 0.5) {
     Prodded p;
     p.arm = ThreePoses();
-    // Half way from A to B: the shoulder at 45, the elbow at 37.5.
-    double a1 = 45 * PI / 180, a2 = 82.5 * PI / 180;
-    Vector mid = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
-    hRequest post = Post(mid.Plus(Vector::From(0.3, 0, 0)), 1);
-    p.prod = Rule(Constraint::Type::OVERLAP_APART, p.arm.tip, post.entity(0), 0.5, true);
+    double a1 = (30 + 30 * u) * PI / 180, a2 = a1 + (45 - 15 * u) * PI / 180;
+    Vector at = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
+    hRequest post = Post(at.Plus(Vector::From(0.3 * r, 0, 0)), r);
+    p.prod = Rule(Constraint::Type::OVERLAP_APART, p.arm.tip, post.entity(0), margin, true);
     return p;
 }
 
@@ -364,27 +366,63 @@ TEST_CASE(prod_pushed_clear_by_the_soft_values) {
 // less, and it's broken somewhere along the moves.
 TEST_CASE(prod_changes_the_least) {
     CHECK_LOAD("../poses/workplane.slvs");
-    Prodded p = ProddedArm();
+    Prodded p = ProddedArm(0.85, 0.4, 0.2);
     hGroup hg = SS.GW.activeGroup;
-    hConstraint shoulder = p.arm.shoulderAngle;
-    SS.SetPoseSoft(shoulder, 1, true);
-    double was = Get(shoulder)->poseValue[1];
+    hConstraint elbow = p.arm.elbowAngle;
+    SS.SetPoseSoft(elbow, 1, true);
+    double was = Get(elbow)->poseValue[1];
     CHECK_TRUE(SS.PushProdsClear(hg));
-    double now = Get(shoulder)->poseValue[1], change = now - was;
+    double now = Get(elbow)->poseValue[1], change = now - was;
     CHECK_TRUE(fabs(change) > 0.1);
     SS.UndoUndo();
     // Found again by halves: the least change, that way, that keeps it.
     double lo = 0, hi = change;
     for(int i = 0; i < 40; i++) {
         double mid = (lo + hi) / 2;
-        double least = Least(MarginsAlong(p.prod, { { shoulder, 1, was + mid } }));
-        if(least >= 0) {
+        // As much as the prod keeps to, a little more than just apart.
+        double least = Least(MarginsAlong(p.prod, { { elbow, 1, was + mid } }));
+        if(least >= 1e3 * LENGTH_EPS) {
             hi = mid;
         } else {
             lo = mid;
         }
     }
     CHECK_TRUE(fabs(change - hi) < 1e-3 * fabs(change) + 1e-4);
+}
+
+// With both joints soft at B, a change that's less, the same way, any less,
+// doesn't keep it.
+TEST_CASE(prod_changes_no_more_than_it_must) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    double shoulder = Get(arm.shoulderAngle)->poseValue[1],
+           elbow = Get(arm.elbowAngle)->poseValue[1];
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    double ds = Get(arm.shoulderAngle)->poseValue[1] - shoulder,
+           de = Get(arm.elbowAngle)->poseValue[1] - elbow;
+    SS.UndoUndo();
+    double less = Least(MarginsAlong(p.prod, { { arm.shoulderAngle, 1, shoulder + 0.98 * ds },
+                                               { arm.elbowAngle, 1, elbow + 0.98 * de } }));
+    CHECK_TRUE(less < 1e3 * LENGTH_EPS);
+}
+
+// With just the shoulder soft at B, that post can't be pushed clear: turning
+// the shoulder at B only slides where the tip goes through it along the moves,
+// since how far the tip is from the shoulder at each step is the elbow's,
+// which it passes either way.
+TEST_CASE(prod_only_slides_along_with_the_shoulder) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm(0.85, 0.4, 0.2);
+    hGroup hg = SS.GW.activeGroup;
+    hConstraint shoulder = p.arm.shoulderAngle;
+    SS.SetPoseSoft(shoulder, 1, true);
+    double was = Get(shoulder)->poseValue[1];
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(EXACT(Get(shoulder)->poseValue[1] == was));
 }
 
 // It can't be pushed clear by what's hard: everything hard, as by default;
@@ -460,4 +498,40 @@ TEST_CASE(prod_leaves_other_motion_sets_alone) {
     CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
     CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
     CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+}
+
+// How long pushing a prod clear takes, and how many walks of the moves, run
+// only with PROD_TIMING set: for each of the cases above.
+TEST_CASE(prod_timing) {
+    if(!getenv("PROD_TIMING")) return;
+    struct Case {
+        const char *name;
+        double      u, r, margin;
+        bool        shoulder, elbow;
+    } cases[] = {
+        { "both joints soft at B, post half way", 0.5, 1, 0.5, true, true },
+        { "the elbow soft at B, post near B", 0.85, 0.4, 0.2, false, true },
+        { "the shoulder soft at B, which can't", 0.85, 0.4, 0.2, true, false },
+    };
+    for(const Case &cs : cases) {
+        for(int run = 0; run < 3; run++) {
+            CHECK_LOAD("../poses/workplane.slvs");
+            Prodded p = ProddedArm(cs.u, cs.r, cs.margin);
+            hGroup hg = SS.GW.activeGroup;
+            if(cs.shoulder) SS.SetPoseSoft(p.arm.shoulderAngle, 1, true);
+            if(cs.elbow) SS.SetPoseSoft(p.arm.elbowAngle, 1, true);
+            auto t0 = std::chrono::steady_clock::now();
+            SolveSpaceUI::PoseReshape pr;
+            SS.StartPoseReshape(hg, &pr);
+            bool cleared = SS.StepPoseReshape(&pr);
+            double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            auto w0 = std::chrono::steady_clock::now();
+            MarginsAlong(p.prod);
+            double walkMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - w0).count();
+            fprintf(stderr, "%s: %s, %.1f ms, %d walks, %d rounds; a walk %.2f ms\n", cs.name,
+                    cleared ? "cleared" : "not cleared", ms, pr.walks, pr.rounds, walkMs);
+        }
+    }
 }

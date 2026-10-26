@@ -1956,8 +1956,16 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             if(prod.on) {
                 for(size_t i = 0; i < prod.rules.size(); i++) {
                     Constraint *c = SK.constraint.FindByIdNoOops(prod.rules[i]);
-                    if(c && k < (int)prod.margin[i].size()) {
-                        prod.margin[i][k] = OverlapMargin(*c, overlapStamp);
+                    if(!c || k >= (int)prod.margin[i].size()) continue;
+                    bool wayAsked = i < prod.way.size() && k < (int)prod.way[i].size();
+                    prod.margin[i][k] =
+                        OverlapMargin(*c, overlapStamp, wayAsked ? &prod.way[i][k] : NULL);
+                    if(i < prod.across.size() && prod.across[i].Magnitude() > 0.5 &&
+                       i < prod.gap.size() && k < (int)prod.gap[i].size() &&
+                       i < prod.gapBack.size() && k < (int)prod.gapBack[i].size()) {
+                        prod.gap[i][k] = OverlapGapAlong(*c, prod.across[i], overlapStamp);
+                        prod.gapBack[i][k] =
+                            OverlapGapAlong(*c, prod.across[i].ScaledBy(-1), overlapStamp);
                     }
                 }
                 for(size_t i = 0; i < prod.dims.size(); i++) {

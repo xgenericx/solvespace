@@ -29,7 +29,8 @@ namespace {
 // dimension's value.
 struct Walked {
     bool                             ok = false;
-    std::vector<std::vector<double>> margin, value;
+    std::vector<std::vector<double>> margin, gap, gapBack, value;
+    std::vector<std::vector<Vector>> way;
 };
 
 // How far a soft value may go in one round, as much of its range; and for a
@@ -84,9 +85,9 @@ double ShareOf(const Group *g, const Constraint &c, int move, double u, int pose
 }
 
 // Walked with the soft values so; and that dimension, if any, more by so
-// much at every pose.
+// much at every pose; and of each rule given a way across, its gap that way.
 bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint more, double by,
-              Walked *w) {
+              const std::vector<Vector> &across, Walked *w) {
     *w = {};
     Group *g = SK.GetGroup(pr.group);
     int n = g->PoseCount(), lastK = (n - 1) * g->PoseSteps();
@@ -110,11 +111,19 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     collect.rules.insert(collect.rules.end(), pr.kept.begin(), pr.kept.end());
     collect.dims.clear();
     for(const PoseReshape::Hard &h : pr.hard) collect.dims.push_back(h.c);
+    collect.across = across;
     collect.margin.assign(collect.rules.size(), std::vector<double>(lastK + 1, NAN));
+    collect.gap.assign(collect.rules.size(), std::vector<double>(lastK + 1, NAN));
+    collect.gapBack.assign(collect.rules.size(), std::vector<double>(lastK + 1, NAN));
+    collect.way.assign(collect.rules.size(),
+                       std::vector<Vector>(lastK + 1, Vector::From(0, 0, 0)));
     collect.value.assign(collect.dims.size(), std::vector<double>(lastK + 1, NAN));
     SolveSpaceUI::PoseWalkResult r;
     bool walked = SS.WalkPoseWith(pr.group, overrides, &r);
     w->margin = std::move(collect.margin);
+    w->gap = std::move(collect.gap);
+    w->gapBack = std::move(collect.gapBack);
+    w->way = std::move(collect.way);
     w->value = std::move(collect.value);
     collect = {};
     w->ok = walked && r.solved;
@@ -205,11 +214,11 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr) {
     pr->kept = others;
     Walked w;
     pr->walks = 1;
-    if(!WalkWith(*pr, pr->now, {}, 0, &w)) {
+    if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) {
         // Some rule can't be measured, or a move solved: whatever doesn't
         // measure is let go of, the rest walked again.
         pr->kept.clear();
-        if(!WalkWith(*pr, pr->now, {}, 0, &w)) return false;
+        if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) return false;
         pr->walks++;
     }
     int steps = g->PoseSteps();
@@ -231,6 +240,18 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr) {
 
 // Rounds, from the soft values as found last, till every rule holds along the
 // moves; the sketch as it was, after.
+//
+// Each step is pushed the way that its own nearest way out goes, as far as
+// that's straight; but where a rule's broken at steps whose ways out are on
+// either side of what it's kept apart from, as a move going through a post,
+// one step's would push the move one way and the next's the other, which no
+// change of the poses can do, since they move the whole move together. Then,
+// if nothing could keep it so, however far it went, it's tried too with the
+// steps near it whose ways out go the other way to most of theirs pushed
+// across instead, past a line between the two, square to that way; and with
+// them pushed across the other way; and whichever leaves the least broken,
+// walked, taken. Once it's all kept, the change is made as little as it can
+// be, each step by its own way out again.
 bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     Group *g = SK.group.FindByIdNoOops(pr->group);
     if(!g || !g->PosesMove()) return false;
@@ -244,6 +265,8 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     if(pr->held.size() != rules.size()) pr->held.assign(rules.size(), {});
     std::vector<double> target;
     for(hConstraint hc : rules) target.push_back(TargetOf(*SK.GetConstraint(hc)));
+    const Vector none = Vector::From(0, 0, 0);
+    const std::vector<Vector> noWay(rules.size(), none);
 
     // How big what it sweeps through is, to tell what's near breaking.
     double size = 0;
@@ -268,7 +291,7 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
 
     Walked base;
     pr->walks++;
-    if(!WalkWith(*pr, pr->now, {}, 0, &base)) return false;
+    if(!WalkWith(*pr, pr->now, {}, 0, noWay, &base)) return false;
     auto worstOf = [&](const Walked &w) {
         double worst = 0;
         for(size_t r = 0; r < rules.size(); r++) {
@@ -280,58 +303,100 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
         }
         return worst;
     };
-    const double close = 1e2 * LENGTH_EPS;
-    for(int round = 0; round < MOST_ROUNDS; round++) {
-        double worst = worstOf(base);
-        pr->worst = worst;
-        if(worst <= close) {
-            pr->cleared = true;
-            return true;
+    // How much is broken, all told: each step of each rule by as much as it's
+    // short, squared, and each hard value by how far it's off, squared.
+    auto brokenOf = [&](const Walked &w) {
+        double broken = 0;
+        for(size_t r = 0; r < rules.size(); r++) {
+            for(double m : w.margin[r]) {
+                double short_ = max(0.0, target[r] - m);
+                broken += short_ * short_;
+            }
         }
-        pr->rounds++;
-        // How each rule at each step, and each hard value, changes with each
-        // dimension that has soft values.
-        std::vector<Walked> more(dims.size());
-        std::vector<double> by(dims.size());
+        for(size_t i = 0; i < pr->hard.size(); i++) {
+            double off = w.value[i][pr->hard[i].pose * steps] - pr->hard[i].at;
+            broken += off * off;
+        }
+        return broken;
+    };
+    auto isHeld = [&](size_t r, int k) {
+        const std::vector<int> &held = pr->held[r];
+        return std::find(held.begin(), held.end(), k) != held.end();
+    };
+    // Of each soft value, at the step: what share of it the step has, as
+    // from every pose the same as its own.
+    auto share = [&](size_t v, int k) {
+        const Constraint *c = SK.GetConstraint(pr->soft[v].c);
+        int move;
+        double u;
+        StepAt(g, k, &move, &u);
+        double sum = 0;
+        for(int q : g->PoseLinked(pr->soft[v].pose)) sum += ShareOf(g, *c, move, u, q);
+        return sum;
+    };
+
+    // Of each dimension with soft values, walked with a little more of it at
+    // every pose: how each rule, as its own, or across, and each hard value,
+    // changes with it.
+    auto Slopes = [&](const std::vector<Vector> &across, std::vector<Walked> *more,
+                      std::vector<double> *by) {
+        more->assign(dims.size(), Walked());
+        by->assign(dims.size(), 0);
         for(size_t d = 0; d < dims.size(); d++) {
             double scale = 1;
             for(const PoseReshape::Soft &s : pr->soft) {
                 if(s.c == dims[d]) scale = max(scale, s.scale);
             }
-            by[d] = 1e-4 * scale;
+            (*by)[d] = 1e-4 * scale;
             pr->walks++;
-            if(!WalkWith(*pr, pr->now, dims[d], by[d], &more[d])) return false;
+            if(!WalkWith(*pr, pr->now, dims[d], (*by)[d], across, &(*more)[d])) return false;
         }
-        // Of each soft value, at the step: what share of it the step has,
-        // as from every pose the same as its own.
-        auto share = [&](size_t v, int k) {
-            const Constraint *c = SK.GetConstraint(pr->soft[v].c);
-            int move;
-            double u;
-            StepAt(g, k, &move, &u);
-            double sum = 0;
-            for(int q : g->PoseLinked(pr->soft[v].pose)) sum += ShareOf(g, *c, move, u, q);
-            return sum;
+        return true;
+    };
+    // How much a change from the start counts: each soft value's, by its
+    // range.
+    auto Cost = [&](const std::vector<double> &y) {
+        double cost = 0;
+        for(size_t v = 0; v < nv; v++) {
+            double z = y[v] / pr->soft[v].scale;
+            cost += z * z;
+        }
+        return cost;
+    };
+    // The least change from the start, y, from where it is now, x; each soft
+    // value going only so far in a round, or less, as asked. A rule pushed
+    // across is kept across at each step near it, that way, or the other.
+    auto Least = [&](const std::vector<Walked> &more, const std::vector<double> &by,
+                     const std::vector<Vector> &across, int side, double reachBy) {
+        // A step near breaking, whose own way out is the other way to the
+        // side that it's all pushed to.
+        auto pushed = [&](size_t r, int k) {
+            return across[r].Magnitude() > 0.5 && base.margin[r][k] < target[r] + nearBy &&
+                   base.way[r][k].Dot(across[r].ScaledBy(side)) < 0;
+        };
+        auto keeps = [&](const Walked &w, size_t r, int k) {
+            if(!pushed(r, k)) return w.margin[r][k];
+            return (side > 0) ? w.gap[r][k] : w.gapBack[r][k];
         };
         auto slopeOf = [&](size_t v, int k, bool rule, size_t which) {
             size_t d = std::find(dims.begin(), dims.end(), pr->soft[v].c) - dims.begin();
-            double was = rule ? base.margin[which][k] : base.value[which][k],
-                   now = rule ? more[d].margin[which][k] : more[d].value[which][k];
+            double was = rule ? keeps(base, which, k) : base.value[which][k],
+                   now = rule ? keeps(more[d], which, k) : more[d].value[which][k];
+            if(!std::isfinite(was) || !std::isfinite(now)) return 0.0;
             return (now - was) / by[d] * share(v, k);
         };
-
+        std::vector<double> sofar(nv);
+        for(size_t v = 0; v < nv; v++) sofar[v] = pr->now[v] - pr->from[v];
         LeastChange::Problem p;
         p.n = (int)nv;
-        // The change from the start, y, from where it is now, x.
-        std::vector<double> sofar(nv);
         for(size_t v = 0; v < nv; v++) {
             const PoseReshape::Soft &s = pr->soft[v];
-            sofar[v] = pr->now[v] - pr->from[v];
             p.weight.push_back(1 / s.scale);
             double reach = ROUND_REACH * s.scale;
             if(SK.GetConstraint(s.c)->type == Constraint::Type::ANGLE) {
                 reach = min(reach, MOST_DEGREES_ROUND);
             }
+            reach *= reachBy;
             p.lo.push_back(max(s.lo - pr->from[v], sofar[v] - reach));
             p.hi.push_back(min(s.hi - pr->from[v], sofar[v] + reach));
         }
@@ -347,12 +412,9 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
             }
         };
         for(size_t r = 0; r < rules.size(); r++) {
-            std::vector<int> &held = pr->held[r];
-            for(int k = 0; k <= lastK; k++) {
-                double m = base.margin[r][k];
-                bool isHeld = std::find(held.begin(), held.end(), k) != held.end();
-                if(!isHeld && m >= target[r] + nearBy) continue;
-                if(!isHeld) held.push_back(k);
+            for(int k : pr->held[r]) {
+                double m = keeps(base, r, k);
+                if(!std::isfinite(m)) continue;
                 std::vector<double> a(nv);
                 for(size_t v = 0; v < nv; v++) a[v] = slopeOf(v, k, /*rule=*/true, r);
                 addRow(a, target[r] - m, /*equal=*/false);
@@ -364,32 +426,173 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
             for(size_t v = 0; v < nv; v++) a[v] = slopeOf(v, k, /*rule=*/false, i);
             addRow(a, pr->hard[i].at - base.value[i][k], /*equal=*/true);
         }
-        LeastChange::Result found = LeastChange::Solve(p);
-        if(found.x.size() != nv) return false;
+        return LeastChange::Solve(p);
+    };
 
-        // Walked so, and if that can't be, or is no better, only so far again
-        // toward it, and again.
-        std::vector<double> to(nv);
-        for(size_t v = 0; v < nv; v++) to[v] = pr->from[v] + found.x[v];
-        bool better = false;
-        for(int tries = 0; tries < 4 && !better; tries++) {
+    const double close = 1e2 * LENGTH_EPS;
+    for(int round = 0; round < MOST_ROUNDS; round++) {
+        double worst = worstOf(base);
+        pr->worst = worst;
+        if(worst <= close) break;
+        pr->rounds++;
+
+        // Which rules are pushed across one way, and which.
+        std::vector<Vector> across = noWay;
+        bool anyAcross = false;
+        for(size_t r = 0; r < rules.size(); r++) {
+            if(SK.GetConstraint(rules[r])->type != Constraint::Type::OVERLAP_APART) continue;
+            std::vector<Vector> ways;
+            Vector sum = none, deepest = none;
+            double most = 0;
+            for(int k = 0; k <= lastK; k++) {
+                double m = base.margin[r][k];
+                Vector way = base.way[r][k];
+                if(!(m < target[r]) || way.Magnitude() < 0.5) continue;
+                ways.push_back(way);
+                sum = sum.Plus(way.ScaledBy(target[r] - m));
+                if(target[r] - m > most) {
+                    most = target[r] - m;
+                    deepest = way;
+                }
+            }
+            bool either = false;
+            for(size_t i = 0; i < ways.size() && !either; i++) {
+                for(size_t j = i + 1; j < ways.size() && !either; j++) {
+                    either = ways[i].Dot(ways[j]) < 0;
+                }
+            }
+            if(!either) continue;
+            across[r] = (sum.Magnitude() > 1e-9 * most) ? sum.WithMagnitude(1) : deepest;
+            anyAcross = true;
+        }
+        if(anyAcross) {
             Walked w;
             pr->walks++;
-            if(WalkWith(*pr, to, {}, 0, &w) && worstOf(w) < worst) {
-                base = std::move(w);
-                pr->now = to;
-                better = true;
-                break;
+            if(!WalkWith(*pr, pr->now, {}, 0, across, &w)) return false;
+            base.gap = std::move(w.gap);
+            base.gapBack = std::move(w.gapBack);
+        }
+
+        // How each rule at each step, and each hard value, changes with each
+        // dimension that has soft values.
+        std::vector<Walked> more;
+        std::vector<double> by;
+        if(!Slopes(across, &more, &by)) return false;
+        // Held from now on: each step near breaking.
+        for(size_t r = 0; r < rules.size(); r++) {
+            for(int k = 0; k <= lastK; k++) {
+                if(base.margin[r][k] < target[r] + nearBy && !isHeld(r, k)) {
+                    pr->held[r].push_back(k);
+                }
             }
-            for(size_t v = 0; v < nv; v++) to[v] = (to[v] + pr->now[v]) / 2;
+        }
+
+        // The least change, each step by its own way out; and if that can't
+        // keep everything, as when it would push steps either side of a post
+        // opposite ways, pushed across too, either way. Each walked to check,
+        // and the one that leaves the least broken taken, if that's less than
+        // now. If none is, what they came near breaking, held too, and found
+        // again; or with nothing more to hold, going less far.
+        bool better = false, feasible = false;
+        double reachBy = 1;
+        for(int attempt = 0; attempt < 6 && !better; attempt++) {
+            bool learned = false;
+            double bestBroken = brokenOf(base);
+            // Pushed across only if by its own way out it can't be kept;
+            // all found from the walks as they are, before any's walked.
+            std::vector<LeastChange::Result> found;
+            found.push_back(Least(more, by, noWay, 1, reachBy));
+            // Can't be kept, that is, however far it went; not just not
+            // in a round.
+            bool cant = anyAcross && !found[0].feasible &&
+                        !Least(more, by, noWay, 1, VERY_POSITIVE).feasible;
+            if(cant) {
+                found.push_back(Least(more, by, across, 1, reachBy));
+                found.push_back(Least(more, by, across, -1, reachBy));
+            }
+            for(const LeastChange::Result &f : found) {
+                if(f.x.size() != nv) return false;
+                std::vector<double> to(nv);
+                for(size_t v = 0; v < nv; v++) to[v] = pr->from[v] + f.x[v];
+                if(to == pr->now) continue;
+                Walked w;
+                pr->walks++;
+                bool walkedTo = WalkWith(*pr, to, {}, 0, noWay, &w);
+                if(!walkedTo) continue;
+                double broken = brokenOf(w);
+                if(broken < bestBroken) {
+                    bestBroken = broken;
+                    base = std::move(w);
+                    pr->now = to;
+                    feasible = f.feasible;
+                    better = true;
+                    continue;
+                }
+                for(size_t r = 0; r < rules.size(); r++) {
+                    for(int k = 0; k <= lastK; k++) {
+                        if(w.margin[r][k] < target[r] + nearBy && !isHeld(r, k)) {
+                            pr->held[r].push_back(k);
+                            learned = true;
+                        }
+                    }
+                }
+            }
+            if(!better && !learned) reachBy /= 2;
         }
         if(!better) break;
-        // Found so near as it can be, that can't keep them all: it can't.
-        if(!found.feasible && round > 0 && worstOf(base) >= worst - close) break;
+        // As near as it can be, but it can't keep them all: it can't.
+        if(!feasible && worstOf(base) >= worst - close) break;
     }
     pr->worst = worstOf(base);
     pr->cleared = pr->worst <= close;
-    return pr->cleared;
+    if(!pr->cleared) return false;
+
+    // Then, kept, as little changed as it can be: each step by its own way
+    // out again, from the start, so long as it's still kept, and less. If
+    // that's not kept, what it came near breaking, held too; or with nothing
+    // more to hold, going less far.
+    for(int round = 0; round < MOST_ROUNDS; round++) {
+        pr->rounds++;
+        std::vector<Walked> more;
+        std::vector<double> by;
+        if(!Slopes(noWay, &more, &by)) break;
+        std::vector<double> sofar(nv);
+        for(size_t v = 0; v < nv; v++) sofar[v] = pr->now[v] - pr->from[v];
+        bool less = false;
+        double reachBy = 1;
+        for(int attempt = 0; attempt < 6 && !less; attempt++) {
+            LeastChange::Result found = Least(more, by, noWay, 1, reachBy);
+            if(found.x.size() != nv) break;
+            if(Cost(found.x) >= Cost(sofar) * (1 - 1e-9)) break;
+            std::vector<double> to(nv);
+            for(size_t v = 0; v < nv; v++) to[v] = pr->from[v] + found.x[v];
+            Walked w;
+            pr->walks++;
+            if(!WalkWith(*pr, to, {}, 0, noWay, &w)) {
+                reachBy /= 2;
+                continue;
+            }
+            if(worstOf(w) <= close) {
+                base = std::move(w);
+                pr->now = to;
+                less = true;
+                break;
+            }
+            bool learned = false;
+            for(size_t r = 0; r < rules.size(); r++) {
+                for(int k = 0; k <= lastK; k++) {
+                    if(w.margin[r][k] < target[r] + nearBy && !isHeld(r, k)) {
+                        pr->held[r].push_back(k);
+                        learned = true;
+                    }
+                }
+            }
+            if(!learned) reachBy /= 2;
+        }
+        if(!less) break;
+    }
+    pr->worst = worstOf(base);
+    return true;
 }
 
 // The soft values as found put in the poses, and those of poses linked to

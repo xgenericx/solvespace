@@ -1417,12 +1417,16 @@ public:
     } sweepCollect;
     // And as asked, at each step from the first pose to the last: how much
     // each of those overlap rules keeps to more than it must, as negative if
-    // it's broken, by so much; and each of those dimensions' values, as they
-    // measure. NaN where the step can't be solved.
+    // it's broken, by so much, and the way to move its first thing to keep to
+    // it more; and for a rule given a way across, its gap along that, and the
+    // other way; and each of those dimensions' values, as they measure. NaN
+    // where the step can't be solved.
     struct {
         bool                                on;
         std::vector<hConstraint>            rules, dims;
-        std::vector<std::vector<double>>    margin, value;
+        std::vector<Vector>                 across;
+        std::vector<std::vector<double>>    margin, gap, gapBack, value;
+        std::vector<std::vector<Vector>>    way;
     } prodCollect;
     // Prods: see prod.cpp. The poses of the active group reshaped, by their
     // soft values, the least, to keep its prods, the overlap rules that
@@ -1469,7 +1473,13 @@ public:
     bool PushProdsClear(hGroup hg);
     // How much an overlap rule keeps to, as it is now, more than it must; as
     // negative if it's broken, by so much. NaN if it can't be measured.
-    double OverlapMargin(const Constraint &c, uint64_t stamp = 0);
+    // And the way to move the first of its two things to keep to it more, if
+    // that can be found.
+    double OverlapMargin(const Constraint &c, uint64_t stamp = 0, Vector *way = NULL);
+    // Of keeping apart, how far all of the first is past all of the second
+    // that way, as across a line between them square to it, more than it
+    // must be; as negative, if it isn't.
+    double OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp = 0);
     bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved,
                       int set = -1);
     // All of its motion sets' sweeps together, or as it is if it has none
