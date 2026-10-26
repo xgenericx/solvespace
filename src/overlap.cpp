@@ -892,6 +892,11 @@ uint64_t SolveSpaceUI::OverlapStructureStamp() {
     return StructureStamp();
 }
 
+double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp) {
+    OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
+    return v.measured ? -v.by : NAN;
+}
+
 // Whether a rule is broken as it is now, along the moves.
 bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c, uint64_t stamp) {
     OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);

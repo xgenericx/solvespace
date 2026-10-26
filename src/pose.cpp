@@ -1950,6 +1950,21 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             for(size_t i = 0; i < groupPoints.size(); i++) {
                 poseWalk.pointsAt[i][k] = SK.GetEntity(groupPoints[i])->PointGetNum();
             }
+            // And, asked for, how much the rules keep to, and what the
+            // dimensions measure.
+            auto &prod = prodCollect;
+            if(prod.on) {
+                for(size_t i = 0; i < prod.rules.size(); i++) {
+                    Constraint *c = SK.constraint.FindByIdNoOops(prod.rules[i]);
+                    if(c && k < (int)prod.margin[i].size()) {
+                        prod.margin[i][k] = OverlapMargin(*c, overlapStamp);
+                    }
+                }
+                for(size_t i = 0; i < prod.dims.size(); i++) {
+                    Constraint *c = SK.constraint.FindByIdNoOops(prod.dims[i]);
+                    if(c && k < (int)prod.value[i].size()) prod.value[i][k] = CheckedValue(*c);
+                }
+            }
             // And, asked for, where those lines and curves are, each as short
             // lines, for the space that the group sweeps through.
             auto &sweep = sweepCollect;

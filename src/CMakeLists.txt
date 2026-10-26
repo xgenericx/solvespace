@@ -158,6 +158,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motiontools.cpp
         rigid.cpp
         stream.cpp
+        prod.cpp
         flips.cpp
         drivers.cpp
         motiontabs.cpp

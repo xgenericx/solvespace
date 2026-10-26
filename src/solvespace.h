@@ -1415,6 +1415,61 @@ public:
         std::vector<hEntity>                                         curves;
         std::vector<std::vector<std::vector<std::pair<Vector, Vector>>>> at;
     } sweepCollect;
+    // And as asked, at each step from the first pose to the last: how much
+    // each of those overlap rules keeps to more than it must, as negative if
+    // it's broken, by so much; and each of those dimensions' values, as they
+    // measure. NaN where the step can't be solved.
+    struct {
+        bool                                on;
+        std::vector<hConstraint>            rules, dims;
+        std::vector<std::vector<double>>    margin, value;
+    } prodCollect;
+    // Prods: see prod.cpp. The poses of the active group reshaped, by their
+    // soft values, the least, to keep its prods, the overlap rules that
+    // reshape the poses, all along the moves; and the rules that hold now,
+    // held still, and what's hard where it only measures, kept.
+    struct PoseReshape {
+        // A value that may change: a dimension's at a pose, the first of
+        // those linked; its least and most, as its limits allow; and how much
+        // a change of it counts, against the rest, by its range.
+        struct Soft {
+            hConstraint c;
+            int         pose;
+            double      lo, hi, scale;
+        };
+        // A dimension that only measures at a pose, kept there.
+        struct Hard {
+            hConstraint c;
+            int         pose;
+            double      at;
+        };
+        hGroup                      group;
+        std::vector<Soft>           soft;
+        std::vector<Hard>           hard;
+        // The prods, and the other rules, which held all along the moves at
+        // the start, and so are held still.
+        std::vector<hConstraint>    prods, kept;
+        // The soft values as they were at the start, and as found last.
+        std::vector<double>         from, now;
+        // The steps of each rule, by its place in prods then kept, that are
+        // held, as found near breaking, once.
+        std::vector<std::vector<int>> held;
+        // As found last: whether every rule's held all along the moves, and
+        // if not, by how much the worst is broken; and how many walks and
+        // rounds that took.
+        bool                        cleared;
+        double                      worst;
+        int                         walks, rounds;
+    };
+    bool StartPoseReshape(hGroup hg, PoseReshape *pr);
+    bool StepPoseReshape(PoseReshape *pr);
+    void ApplyPoseReshape(const PoseReshape &pr, bool teach);
+    // Its prods held all along the moves, by reshaping its poses, as one
+    // change, undone as one; false if they can't all be.
+    bool PushProdsClear(hGroup hg);
+    // How much an overlap rule keeps to, as it is now, more than it must; as
+    // negative if it's broken, by so much. NaN if it can't be measured.
+    double OverlapMargin(const Constraint &c, uint64_t stamp = 0);
     bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved,
                       int set = -1);
     // All of its motion sets' sweeps together, or as it is if it has none

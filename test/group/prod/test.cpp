@@ -256,3 +256,208 @@ TEST_CASE(soft_and_hard_saved_and_of_each_motion_set) {
     CHECK_TRUE(SS.SwitchMotionSet(SS.GW.activeGroup, 1));
     CHECK_EQ_STR(SoftAt(arm), second);
 }
+
+// A post, fixed, of radius r.
+static hRequest Post(Vector at, double r) {
+    hRequest post = SS.GW.AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
+    SK.GetEntity(post.entity(1))->PointForceTo(at);
+    SK.GetEntity(post.entity(32))->NormalForceTo(Quaternion::From(Vector::From(1, 0, 0),
+                                                                   Vector::From(0, 1, 0)));
+    SK.GetEntity(post.entity(64))->DistanceForceTo(r);
+    AddConstraint(Constraint::Type::DIAMETER, {}, {}, post.entity(0), {}, 2 * r);
+    Fix(post.entity(1));
+    return post;
+}
+
+static hConstraint Rule(Constraint::Type type, hEntity a, hEntity b, double margin, bool prod) {
+    hConstraint hc = AddConstraint(type, {}, {}, a, b, margin);
+    Get(hc)->reshapesPoses = prod ? 1 : 0;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return hc;
+}
+
+// How much a rule keeps to, more than it must, at each step of the moves,
+// walked with those values; NaN where a step can't be solved.
+static std::vector<double> MarginsAlong(hConstraint rule,
+                                        const std::vector<SolveSpaceUI::PoseOverride> &with = {}) {
+    auto &collect = SS.prodCollect;
+    int last = (G()->PoseCount() - 1) * G()->PoseSteps();
+    collect.on = true;
+    collect.rules = { rule };
+    collect.dims.clear();
+    collect.margin.assign(1, std::vector<double>(last + 1, NAN));
+    collect.value.clear();
+    SolveSpaceUI::PoseWalkResult r;
+    SS.WalkPoseWith(SS.GW.activeGroup, with, &r);
+    std::vector<double> m = collect.margin[0];
+    collect = {};
+    return m;
+}
+
+// The least of them; or minus a lot, if any step can't be solved.
+static double Least(const std::vector<double> &m) {
+    double least = VERY_POSITIVE;
+    for(double v : m) least = std::isfinite(v) ? min(least, v) : -VERY_POSITIVE;
+    return least;
+}
+
+static std::vector<double> PoseValues(hConstraint hc) {
+    std::vector<double> v;
+    for(int i = 0; i < G()->PoseCount(); i++) v.push_back(Get(hc)->poseValue[i]);
+    return v;
+}
+
+// The arm at its three poses, and a post that the tip's kept apart from, by a
+// prod, where the tip goes half way from A to B, which the moves break.
+struct Prodded {
+    Arm         arm;
+    hConstraint prod;
+};
+
+static Prodded ProddedArm() {
+    Prodded p;
+    p.arm = ThreePoses();
+    // Half way from A to B: the shoulder at 45, the elbow at 37.5.
+    double a1 = 45 * PI / 180, a2 = 82.5 * PI / 180;
+    Vector mid = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
+    hRequest post = Post(mid.Plus(Vector::From(0.3, 0, 0)), 1);
+    p.prod = Rule(Constraint::Type::OVERLAP_APART, p.arm.tip, post.entity(0), 0.5, true);
+    return p;
+}
+
+// Pushed clear, by the soft values at B: kept apart all along the moves; and
+// nothing hard changed, here A and C. B taught again as it now is, what only
+// measures there too. Undone, as it was.
+TEST_CASE(prod_pushed_clear_by_the_soft_values) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) < -0.5);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle),
+                        upper = PoseValues(arm.upperLength);
+
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    std::vector<double> shoulderNow = PoseValues(arm.shoulderAngle),
+                        elbowNow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(EXACT(shoulderNow[0] == shoulder[0] && shoulderNow[2] == shoulder[2]));
+    CHECK_TRUE(EXACT(elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
+    CHECK_TRUE(PoseValues(arm.upperLength) == upper);
+    CHECK_TRUE(fabs(shoulderNow[1] - shoulder[1]) + fabs(elbowNow[1] - elbow[1]) > 0.1);
+    // The tip's x and y, which only measure, as they are at B now.
+    double s = G()->poseS;
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[1], Get(arm.tipX)->MeasuredValue());
+    CHECK_EQ_EPS(Get(arm.tipY)->poseValue[1], Get(arm.tipY)->MeasuredValue());
+    CHECK_TRUE(SS.MovePoseTo(hg, s));
+
+    SS.UndoUndo();
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+}
+
+// With just the shoulder soft at B, the change is the least that keeps it:
+// less, and it's broken somewhere along the moves.
+TEST_CASE(prod_changes_the_least) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    hConstraint shoulder = p.arm.shoulderAngle;
+    SS.SetPoseSoft(shoulder, 1, true);
+    double was = Get(shoulder)->poseValue[1];
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    double now = Get(shoulder)->poseValue[1], change = now - was;
+    CHECK_TRUE(fabs(change) > 0.1);
+    SS.UndoUndo();
+    // Found again by halves: the least change, that way, that keeps it.
+    double lo = 0, hi = change;
+    for(int i = 0; i < 40; i++) {
+        double mid = (lo + hi) / 2;
+        double least = Least(MarginsAlong(p.prod, { { shoulder, 1, was + mid } }));
+        if(least >= 0) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    CHECK_TRUE(fabs(change - hi) < 1e-3 * fabs(change) + 1e-4);
+}
+
+// It can't be pushed clear by what's hard: everything hard, as by default;
+// or the joints soft at B but where the tip is there hard, which a two-link
+// arm can't keep but by bending as it does. Nothing's changed then.
+TEST_CASE(prod_cant_push_what_is_hard) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    SS.SetPoseSoft(arm.tipX, 1, false);
+    SS.SetPoseSoft(arm.tipY, 1, false);
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+}
+
+// Another rule that holds all along the moves holds still, after: the tip
+// kept inside a disc round the shoulder, of all but the arm's whole reach.
+TEST_CASE(prod_keeps_the_rules_that_hold) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    hRequest reach = Post(Vector::From(0, 0, 0), 17.95);
+    hConstraint inside = Rule(Constraint::Type::OVERLAP_INSIDE, arm.tip, reach.entity(0), 0,
+                              false);
+    CHECK_TRUE(Least(MarginsAlong(inside)) >= 0);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    CHECK_TRUE(Least(MarginsAlong(inside)) >= 0);
+}
+
+// A pose linked to another changes with it: C the same as A, both soft, the
+// post on the way from A to B, and B hard.
+TEST_CASE(prod_moves_linked_poses_together) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    CHECK_TRUE(SS.LinkPose(hg, 2, 0));
+    SS.SetPoseSoft(arm.shoulderAngle, 0, true);
+    SS.SetPoseSoft(arm.elbowAngle, 0, true);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    std::vector<double> now = PoseValues(arm.shoulderAngle);
+    CHECK_TRUE(EXACT(now[0] == now[2]) && fabs(now[0] - shoulder[0]) > 0.1);
+    CHECK_TRUE(EXACT(now[1] == shoulder[1]));
+}
+
+// Of another motion set, nothing's changed: its poses are its own.
+TEST_CASE(prod_leaves_other_motion_sets_alone) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+}
