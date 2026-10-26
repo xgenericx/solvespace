@@ -214,6 +214,20 @@ void TextWindow::ScreenChangeAnimationSpeed(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::ANIMATION_SPEED;
 }
 
+void TextWindow::ScreenChangeStreamDimensions(int link, uint32_t v) {
+    SS.stream.enabled = !SS.stream.enabled;
+    if(SS.stream.enabled) {
+        SS.stream.Start();
+    } else {
+        SS.stream.Stop();
+    }
+}
+
+void TextWindow::ScreenChangeStreamPort(int link, uint32_t v) {
+    SS.TW.ShowEditControl(3, std::to_string(SS.stream.port));
+    SS.TW.edit.meaning = Edit::STREAM_PORT;
+}
+
 void TextWindow::ShowConfiguration() {
     int i;
     Printf(true, "%Ft user color (r, g, b)");
@@ -377,6 +391,20 @@ void TextWindow::ShowConfiguration() {
     Printf(false, "%Ft animation speed (in ms; 0 to disable)%E");
     Printf(false, "%Ba   %d %Fl%Ll%f[change]%E",
         SS.animationSpeed, &ScreenChangeAnimationSpeed);
+    Printf(false, "");
+    Printf(false, "%Ft dimensions with aliases, streamed as JSON lines%E");
+    Printf(false, "  %Fd%f%Ll%s  to tools on this computer%E",
+        &ScreenChangeStreamDimensions, SS.stream.enabled ? CHECK_TRUE : CHECK_FALSE);
+    Printf(false, "%Ba   port %d %Fl%Ll%f[change]%E",
+        SS.stream.port, &ScreenChangeStreamPort);
+    if(SS.stream.enabled) {
+        if(!SS.stream.error.empty()) {
+            Printf(false, "   %FxNot streaming: %s.%E", SS.stream.error.c_str());
+        } else {
+            int n = SS.stream.Readers();
+            Printf(false, "   %Fslistening; %d %s reading%E", n, (n == 1) ? "tool" : "tools");
+        }
+    }
 
     if(canvas) {
         const char *gl_vendor, *gl_renderer, *gl_version;
@@ -571,6 +599,16 @@ bool TextWindow::EditControlDoneForConfiguration(const std::string &s) {
                 } else {
                     SS.timeoutRedundantConstr = 1000;
                 }
+            }
+            break;
+        }
+        case Edit::STREAM_PORT: {
+            int port = atoi(s.c_str());
+            if(port >= 1 && port <= 65535) {
+                SS.stream.port = port;
+                if(SS.stream.enabled) SS.stream.Start();
+            } else {
+                Error(_("Bad value: a port is from 1 to 65535"));
             }
             break;
         }

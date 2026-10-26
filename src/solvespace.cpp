@@ -136,6 +136,9 @@ void SolveSpaceUI::Init() {
     }
     // Autosave timer
     autosaveInterval = settings->ThawInt("AutosaveInterval", 5);
+    // Dimensions streamed to other tools
+    stream.enabled = settings->ThawBool("StreamDimensions", false);
+    stream.port    = settings->ThawInt("StreamPort", DimensionStream::DEFAULT_PORT);
     // Locale
     std::string locale = settings->ThawString("Locale", "");
     if(!locale.empty()) {
@@ -153,6 +156,7 @@ void SolveSpaceUI::Init() {
     // them.
 
     ScheduleAutosave();
+    stream.Init();
 
     NewFile();
     AfterNewFile();
@@ -328,6 +332,9 @@ void SolveSpaceUI::Exit() {
     settings->FreezeBool("ShowToolbar", showToolbar);
     // Autosave timer
     settings->FreezeInt("AutosaveInterval", autosaveInterval);
+    // Dimensions streamed to other tools
+    settings->FreezeBool("StreamDimensions", stream.enabled);
+    settings->FreezeInt("StreamPort", stream.port);
 
     // And the default styles, colors and line widths and such.
     Style::FreezeDefaultStyles(settings);

@@ -523,6 +523,58 @@ public:
 #undef ENTITY
 #undef CONSTRAINT
 
+// The dimensions that have aliases, streamed to any tool on this computer that
+// connects to the port: a line of JSON, as {"jt1": 45.5, "jt2": -30.2}, each
+// time any of them changes, once whatever changed them has been done; and
+// while dragging, again every so often, changed or not. Nothing that's sent
+// back is read; a tool that reads too slowly misses lines, but never holds
+// up the sketch.
+class DimensionStream {
+public:
+    static const int    DEFAULT_PORT   = 5555;
+    static const int    DRAG_REPEAT_MS = 50;
+    // As much as is kept to send to a tool that's behind, before the oldest
+    // lines are dropped.
+    static const size_t MOST_PENDING   = 64 * 1024;
+
+    bool        enabled   = false;
+    int         port      = DEFAULT_PORT;
+    // The port listened on, as given, or as found when 0 is; 0 if none.
+    int         listening = 0;
+    // Why it couldn't listen, if it couldn't.
+    std::string error;
+
+    void Init();
+    void Start();
+    void Stop();
+    // After anything's solved: what changed is sent once that's done.
+    void Changed();
+    // Takes any tool that has connected, drops any that's gone; and sends
+    // what's changed, or while dragging, what's there again.
+    void Poll();
+    int Readers() const { return (int)readers.size(); }
+    // The line as it would be sent now.
+    static std::string Line();
+    // A line added to what's waiting to be sent to a tool; dropping, if
+    // there's too much waiting, all but the rest of the line being sent.
+    static void Queue(std::string *pending, const std::string &line, size_t most);
+
+private:
+    struct Reader {
+        intptr_t    socket;
+        std::string pending;
+    };
+    intptr_t            listener = -1;
+    std::vector<Reader> readers;
+    std::string         sent;
+    int64_t             sentAt  = 0;
+    bool                changed = false;
+    Platform::TimerRef  tick;
+    Platform::TimerRef  soon;
+
+    void Send(Reader *r);
+};
+
 class SolveSpaceUI {
 public:
     TextWindow                 *pTW;
@@ -635,6 +687,7 @@ public:
     int      afterDecimalDegree;
     bool     useSIPrefixes;
     int      autosaveInterval; // in minutes
+    DimensionStream stream;
     bool     explode;
     double   explodeDistance;
 

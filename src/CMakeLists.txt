@@ -157,6 +157,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motionwin.cpp
         motiontools.cpp
         rigid.cpp
+        stream.cpp
         flips.cpp
         drivers.cpp
         motiontabs.cpp
@@ -186,6 +187,9 @@ if(ENABLE_GUI OR ENABLE_CLI)
         ${CMAKE_CURRENT_BINARY_DIR})
     target_link_libraries(solvespace-core PRIVATE slvs-solver)
     target_link_libraries(solvespace-core PUBLIC slvs_deps)
+    if(WIN32)
+        target_link_libraries(solvespace-core PUBLIC ws2_32)
+    endif()
 
     # solvespace translations
 

@@ -27,6 +27,7 @@ set(testsuite_SOURCES
     core/newer/test.cpp
     core/path/test.cpp
     core/prune/test.cpp
+    core/stream/test.cpp
     constraint/points_coincident/test.cpp
     constraint/pt_pt_distance/test.cpp
     constraint/pt_plane_distance/test.cpp
@@ -111,6 +112,9 @@ add_executable(solvespace-testsuite
 target_link_libraries(solvespace-testsuite
     solvespace-headless
     ${COVERAGE_LIBRARY})
+if(WIN32)
+    target_link_libraries(solvespace-testsuite ws2_32)
+endif()
 
 target_include_directories(solvespace-testsuite
     PRIVATE

@@ -492,6 +492,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         UpdateOverlapRules();
         ForgetStalePoseTiming();
         UpdatePoseWalkAfterDrawing();
+        stream.Changed();
     }
 
     Platform::FreeAllTemporary();
