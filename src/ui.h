@@ -537,6 +537,7 @@ public:
     static void ScreenConstraintToggleDesignVar(int link, uint32_t v);
     static void ScreenConstraintSigned(int link, uint32_t v);
     static void ScreenOverlapSide(int link, uint32_t v);
+    static void ScreenOverlapReshapes(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);
@@ -637,6 +638,7 @@ public:
     static void ScreenPoseState(int link, uint32_t v);
     static void ScreenPoseDefines(int link, uint32_t v);
     static void ScreenTogglePoseLocked(int link, uint32_t v);
+    static void ScreenPoseSoft(int link, uint32_t v);
     static void ScreenPoseEnvelope(int link, uint32_t v);
     static void ScreenBodyCommand(int link, uint32_t v);
     static void ScreenBranchFlips(int link, uint32_t v);

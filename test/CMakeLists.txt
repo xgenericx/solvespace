@@ -94,6 +94,7 @@ set(testsuite_SOURCES
     group/poses/test.cpp
     group/chain/test.cpp
     group/poselock/test.cpp
+    group/prod/test.cpp
     group/envelope/test.cpp
     group/rigid/test.cpp
     group/display/test.cpp

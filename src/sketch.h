@@ -374,6 +374,7 @@ public:
         int         poseTaught, poseFree, poseHeld;
         double      poseValue[MAX_POSES];
         int         poseDefinesOn, poseDefinesOff;
+        int         poseSoftOn, poseSoftOff;
     };
     struct MotionSet {
         std::string                     name;
@@ -1090,6 +1091,17 @@ public:
     // default, if it's a joint angle, or drives the move to the pose.
     int         poseDefinesOn;
     int         poseDefinesOff;
+    // And whether a prod, an overlap rule that reshapes the poses, may change
+    // its value at a pose, as soft, to keep the rule along the moves; or keeps
+    // it as it is, as hard. As chosen for the pose, a bit in poseSoftOn for
+    // soft, or in poseSoftOff for hard; or if neither, by default: hard if it
+    // drives or is held in a move to or from the pose, soft if it only
+    // measures there.
+    int         poseSoftOn;
+    int         poseSoftOff;
+    // Of an overlap rule, nonzero if it's a prod: kept along the moves by
+    // changing the soft values of the poses, as it's dragged.
+    int         reshapesPoses;
     // Whether it's locked against a drag that shapes a pose: kept as it is,
     // however it takes part in the moves, so that the drag changes the rest;
     // as a joint that drives the moves, which a drag would otherwise turn, or
@@ -1233,6 +1245,8 @@ public:
             jointOffset == c.jointOffset && jointPaused == c.jointPaused &&
             poseTaught == c.poseTaught && poseFree == c.poseFree && poseHeld == c.poseHeld &&
             poseDefinesOn == c.poseDefinesOn && poseDefinesOff == c.poseDefinesOff &&
+            poseSoftOn == c.poseSoftOn && poseSoftOff == c.poseSoftOff &&
+            reshapesPoses == c.reshapesPoses &&
             maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
             designVar == c.designVar && signedValue == c.signedValue;
     }
@@ -1298,6 +1312,12 @@ public:
     // the other.
     bool DefinesPose(int index) const;
     bool DefinesPoseByDefault(int index) const;
+    // Whether a prod may change its value at the pose at index, as chosen, or
+    // by default; of a pose linked to another, as chosen for the other. And
+    // whether that can be chosen.
+    bool CanBeSoftAtPose(int index) const;
+    bool SoftAtPose(int index) const;
+    bool SoftAtPoseByDefault(int index) const;
     bool InDefinitionCheck(int *index) const;
     bool HasAllPoses() const;
     int PoseDriversTo() const;

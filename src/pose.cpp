@@ -416,6 +416,8 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseHeld   = InsertPoseBit(c.poseHeld, at);
         c.poseDefinesOn  = InsertPoseBit(c.poseDefinesOn, at);
         c.poseDefinesOff = InsertPoseBit(c.poseDefinesOff, at);
+        c.poseSoftOn     = InsertPoseBit(c.poseSoftOn, at);
+        c.poseSoftOff    = InsertPoseBit(c.poseSoftOff, at);
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
     // The new move to it is timed by its limits, to begin with.
@@ -472,6 +474,8 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseHeld   = RemovePoseBit(c.poseHeld, index);
         c.poseDefinesOn  = RemovePoseBit(c.poseDefinesOn, index);
         c.poseDefinesOff = RemovePoseBit(c.poseDefinesOff, index);
+        c.poseSoftOn     = RemovePoseBit(c.poseSoftOn, index);
+        c.poseSoftOff    = RemovePoseBit(c.poseSoftOff, index);
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
     for(int i = index; i < Group::MAX_POSES - 1; i++) {
@@ -1216,6 +1220,37 @@ void SolveSpaceUI::SetPoseDefines(hConstraint hc, int index, bool defines) {
     MarkGroupDirty(c->group);
     poseWalk.dirty = true;
     GenerateAll();
+}
+
+// Choose whether a prod may change a dimension's value at the pose at index;
+// or for a pose linked to another, the other. As it would be by default, the
+// default again. That changes nothing until a prod is dragged, so there's
+// nothing to solve again.
+void SolveSpaceUI::SetPoseSoft(hConstraint hc, int index, bool soft) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanBeSoftAtPose(index) || c->SoftAtPose(index) == soft) return;
+    UndoRemember();
+    c = SK.GetConstraint(hc);
+    int bit = 1 << SK.GetGroup(c->group)->PoseRoot(index);
+    c->poseSoftOn &= ~bit;
+    c->poseSoftOff &= ~bit;
+    if(soft != c->SoftAtPoseByDefault(index)) {
+        if(soft) {
+            c->poseSoftOn |= bit;
+        } else {
+            c->poseSoftOff |= bit;
+        }
+    }
+    ScheduleShowTW();
+}
+
+// Make an overlap rule a prod, or not.
+void SolveSpaceUI::SetReshapesPoses(hConstraint hc, bool reshapes) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsOverlapRule() || (c->reshapesPoses != 0) == reshapes) return;
+    UndoRemember();
+    SK.GetConstraint(hc)->reshapesPoses = reshapes ? 1 : 0;
+    ScheduleShowTW();
 }
 
 // Of those that can be posed, so that a drag shapes a pose by the rest. That

@@ -521,6 +521,36 @@ bool ConstraintBase::DefinesPose(int index) const {
     return DefinesPoseByDefault(index);
 }
 
+// Any dimension with a value at every pose; not a design variable, which is
+// the mechanism's, the same at every pose, nor an overlap rule, which is what
+// a prod keeps.
+bool ConstraintBase::CanBeSoftAtPose(int index) const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || index < 0 || index >= g->PoseCount() || !HasAllPoses()) return false;
+    return !designVar && !IsOverlapRule() && HasLabel() && type != Type::COMMENT;
+}
+
+// By default, soft only where it only measures: free in the move to the
+// pose, and in the move from it. What drives a move, or is held through it,
+// is what the pose is taught as.
+bool ConstraintBase::SoftAtPoseByDefault(int index) const {
+    if(!CanBeSoftAtPose(index)) return false;
+    Group *g = SK.GetGroup(group);
+    for(int to : { index, index + 1 }) {
+        if(to < 1 || to >= g->PoseCount()) continue;
+        if(PoseStateIn(to) != POSE_FREE) return false;
+    }
+    return true;
+}
+
+bool ConstraintBase::SoftAtPose(int index) const {
+    if(!CanBeSoftAtPose(index)) return false;
+    int bit = 1 << SK.GetGroup(group)->PoseRoot(index);
+    if(poseSoftOn & bit) return true;
+    if(poseSoftOff & bit) return false;
+    return SoftAtPoseByDefault(index);
+}
+
 // The pose that the move goes to whose drivers can be chosen now: the move
 // that S is in, which at a pose is the move there, which the pose has the
 // drivers of; and the same while the pose is being edited.

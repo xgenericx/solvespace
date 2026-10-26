@@ -87,6 +87,14 @@ void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+// Make an overlap rule a prod, or not.
+void TextWindow::ScreenOverlapReshapes(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsOverlapRule()) return;
+    SS.SetReshapesPoses(hc, !c->reshapesPoses);
+}
+
 // Of an overlap rule, a for its first, b for its second: just that curve, or
 // what it's part of.
 void TextWindow::ScreenOverlapSide(int link, uint32_t v) {
@@ -798,6 +806,10 @@ void TextWindow::DescribeSelection() {
                    c->reference ? "only checked, as a reference: not held"
                                 : "held, as a stop, while solving and dragging; checked "
                                   "along the moves");
+            Printf(false, "  %Fd%f%D%Ll%s  a prod: dragged, it reshapes the poses, by "
+                          "their soft values,",
+                   &ScreenOverlapReshapes, v, c->reshapesPoses ? CHECK_TRUE : CHECK_FALSE);
+            Printf(false, "       %Fdto keep it all along the moves%E");
         }
         // And whether it's shown and typed with its sign, as a position along
         // a rail; or, for how far apart two points are, made that.

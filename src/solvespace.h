@@ -829,6 +829,8 @@ public:
     // Whether a dimension's value at a pose is part of what the pose is; and
     // how many are, of a pose.
     void SetPoseDefines(hConstraint hc, int index, bool defines);
+    void SetPoseSoft(hConstraint hc, int index, bool soft);
+    void SetReshapesPoses(hConstraint hc, bool reshapes);
     int PoseDefiners(hGroup hg, int index);
     // Lock dimensions against a drag that shapes a pose, or not; false if
     // none of them could be.

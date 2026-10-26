@@ -44,6 +44,8 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         d.poseHeld   = c.poseHeld;
         d.poseDefinesOn  = c.poseDefinesOn;
         d.poseDefinesOff = c.poseDefinesOff;
+        d.poseSoftOn     = c.poseSoftOn;
+        d.poseSoftOff    = c.poseSoftOff;
         for(int i = 0; i < MAX_POSES; i++) d.poseValue[i] = c.poseValue[i];
         ms->dimensions.push_back(d);
     }
@@ -88,6 +90,7 @@ void Group::UseMotionSet(const MotionSet &ms) {
         if(c.group != h) continue;
         c.poseTaught = c.poseFree = c.poseHeld = 0;
         c.poseDefinesOn = c.poseDefinesOff = 0;
+        c.poseSoftOn = c.poseSoftOff = 0;
         for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = 0;
         for(const MotionSetDimension &d : ms.dimensions) {
             if(d.constraint != c.h.v) continue;
@@ -96,6 +99,8 @@ void Group::UseMotionSet(const MotionSet &ms) {
             c.poseHeld   = d.poseHeld;
             c.poseDefinesOn  = d.poseDefinesOn;
             c.poseDefinesOff = d.poseDefinesOff;
+            c.poseSoftOn     = d.poseSoftOn;
+            c.poseSoftOff    = d.poseSoftOff;
             for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = d.poseValue[i];
         }
         if(c.designVar && c.poseTaught) {
@@ -392,10 +397,13 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
                 std::string values;
                 for(int i = 0; i < k; i++) values += ssprintf(" %.17g", d.poseValue[i]);
                 // And which poses it defines, as chosen, if any, after all of
-                // that, which is all that a version from before reads.
-                if(d.poseDefinesOn != 0 || d.poseDefinesOff != 0) {
+                // that, which is all that a version from before reads; and
+                // then where it's soft or hard, as chosen, if anywhere.
+                bool soft = d.poseSoftOn != 0 || d.poseSoftOff != 0;
+                if(d.poseDefinesOn != 0 || d.poseDefinesOff != 0 || soft) {
                     values += ssprintf(" %d %d", d.poseDefinesOn, d.poseDefinesOff);
                 }
+                if(soft) values += ssprintf(" %d %d", d.poseSoftOn, d.poseSoftOff);
                 fprintf(f, "MotionSet.dimension=%08x %d %d %d %d%s\n", d.constraint,
                         d.poseTaught, d.poseFree, d.poseHeld, k, values.c_str());
             }
@@ -528,8 +536,10 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
             if(end == p) return false;
             p = end;
         }
-        // Then which poses it defines, as chosen, if any.
-        sscanf(p, " %d %d", &d.poseDefinesOn, &d.poseDefinesOff);
+        // Then which poses it defines, as chosen, if any; and where it's
+        // soft or hard.
+        sscanf(p, " %d %d %d %d", &d.poseDefinesOn, &d.poseDefinesOff,
+               &d.poseSoftOn, &d.poseSoftOff);
         ms.dimensions.push_back(d);
     } else if(key == "MotionSet.param") {
         unsigned h;

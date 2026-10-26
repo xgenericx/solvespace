@@ -489,6 +489,21 @@ void TextWindow::ScreenPoseDefines(int link, uint32_t v) {
     int at = g->PoseDriversTo(g->poseS);
     SS.SetPoseDefines(hc, at, !c->DefinesPose(at));
 }
+// The pose whose soft and hard values are shown: the one being edited, or
+// that the move S is in goes to.
+static int SoftShownAt(const Group *g) {
+    int editing = g->PoseEditing();
+    return (editing >= 0) ? editing : g->PoseDriversTo(g->poseS);
+}
+// Whether a prod may change a dimension's value at that pose: the other way
+// to what it does now.
+void TextWindow::ScreenPoseSoft(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanChoosePoseDriver()) return;
+    int at = SoftShownAt(SK.GetGroup(c->group));
+    SS.SetPoseSoft(hc, at, !c->SoftAtPose(at));
+}
 // Lock a dimension against a drag that shapes a pose, or not.
 void TextWindow::ScreenTogglePoseLocked(int link, uint32_t v) {
     hConstraint hc = { v };
@@ -897,7 +912,7 @@ std::string TextGridWindow::PadToColumns(const std::string &str, int cols) {
 }
 void TextWindow::ShowGroupDimensions(hGroup hg) {
     const int VALUE_COLS = 15, NUDGE_COLS = 7, DRIVES_COLS = 7, HELD_COLS = 5, FREE_COLS = 5,
-              DEFINES_COLS = 8, REF_COLS = 5, LOCK_COLS = 5, DEL_COLS = 5;
+              DEFINES_COLS = 8, SOFT_COLS = 5, REF_COLS = 5, LOCK_COLS = 5, DEL_COLS = 5;
 
     // In pose mode, which move is chosen, what each does in it, and whether
     // that's enough to make it; and a choice to show only what drives it.
@@ -916,6 +931,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         Printf(false, "   %Fgand whether its value at %c defines %c, which the move is checked to%E",
                Group::PoseName(to), Group::PoseName(to));
         Printf(false, "   %Fgarrive at (grey as by default: the joint angles, and what drives it)%E");
+        Printf(false, "   %Fgand whether a prod may change its value at %c, as soft (grey as by%E",
+               Group::PoseName(SoftShownAt(g)));
+        Printf(false, "   %Fgdefault: what only measures there)%E");
         // Too many driving or held, as from choosing one to drive before
         // letting another go: which of them could be let go instead. Or, from
         // what walking the move found, whether there are enough: with degrees
@@ -969,7 +987,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                          (posing ? PadToColumns("drives", DRIVES_COLS) +
                                    PadToColumns("held", HELD_COLS) +
                                    PadToColumns("free", FREE_COLS) +
-                                   PadToColumns("defines", DEFINES_COLS)
+                                   PadToColumns("defines", DEFINES_COLS) +
+                                   PadToColumns("soft", SOFT_COLS)
                                  : PadToColumns("ref", REF_COLS)) +
                          (lockable ? PadToColumns("lock", LOCK_COLS) : std::string()) +
                          PadToColumns("del", DEL_COLS) + "constraint";
@@ -1019,6 +1038,13 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         const char *definesBox = canDefine ? (defines ? CHECK_TRUE : CHECK_FALSE) : "";
         char definesColor =
             (canDefine && defines == c.DefinesPoseByDefault(definesAt)) ? 'g' : 'l';
+        // And whether a prod may change it at the pose shown: grey as it is
+        // by default, or as chosen.
+        int softAt = posing ? SoftShownAt(g) : -1;
+        bool canSoften = choose && c.CanBeSoftAtPose(softAt);
+        bool soft = canSoften && c.SoftAtPose(softAt);
+        const char *softBox = canSoften ? (soft ? CHECK_TRUE : CHECK_FALSE) : "";
+        char softColor = (canSoften && soft == c.SoftAtPoseByDefault(softAt)) ? 'g' : 'l';
         auto pad = [&](const char *s, int cols, bool shown) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };
@@ -1036,6 +1062,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                     heldPad = pad(held, HELD_COLS, posing),
                     freePad = pad(loose, FREE_COLS, posing),
                     definesPad = pad(definesBox, DEFINES_COLS, posing),
+                    softPad = pad(softBox, SOFT_COLS, posing),
                     checkPad = pad(check, REF_COLS, !posing);
 
         std::string desc = c.DescriptionString();
@@ -1074,6 +1101,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                       "%Fl%Lh%D%f%h%s%E%s"
                       "%Fl%Lf%D%f%h%s%E%s"
                       "%Fp%Le%D%f%h%s%E%s"
+                      "%Fp%Lo%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%h%s%E%s"
                       "%Fl%Ll%D%f%hdel%E%s"
@@ -1105,6 +1133,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                // And whether it defines the pose that the move goes to.
                definesColor, c.h.v, (&TextWindow::ScreenPoseDefines),
                (&TextWindow::ScreenHoverConstraint), definesBox, definesPad.c_str(),
+               // And whether a prod may change it there.
+               softColor, c.h.v, (&TextWindow::ScreenPoseSoft),
+               (&TextWindow::ScreenHoverConstraint), softBox, softPad.c_str(),
                // Otherwise, toggle between driving and reference.
                c.h.v,
                (&TextWindow::ScreenToggleConstraintReference),
