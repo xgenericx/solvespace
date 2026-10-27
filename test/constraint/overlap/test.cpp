@@ -956,6 +956,142 @@ TEST_CASE(broken_along_the_moves) {
     CHECK_TRUE(std::find(none.begin(), none.end(), hc) == none.end());
 }
 
+static bool Has(const std::vector<hConstraint> &list, hConstraint hc) {
+    return std::find(list.begin(), list.end(), hc) != list.end();
+}
+
+// A link that turns round the origin, by a joint angle, a quarter turn from
+// its first pose to its second, its length so at the first and the second;
+// in pose mode, at the first.
+struct TurningLink {
+    hRequest    base, link;
+    hConstraint turn, length;
+};
+static TurningLink MakeTurningLink(double length, double lengthAfter) {
+    TurningLink t;
+    hGroup hg = SS.GW.activeGroup;
+    t.base = FixedLine(Vector::From(-6, 0, 0), Vector::From(0, 0, 0));
+    t.link = AddLine(Vector::From(0, 0, 0), Vector::From(length, 0, 0));
+    Constraint::ConstrainCoincident(t.base.entity(2), t.link.entity(1));
+    t.length = AddConstraint(Constraint::Type::PT_PT_DISTANCE, t.link.entity(1), t.link.entity(2),
+                             {}, {}, length);
+    t.turn = AddConstraint(Constraint::Type::ANGLE, {}, {}, t.base.entity(0), t.link.entity(0), 0);
+    SK.GetConstraint(t.turn)->ModifyToSatisfy();
+    Regenerate();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(t.turn);
+    Constraint::MenuConstrain(Command::JOINT_ANGLE);
+    SS.GW.ClearSelection();
+    Regenerate();
+    SS.TeachPose(hg, 0);
+    SK.GetConstraint(t.turn)->valA = SK.GetConstraint(t.turn)->valA + 90;
+    SK.GetConstraint(t.length)->valA = lengthAfter;
+    Regenerate();
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    return t;
+}
+
+// Walked again; and at each step, as the walk shows it, with that point's
+// path previewed: past a limit, or a rule broken, as x, else a dot.
+static std::string WalkedFlags(hEntity shown) {
+    hGroup hg = SS.GW.activeGroup;
+    if(SS.posePreview.group != hg) {
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(shown);
+        SS.TogglePosePreview(hg);
+    }
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    std::string s;
+    int last = (SK.GetGroup(hg)->PoseCount() - 1) * SK.GetGroup(hg)->PoseSteps();
+    for(int k = 0; k <= last; k++) {
+        int j = k - SS.posePreview.firstStep;
+        bool past = j >= 0 && j < (int)SS.posePreview.flags.size() &&
+                    SS.posePreview.flags[j] == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT;
+        s += past ? 'x' : '.';
+    }
+    return s;
+}
+
+// Where a point is at a step of the walk, as last walked.
+static Vector WalkedAt(hEntity he, int k) {
+    for(size_t i = 0; i < SS.poseWalk.points.size(); i++) {
+        if(SS.poseWalk.points[i] == he) return SS.poseWalk.pointsAt[i][k];
+    }
+    return Vector::From(NAN, NAN, NAN);
+}
+
+// Whether two short lines cross, in x and y.
+static bool Cross(Vector a, Vector b, Vector c, Vector d) {
+    auto side = [](Vector p, Vector q, Vector x) {
+        return (q.x - p.x) * (x.y - p.y) - (q.y - p.y) * (x.x - p.x);
+    };
+    return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+}
+
+// Kept apart, both moving: a point that turns with the link, just ahead of
+// it, as near it as the margin and a little more at every step, and never
+// nearer between. Where the point goes from one step to the next crosses
+// where the link is at the second; but seen from the link, the point doesn't
+// move, so nothing's broken between them. And with the link getting longer as
+// it turns, which can't be seen from, as it changes shape: as the steps have
+// it, which keep to it.
+TEST_CASE(apart_between_steps_both_moving) {
+    for(double after : { 8.0, 9.0 }) {
+        CHECK_LOAD("workplane.slvs");
+        Clean();
+        TurningLink t = MakeTurningLink(8, after);
+        // Ahead of it, the way it turns.
+        WalkedFlags(t.link.entity(2));
+        double ahead = (WalkedAt(t.link.entity(2), 1).y > 0) ? 1 : -1;
+        double r = 4, d = 0.1;
+        hEntity p = AddPoint(Vector::From(sqrt(r * r - d * d), ahead * d, 0));
+        AddConstraint(Constraint::Type::PT_PT_DISTANCE, t.link.entity(1), p, {}, {}, r);
+        hConstraint off = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, p, {},
+                                        t.link.entity(0), {}, d);
+        SK.GetConstraint(off)->ModifyToSatisfy();
+        Regenerate();
+        hConstraint hc = Rule(Constraint::Type::OVERLAP_APART, p, t.link.entity(0), d / 2);
+        int last = SK.GetGroup(SS.GW.activeGroup)->PoseSteps();
+        CHECK_EQ_STR(WalkedFlags(p), std::string(last + 1, '.'));
+        CHECK_TRUE(!Has(SS.poseWalk.pastLimits[0], hc));
+        // Where it goes crosses where the link comes to, at every step.
+        for(int k = 1; k <= last; k++) {
+            CHECK_TRUE(Cross(WalkedAt(p, k - 1), WalkedAt(p, k), WalkedAt(t.link.entity(1), k),
+                             WalkedAt(t.link.entity(2), k)));
+        }
+    }
+}
+
+// Kept apart, the first fixed and the second moving: a post kept apart from
+// the link, which turns over it between two steps, too small to come near it
+// at either. Seen from the link, the post sweeps through it; so the step
+// after, as the walk comes to it, is shown broken.
+TEST_CASE(apart_between_steps_seen_from_the_second) {
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    TurningLink t = MakeTurningLink(8, 8);
+    hEntity end = t.link.entity(2);
+    int last = SK.GetGroup(SS.GW.activeGroup)->PoseSteps(), k = last / 2;
+    CHECK_EQ_STR(WalkedFlags(end), std::string(last + 1, '.'));
+    Vector a = WalkedAt(end, k), b = WalkedAt(end, k + 1);
+    double apart = a.Minus(b).Magnitude() * 6 / 8;
+    hRequest post = AddCircle(a.Plus(b).WithMagnitude(6), apart / 6, /*fixed=*/true);
+    Regenerate();
+    hConstraint hc = Rule(Constraint::Type::OVERLAP_APART, post.entity(0), t.link.entity(0));
+    std::string flags(last + 1, '.');
+    flags[k + 1] = 'x';
+    CHECK_EQ_STR(WalkedFlags(end), flags);
+    CHECK_TRUE(Has(SS.poseWalk.pastLimits[0], hc));
+    // Not at either step on its own.
+    for(int at : { k, k + 1 }) {
+        CHECK_TRUE(SS.MovePoseTo(SS.GW.activeGroup, (double)at / last));
+        CHECK_TRUE(!SS.OverlapBrokenNow(*SK.GetConstraint(hc)));
+    }
+}
+
 static std::string RowText(TextGridWindow *w, int r) {
     std::string s;
     for(int c = 0; c < TextGridWindow::MAX_COLS; c++) {
