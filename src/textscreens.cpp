@@ -2048,7 +2048,11 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::CONSTRAINT_VALUE:
             if(Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint)) {
-                if(c->ApplyEditedValue(s)) SS.GenerateAll();
+                hConstraint hc = c->h;
+                if(c->ApplyEditedValue(s)) {
+                    SS.GenerateAll();
+                    SS.PushProdsAfterEdit(hc);
+                }
             }
             break;
 

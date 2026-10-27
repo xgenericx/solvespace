@@ -1481,6 +1481,11 @@ public:
         bool                        cleared;
         double                      worst;
         int                         walks, rounds;
+        // And if asked, how long it may take, at most, in milliseconds, or 0
+        // for as long as it needs; and whether it stopped for that, before
+        // it was done, rather than because it can't be.
+        int64_t                     budget;
+        bool                        late;
     };
     bool StartPoseReshape(hGroup hg, PoseReshape *pr);
     bool StepPoseReshape(PoseReshape *pr);
@@ -1488,6 +1493,28 @@ public:
     // Its prods held all along the moves, by reshaping its poses, as one
     // change, undone as one; false if they can't all be.
     bool PushProdsClear(hGroup hg);
+    // A prod dragged: the poses reshaped at each step of the drag, from the
+    // drag's last, the least from where they were when it began, so that
+    // dragged back, they go back; and where they can't be, the prod held
+    // where they last could, as against a stop. Taught when it's let go.
+    struct {
+        bool                        active, stepping;
+        PoseReshape                 pr;
+        // Where everything was when the poses last kept the prods.
+        std::vector<double>         good;
+        // Which poses were changed, and of the prods, by how much, as said.
+        std::string                 said;
+    } prodDrag;
+    void StartProdDrag(const std::vector<hEntity> &dragged);
+    // Of the last push, by a drag or asked for, what it changed, as said.
+    std::string prodPushed;
+    std::string DescribePoseReshape(const PoseReshape &pr);
+    void StepProdDrag();
+    void EndProdDrag();
+    // Whether what's dragged, a point or a curve, is part of either side of
+    // any prod of the group.
+    bool DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged);
+    void PushProdsAfterEdit(hConstraint edited);
     // The poses where the moves are blended and a prod's broken in the blend,
     // which a prod doesn't push; as the moves are walked now.
     std::vector<int> BlendsBreakingProds(hGroup hg);
@@ -1504,6 +1531,9 @@ public:
     // that way, as across a line between them square to it, more than it
     // must be; as negative, if it isn't.
     double OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp = 0);
+    // Whether a point or a curve is part of one side of a rule: one of what
+    // it counts, or a point of one.
+    bool OverlapSideHas(const Constraint &c, bool second, hEntity he);
     bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved,
                       int set = -1);
     // All of its motion sets' sweeps together, or as it is if it has none

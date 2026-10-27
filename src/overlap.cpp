@@ -898,6 +898,21 @@ double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp, Vector *
     return v.measured ? -v.by : NAN;
 }
 
+bool SolveSpaceUI::OverlapSideHas(const Constraint &c, bool second, hEntity he) {
+    Frame f = FrameOf(c);
+    Side *s = SideOf(c, second, f, StructureStamp());
+    if(!s) return false;
+    for(hEntity h : s->curves) {
+        if(h == he) return true;
+        Entity *e = SK.entity.FindByIdNoOops(h);
+        if(!e || e->IsPoint()) continue;
+        for(int i = 0; i < ConstraintBase::CurvePoints(e); i++) {
+            if(e->point[i] == he) return true;
+        }
+    }
+    return false;
+}
+
 // The least and the most of a piece, along d: of a point, a line or an arc,
 // exactly; of a cubic, of its control points, which it's all within.
 static void ExtentAlong(const Piece &pc, Vector d, double *lo, double *hi) {

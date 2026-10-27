@@ -303,6 +303,13 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     pr->cleared = false;
     pr->worst = 0;
     pr->rounds = 0;
+    pr->late = false;
+    // Out of the time it was given, if any.
+    int64_t started = GetMilliseconds();
+    auto late = [&]() {
+        if(pr->budget > 0 && GetMilliseconds() - started > pr->budget) pr->late = true;
+        return pr->late;
+    };
     const int n = g->PoseCount(), steps = g->PoseSteps(), lastK = (n - 1) * steps;
     const size_t nv = pr->soft.size();
     std::vector<hConstraint> rules = pr->prods;
@@ -492,7 +499,7 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     }
     for(int phase = relaxing ? 0 : 1; phase < 2; phase++) {
         relax = (phase == 0);
-        for(int round = 0; round < MOST_ROUNDS; round++) {
+        for(int round = 0; round < MOST_ROUNDS && !late(); round++) {
             double worst = worstOf(base);
             pr->worst = worst;
             if(worst <= close) break;
@@ -616,7 +623,7 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     // out again, from the start, so long as it's still kept, and less. If
     // that's not kept, what it came near breaking, held too; or with nothing
     // more to hold, going less far.
-    for(int round = 0; round < MOST_ROUNDS; round++) {
+    for(int round = 0; round < MOST_ROUNDS && !late(); round++) {
         pr->rounds++;
         std::vector<Walked> more;
         std::vector<double> by;
@@ -758,15 +765,143 @@ int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg) {
     return lets;
 }
 
+// Of the soft values changed, by pose: as "B: c007 +12.1°, c008 -3.2°".
+std::string SolveSpaceUI::DescribePoseReshape(const PoseReshape &pr) {
+    Group *g = SK.group.FindByIdNoOops(pr.group);
+    if(!g || pr.now.size() != pr.soft.size()) return "";
+    std::string said;
+    for(int k = 0; k < g->PoseCount(); k++) {
+        std::string at;
+        for(size_t v = 0; v < pr.soft.size(); v++) {
+            double d = pr.now[v] - pr.from[v];
+            if(pr.soft[v].pose != k || fabs(d) < 1e-9 * max(1.0, fabs(pr.from[v]))) continue;
+            Constraint *c = SK.constraint.FindByIdNoOops(pr.soft[v].c);
+            if(!c) continue;
+            std::string by = (c->type == Constraint::Type::ANGLE)
+                                 ? SS.DegreeToString(fabs(d)) + "°"
+                                 : c->ValueIsDistance() ? SS.MmToString(fabs(d), true)
+                                                        : ssprintf("%.3f", fabs(d));
+            at += ssprintf("%s%s %s%s", at.empty() ? "" : ", ", c->Name().c_str(),
+                           (d < 0) ? "-" : "+", by.c_str());
+        }
+        if(at.empty()) continue;
+        said += ssprintf("%s%s: %s", said.empty() ? "" : "; ", g->PoseTitle(k).c_str(),
+                         at.c_str());
+    }
+    return said;
+}
+
 bool SolveSpaceUI::PushProdsClear(hGroup hg) {
     PoseReshape pr;
     if(!StartPoseReshape(hg, &pr)) return false;
     if(!StepPoseReshape(&pr)) return false;
     if(pr.now != pr.from) {
         UndoRemember();
+        prodPushed = DescribePoseReshape(pr);
         ApplyPoseReshape(pr, /*teach=*/true);
     }
     return true;
+}
+
+// A value typed: if it's of a prod, its margin, or of what it's kept from, as
+// where a post is, and that leaves a prod broken along the moves, the poses
+// pushed to keep it, once, as a drag would; undone apart from the typing.
+void SolveSpaceUI::PushProdsAfterEdit(hConstraint edited) {
+    Constraint *c = SK.constraint.FindByIdNoOops(edited);
+    if(!c) return;
+    hGroup hg = c->group;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || hg != GW.activeGroup || !g->PosesMove()) return;
+    bool ofProd = c->IsOverlapRule() && c->reshapesPoses;
+    if(!ofProd) {
+        std::vector<hEntity> of;
+        for(hEntity he : { c->ptA, c->ptB, c->entityA, c->entityB, c->entityC, c->entityD }) {
+            if(he.v) of.push_back(he);
+        }
+        ofProd = !of.empty() && DraggedIsProd(hg, of);
+    }
+    if(!ofProd) return;
+    GenerateAll();
+    UpdatePoseWalk();
+    bool broken = false;
+    for(const std::vector<hConstraint> &past : poseWalk.pastLimits) {
+        for(hConstraint hc : past) {
+            Constraint *r = SK.constraint.FindByIdNoOops(hc);
+            broken = broken || (r && r->IsOverlapRule() && r->reshapesPoses);
+        }
+    }
+    if(broken) PushProdsClear(hg);
+}
+
+bool SolveSpaceUI::DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged) {
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.IsOverlapRule() || !c.reshapesPoses) continue;
+        for(hEntity he : dragged) {
+            for(bool second : { false, true }) {
+                if(OverlapSideHas(c, second, he)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// As a drag begins, of a prod, where the poses are, and everything else.
+void SolveSpaceUI::StartProdDrag(const std::vector<hEntity> &dragged) {
+    prodDrag = {};
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    if(!g || !g->PosesMove() || !DraggedIsProd(g->h, dragged)) return;
+    if(!StartPoseReshape(g->h, &prodDrag.pr)) return;
+    prodDrag.active = true;
+    for(const Param &p : SK.param) prodDrag.good.push_back(p.val);
+}
+
+// At each step of the drag, as it's been solved there: from the poses as at
+// the last step, in no more than so long, so that the drag goes on as it
+// should; and if they can't be found to keep the prods, the prod back where
+// they last could. Out of time, as far as it got, to go on from at the next.
+void SolveSpaceUI::StepProdDrag() {
+    auto &d = prodDrag;
+    if(!d.active || d.stepping) return;
+    GraphicsWindow::Pending op = GW.pending.operation;
+    if(op != GraphicsWindow::Pending::DRAGGING_POINTS &&
+       op != GraphicsWindow::Pending::DRAGGING_RADIUS) return;
+    Group *g = SK.group.FindByIdNoOops(d.pr.group);
+    if(!g || !g->PosesMove()) return;
+    const int64_t BUDGET_MS = 30;
+    d.stepping = true;
+    PoseReshape trial = d.pr;
+    trial.budget = BUDGET_MS;
+    bool cleared = StepPoseReshape(&trial);
+    if(cleared || trial.late) {
+        trial.budget = 0;
+        d.pr = trial;
+        ApplyPoseReshape(d.pr, /*teach=*/false);
+        GenerateAll(Generate::DIRTY);
+        if(cleared) {
+            d.good.clear();
+            for(const Param &p : SK.param) d.good.push_back(p.val);
+        }
+    } else if(d.good.size() == (size_t)SK.param.n) {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = d.good[i++];
+        MarkGroupDirty(d.pr.group);
+        GenerateAll(Generate::DIRTY);
+    }
+    d.stepping = false;
+}
+
+// Let go: the poses as found taught again, which the drag's undo, remembered
+// as it began, takes back with it.
+void SolveSpaceUI::EndProdDrag() {
+    auto &d = prodDrag;
+    if(!d.active) return;
+    PoseReshape pr = d.pr;
+    d = {};
+    if(pr.now != pr.from) {
+        prodPushed = DescribePoseReshape(pr);
+        ApplyPoseReshape(pr, /*teach=*/true);
+    }
+    ScheduleShowTW();
 }
 
 } // namespace SolveSpace

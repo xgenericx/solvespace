@@ -257,6 +257,14 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
                 // We just started a drag, so remember for the undo before
                 // the drag changes anything.
                 SS.UndoRemember();
+                // And if it's of a prod, the poses go with it.
+                if(pending.operation == Pending::DRAGGING_POINTS) {
+                    std::vector<hEntity> dragged;
+                    for(const hEntity &he : pending.points) dragged.push_back(he);
+                    SS.StartProdDrag(dragged);
+                } else if(pending.operation == Pending::DRAGGING_RADIUS) {
+                    SS.StartProdDrag({ pending.circle });
+                }
             } else {
                 if(!hover.constraint.v) {
                     // That's just marquee selection, which should not cause
@@ -513,6 +521,8 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
 }
 
 void GraphicsWindow::ClearPending(bool scheduleShowTW) {
+    // A prod dragged, let go: the poses as it left them, taught.
+    SS.EndProdDrag();
     pending.points.Clear();
     pending.requests.Clear();
     pending = {};
@@ -1949,7 +1959,8 @@ void GraphicsWindow::EditControlDone(const std::string &s) {
         return;
     }
 
-    c->ApplyEditedValue(s);
+    hConstraint hc = c->h;
+    if(c->ApplyEditedValue(s)) SS.PushProdsAfterEdit(hc);
 }
 
 void GraphicsWindow::MouseScroll(double zoomMultiplyer) {

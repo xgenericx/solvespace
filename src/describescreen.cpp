@@ -87,6 +87,47 @@ void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+// The prods of the rule's group pushed clear, by the poses' soft values; and
+// if that can't be, whether a branch flip would let them be; and if it can,
+// whether a blend at a pose still breaks one, which isn't pushed.
+void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsOverlapRule()) return;
+    hGroup hg = c->group;
+    Group *g = SK.GetGroup(hg);
+    if(hg != SS.GW.activeGroup || !g->PosesMove()) {
+        Error(_("Prods push the poses of the active group, in pose mode, moving between its "
+                "poses: activate the group, and leave any pose being edited."));
+        return;
+    }
+    if(SS.PushProdsClear(hg)) {
+        std::vector<int> at = SS.BlendsBreakingProds(hg);
+        if(!at.empty()) {
+            std::string poses;
+            for(int i : at) poses += (poses.empty() ? "" : ", ") + SK.GetGroup(hg)->PoseTitle(i);
+            Message(_("The prods are pushed clear along the moves; but where the moves are "
+                      "blended, at %s, a prod is still broken. Blends aren't pushed: make the "
+                      "blend shorter, or push the prod further."), poses.c_str());
+        }
+    } else {
+        int flip = SS.FlipThatLetsProdsClear(hg);
+        if(flip >= 0) {
+            const SolveSpaceUI::BranchFlip &f = SS.branchFlips.flips[flip];
+            Message(_("The prods can't be pushed clear by the poses' soft values. Arranged "
+                      "otherwise, by the branch flip about %s and %s, made in every pose, they "
+                      "could be: select what's fixed, then Motion > Find Branch Flips of "
+                      "Selected."),
+                    SS.PosePointName(f.a, {}).c_str(), SS.PosePointName(f.b, {}).c_str());
+        } else {
+            Message(_("The prods can't be pushed clear by the poses' soft values: make more of "
+                      "them soft, at the poses either side of where a prod is broken, or move "
+                      "the prod."));
+        }
+    }
+    SS.ScheduleShowTW();
+}
+
 // Make an overlap rule a prod, or not.
 void TextWindow::ScreenOverlapReshapes(int link, uint32_t v) {
     hConstraint hc = { v };
@@ -810,6 +851,13 @@ void TextWindow::DescribeSelection() {
                           "their soft values,",
                    &ScreenOverlapReshapes, v, c->reshapesPoses ? CHECK_TRUE : CHECK_FALSE);
             Printf(false, "       %Fdto keep it all along the moves%E");
+            if(c->reshapesPoses) {
+                Printf(false, "       %Fl%Ll%D%f[push clear]%E %Fdthe poses, now%E",
+                       v, &ScreenOverlapPushClear);
+                if(!SS.prodPushed.empty()) {
+                    Printf(false, "       %Fdlast pushed: %s%E", SS.prodPushed.c_str());
+                }
+            }
         }
         // And whether it's shown and typed with its sign, as a position along
         // a rail; or, for how far apart two points are, made that.

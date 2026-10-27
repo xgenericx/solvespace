@@ -349,7 +349,10 @@ void SolveSpaceUI::Refresh() {
 		// Clear the flag so that if the call to GenerateAll is blocked by a Message or Error, 
 		// subsequent refreshes do not try to Generate again.
         scheduledGenerateAll = false;
-        GenerateAll(Generate::DIRTY, /*andFindFree=*/false, /*genForBBox=*/false);   
+        GenerateAll(Generate::DIRTY, /*andFindFree=*/false, /*genForBBox=*/false);
+        // And with a prod dragged, the poses reshaped to keep it, as it's
+        // been dragged to.
+        StepProdDrag();
     }
     // The motion window's tabs but its timing show what the property browser
     // does too, as the dimensions watched; its timing, with its plots, only

@@ -538,6 +538,7 @@ public:
     static void ScreenConstraintSigned(int link, uint32_t v);
     static void ScreenOverlapSide(int link, uint32_t v);
     static void ScreenOverlapReshapes(int link, uint32_t v);
+    static void ScreenOverlapPushClear(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);

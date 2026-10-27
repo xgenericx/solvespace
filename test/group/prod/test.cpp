@@ -716,6 +716,156 @@ TEST_CASE(prod_other_branch_found) {
     CHECK_TRUE(Least(MarginsAlong(prod)) < 0);
 }
 
+// A post, a prod, beside the way the tip goes half way from A to B, clear of
+// it; and where it would be on it.
+struct DraggedPost {
+    Prodded p;
+    hEntity centre;
+    Vector  clear, on;
+};
+
+static DraggedPost PostToDrag() {
+    DraggedPost d;
+    d.p.arm = ThreePoses();
+    double a1 = 45 * PI / 180, a2 = 82.5 * PI / 180;
+    d.on = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0)
+               .Plus(Vector::From(0.3, 0, 0));
+    d.clear = d.on.Plus(Vector::From(6, 0, 0));
+    hRequest post = Post(d.clear, 1);
+    d.centre = post.entity(1);
+    d.p.prod = Rule(Constraint::Type::OVERLAP_APART, d.p.arm.tip, post.entity(0), 0.5, true);
+    return d;
+}
+
+// The post dragged, as the mouse would, a step at a time, each step solved,
+// then the poses reshaped, as each frame of a drag is.
+static void DragPost(const DraggedPost &d, Vector to, int steps) {
+    Vector from = SK.GetEntity(d.centre)->PointGetNum();
+    for(int i = 1; i <= steps; i++) {
+        SK.GetEntity(d.centre)->PointForceTo(from.Plus(to.Minus(from).ScaledBy((double)i / steps)));
+        SS.MarkGroupDirty(SS.GW.activeGroup);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+        SS.StepProdDrag();
+    }
+}
+
+static void StartDrag(const DraggedPost &d) {
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    hEntity he = d.centre;
+    SS.GW.pending.points.Add(&he);
+    SS.UndoRemember();
+    SS.StartProdDrag({ d.centre });
+}
+
+// Dragged onto the way the tip goes, the post pushes the soft values at B,
+// the moves kept clear of it at every step of the drag; dragged back, B goes
+// back as it was; let go, B is taught as it's left, and one undo takes back
+// both the drag and the poses.
+TEST_CASE(prod_dragged_reshapes_live) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    DraggedPost d = PostToDrag();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = d.p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(Least(MarginsAlong(d.p.prod)) > 0);
+
+    StartDrag(d);
+    CHECK_TRUE(SS.prodDrag.active);
+    Vector from = d.clear;
+    for(int i = 1; i <= 12; i++) {
+        DragPost(d, from.Plus(d.on.Minus(from).ScaledBy(i / 12.0)), 1);
+        CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
+    }
+    CHECK_TRUE(SK.GetEntity(d.centre)->PointGetNum().Equals(d.on, 1e-6));
+    std::vector<double> pushed = PoseValues(arm.shoulderAngle);
+    CHECK_TRUE(fabs(pushed[1] - shoulder[1]) + fabs(PoseValues(arm.elbowAngle)[1] - elbow[1]) > 0.1);
+    CHECK_TRUE(EXACT(pushed[0] == shoulder[0] && pushed[2] == shoulder[2]));
+
+    // Back where it began: B as it was.
+    DragPost(d, d.clear, 12);
+    CHECK_TRUE(fabs(PoseValues(arm.shoulderAngle)[1] - shoulder[1]) < 1e-6);
+    CHECK_TRUE(fabs(PoseValues(arm.elbowAngle)[1] - elbow[1]) < 1e-6);
+
+    // And on again, and let go.
+    DragPost(d, d.on, 12);
+    SS.GW.ClearPending();
+    CHECK_TRUE(!SS.prodDrag.active);
+    CHECK_TRUE(!SS.prodPushed.empty());
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
+    CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
+    SS.UndoUndo();
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+    CHECK_TRUE(SK.GetEntity(d.centre)->PointGetNum().Equals(d.clear, 1e-6));
+}
+
+// With nothing soft, the post dragged onto the way the tip goes stops where
+// it would break the moves, as against a stop; and nothing's changed.
+TEST_CASE(prod_dragged_stops_where_it_cant_push) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    DraggedPost d = PostToDrag();
+    const Arm &arm = d.p.arm;
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+    StartDrag(d);
+    CHECK_TRUE(SS.prodDrag.active);
+    Vector from = d.clear;
+    for(int i = 1; i <= 12; i++) {
+        DragPost(d, from.Plus(d.on.Minus(from).ScaledBy(i / 12.0)), 1);
+        CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
+    }
+    Vector at = SK.GetEntity(d.centre)->PointGetNum();
+    CHECK_TRUE(!at.Equals(d.on, 0.5));
+    SS.GW.ClearPending();
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+}
+
+// A value typed that moves the post onto the way the tip goes pushes the
+// soft values at B, as once dragging would.
+TEST_CASE(prod_moved_by_a_value_typed_pushes) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    DraggedPost d = PostToDrag();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = d.p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    // Where the post is across, from the line through the shoulder.
+    hEntity across = Entity::NO_ENTITY;
+    for(const Entity &e : SK.entity) {
+        if(e.group == hg && e.type == Entity::Type::LINE_SEGMENT &&
+           SK.GetEntity(e.point[0])->PointGetNum().Equals(Vector::From(0, -5, 0))) {
+            across = e.h;
+        }
+    }
+    CHECK_TRUE(across.v != 0);
+    // The post's centre held by its distance from that line, not where dragged.
+    for(Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::WHERE_DRAGGED && c.ptA == d.centre) c.tag = 1;
+        else c.tag = 0;
+    }
+    SK.constraint.RemoveTagged();
+    hConstraint x = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, d.centre, {}, across, {},
+                                  d.clear.x);
+    hConstraint y = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, d.centre, {}, arm.baseLine,
+                                  {}, d.clear.y);
+    Get(x)->ModifyToSatisfy();
+    Get(y)->ModifyToSatisfy();
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->IsSolvedOkay());
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+    CHECK_TRUE(Least(MarginsAlong(d.p.prod)) > 0);
+    StubUndoMenus();
+    double was = Get(x)->valA;
+    CHECK_TRUE(Get(x)->ApplyEditedValue(ssprintf("%.6f", (was < 0 ? -1 : 1) * d.on.x)));
+    SS.GenerateAll();
+    SS.PushProdsAfterEdit(x);
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
+    CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
+}
+
 // How long pushing a prod clear takes, and how many walks of the moves, run
 // only with PROD_TIMING set: for each of the cases above.
 TEST_CASE(prod_timing) {
@@ -749,5 +899,27 @@ TEST_CASE(prod_timing) {
             fprintf(stderr, "%s: %s, %.1f ms, %d walks, %d rounds; a walk %.2f ms\n", cs.name,
                     cleared ? "cleared" : "not cleared", ms, pr.walks, pr.rounds, walkMs);
         }
+    }
+    // And a drag, each of its steps: the solve there, and then the poses.
+    for(int run = 0; run < 3; run++) {
+        CHECK_LOAD("../poses/workplane.slvs");
+        DraggedPost d = PostToDrag();
+        SS.SetPoseSoft(d.p.arm.shoulderAngle, 1, true);
+        SS.SetPoseSoft(d.p.arm.elbowAngle, 1, true);
+        StartDrag(d);
+        double most = 0, total = 0;
+        int frames = 24;
+        Vector from = d.clear;
+        for(int i = 1; i <= frames; i++) {
+            auto t0 = std::chrono::steady_clock::now();
+            DragPost(d, from.Plus(d.on.Minus(from).ScaledBy((double)i / frames)), 1);
+            double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            most = max(most, ms);
+            total += ms;
+        }
+        SS.GW.ClearPending();
+        fprintf(stderr, "dragged onto the moves, %d steps: %.1f ms a step, the longest %.1f ms\n",
+                frames, total / frames, most);
     }
 }
