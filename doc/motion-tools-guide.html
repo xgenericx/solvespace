@@ -60,6 +60,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#sets">Motion sets: several motions of one mechanism</a></li>
   <li><a href="#overlap">Overlap rules: inside, overlapping, apart, not inside</a></li>
   <li><a href="#prods">Prods: pushing the poses clear</a></li>
+  <li><a href="#obstacles">Obstacles, work areas and the push brush</a></li>
   <li><a href="#trouble">If something doesn't show</a></li>
 </ol>
 </div>
@@ -1180,7 +1181,78 @@ never adds a pose, nor bends a move between two.</p>
 </ul>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">17. If something doesn't show</h2>
+<h2 id="obstacles">17. Obstacles, work areas and the push brush</h2>
+
+<p>An <b>obstacle</b> is part of what's round the mechanism, a post or a
+fixture, which everything that moves must keep out of. A <b>work area</b> is the
+other way round: the space, a cell say, that everything that moves must keep
+inside. Neither is part of the mechanism. Draw them with the usual tools, select
+them, and choose <span class="menu">Sketch &gt; Toggle Obstacle</span> or
+<span class="menu">Sketch &gt; Toggle Work Area</span>; the same again makes them
+plain lines and curves again. Each line or curve is one of three things:
+ordinary, construction, or an obstacle (or a work area).</p>
+<ul>
+  <li>A closed loop of lines and curves, or a circle, is filled: anywhere inside
+      it counts. A line on its own is a wall.</li>
+  <li><b>Everything that moves</b> keeps out of it: every body the moves move,
+      found as the <a href="#envelope">per-body envelope</a> finds them, all
+      their lines and curves but construction ones. The base, and anything
+      else that doesn't move, isn't. Before the moves are known, with fewer
+      than two poses, it's all of the group's own lines and curves.</li>
+  <li>It's kept at every step of the moves and between the steps, as
+      <span class="menu">Keep Apart</span> is (<a href="#overlap">section
+      15</a>), in every group in pose mode that it's drawn in or comes before.
+      So the cell can be drawn once, in a group of its own before the
+      mechanism's, and every mechanism after it keeps it.</li>
+  <li>Its <b>clearance</b> is how far clear of it the moves keep, or for a work
+      area, how far in from its edge. A new one takes the clearance set in the
+      configuration, <b>clearance new obstacles and work areas keep</b>, and
+      keeps it, in the file, whatever's set later; change it on its page.</li>
+  <li>It's drawn in a style of its own, orange for an obstacle, dashed blue for
+      a work area, shaded where it's closed, with a faint outline as far out
+      as its clearance (in, for a work area); and in red while the active
+      group's moves break it. Hidden, it's still kept. Like construction, it
+      isn't exported in 2d drawings unless its style is made exportable.</li>
+  <li>One tied to the mechanism, so that it moves with the poses, isn't kept,
+      since nothing could keep out of it. Its page says so.</li>
+  <li>In 3d nothing's filled: obstacles are kept apart by their curves, and a
+      work area needs a workplane.</li>
+</ul>
+
+<h3>Its page</h3>
+<p>Select it to see, for each group that keeps it, whether the moves do, or
+where they break it and by which body, as <i>broken in A &rarr; B, by the body
+with c00a-line-segment</i>. Its clearance can be changed there, and it can be
+made the other kind, or not one at all.</p>
+
+<h3>Pushing the moves with an obstacle</h3>
+<p>Every obstacle is a prod of its own (<a href="#prods">section 16</a>). Drag
+it into the moves, or type a value that places it there, and the poses give way,
+by their soft values, by as little as they can, so that it's kept all along the
+moves. Only what's dragged must be pushed clear: any other obstacle, and any
+other rule, is kept no worse than it was. Each body is measured on its own, so
+a post that two links pass near is kept clear of both at once.</p>
+<p>Out of the moves, while a pose is shaped, an obstacle is a stop instead:
+drag the arm into it and the arm stops at its clearance; and the obstacle, even
+if nothing holds it, isn't pushed aside.</p>
+
+<h3>The push brush</h3>
+<p><span class="menu">Sketch &gt; Push Brush</span>, in pose mode with the
+poses moving, puts a circle round the mouse: an obstacle you hold.</p>
+<ul>
+  <li>Press and drag into the moves, and it pushes them out of its way, as
+      dragging an obstacle does. Pressed where the moves already go, they're
+      pushed out of the circle at once.</li>
+  <li>Let go and it's gone, the poses taught as it left them. One
+      <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back.</li>
+  <li>Hold <kbd>Shift</kbd> as you let go to leave it there, as a post: an
+      obstacle, fixed where it is, of its size.</li>
+  <li>The scroll wheel sizes it; <kbd>Ctrl</kbd> with the wheel still zooms.</li>
+  <li>It goes on until <kbd>Esc</kbd>, or another tool.</li>
+</ul>
+
+<!-- ===================================================================== -->
+<h2 id="trouble">18. If something doesn't show</h2>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>
