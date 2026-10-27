@@ -47,6 +47,13 @@ static int InsertPoseBit(int bits, int i) {
     int low = bits & ((1 << i) - 1);
     return low | ((bits >> i) << (i + 1));
 }
+// Whether the pose at from is locked, as chosen, or neither, chosen for the
+// pose at to too.
+static void CopyPoseLock(Group *g, int from, int to) {
+    int bit = 1 << to;
+    g->poseLockOn = (g->poseLockOn & ~bit) | ((g->poseLockOn >> from & 1) << to);
+    g->poseLockOff = (g->poseLockOff & ~bit) | ((g->poseLockOff >> from & 1) << to);
+}
 
 std::vector<int> Group::PoseLinked(int i) const {
     std::vector<int> linked;
@@ -253,18 +260,21 @@ void SolveSpaceUI::UnlinkPose(hGroup hg, int index) {
     std::vector<int> linked = g->PoseLinked(index);
     if(g->PoseRoot(index) == index) {
         // The rest stay linked, to the next of them, which takes the name,
-        // and where everything is at it.
+        // and where everything is at it, and whether it's locked.
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         g->poseAlias[heir] = g->poseAlias[index];
         g->poseAlias[index].clear();
         g->poseConfig[heir] = g->poseConfig[index];
+        CopyPoseLock(g, index, heir);
         g->poseLink[heir] = 0;
         for(int j : linked) {
             if(j != heir && j != index) g->poseLink[j] = g->poseId[heir];
         }
     } else {
-        // It's where the one it was linked to is, until it's changed.
+        // It's where the one it was linked to is, until it's changed; and
+        // locked or not as that is.
         g->poseConfig[index] = g->poseConfig[g->PoseRoot(index)];
+        CopyPoseLock(g, g->PoseRoot(index), index);
     }
     g->poseLink[index] = 0;
     MarkGroupDirty(hg);
@@ -420,6 +430,8 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseSoftOff    = InsertPoseBit(c.poseSoftOff, at);
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
+    g->poseLockOn  = InsertPoseBit(g->poseLockOn, at);
+    g->poseLockOff = InsertPoseBit(g->poseLockOff, at);
     // The new move to it is timed by its limits, to begin with.
     for(int i = n - 1; i >= at; i--) {
         g->poseTime[i + 1] = g->poseTime[i];
@@ -453,13 +465,14 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
     StopPosePlay();
     UndoRemember();
     // What's linked to it is linked to the next of them instead, which takes
-    // its name.
+    // its name, and its lock.
     std::vector<int> linked = g->PoseLinked(index);
     if(linked.size() > 1 && g->PoseRoot(index) == index) {
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         int heirId = g->poseId[heir];
         g->poseAlias[heir] = g->poseAlias[index];
         g->poseConfig[heir] = g->poseConfig[index];
+        CopyPoseLock(g, index, heir);
         g->poseLink[heir] = 0;
         for(int j : linked) {
             if(j != heir && j != index) g->poseLink[j] = heirId;
@@ -478,6 +491,8 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseSoftOff    = RemovePoseBit(c.poseSoftOff, index);
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
+    g->poseLockOn  = RemovePoseBit(g->poseLockOn, index);
+    g->poseLockOff = RemovePoseBit(g->poseLockOff, index);
     for(int i = index; i < Group::MAX_POSES - 1; i++) {
         g->poseTime[i] = g->poseTime[i + 1];
         g->poseAccel[i] = g->poseAccel[i + 1];
@@ -1223,9 +1238,10 @@ void SolveSpaceUI::SetPoseDefines(hConstraint hc, int index, bool defines) {
 }
 
 // Choose whether a prod may change a dimension's value at the pose at index;
-// or for a pose linked to another, the other. As it would be by default, the
-// default again. That changes nothing until a prod is dragged, so there's
-// nothing to solve again.
+// or for a pose linked to another, the other. As it would be with nothing
+// chosen, the default again, as the pose's lock has it. Not at a pose chosen
+// to be locked, where everything's hard. That changes nothing until a prod is
+// dragged, so there's nothing to solve again.
 void SolveSpaceUI::SetPoseSoft(hConstraint hc, int index, bool soft) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanBeSoftAtPose(index)) return;
@@ -1234,17 +1250,46 @@ void SolveSpaceUI::SetPoseSoft(hConstraint hc, int index, bool soft) {
                   "every pose. Unlock it to make it soft."), c->Name().c_str());
         return;
     }
+    Group *g = SK.GetGroup(c->group);
+    if(g->PoseLockChosen(index) == 1) {
+        Message(_("Pose %s is locked: a prod changes nothing at it, and everything there is "
+                  "hard. Unlock it, in the list of poses, to make what's there soft or hard."),
+                g->PoseTitle(index).c_str());
+        return;
+    }
     if(c->SoftAtPose(index) == soft) return;
     UndoRemember();
     c = SK.GetConstraint(hc);
     int bit = 1 << SK.GetGroup(c->group)->PoseRoot(index);
     c->poseSoftOn &= ~bit;
     c->poseSoftOff &= ~bit;
-    if(soft != c->SoftAtPoseByDefault(index)) {
+    if(soft != c->SoftAtPoseUnchosen(index)) {
         if(soft) {
             c->poseSoftOn |= bit;
         } else {
             c->poseSoftOff |= bit;
+        }
+    }
+    ScheduleShowTW();
+}
+
+// Choose whether a pose is locked, so that a prod changes nothing at it; or
+// for a pose linked to another, the first of them, which all of them are as.
+// As it would be by default, the default again, which follows which poses
+// are the first and last. Nothing to solve again, as for soft and hard.
+void SolveSpaceUI::SetPoseLocked(hGroup hg, int index, bool locked) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || index < 0 || index >= g->PoseCount() || g->PoseLocked(index) == locked) return;
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    int bit = 1 << g->PoseRoot(index);
+    g->poseLockOn &= ~bit;
+    g->poseLockOff &= ~bit;
+    if(locked != g->PoseLockedByDefault(index)) {
+        if(locked) {
+            g->poseLockOn |= bit;
+        } else {
+            g->poseLockOff |= bit;
         }
     }
     ScheduleShowTW();

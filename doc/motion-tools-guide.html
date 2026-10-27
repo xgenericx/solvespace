@@ -1111,9 +1111,36 @@ never adds a pose, nor bends a move between two.</p>
   <li>Choose what may change. In pose mode the dimensions table has a
       <b>soft</b> column, for the pose the move you're in goes to (or the one
       you're editing). A tick means a prod may change that dimension's value at
-      that pose. Grey ticks are the default: what drives a move to or from the
-      pose, or is held through it, is hard; what only measures there is soft,
-      unless you've ticked it to <b>define</b> the pose.</li>
+      that pose. Grey ticks are the default, and for most arms the default is
+      what you want, so a prod pushes as soon as you drag it:
+      <ul>
+        <li>the <b>joints</b> are soft;</li>
+        <li>whatever else drives a move to or from the pose, and changes from
+            pose to pose, as a tool's x and y driving it in straight lines, is
+            soft too;</li>
+        <li>a <b>mechanism constant</b>, the same at every pose, as a link's
+            length, is hard. Changed at one pose only, it would stretch the
+            link through the moves either side;</li>
+        <li>what only measures there is soft, unless you've ticked it to
+            <b>define</b> the pose.</li>
+      </ul></li>
+  <li>The first and last poses are <b>locked</b> by default, so that where
+      the motion starts and ends stays put: a prod changes nothing at a locked
+      pose. Each pose in the list of poses has a <b>lock</b> tick, grey while
+      it's the default; click it to lock a pose between, as a pick pose that
+      mustn't move, or to unlock an end. A pose linked to others, the same
+      position used again, is locked or not with them, and is locked by
+      default if any of them is the first or last.</li>
+  <li>With only <b>two poses</b>, both are the first or the last, so both are
+      locked, and a prod can't push anything until you unlock one of
+      them.</li>
+  <li>Ticks you make by hand are kept: a soft tick at an end beats its
+      default lock. The rest there stays hard, though, what only measures
+      too, so ticking just the joints at an end lets a prod turn them only
+      where the tip, say, stays put; to let all of a pose change, unlock it. A
+      lock you choose beats every tick at its pose, and while a pose is locked
+      so its soft boxes are grey and can't be ticked; unlock it and they're as
+      you left them.</li>
   <li>Drag the prod. The poses follow as you drag, and the path preview and
       envelope with them. Drag it back and they go back. Let go and the changed
       poses are taught again; one Ctrl+Z takes back the drag and the poses
@@ -1142,7 +1169,8 @@ never adds a pose, nor bends a move between two.</p>
       has a value of. Nor one that a move to the pose goes to while the move
       from it only measures it, or the other way round: changed, the two moves
       would arrive at the pose differently.</li>
-  <li>Each motion set has its own soft and hard ticks, as it has its own poses.
+  <li>Each motion set has its own soft and hard ticks, and its own locks, as
+      it has its own poses.
       A prod reshapes only the active set; the others are checked against it,
       as always.</li>
   <li>The dimensions' limits hold. Soft values stay within their own, and what
@@ -1156,8 +1184,9 @@ never adds a pose, nor bends a move between two.</p>
 <ul>
   <li>A step in the middle of a move is a mix of the two poses either side. So
       a prod pushes a whole move, and the move on the other side of the pose it
-      changes swings too. Near a pose that's hard, it can hardly push at all.
-      Soften the values at the poses on both sides of where the prod is.</li>
+      changes swings too. Near a pose that's hard, or locked, as the ends are,
+      it can hardly push at all. Soften the values, or unlock, at the poses on
+      both sides of where the prod is.</li>
   <li>Which value gives most is weighed by how much it already changes between
       the poses, so a joint that sweeps a long way gives more readily.</li>
   <li>Some prods can't be pushed clear by what's soft, whatever it does. With

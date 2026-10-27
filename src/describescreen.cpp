@@ -120,9 +120,10 @@ void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
                       "Selected."),
                     SS.PosePointName(f.a, {}).c_str(), SS.PosePointName(f.b, {}).c_str());
         } else {
-            Message(_("The prods can't be pushed clear by the poses' soft values: make more of "
-                      "them soft, at the poses either side of where a prod is broken, or move "
-                      "the prod."));
+            Message(_("The prods can't be pushed clear by the poses' soft values: unlock the "
+                      "poses either side of where a prod is broken, as the first and last are "
+                      "locked by default, or make more of their values soft, or move the "
+                      "prod."));
         }
     }
     SS.ScheduleShowTW();

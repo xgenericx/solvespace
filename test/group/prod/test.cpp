@@ -151,34 +151,44 @@ static std::string SoftAt(const Arm &arm) {
     return s;
 }
 
-// By default, what drives a move, or is held through one, to or from a pose,
-// is hard there; what only measures, soft. Chosen otherwise at a pose, just
-// there; and chosen as the default, as if never chosen at all.
+// By default, at the first and last poses, which are locked, everything's
+// hard; at the others, the joints are soft, and what only measures, but the
+// links' lengths, held the same at every pose, hard. Chosen otherwise at a
+// pose, just there, even where it's locked by default; and chosen as the
+// default, as if never chosen at all.
 TEST_CASE(soft_and_hard_by_default_and_as_chosen) {
     CHECK_LOAD("../poses/workplane.slvs");
     Arm arm = ThreePoses();
     hGroup hg = SS.GW.activeGroup;
-    CHECK_EQ_STR(SoftAt(arm), "hhh hhh hhh hhh sss sss ");
+    CHECK_EQ_STR(SoftAt(arm), "hsh hsh hhh hhh hsh hsh ");
 
-    // The shoulder soft at B; the tip's x hard at C.
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
-    SS.SetPoseSoft(arm.tipX, 2, false);
-    CHECK_EQ_STR(SoftAt(arm), "hsh hhh hhh hhh ssh sss ");
-    CHECK_TRUE(Get(arm.shoulderAngle)->poseSoftOn == 2 && Get(arm.shoulderAngle)->poseSoftOff == 0);
-    CHECK_TRUE(Get(arm.tipX)->poseSoftOn == 0 && Get(arm.tipX)->poseSoftOff == 4);
+    // The shoulder hard at B; the tip's x soft at C.
+    SS.SetPoseSoft(arm.shoulderAngle, 1, false);
+    SS.SetPoseSoft(arm.tipX, 2, true);
+    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hss hsh ");
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseSoftOn == 0 && Get(arm.shoulderAngle)->poseSoftOff == 2);
+    CHECK_TRUE(Get(arm.tipX)->poseSoftOn == 4 && Get(arm.tipX)->poseSoftOff == 0);
     // Undone, the last of them.
     SS.UndoUndo();
-    CHECK_EQ_STR(SoftAt(arm), "hsh hhh hhh hhh sss sss ");
+    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hsh hsh ");
     // Chosen back as the default, nothing's chosen.
-    SS.SetPoseSoft(arm.shoulderAngle, 1, false);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
     CHECK_TRUE(Get(arm.shoulderAngle)->poseSoftOn == 0 && Get(arm.shoulderAngle)->poseSoftOff == 0);
 
-    // The tip's x made to drive the move to B: hard at A and B, as it drives
-    // to and from them, but soft still at C.
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    // The tip's x made to drive the move to B: at B never either, since the
+    // move from B only measures it; and at A, unlocked, soft, as it moves,
+    // not the same at every pose. And the upper link's length made to drive
+    // it: hard at both still, as it's the same at every pose.
     Get(arm.tipX)->poseFree &= ~(1 << 1);
-    CHECK_EQ_STR(SoftAt(arm), "hsh hhh hhh hhh hhs sss ");
+    Get(arm.upperLength)->poseFree &= ~(1 << 1);
+    CHECK_EQ_STR(SoftAt(arm), "hsh hsh hhh hhh hhh hsh ");
+    CHECK_TRUE(!Get(arm.tipX)->CanBeSoftAtPose(1));
+    SS.SetPoseLocked(hg, 0, false);
+    CHECK_EQ_STR(SoftAt(arm), "ssh ssh hhh hhh shh ssh ");
     Get(arm.tipX)->poseFree |= (1 << 1);
+    Get(arm.upperLength)->poseFree |= (1 << 1);
+    SS.SetPoseLocked(hg, 0, true);
+    CHECK_TRUE(G()->poseLockOn == 0 && G()->poseLockOff == 0);
 
     // A design variable is never either, nor an overlap rule.
     Get(arm.upperLength)->designVar = 1;
@@ -194,19 +204,20 @@ TEST_CASE(soft_and_hard_through_poses_put_in_and_linked) {
     CHECK_LOAD("../poses/workplane.slvs");
     Arm arm = ThreePoses();
     hGroup hg = SS.GW.activeGroup;
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
-    SS.SetPoseSoft(arm.tipY, 2, false);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, false);
+    SS.SetPoseSoft(arm.tipY, 2, true);
     SS.InsertPose(hg, 0);
     CHECK_TRUE(G()->PoseCount() == 4);
-    CHECK_EQ_STR(SoftAt(arm), "hhsh hhhh hhhh hhhh ssss sssh ");
+    CHECK_EQ_STR(SoftAt(arm), "hshh hssh hhhh hhhh hssh hsss ");
     SS.DeletePose(hg, 1);
-    CHECK_EQ_STR(SoftAt(arm), "hsh hhh hhh hhh sss ssh ");
+    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hsh hss ");
 
     // C linked to A, which it's then the same as: chosen at C, it's chosen at
-    // A, the first of them, and shown at both.
+    // A, the first of them, and shown at both; and with nothing chosen at A,
+    // hard at both, as A's locked.
     CHECK_TRUE(SS.LinkPose(hg, 2, 0));
     CHECK_TRUE(G()->PoseRoot(2) == 0);
-    CHECK_TRUE(Get(arm.tipY)->SoftAtPose(2));
+    CHECK_TRUE(!Get(arm.tipY)->SoftAtPose(0) && !Get(arm.tipY)->SoftAtPose(2));
     SS.SetPoseSoft(arm.elbowAngle, 2, true);
     CHECK_TRUE(Get(arm.elbowAngle)->SoftAtPose(0) && Get(arm.elbowAngle)->SoftAtPose(2));
     CHECK_TRUE(Get(arm.elbowAngle)->poseSoftOn == 1);
@@ -234,13 +245,13 @@ TEST_CASE(soft_and_hard_saved_and_of_each_motion_set) {
     SS.SetReshapesPoses(arm.shoulderAngle, true);
     CHECK_TRUE(Get(arm.shoulderAngle)->reshapesPoses == 0);
 
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
-    SS.SetPoseSoft(arm.tipX, 2, false);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, false);
+    SS.SetPoseSoft(arm.tipX, 2, true);
     std::string chosen = SoftAt(arm);
     // A second set, a copy of the first, then its own chosen otherwise.
     CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
     CHECK_EQ_STR(SoftAt(arm), chosen);
-    SS.SetPoseSoft(arm.shoulderAngle, 1, false);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
     SS.SetPoseSoft(arm.elbowAngle, 0, true);
     std::string second = SoftAt(arm);
     CHECK_TRUE(second != chosen);
@@ -368,14 +379,15 @@ TEST_CASE(prod_pushed_clear_by_the_soft_values) {
     CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
 }
 
-// With just the shoulder soft at B, the change is the least that keeps it:
-// less, and it's broken somewhere along the moves.
+// With just the elbow soft at B, the shoulder made hard there, the change is
+// the least that keeps it: less, and it's broken somewhere along the moves.
 TEST_CASE(prod_changes_the_least) {
     CHECK_LOAD("../poses/workplane.slvs");
     Prodded p = ProddedArm(0.85, 0.4, 0.2);
     hGroup hg = SS.GW.activeGroup;
     hConstraint elbow = p.arm.elbowAngle;
-    SS.SetPoseSoft(elbow, 1, true);
+    SS.SetPoseSoft(p.arm.shoulderAngle, 1, false);
+    CHECK_TRUE(Get(elbow)->SoftAtPose(1) && !Get(p.arm.shoulderAngle)->SoftAtPose(1));
     double was = Get(elbow)->poseValue[1];
     CHECK_TRUE(SS.PushProdsClear(hg));
     double now = Get(elbow)->poseValue[1], change = now - was;
@@ -416,24 +428,26 @@ TEST_CASE(prod_changes_no_more_than_it_must) {
     CHECK_TRUE(less < 1e3 * LENGTH_EPS);
 }
 
-// With just the shoulder soft at B, that post can't be pushed clear: turning
-// the shoulder at B only slides where the tip goes through it along the moves,
-// since how far the tip is from the shoulder at each step is the elbow's,
-// which it passes either way.
+// With just the shoulder soft at B, the elbow made hard there, that post
+// can't be pushed clear: turning the shoulder at B only slides where the tip
+// goes through it along the moves, since how far the tip is from the shoulder
+// at each step is the elbow's, which it passes either way.
 TEST_CASE(prod_only_slides_along_with_the_shoulder) {
     CHECK_LOAD("../poses/workplane.slvs");
     Prodded p = ProddedArm(0.85, 0.4, 0.2);
     hGroup hg = SS.GW.activeGroup;
     hConstraint shoulder = p.arm.shoulderAngle;
-    SS.SetPoseSoft(shoulder, 1, true);
+    SS.SetPoseSoft(p.arm.elbowAngle, 1, false);
+    CHECK_TRUE(Get(shoulder)->SoftAtPose(1) && !Get(p.arm.elbowAngle)->SoftAtPose(1));
     double was = Get(shoulder)->poseValue[1];
     CHECK_FALSE(SS.PushProdsClear(hg));
     CHECK_TRUE(EXACT(Get(shoulder)->poseValue[1] == was));
 }
 
-// It can't be pushed clear by what's hard: everything hard, as by default;
-// or the joints soft at B but where the tip is there hard, which a two-link
-// arm can't keep but by bending as it does. Nothing's changed then.
+// It can't be pushed clear by what's hard: everything hard, B locked as A
+// and C are by default; or the joints soft at B, as by default, but where the
+// tip is there hard, which a two-link arm can't keep but by bending as it
+// does. Nothing's changed then.
 TEST_CASE(prod_cant_push_what_is_hard) {
     CHECK_LOAD("../poses/workplane.slvs");
     Prodded p = ProddedArm();
@@ -441,11 +455,14 @@ TEST_CASE(prod_cant_push_what_is_hard) {
     const Arm &arm = p.arm;
     std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
                         elbow = PoseValues(arm.elbowAngle);
+    SS.SetPoseLocked(hg, 1, true);
+    CHECK_EQ_STR(SoftAt(arm), "hhh hhh hhh hhh hhh hhh ");
     CHECK_FALSE(SS.PushProdsClear(hg));
     CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
 
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
-    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    SS.SetPoseLocked(hg, 1, false);
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1) && Get(arm.elbowAngle)->SoftAtPose(1));
     SS.SetPoseSoft(arm.tipX, 1, false);
     SS.SetPoseSoft(arm.tipY, 1, false);
     CHECK_FALSE(SS.PushProdsClear(hg));
@@ -471,16 +488,17 @@ TEST_CASE(prod_keeps_the_rules_that_hold) {
     CHECK_TRUE(Least(MarginsAlong(inside)) >= 0);
 }
 
-// A pose linked to another changes with it: C the same as A, both soft, the
-// post on the way from A to B, and B hard.
+// A pose linked to another changes with it: C the same as A, both unlocked,
+// and so soft, the post on the way from A to B, and B locked.
 TEST_CASE(prod_moves_linked_poses_together) {
     CHECK_LOAD("../poses/workplane.slvs");
     Prodded p = ProddedArm();
     hGroup hg = SS.GW.activeGroup;
     const Arm &arm = p.arm;
     CHECK_TRUE(SS.LinkPose(hg, 2, 0));
-    SS.SetPoseSoft(arm.shoulderAngle, 0, true);
-    SS.SetPoseSoft(arm.elbowAngle, 0, true);
+    SS.SetPoseLocked(hg, 2, false);
+    SS.SetPoseLocked(hg, 1, true);
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(0) && Get(arm.elbowAngle)->SoftAtPose(2));
     std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
     CHECK_TRUE(SS.PushProdsClear(hg));
     CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
@@ -532,16 +550,14 @@ static double Most(const std::vector<double> &v) {
 
 // Locked against drags, it's hard for prods too, at every pose, and can't be
 // made soft: the elbow alone pushes the post clear, the shoulder as it was.
-// What only measures is soft by default, unless it's chosen to define the
-// pose, which makes it hard there by default.
+// What only measures is soft by default, at a pose that isn't locked, unless
+// it's chosen to define the pose, which makes it hard there by default.
 TEST_CASE(prod_lock_and_defines_make_it_hard) {
     CHECK_LOAD("../poses/workplane.slvs");
     Prodded p = ProddedArm(0.85, 0.4, 0.2);
     hGroup hg = SS.GW.activeGroup;
     const Arm &arm = p.arm;
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
-    SS.SetPoseSoft(arm.elbowAngle, 1, true);
-    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1));
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1) && Get(arm.elbowAngle)->SoftAtPose(1));
     Get(arm.shoulderAngle)->poseLocked = 1;
     CHECK_TRUE(!Get(arm.shoulderAngle)->SoftAtPose(1));
     int was = Get(arm.shoulderAngle)->poseSoftOn;
@@ -556,6 +572,9 @@ TEST_CASE(prod_lock_and_defines_make_it_hard) {
     CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1) && Get(arm.tipY)->SoftAtPose(1));
     SS.SetPoseDefines(arm.tipX, 1, true);
     CHECK_TRUE(!Get(arm.tipX)->SoftAtPose(1) && Get(arm.tipY)->SoftAtPose(1));
+    // At C, hard while it's locked, as it is by default; unlocked, soft.
+    CHECK_TRUE(!Get(arm.tipX)->SoftAtPose(2));
+    SS.SetPoseLocked(hg, 2, false);
     CHECK_TRUE(Get(arm.tipX)->SoftAtPose(2));
 }
 
@@ -705,9 +724,10 @@ TEST_CASE(prod_broken_in_a_blend_is_found) {
 
 // The arm driven by where its tip is, its joints free: the tip goes straight
 // from pose to pose, and the elbow could be bent either way, a branch flip.
-// A post on the way the elbow goes, everything hard, can't be pushed clear;
-// with the elbow bent the other way, in every pose, it's clear: that flip's
-// found, and nothing's changed after, nor anything to undo.
+// A post on the way the elbow goes, everything hard, B locked as A and C are
+// by default, can't be pushed clear; with the elbow bent the other way, in
+// every pose, it's clear: that flip's found, and nothing's changed after, nor
+// anything to undo.
 TEST_CASE(prod_other_branch_found) {
     CHECK_LOAD("../poses/workplane.slvs");
     Arm arm = ThreePoses();
@@ -733,6 +753,9 @@ TEST_CASE(prod_other_branch_found) {
     hConstraint prod = Rule(Constraint::Type::OVERLAP_APART, arm.elbow, post.entity(0), 0.2, true);
     CHECK_TRUE(Least(MarginsAlong(prod)) < 0);
     std::vector<double> tipX = PoseValues(arm.tipX), elbow = PoseValues(arm.elbowAngle);
+    // The tip, driving and moving, is soft at B by default.
+    CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1));
+    SS.SetPoseLocked(hg, 1, true);
 
     CHECK_FALSE(SS.PushProdsClear(hg));
     int undoable = SS.undo.cnt;
@@ -830,12 +853,14 @@ TEST_CASE(prod_dragged_reshapes_live) {
     CHECK_TRUE(SK.GetEntity(d.centre)->PointGetNum().Equals(d.clear, 1e-6));
 }
 
-// With nothing soft, the post dragged onto the way the tip goes stops where
-// it would break the moves, as against a stop; and nothing's changed.
+// With nothing soft, B locked as A and C are by default, the post dragged
+// onto the way the tip goes stops where it would break the moves, as against
+// a stop; and nothing's changed.
 TEST_CASE(prod_dragged_stops_where_it_cant_push) {
     CHECK_LOAD("../poses/workplane.slvs");
     DraggedPost d = PostToDrag();
     const Arm &arm = d.p.arm;
+    SS.SetPoseLocked(SS.GW.activeGroup, 1, true);
     std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
     StartDrag(d);
     CHECK_TRUE(SS.prodDrag.active);
@@ -1056,6 +1081,296 @@ TEST_CASE(prod_pushed_clear_between_steps) {
     CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder || PoseValues(arm.elbowAngle) != elbow);
 }
 
+// Whether each pose is locked: l or u, as by default; L or U, as chosen.
+static std::string LocksAt() {
+    std::string s;
+    for(int i = 0; i < G()->PoseCount(); i++) {
+        char c = G()->PoseLocked(i) ? 'l' : 'u';
+        s += (G()->PoseLockChosen(i) >= 0) ? (char)toupper(c) : c;
+    }
+    return s;
+}
+
+// By default the first and last poses are locked, with nothing chosen: there,
+// everything's hard, though the joints would be soft by their own default.
+// Elsewhere, the joints are soft, and what only measures; the links' lengths,
+// the same at every pose, are hard, even where nothing's locked.
+TEST_CASE(pose_locks_by_default_the_first_and_last) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_EQ_STR(LocksAt(), "lul");
+    CHECK_TRUE(G()->poseLockOn == 0 && G()->poseLockOff == 0);
+    for(int i : { 0, 2 }) {
+        CHECK_TRUE(G()->PoseLockedByDefault(i) && G()->PoseLockChosen(i) < 0);
+        CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPoseByDefault(i));
+        CHECK_TRUE(!Get(arm.shoulderAngle)->SoftAtPoseUnchosen(i));
+        CHECK_TRUE(!Get(arm.shoulderAngle)->SoftAtPose(i));
+    }
+    CHECK_TRUE(!G()->PoseLockedByDefault(1) && Get(arm.shoulderAngle)->SoftAtPoseUnchosen(1));
+    CHECK_EQ_STR(SoftAt(arm), "hsh hsh hhh hhh hsh hsh ");
+
+    // Both ends unlocked, as chosen: soft there too, as by their own default.
+    SS.SetPoseLocked(hg, 0, false);
+    SS.SetPoseLocked(hg, 2, false);
+    CHECK_EQ_STR(LocksAt(), "UuU");
+    CHECK_TRUE(G()->poseLockOn == 0 && G()->poseLockOff == 5);
+    CHECK_EQ_STR(SoftAt(arm), "sss sss hhh hhh sss sss ");
+    // Locked again, the default again, as if never chosen.
+    SS.SetPoseLocked(hg, 2, true);
+    CHECK_EQ_STR(LocksAt(), "Uul");
+    CHECK_TRUE(G()->poseLockOn == 0 && G()->poseLockOff == 1);
+    // And B locked, as chosen: hard at every pose but A.
+    SS.SetPoseLocked(hg, 1, true);
+    CHECK_EQ_STR(LocksAt(), "ULl");
+    CHECK_TRUE(G()->poseLockOn == 2);
+    CHECK_EQ_STR(SoftAt(arm), "shh shh hhh hhh shh shh ");
+    // Undone, one at a time.
+    SS.UndoUndo();
+    CHECK_EQ_STR(LocksAt(), "Uul");
+    SS.UndoUndo();
+    CHECK_EQ_STR(LocksAt(), "UuU");
+}
+
+// A soft tick by hand beats the lock a pose has by default, as the first or
+// last. But a lock chosen beats every tick at the pose, which can't then be
+// changed; unlocked, they're as they were.
+TEST_CASE(pose_lock_and_ticks_by_hand) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    // At A, locked by default, the shoulder ticked soft, but not the elbow.
+    SS.SetPoseSoft(arm.shoulderAngle, 0, true);
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(0) && Get(arm.shoulderAngle)->poseSoftOn == 1);
+    CHECK_TRUE(!Get(arm.elbowAngle)->SoftAtPose(0));
+    // At B, the tip's x chosen to define it, and so hard by default, ticked
+    // soft.
+    SS.SetPoseDefines(arm.tipX, 1, true);
+    CHECK_TRUE(!Get(arm.tipX)->SoftAtPose(1));
+    SS.SetPoseSoft(arm.tipX, 1, true);
+    CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1) && Get(arm.tipX)->poseSoftOn == 2);
+
+    // B locked: everything there hard, ticked or not.
+    SS.SetPoseLocked(hg, 1, true);
+    CHECK_EQ_STR(LocksAt(), "lLl");
+    CHECK_TRUE(G()->poseLockOn == 2 && G()->poseLockOff == 0);
+    CHECK_TRUE(!Get(arm.tipX)->SoftAtPose(1));
+    CHECK_TRUE(!Get(arm.shoulderAngle)->SoftAtPose(1) && !Get(arm.elbowAngle)->SoftAtPose(1));
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(0));
+    // Nor can anything there be ticked now, either way.
+    int undoable = SS.undo.cnt;
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    SS.SetPoseSoft(arm.tipX, 1, false);
+    CHECK_TRUE(SS.undo.cnt == undoable);
+    CHECK_TRUE(Get(arm.tipX)->poseSoftOn == 2 && Get(arm.tipX)->poseSoftOff == 0);
+    CHECK_TRUE(Get(arm.elbowAngle)->poseSoftOn == 0 && Get(arm.elbowAngle)->poseSoftOff == 0);
+
+    // Unlocked, as ticked, and as by default.
+    SS.SetPoseLocked(hg, 1, false);
+    CHECK_EQ_STR(LocksAt(), "lul");
+    CHECK_TRUE(G()->poseLockOn == 0 && G()->poseLockOff == 0);
+    CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1));
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1) && Get(arm.elbowAngle)->SoftAtPose(1));
+    // Undone, locked again; and again, as before it was.
+    SS.UndoUndo();
+    CHECK_EQ_STR(LocksAt(), "lLl");
+    CHECK_TRUE(!Get(arm.tipX)->SoftAtPose(1));
+    SS.UndoUndo();
+    CHECK_EQ_STR(LocksAt(), "lul");
+    CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1));
+}
+
+// The arm taught at two poses, A and B, by its joints, in pose mode.
+static Arm TwoPoses() {
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 30);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    return arm;
+}
+
+// With just two poses, each is the first or the last, and so locked: a prod
+// can push nothing, till one's unlocked; then it pushes that one's joints, and
+// the other's are as they were.
+TEST_CASE(pose_locks_of_two_poses) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = TwoPoses();
+    hGroup hg = SS.GW.activeGroup;
+    hRequest post = Post(TipAt(0.85).Plus(Vector::From(0.12, 0, 0)), 0.4);
+    hConstraint prod = Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0.2, true);
+    CHECK_EQ_STR(LocksAt(), "ll");
+    CHECK_TRUE(Least(MarginsAlong(prod)) < -0.2);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+
+    SS.SetPoseLocked(hg, 1, false);
+    CHECK_EQ_STR(LocksAt(), "lU");
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(prod)) >= 0);
+    std::vector<double> shoulderNow = PoseValues(arm.shoulderAngle),
+                        elbowNow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(EXACT(shoulderNow[0] == shoulder[0] && elbowNow[0] == elbow[0]));
+    CHECK_TRUE(fabs(shoulderNow[1] - shoulder[1]) + fabs(elbowNow[1] - elbow[1]) > 0.1);
+}
+
+// Of poses linked, the same position used again, chosen at the first of them,
+// and shown at all; locked by default if any of them is the first or last.
+// And unlinked, or the first of them deleted, it's as it was, at each.
+TEST_CASE(pose_locks_of_linked_poses) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    // B linked to A, the first: locked by default, as A is. Unlocked at B,
+    // that's chosen at A, and both are.
+    CHECK_TRUE(SS.LinkPose(hg, 1, 0));
+    CHECK_EQ_STR(LocksAt(), "lll");
+    CHECK_TRUE(G()->PoseLockedByDefault(1));
+    SS.SetPoseLocked(hg, 1, false);
+    CHECK_EQ_STR(LocksAt(), "UUl");
+    CHECK_TRUE(G()->poseLockOn == 0 && G()->poseLockOff == 1);
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(0) && Get(arm.shoulderAngle)->SoftAtPose(1));
+    SS.UndoUndo();
+    SS.UndoUndo();
+    CHECK_EQ_STR(LocksAt(), "lul");
+    CHECK_TRUE(!G()->PoseIsLinked(1));
+
+    // A pose put in after B, where the group is, and linked to B: both
+    // between the first and the last, and so unlocked by default. Locked at
+    // the one put in, it's chosen at B, and both are.
+    SS.InsertPose(hg, 1);
+    CHECK_EQ_STR(LocksAt(), "luul");
+    CHECK_TRUE(SS.LinkPose(hg, 2, 1));
+    CHECK_EQ_STR(LocksAt(), "luul");
+    SS.SetPoseLocked(hg, 2, true);
+    CHECK_EQ_STR(LocksAt(), "lLLl");
+    CHECK_TRUE(G()->poseLockOn == 2 && G()->poseLockOff == 0);
+    CHECK_TRUE(!Get(arm.shoulderAngle)->SoftAtPose(1) && !Get(arm.shoulderAngle)->SoftAtPose(2));
+    // Unlinked, it's locked still, as it was, as chosen of its own.
+    SS.UnlinkPose(hg, 2);
+    CHECK_EQ_STR(LocksAt(), "lLLl");
+    CHECK_TRUE(G()->poseLockOn == 6);
+    // Unlocked of its own, then linked again, as B; and B deleted, it's the
+    // first of those linked no more, and has B's lock.
+    SS.SetPoseLocked(hg, 2, false);
+    CHECK_EQ_STR(LocksAt(), "lLul");
+    CHECK_TRUE(SS.LinkPose(hg, 2, 1));
+    CHECK_EQ_STR(LocksAt(), "lLLl");
+    SS.DeletePose(hg, 1);
+    CHECK_EQ_STR(LocksAt(), "lLl");
+    CHECK_TRUE(G()->poseLockOn == 2 && G()->poseLockOff == 0);
+}
+
+// A pose put in, or deleted, takes its lock with it, as what's chosen at it;
+// and by default the first and last are locked, whichever they are now.
+TEST_CASE(pose_locks_through_poses_put_in_and_deleted) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseLocked(hg, 1, true);
+    SS.SetPoseLocked(hg, 2, false);
+    CHECK_EQ_STR(LocksAt(), "lLU");
+    // One after C: the last now, locked by default; and C, between, unlocked
+    // as chosen.
+    SS.InsertPose(hg, 2);
+    CHECK_EQ_STR(LocksAt(), "lLUl");
+    CHECK_TRUE(G()->poseLockOn == 2 && G()->poseLockOff == 4);
+    // And one after A.
+    SS.InsertPose(hg, 0);
+    CHECK_EQ_STR(LocksAt(), "luLUl");
+    CHECK_TRUE(G()->poseLockOn == 4 && G()->poseLockOff == 8);
+    // A deleted: the one put in after it the first now, locked by default.
+    SS.DeletePose(hg, 0);
+    CHECK_EQ_STR(LocksAt(), "lLUl");
+    CHECK_TRUE(G()->poseLockOn == 2 && G()->poseLockOff == 4);
+    // The last deleted: C the last now, but unlocked as chosen.
+    SS.DeletePose(hg, 3);
+    CHECK_EQ_STR(LocksAt(), "lLU");
+    SS.UndoUndo();
+    CHECK_EQ_STR(LocksAt(), "lLUl");
+}
+
+// Saved and loaded again, the locks chosen, the group's own and each motion
+// set's, which has its own, as it has its own poses: each written on the line
+// of which poses it has, after them, which is all that a version from before
+// reads. A file without any doesn't mention them.
+TEST_CASE(pose_locks_saved_and_of_each_motion_set) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "locks.slvs", "out");
+    std::string data;
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(ReadFile(path, &data));
+    CHECK_TRUE(data.find("poseLock") == std::string::npos);
+
+    SS.SetPoseLocked(hg, 1, true);
+    SS.SetPoseLocked(hg, 2, false);
+    CHECK_EQ_STR(LocksAt(), "lLU");
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    CHECK_EQ_STR(LocksAt(), "lLU");
+    SS.SetPoseLocked(hg, 1, false);
+    SS.SetPoseLocked(hg, 0, false);
+    CHECK_EQ_STR(LocksAt(), "UuU");
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_EQ_STR(LocksAt(), "lLU");
+
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(ReadFile(path, &data));
+    CHECK_TRUE(data.find("Group.poseLockOn=2\n") != std::string::npos);
+    CHECK_TRUE(data.find("Group.poseLockOff=4\n") != std::string::npos);
+    CHECK_TRUE(data.find("MotionSet.posesTaught=7 2 4\n") != std::string::npos);
+    CHECK_TRUE(data.find("MotionSet.posesTaught=7 0 5\n") != std::string::npos);
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_EQ_STR(LocksAt(), "lLU");
+    CHECK_TRUE(SS.SwitchMotionSet(SS.GW.activeGroup, 1));
+    CHECK_EQ_STR(LocksAt(), "UuU");
+    CHECK_TRUE(SS.SwitchMotionSet(SS.GW.activeGroup, 0));
+    CHECK_EQ_STR(LocksAt(), "lLU");
+}
+
+// With the defaults alone, nothing ticked: a post on the way from A to B is
+// pushed clear by B's joints, and nothing else changes, A's nor C's, nor the
+// links' lengths, exactly. With B locked too, it can't be, and nothing's
+// changed.
+TEST_CASE(prod_pushed_clear_by_the_defaults) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) < -0.5);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle),
+                        upper = PoseValues(arm.upperLength),
+                        lower = PoseValues(arm.lowerLength);
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    std::vector<double> shoulderNow = PoseValues(arm.shoulderAngle),
+                        elbowNow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(EXACT(shoulderNow[0] == shoulder[0] && shoulderNow[2] == shoulder[2]));
+    CHECK_TRUE(EXACT(elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
+    CHECK_TRUE(PoseValues(arm.upperLength) == upper);
+    CHECK_TRUE(PoseValues(arm.lowerLength) == lower);
+    CHECK_TRUE(fabs(shoulderNow[1] - shoulder[1]) + fabs(elbowNow[1] - elbow[1]) > 0.1);
+
+    SS.UndoUndo();
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    SS.SetPoseLocked(hg, 1, true);
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+    CHECK_TRUE(PoseValues(arm.upperLength) == upper);
+    CHECK_TRUE(PoseValues(arm.lowerLength) == lower);
+}
+
 // How long a whole walk of the moves takes, the least of many, with rules
 // along it, run only with WALK_TIMING set: the arm, with the tip kept apart
 // from a post, kept inside the region with a notch, and its lower link kept
@@ -1139,8 +1454,8 @@ TEST_CASE(prod_timing) {
             CHECK_LOAD("../poses/workplane.slvs");
             Prodded p = ProddedArm(cs.u, cs.r, cs.margin);
             hGroup hg = SS.GW.activeGroup;
-            if(cs.shoulder) SS.SetPoseSoft(p.arm.shoulderAngle, 1, true);
-            if(cs.elbow) SS.SetPoseSoft(p.arm.elbowAngle, 1, true);
+            SS.SetPoseSoft(p.arm.shoulderAngle, 1, cs.shoulder);
+            SS.SetPoseSoft(p.arm.elbowAngle, 1, cs.elbow);
             auto t0 = std::chrono::steady_clock::now();
             SolveSpaceUI::PoseReshape pr;
             SS.StartPoseReshape(hg, &pr);

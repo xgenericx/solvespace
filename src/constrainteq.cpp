@@ -543,28 +543,60 @@ bool ConstraintBase::CanBeSoftAtPose(int index) const {
     return true;
 }
 
-// By default, soft only where it only measures: free in the move to the
-// pose, and in the move from it. What drives a move, or is held through it,
-// is what the pose is taught as; and so is what only measures, if it's
-// chosen as part of what the pose is, but for a joint angle, which is so by
-// default only to tell which way it's bent.
+// By default, whatever the pose's lock: where it only measures, free in the
+// move to the pose and in the move from it, soft, unless it's chosen as part
+// of what the pose is, but for a joint angle, which is so by default only to
+// tell which way it's bent. And what the moves take from the pose, driving a
+// move to or from it, or a reference held from it: soft if it's a joint
+// angle, or if it moves, not the same at every pose; but hard if it's the
+// same at every pose, as a link's length is, which changed at one pose only
+// would stretch the link through the moves. What's held at its own value is
+// hard. Of a pose linked to others, as at any of them.
 bool ConstraintBase::SoftAtPoseByDefault(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
     Group *g = SK.GetGroup(group);
-    for(int to : { index, index + 1 }) {
-        if(to < 1 || to >= g->PoseCount()) continue;
-        if(PoseStateIn(to) != POSE_FREE) return false;
+    int n = g->PoseCount(), root = g->PoseRoot(index);
+    bool measures = true, used = false;
+    for(int q = 0; q < n; q++) {
+        if(g->PoseRoot(q) != root) continue;
+        for(int to : { q, q + 1 }) {
+            if(to < 1 || to >= n) continue;
+            int state = PoseStateIn(to);
+            if(state != POSE_FREE) measures = false;
+            if(state == POSE_DRIVES || (state == POSE_HELD && reference && to == q + 1)) {
+                used = true;
+            }
+        }
     }
-    return IsJointAngle() || !DefinesPose(index);
+    if(measures) return IsJointAngle() || !DefinesPose(index);
+    if(!used) return false;
+    if(IsJointAngle()) return true;
+    for(int q = 1; q < n; q++) {
+        if(fabs(poseValue[q] - poseValue[0]) > 1e-9 * (1 + fabs(poseValue[0]))) return true;
+    }
+    return false;
 }
 
-// And one locked against drags is hard: a prod is a drag too.
+// And one locked against drags is hard: a prod is a drag too; and so is
+// everything at a pose chosen to be locked. Otherwise as chosen at the pose,
+// even where it's locked by default, as the first and last are; or if not,
+// as it is with nothing chosen.
 bool ConstraintBase::SoftAtPose(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
     if(LockedAgainstProds()) return false;
-    int bit = 1 << SK.GetGroup(group)->PoseRoot(index);
+    const Group *g = SK.GetGroup(group);
+    if(g->PoseLockChosen(index) == 1) return false;
+    int bit = 1 << g->PoseRoot(index);
     if(poseSoftOn & bit) return true;
     if(poseSoftOff & bit) return false;
+    return SoftAtPoseUnchosen(index);
+}
+
+// With nothing chosen at the pose: hard where the pose is locked, by
+// default or as chosen; or else by default.
+bool ConstraintBase::SoftAtPoseUnchosen(int index) const {
+    if(!CanBeSoftAtPose(index)) return false;
+    if(SK.GetGroup(group)->PoseLocked(index)) return false;
     return SoftAtPoseByDefault(index);
 }
 

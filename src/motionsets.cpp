@@ -33,6 +33,8 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         ms->poseAlias[i] = poseAlias[i];
         ms->poseConfig[i] = poseConfig[i];
     }
+    ms->poseLockOn  = poseLockOn;
+    ms->poseLockOff = poseLockOff;
     for(int i = 0; i < MAX_POINT_MOTIONS; i++) ms->pointMotion[i] = pointMotion[i];
     for(const Constraint &c : SK.constraint) {
         if(c.group != h) continue;
@@ -85,6 +87,8 @@ void Group::UseMotionSet(const MotionSet &ms) {
         poseAlias[i] = ms.poseAlias[i];
         poseConfig[i] = ms.poseConfig[i];
     }
+    poseLockOn  = ms.poseLockOn;
+    poseLockOff = ms.poseLockOff;
     for(int i = 0; i < MAX_POINT_MOTIONS; i++) pointMotion[i] = ms.pointMotion[i];
     for(Constraint &c : SK.constraint) {
         if(c.group != h) continue;
@@ -369,7 +373,14 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
             const Group::MotionSet &ms = g.motionSets[set];
             fprintf(f, "MotionSet.group=%08x\n", g.h.v);
             if(!ms.name.empty()) fprintf(f, "MotionSet.name=%s\n", ms.name.c_str());
-            fprintf(f, "MotionSet.posesTaught=%d\n", ms.posesTaught);
+            // And which poses are locked, as chosen, if any, after that, which
+            // is all that a version from before reads.
+            if(ms.poseLockOn != 0 || ms.poseLockOff != 0) {
+                fprintf(f, "MotionSet.posesTaught=%d %d %d\n", ms.posesTaught, ms.poseLockOn,
+                        ms.poseLockOff);
+            } else {
+                fprintf(f, "MotionSet.posesTaught=%d\n", ms.posesTaught);
+            }
             fprintf(f, "MotionSet.poseS=%.17g\n", ms.poseS);
             for(int i = 0; i < Group::MAX_POSES; i++) {
                 if(ms.poseTime[i] == 0 && ms.poseAccel[i] == 0 && ms.poseJerk[i] == 0 &&
@@ -490,7 +501,9 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
     } else if(key == "MotionSet.name") {
         ms.name = val;
     } else if(key == "MotionSet.posesTaught") {
+        // Then which poses are locked, as chosen, if any.
         ms.posesTaught = atoi(val);
+        sscanf(val, "%*d %d %d", &ms.poseLockOn, &ms.poseLockOff);
     } else if(key == "MotionSet.poseS") {
         ms.poseS = atof(val);
     } else if(key == "MotionSet.pose") {

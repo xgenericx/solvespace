@@ -279,6 +279,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.poseIdT",           'd',    &(SS.sv.g.poseId[19])         },
     { 'g',  "Group.poseLinkT",         'd',    &(SS.sv.g.poseLink[19])       },
     { 'g',  "Group.poseAliasT",        'S',    &(SS.sv.g.poseAlias[19])      },
+    { 'g',  "Group.poseLockOn",         'd',    &(SS.sv.g.poseLockOn)         },
+    { 'g',  "Group.poseLockOff",        'd',    &(SS.sv.g.poseLockOff)        },
     { 'g',  "Group.pointMotionA.point", 'x',    &(SS.sv.g.pointMotion[0].point.v)  },
     { 'g',  "Group.pointMotionA.follow",'d',    &(SS.sv.g.pointMotion[0].follow)   },
     { 'g',  "Group.pointMotionA.speed", 'f',    &(SS.sv.g.pointMotion[0].maxSpeed) },

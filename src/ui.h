@@ -636,6 +636,7 @@ public:
     static void ScreenPoseSelectMoving(int link, uint32_t v);
     static void ScreenPoseInsert(int link, uint32_t v);
     static void ScreenPoseDelete(int link, uint32_t v);
+    static void ScreenPoseLock(int link, uint32_t v);
     static void ScreenPoseState(int link, uint32_t v);
     static void ScreenPoseDefines(int link, uint32_t v);
     static void ScreenTogglePoseLocked(int link, uint32_t v);

@@ -330,6 +330,32 @@ public:
     // A name of its own for a pose, as HOME; that of the first of those
     // linked, for all of them. Empty for none.
     std::string poseAlias[MAX_POSES];
+    // Whether a pose is locked, so that a prod changes nothing at it: as
+    // chosen for it, a bit in poseLockOn for locked, or in poseLockOff for
+    // not; or if neither, by default, locked if it, or any pose linked with
+    // it, is the first or the last, which the moves start and end at. Of a
+    // pose linked to another, as chosen for the first of them.
+    int         poseLockOn;
+    int         poseLockOff;
+    // As chosen: 1 for locked, 0 for not, -1 for neither.
+    int PoseLockChosen(int i) const {
+        if(i < 0 || i >= MAX_POSES) return -1;
+        int bit = 1 << PoseRoot(i);
+        if(poseLockOn & bit) return 1;
+        if(poseLockOff & bit) return 0;
+        return -1;
+    }
+    bool PoseLockedByDefault(int i) const {
+        int n = PoseCount(), root = PoseRoot(i);
+        for(int q = 0; q < n; q++) {
+            if((q == 0 || q == n - 1) && PoseRoot(q) == root) return true;
+        }
+        return false;
+    }
+    bool PoseLocked(int i) const {
+        int chosen = PoseLockChosen(i);
+        return (chosen >= 0) ? (chosen == 1) : PoseLockedByDefault(i);
+    }
     // Not saved: while held where two moves are blended, the pose between
     // them, and the time there, and the values that the joints are driven to.
     int         poseBlendAt;
@@ -386,6 +412,7 @@ public:
         int                             poseLaw[MAX_POSES], poseId[MAX_POSES];
         int                             poseLink[MAX_POSES];
         std::string                     poseAlias[MAX_POSES];
+        int                             poseLockOn, poseLockOff;
         PointMotion                     pointMotion[MAX_POINT_MOTIONS];
         std::vector<MotionSetDimension> dimensions;
         // And where the group's lines and points were, solved, as it was
@@ -1095,8 +1122,10 @@ public:
     // And whether a prod, an overlap rule that reshapes the poses, may change
     // its value at a pose, as soft, to keep the rule along the moves; or keeps
     // it as it is, as hard. As chosen for the pose, a bit in poseSoftOn for
-    // soft, or in poseSoftOff for hard; or if neither, by default: hard if it
-    // drives or is held in a move to or from the pose, soft if it only
+    // soft, or in poseSoftOff for hard; or if neither, by default: hard at a
+    // pose that's locked; else, of what drives a move to or from the pose, or
+    // is held from it, soft if it's a joint angle, or isn't the same at every
+    // pose, and hard if it is, as a link's length; and soft if it only
     // measures there.
     int         poseSoftOn;
     int         poseSoftOff;
@@ -1325,9 +1354,11 @@ public:
     bool DefinesPoseByDefault(int index) const;
     // Whether a prod may change its value at the pose at index, as chosen, or
     // by default; of a pose linked to another, as chosen for the other. And
-    // whether that can be chosen.
+    // whether that can be chosen. By default, as the pose's lock has it, or
+    // with no lock.
     bool CanBeSoftAtPose(int index) const;
     bool SoftAtPose(int index) const;
+    bool SoftAtPoseUnchosen(int index) const;
     bool SoftAtPoseByDefault(int index) const;
     bool InDefinitionCheck(int *index) const;
     bool HasAllPoses() const;

@@ -830,6 +830,8 @@ public:
     // how many are, of a pose.
     void SetPoseDefines(hConstraint hc, int index, bool defines);
     void SetPoseSoft(hConstraint hc, int index, bool soft);
+    // Whether a prod may change anything at a pose, or it's locked.
+    void SetPoseLocked(hGroup hg, int index, bool locked);
     void SetReshapesPoses(hConstraint hc, bool reshapes);
     int PoseDefiners(hGroup hg, int index);
     // Lock dimensions against a drag that shapes a pose, or not; false if
