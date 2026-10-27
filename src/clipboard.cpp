@@ -53,6 +53,8 @@ void GraphicsWindow::DeleteSelection() {
     SK.constraint.ClearTags();
     List<Selection> *ls = &(selection);
     for(Selection *s = ls->First(); s; s = ls->NextAfter(s)) {
+        // Not a body picked from the envelope, which is no one thing.
+        if(s->body) continue;
         hRequest r = { 0 };
         if(s->entity.v && s->entity.isFromRequest()) {
             r = s->entity.request();
@@ -85,7 +87,7 @@ void GraphicsWindow::CopySelection() {
 
     List<Selection> *ls = &(selection);
     for(Selection *s = ls->First(); s; s = ls->NextAfter(s)) {
-        if(!s->entity.v) continue;
+        if(!s->entity.v || s->body) continue;
         // Work only on entities that have requests that will generate them.
         Entity *e = SK.GetEntity(s->entity);
         bool hasDistance;
@@ -246,6 +248,8 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         c.entityD = SS.clipboard.NewEntityFor(cc->entityD);
         c.other = cc->other;
         c.other2 = cc->other2;
+        c.wholeBody = cc->wholeBody;
+        c.wholeBody2 = cc->wholeBody2;
         c.reference = cc->reference;
         c.jointAngle = cc->jointAngle;
         c.disp = cc->disp;

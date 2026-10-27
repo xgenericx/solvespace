@@ -843,6 +843,9 @@ public:
     void UpdatePoseWalk(int64_t budget = 0);
     void UpdatePoseWalkAfterDrawing();
     int64_t PoseWalkSlice();
+    // Whether something's being dragged, which the solver pulls toward the
+    // mouse.
+    static bool Dragging();
     // Walking the moves next time from the start, all of them.
     void ForgetPoseWalkCache();
     // And if own, the group's own moves, as they are, whose results are kept:
@@ -1141,8 +1144,50 @@ public:
         std::vector<char>                   hole;
         std::vector<int>                    body;
         int                                 bodies;
+        // And of each body, as perBody, which of those lines and curves it's
+        // made of, in order.
+        std::vector<std::vector<hEntity>>   bodyCurves;
     } poseEnvelope;
     void UpdatePoseEnvelope();
+    // Which of those bodies a line or curve is of, or -1; and one of a body's
+    // lines or curves, to stand for it, as picked: the first that's not for
+    // construction, if any is, or else the first; or none.
+    int PoseEnvelopeBodyOf(hEntity he);
+    hEntity PoseEnvelopeStandIn(int body);
+    // The bodies of a group, as its moves have them, for the sides of overlap
+    // rules that count as the whole body a curve moves with: its lines and
+    // curves, in order, each with the body it's of, as PreviewBodies numbers
+    // them, from a walk of the moves, with its rigid bodies as defined; as the
+    // per-body envelope finds them, but of all of them, those that don't move
+    // too. Kept for as long as what they're found from, as key has it, is the
+    // same: the moves, and how the sketch is made. Found again only where the
+    // moves can be walked, not while they're being walked, nor while
+    // dragging; till then as last found. Each time they're found otherwise
+    // than before, a version never had before; and how many walks finding
+    // them has taken, to tell that they're kept.
+    struct PoseBodies {
+        uint64_t                key;
+        bool                    found;
+        std::vector<hEntity>    curves;
+        std::vector<int>        bodyOf;
+        uint64_t                version;
+    };
+    std::map<uint32_t, PoseBodies> poseBodies;
+    uint64_t                       poseBodiesVersion;
+    int                            poseBodiesWalks;
+    uint64_t PoseBodiesKey(hGroup hg);
+    // Found again if what they're found from has changed, and they can be;
+    // true if they're known then.
+    bool FindPoseBodies(hGroup hg);
+    // Those of the groups that a rule's sides that count so are of.
+    void FindPoseBodiesFor(const Constraint &c);
+    // The lines and curves of the body that he moves with, he too, as last
+    // found, but those since deleted; or false if that isn't known, and why:
+    // out of pose mode, with fewer than two poses, or with the moves not
+    // walked since it was drawn, or unable to be. And as one number, the same
+    // for as long as that body is, or 0 while it isn't known.
+    bool PoseBodyOf(hEntity he, std::vector<hEntity> *curves, std::string *why = NULL);
+    uint64_t PoseBodyStamp(hEntity he);
     // Which of the lines and curves that move, as the preview's frames are of
     // them, are of the same body: keeping their distances apart, wherever
     // they're solved and within the poses. Numbered in turn from the first;
@@ -1274,6 +1319,12 @@ public:
     static bool OverlapNeedsRegion(Constraint::Type type);
     std::string OverlapSideName(const Constraint &c, bool second);
     bool OverlapSideIsRegion(const Constraint &c, bool second);
+    // The point, or the curves, that a side counts as, as it's found now.
+    std::vector<hEntity> OverlapSideCurves(const Constraint &c, bool second);
+    // Of a side that's to count as the whole body its curve moves with, why it
+    // doesn't, in words, if it doesn't: as out of pose mode, when it counts as
+    // what it's part of instead; or empty.
+    std::string OverlapBodyFallback(const Constraint &c, bool second);
     void ForgetOverlapRule(hConstraint hc);
     // Rigid bodies of a group, each as its RIGID constraints have it: its
     // frame's points, first, second, and in 3d, third; all its points, those

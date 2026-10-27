@@ -9,9 +9,12 @@
 
 namespace SolveSpace {
 
+static Canvas::hStroke OverlayStroke(Canvas *canvas, RgbaColor color, double width);
+
 bool GraphicsWindow::Selection::Equals(Selection *b) {
     if(entity     != b->entity)     return false;
     if(constraint != b->constraint) return false;
+    if(body       != b->body)       return false;
     return true;
 }
 
@@ -30,13 +33,43 @@ bool GraphicsWindow::Selection::HasEndpoints() {
 void GraphicsWindow::Selection::Clear() {
     entity.v = constraint.v = 0;
     emphasized = false;
+    body = false;
 }
 
 void GraphicsWindow::Selection::Draw(bool isHovered, Canvas *canvas) {
     const Camera &camera = canvas->GetCamera();
 
     std::vector<Vector> refs;
-    if(entity.v) {
+    if(entity.v && body) {
+        // A body: all of its lines and curves, as the envelope has it, or
+        // else as found for the rules, or else just the one that stands for
+        // it; and round it, in the envelope, if that's shown, its outline.
+        std::vector<hEntity> curves;
+        int b = SS.PoseEnvelopeBodyOf(entity);
+        if(b >= 0) {
+            curves = SS.poseEnvelope.bodyCurves[b];
+        } else if(!SS.PoseBodyOf(entity, &curves)) {
+            curves = { entity };
+        }
+        for(hEntity he : curves) {
+            if(Entity *e = SK.entity.FindByIdNoOops(he)) {
+                e->Draw(isHovered ? Entity::DrawAs::HOVERED : Entity::DrawAs::SELECTED, canvas);
+            }
+        }
+        const auto &env = SS.poseEnvelope;
+        if(b >= 0 && env.shown) {
+            Canvas::hStroke hcs = OverlayStroke(
+                canvas, Style::Color(isHovered ? Style::HOVERED : Style::SELECTED), 4);
+            for(size_t i = 0; i < env.loops.size() && i < env.body.size(); i++) {
+                if(env.body[i] != b) continue;
+                const std::vector<Vector> &loop = env.loops[i];
+                for(size_t k = 1; k < loop.size(); k++) canvas->DrawLine(loop[k - 1], loop[k], hcs);
+            }
+        }
+        if(emphasized) {
+            if(Entity *e = SK.entity.FindByIdNoOops(entity)) e->GetReferencePoints(&refs);
+        }
+    } else if(entity.v) {
         Entity *e = SK.GetEntity(entity);
         e->Draw(isHovered ? Entity::DrawAs::HOVERED :
                             Entity::DrawAs::SELECTED,
@@ -253,6 +286,14 @@ void GraphicsWindow::GroupSelection() {
     int i;
     for(i = 0; i < selection.n; i++) {
         Selection *s = &(selection[i]);
+        // A body picked from the envelope is only that, as the line or curve
+        // that stands for it.
+        if(s->entity.v && s->body) {
+            (gs.n)++;
+            (gs.bodies)++;
+            gs.body.push_back(s->entity);
+            continue;
+        }
         if(s->entity.v) {
             (gs.n)++;
 
@@ -461,6 +502,32 @@ void GraphicsWindow::NoteView() {
     }
 }
 
+// As the outlines are on the screen; only of the active group's preview, and
+// where its bodies are told apart.
+int GraphicsWindow::EnvelopeBodyAt(Point2d mp, double reach) {
+    const auto &env = SS.poseEnvelope;
+    if(!env.shown || !env.perBody || env.bodyCurves.empty()) return -1;
+    if(SS.posePreview.group != activeGroup) return -1;
+    int best = -1;
+    double nearest = reach;
+    for(size_t i = 0; i < env.loops.size() && i < env.body.size(); i++) {
+        const std::vector<Vector> &loop = env.loops[i];
+        int b = env.body[i];
+        if(loop.empty() || b < 0 || b >= (int)env.bodyCurves.size()) continue;
+        Point2d from = ProjectPoint(loop[0]);
+        for(size_t k = 1; k < loop.size(); k++) {
+            Point2d to = ProjectPoint(loop[k]);
+            double d = mp.DistanceToLine(from, to.Minus(from), /*asSegment=*/true);
+            if(d < nearest) {
+                nearest = d;
+                best = b;
+            }
+            from = to;
+        }
+    }
+    return best;
+}
+
 void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
     hoverList = {};
     Selection sel = {};
@@ -618,6 +685,19 @@ void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
             return a.zIndex > b.zIndex;
         });
     sel = ChooseFromHoverToSelect();
+
+    // With nothing else there, the per-body envelope of the moves, if it's
+    // shown: the body whose outline is nearest, as one of its lines or curves
+    // that stands for it, picked as its body. Not to drag, nor in the list of
+    // what could be, since it's none of those; but over the faces.
+    if(pending.operation == Pending::NONE && sel.IsEmpty()) {
+        int b = EnvelopeBodyAt(mp, canvas.selRadius);
+        hEntity standIn = SS.PoseEnvelopeStandIn(b);
+        if(standIn.v) {
+            sel.entity = standIn;
+            sel.body = true;
+        }
+    }
 
     if(pending.operation == Pending::NONE) {
         // Faces, from the triangle mesh; these are lowest priority
@@ -909,7 +989,6 @@ void GraphicsWindow::DrawPersistent(Canvas *canvas, Steady steady) {
 static RgbaColor EditedColor() {
     return RgbaColor::FromFloat(1.0f, 0.2f, 1.0f);
 }
-static Canvas::hStroke OverlayStroke(Canvas *canvas, RgbaColor color, double width);
 
 void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part) {
     // Over the images and the other groups, as the paths below are, but under

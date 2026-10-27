@@ -1102,6 +1102,13 @@ public:
     // Of an overlap rule, nonzero if it's a prod: kept along the moves by
     // changing the soft values of the poses, as it's dragged.
     int         reshapesPoses;
+    // And of each side, the first and the second, nonzero if it counts as the
+    // whole body that its curve moves with along the moves: every line and
+    // curve that keeps its distances to it at every step, as the envelope
+    // finds the bodies; not as other or other2 says. As what it's part of,
+    // out of pose mode, or till that's known.
+    int         wholeBody;
+    int         wholeBody2;
     // Whether it's locked against a drag that shapes a pose: kept as it is,
     // however it takes part in the moves, so that the drag changes the rest;
     // as a joint that drives the moves, which a drag would otherwise turn, or
@@ -1249,6 +1256,7 @@ public:
             poseDefinesOn == c.poseDefinesOn && poseDefinesOff == c.poseDefinesOff &&
             poseSoftOn == c.poseSoftOn && poseSoftOff == c.poseSoftOff &&
             reshapesPoses == c.reshapesPoses &&
+            wholeBody == c.wholeBody && wholeBody2 == c.wholeBody2 &&
             maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
             designVar == c.designVar && signedValue == c.signedValue;
     }

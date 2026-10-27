@@ -167,6 +167,12 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PosesMove() || g->PoseCount() < 2) return false;
     pr->group = hg;
+    // The bodies that the rules' sides count as, found from the moves as they
+    // are now; and kept so through the walks that follow, which change them.
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg) FindPoseBodiesFor(c);
+    }
+    g = SK.GetGroup(hg);
     int n = g->PoseCount();
     std::vector<hConstraint> others;
     for(const Constraint &c : SK.constraint) {

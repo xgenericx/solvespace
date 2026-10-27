@@ -1273,12 +1273,15 @@ void Constraint::MenuConstrain(Command id) {
         }
 
         // Between two things, each a point or a curve, or what it's part of,
-        // the first and second as selected.
+        // the first and second as selected; or a body picked from the
+        // envelope, as the whole body that the curve standing for it moves
+        // with.
         case Command::KEEP_INSIDE:
         case Command::KEEP_OVERLAPPING:
         case Command::KEEP_APART:
         case Command::KEEP_NOT_INSIDE: {
             std::vector<hEntity> two;
+            std::vector<int> whole;
             for(const GraphicsWindow::Selection &s : SS.GW.selection) {
                 Entity *e = SK.entity.FindByIdNoOops(s.entity);
                 if(!e || s.constraint.v) continue;
@@ -1289,11 +1292,13 @@ void Constraint::MenuConstrain(Command id) {
                              e->type == Entity::Type::CUBIC_PERIODIC;
                 if(shape && std::find(two.begin(), two.end(), e->h) == two.end()) {
                     two.push_back(e->h);
+                    whole.push_back((s.body && !e->IsPoint()) ? 1 : 0);
                 }
             }
             if(two.size() != 2 || gs.n != 2) {
                 Error(_("Bad selection for an overlap rule. Select two things, each a point, "
-                        "a line segment, a circle, an arc or a cubic: the first, then the "
+                        "a line segment, a circle, an arc or a cubic, or a body picked from "
+                        "the envelope of the moves, one of each body: the first, then the "
                         "second. Each counts as what it's part of, a closed loop, filled, or a "
                         "rigid body, unless that's turned off on the rule's page."));
                 return;
@@ -1304,7 +1309,11 @@ void Constraint::MenuConstrain(Command id) {
                                                          Type::OVERLAP_NOT_INSIDE;
             c.entityA = two[0];
             c.entityB = two[1];
+            c.wholeBody = whole[0];
+            c.wholeBody2 = whole[1];
             c.valA = 0;
+            // Which bodies those are, as the moves have them now.
+            SS.FindPoseBodiesFor(c);
             if(SolveSpaceUI::OverlapNeedsRegion(c.type) && !SS.OverlapSideIsRegion(c, true)) {
                 Error(_("For the first to be inside the second, or not, the second must be "
                         "closed, to fill: a circle, a closed loop of curves, or a rigid body "

@@ -1393,8 +1393,7 @@ void SolveSpaceUI::TogglePosePreview(hGroup hg) {
     GW.Invalidate();
 }
 
-// Whether something's being dragged, which the solver pulls toward the mouse.
-static bool Dragging() {
+bool SolveSpaceUI::Dragging() {
     switch(SS.GW.pending.operation) {
         case GraphicsWindow::Pending::DRAGGING_POINTS:
         case GraphicsWindow::Pending::DRAGGING_NEW_POINT:
@@ -2051,6 +2050,12 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             addShape(c.entityA.v);
             addShape(c.entityB.v);
             add(c.valA);
+            // And of a side that counts as the whole body it moves with,
+            // which body that is, as last found.
+            add(c.wholeBody);
+            add(c.wholeBody2);
+            if(c.wholeBody) add((double)PoseBodyStamp(c.entityA));
+            if(c.wholeBody2) add((double)PoseBodyStamp(c.entityB));
         }
         // What it holds its own value to, through a move that it's held in,
         // or in all of them, for one that takes no part in them; not a

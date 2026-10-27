@@ -91,7 +91,7 @@ void GraphicsWindow::StartDraggingByEntity(hEntity he) {
 void GraphicsWindow::StartDraggingBySelection() {
     List<Selection> *ls = &(selection);
     for(Selection *s = ls->First(); s; s = ls->NextAfter(s)) {
-        if(!s->entity.v) continue;
+        if(!s->entity.v || s->body) continue;
 
         StartDraggingByEntity(s->entity);
     }
@@ -272,8 +272,8 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
                     if(dm > 10) {
                         if(hover.entity.v) {
                             // Avoid accidentally selecting workplanes when
-                            // starting drags.
-                            MakeUnselected(hover.entity, /*coincidentPointTrick=*/false);
+                            // starting drags; or a body, as it was hovered.
+                            MakeUnselected(&hover, /*coincidentPointTrick=*/false);
                             hover.Clear();
                         }
                         pending.operation = Pending::DRAGGING_MARQUEE;
@@ -892,8 +892,12 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
                 []() { MotionWindow::MenuMotion(Command::MOTION_DESIGN_VAR); });
         }
         if(clearance) {
-            menu->AddItem(_("Measure Clearance"),
-                []() { Constraint::MenuConstrain(Command::CLEARANCE); });
+            // But not of a body picked from the envelope, which only a rule
+            // can be of.
+            if(gs.bodies == 0) {
+                menu->AddItem(_("Measure Clearance"),
+                    []() { Constraint::MenuConstrain(Command::CLEARANCE); });
+            }
             // Or kept to an overlap rule: the first selected to the second.
             Platform::MenuRef rules = menu->AddSubMenu(_("Overlap Rule"));
             rules->AddItem(_("Keep Inside"),
@@ -1013,7 +1017,8 @@ Vector GraphicsWindow::SnapToEntityByScreenPoint(Point2d pp, hEntity he) {
 }
 
 bool GraphicsWindow::ConstrainPointByHovered(hEntity pt, const Point2d *projected) {
-    if(!hover.entity.v) return false;
+    // Not onto a body hovered in the envelope, which is no one curve.
+    if(!hover.entity.v || hover.body) return false;
 
     Entity *point = SK.GetEntity(pt);
     Entity *e = SK.GetEntity(hover.entity);
@@ -1333,7 +1338,7 @@ void GraphicsWindow::MouseLeftDown(double mx, double my, bool shiftDown, bool ct
                 }
 
                 case Command::IMAGE_FIT_PICK:
-                    SS.PickImageFitPoint(v, hover.entity);
+                    SS.PickImageFitPoint(v, hover.body ? Entity::NO_ENTITY : hover.entity);
                     break;
 
                 case Command::COMMENT: {

@@ -232,6 +232,15 @@ every step are one body. So:</p>
       link's end takes, which is the next link's inner edge too. Where two run
       together the later body's colour shows.</li>
 </ul>
+<p>A body can be picked from its outline, for an <a href="#overlap">overlap
+rule</a> against all of it. With <b>per body</b> shown, hover an outline away
+from any curve: the body's curves and its outline light up. Click to select it as
+that body; the text window lists its curves. Then select something else too, and
+<span class="menu">Constrain &gt; Keep Apart</span> (or <b>Inside</b>,
+<b>Overlapping</b>, <b>Not Inside</b>) makes a rule whose side is <b>the whole
+body it moves with</b>. Curves, points and dimensions under the mouse come first;
+and a body picked this way is only for overlap rules, so deleting, copying or
+dragging what's selected leaves it alone.</p>
 
 <h3 id="chain">An arm drawn without dimensions</h3>
 <p>Draw the arm's links as lines, end to end from its base, snapping each to the
@@ -988,7 +997,8 @@ Overlapping</b> and <b>Keep Not Inside</b>.</p>
   <li>Double-click the label to give it a margin, as a distance. 0 means just
       inside, just touching, or just apart.</li>
   <li>The rule's page lists what each side counts as, with a <b>just this
-      curve</b> checkbox for each.</li>
+      curve</b> checkbox and a <b>the whole body it moves with</b> checkbox for
+      each.</li>
 </ol>
 
 <h3>What each side counts as</h3>
@@ -1001,7 +1011,21 @@ Overlapping</b> and <b>Keep Not Inside</b>.</p>
       not. A circle is filled on its own. A loop inside another is a hole in it.</li>
   <li>Anything else counts as <b>just that curve</b>, as does any curve whose
       <b>just this curve</b> box is ticked. A circle ticked so is just its ring.</li>
+  <li>A curve whose <b>the whole body it moves with</b> box is ticked counts as
+      every line and curve that moves with it along the moves, all but
+      construction curves, closed loops of them filled: found from the motion,
+      as the <a href="#envelope">per-body envelope</a> finds bodies, those that
+      keep their distances from it at every step. So a link drawn as several
+      lines counts as all of them without being made rigid, and a rigid body
+      counts as itself and anything else that moves with it. Ticking it unticks
+      <b>just this curve</b>, and the other way round. A body picked from the
+      envelope makes a rule with it ticked.</li>
 </ul>
+<p>The body is found by walking the moves on their own, so the preview needn't
+be shown, and found again only when the moves or how the sketch is made change;
+while you drag, the one found last is used. Out of pose mode, or with fewer than
+two poses, there are no moves to find it from: the side counts as what it's part
+of, and the rule's page says so under the checkbox.</p>
 <p>Inside and not inside need the second to be filled: a circle, a closed loop,
 or a body with one. They're refused otherwise, since being inside a bare line
 means nothing.</p>

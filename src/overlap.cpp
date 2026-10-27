@@ -223,7 +223,9 @@ std::vector<hEntity> LoopThrough(hEntity he) {
 
 // A side of a rule, as it's found: which curves; of those, which are joined
 // round into loops, each going whichever way along each; what they're made
-// from, and so its pieces, as they were last made; and in what.
+// from, and so its pieces, as they were last made; and in what. And whether
+// it was to be the whole body its curve moves with, that body as it was
+// found then, and whether it is.
 struct Side {
     struct Part {
         int  curve;
@@ -232,6 +234,9 @@ struct Side {
     uint64_t                        stamp = 0;
     hEntity                         from;
     bool                            curveOnly = false;
+    bool                            wholeBody = false;
+    uint64_t                        body = 0;
+    bool                            ofBody = false;
     bool                            flat = false;
     std::vector<hEntity>            curves;
     std::vector<std::vector<Part>>  loops;
@@ -314,12 +319,17 @@ void Once(std::vector<H> *list) {
 }
 
 // What a thing is to a rule: the point; or the curve, just it, if asked; or
-// else what it's part of: the rigid body it's of, all its curves but those
-// for construction; or the closed loop of curves joined end to end that it's
-// in; and what's closed of those filled, in a workplane.
-bool ResolveSide(hEntity he, bool curveOnly, bool flat, Side *s) {
+// the whole body it moves with, if asked, and that's known: all the lines and
+// curves that move with it, but those for construction; or else what it's
+// part of: the rigid body it's of, all its curves but those for construction;
+// or the closed loop of curves joined end to end that it's in; and what's
+// closed of those filled, in a workplane.
+bool ResolveSide(hEntity he, bool curveOnly, bool wholeBody, bool flat, Side *s) {
     s->from = he;
     s->curveOnly = curveOnly;
+    s->wholeBody = wholeBody;
+    s->body = 0;
+    s->ofBody = false;
     s->flat = flat;
     s->curves.clear();
     s->loops.clear();
@@ -328,7 +338,18 @@ bool ResolveSide(hEntity he, bool curveOnly, bool flat, Side *s) {
     Entity *e = SK.entity.FindByIdNoOops(he);
     if(!e || !(e->IsPoint() || IsCurveType(e))) return false;
     s->curves = { he };
-    if(!e->IsPoint() && !curveOnly) {
+    std::vector<hEntity> movesWith;
+    if(!e->IsPoint() && !curveOnly && wholeBody && SS.PoseBodyOf(he, &movesWith)) {
+        s->body = SS.PoseBodyStamp(he);
+        s->ofBody = true;
+        for(hEntity h : movesWith) {
+            Entity *o = SK.entity.FindByIdNoOops(h);
+            if(h == he || !o || !IsCurveType(o) || o->construction) continue;
+            s->curves.push_back(h);
+        }
+        Once(&s->curves);
+    }
+    if(!e->IsPoint() && !curveOnly && !s->ofBody) {
         bool inBody = false;
         if(e->group.v != 0) {
             for(const SolveSpaceUI::RigidBody &body : SolveSpaceUI::RigidBodiesOf(e->group)) {
@@ -571,16 +592,19 @@ bool MakeGeometry(Side *s, const Frame &f) {
 std::map<std::pair<uint32_t, int>, Side> sides;
 
 // A side of a rule, found and made as it is now; or none, if it's of
-// nothing that can be.
+// nothing that can be. Found again if the body it's to be, if it is, isn't
+// the one it was found to be, or is now known, or no longer.
 Side *SideOf(const Constraint &c, bool second, const Frame &f, uint64_t stamp) {
     Side &s = sides[{ c.h.v, second ? 1 : 0 }];
     hEntity he = second ? c.entityB : c.entityA;
     bool curveOnly = second ? c.other2 : c.other;
+    bool wholeBody = !curveOnly && (second ? c.wholeBody2 : c.wholeBody) != 0;
+    uint64_t body = wholeBody ? SS.PoseBodyStamp(he) : 0;
     for(int attempt = 0; attempt < 2; attempt++) {
         if(attempt > 0 || s.stamp != stamp || s.from != he || s.curveOnly != curveOnly ||
-           s.flat != f.flat) {
+           s.wholeBody != wholeBody || s.body != body || s.flat != f.flat) {
             s.stamp = 0;
-            if(!ResolveSide(he, curveOnly, f.flat, &s)) return NULL;
+            if(!ResolveSide(he, curveOnly, wholeBody, f.flat, &s)) return NULL;
             s.stamp = stamp;
         }
         if(MakeGeometry(&s, f)) return &s;
@@ -640,17 +664,58 @@ std::string SolveSpaceUI::OverlapSideName(const Constraint &c, bool second) {
     if(!s) return "(missing)";
     Entity *e = SK.GetEntity(second ? c.entityB : c.entityA);
     if(e->IsPoint()) return ssprintf("the point %s", e->DescriptionString().c_str());
+    std::string closed = s->region ? ssprintf(", %d closed, filled", (int)s->loops.size()) : "";
+    if(s->ofBody) {
+        return ssprintf("the body %s moves with, %d curve%s%s", e->DescriptionString().c_str(),
+                        (int)s->curves.size(), s->curves.size() == 1 ? "" : "s", closed.c_str());
+    }
     if(s->curves.size() == 1) {
         return ssprintf("%s%s", e->DescriptionString().c_str(), s->region ? ", filled" : "");
     }
     return ssprintf("%d curves with %s%s", (int)s->curves.size(),
-                    e->DescriptionString().c_str(),
-                    s->region ? ssprintf(", %d closed, filled", (int)s->loops.size()).c_str() : "");
+                    e->DescriptionString().c_str(), closed.c_str());
 }
 
 bool SolveSpaceUI::OverlapSideIsRegion(const Constraint &c, bool second) {
     Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
     return s && s->region;
+}
+
+std::vector<hEntity> SolveSpaceUI::OverlapSideCurves(const Constraint &c, bool second) {
+    Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
+    return s ? s->curves : std::vector<hEntity>();
+}
+
+std::string SolveSpaceUI::OverlapBodyFallback(const Constraint &c, bool second) {
+    if((second ? c.other2 : c.other) || !(second ? c.wholeBody2 : c.wholeBody)) return "";
+    hEntity he = second ? c.entityB : c.entityA;
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    if(e && e->IsPoint()) return "a point is only itself";
+    std::string why;
+    if(PoseBodyOf(he, NULL, &why)) return "";
+    return why + ", so counted as what it's part of";
+}
+
+namespace {
+// The groups of the curves of a rule's sides that count as the whole bodies
+// they move with, each once.
+void BodyGroupsOf(const Constraint &c, std::vector<hGroup> *groups) {
+    if(!c.IsOverlapRule()) return;
+    for(bool second : { false, true }) {
+        if((second ? c.other2 : c.other) || !(second ? c.wholeBody2 : c.wholeBody)) continue;
+        Entity *e = SK.entity.FindByIdNoOops(second ? c.entityB : c.entityA);
+        if(!e || e->IsPoint()) continue;
+        if(std::find(groups->begin(), groups->end(), e->group) == groups->end()) {
+            groups->push_back(e->group);
+        }
+    }
+}
+}
+
+void SolveSpaceUI::FindPoseBodiesFor(const Constraint &c) {
+    std::vector<hGroup> groups;
+    BodyGroupsOf(c, &groups);
+    for(hGroup hg : groups) FindPoseBodies(hg);
 }
 
 void SolveSpaceUI::ForgetOverlapRule(hConstraint hc) {
@@ -864,9 +929,15 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
     return v;
 }
 
-// Shown as each is now, for every rule; after it's all solved. And what's
-// kept of rules that are gone, let go.
+// Shown as each is now, for every rule; after it's all solved, when the moves
+// can be walked, to find the bodies that sides count as. And what's kept of
+// rules that are gone, let go.
 void SolveSpaceUI::UpdateOverlapRules() {
+    // The bodies that any of their sides count as, found again first, if
+    // what they're found from has changed, and they can be.
+    std::vector<hGroup> bodiesOf;
+    for(const Constraint &c : SK.constraint) BodyGroupsOf(c, &bodiesOf);
+    for(hGroup hg : bodiesOf) FindPoseBodies(hg);
     // Found only if there are any.
     uint64_t stamp = 0;
     for(Constraint &c : SK.constraint) {
