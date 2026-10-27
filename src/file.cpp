@@ -418,6 +418,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.poseSoftOn",    'd',    &(SS.sv.c.poseSoftOn)         },
     { 'c',  "Constraint.poseSoftOff",   'd',    &(SS.sv.c.poseSoftOff)        },
     { 'c',  "Constraint.reshapesPoses", 'd',    &(SS.sv.c.reshapesPoses)      },
+    { 'c',  "Constraint.wholeBody",     'd',    &(SS.sv.c.wholeBody)          },
+    { 'c',  "Constraint.wholeBody2",    'd',    &(SS.sv.c.wholeBody2)         },
     { 'c',  "Constraint.maxSpeed",      'f',    &(SS.sv.c.maxSpeed)           },
     { 'c',  "Constraint.maxAccel",      'f',    &(SS.sv.c.maxAccel)           },
     { 'c',  "Constraint.limits",        'd',    &(SS.sv.c.limits)             },
@@ -803,6 +805,8 @@ static bool LooksLikeNewerData(const char *line) {
 bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) {
     bool fileIsEmpty = true;
     allConsistent = false;
+    // Nothing found of the bodies of another sketch's moves.
+    poseBodies.clear();
     fileLoadError = false;
     fileLoadUnknown = 0;
 

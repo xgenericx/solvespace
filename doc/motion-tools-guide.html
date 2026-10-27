@@ -985,7 +985,8 @@ Overlapping</b> and <b>Keep Not Inside</b>.</p>
   <li>Double-click the label to give it a margin, as a distance. 0 means just
       inside, just touching, or just apart.</li>
   <li>The rule's page lists what each side counts as, with a <b>just this
-      curve</b> checkbox for each.</li>
+      curve</b> checkbox and a <b>the whole body it moves with</b> checkbox for
+      each.</li>
 </ol>
 
 <h3>What each side counts as</h3>
@@ -998,7 +999,20 @@ Overlapping</b> and <b>Keep Not Inside</b>.</p>
       not. A circle is filled on its own. A loop inside another is a hole in it.</li>
   <li>Anything else counts as <b>just that curve</b>, as does any curve whose
       <b>just this curve</b> box is ticked. A circle ticked so is just its ring.</li>
+  <li>A curve whose <b>the whole body it moves with</b> box is ticked counts as
+      every line and curve that moves with it along the moves, all but
+      construction curves, closed loops of them filled: found from the motion,
+      as the <a href="#envelope">per-body envelope</a> finds bodies, those that
+      keep their distances from it at every step. So a link drawn as several
+      lines counts as all of them without being made rigid, and a rigid body
+      counts as itself and anything else that moves with it. Ticking it unticks
+      <b>just this curve</b>, and the other way round.</li>
 </ul>
+<p>The body is found by walking the moves on their own, so the preview needn't
+be shown, and found again only when the moves or how the sketch is made change;
+while you drag, the one found last is used. Out of pose mode, or with fewer than
+two poses, there are no moves to find it from: the side counts as what it's part
+of, and the rule's page says so under the checkbox.</p>
 <p>Inside and not inside need the second to be filled: a circle, a closed loop,
 or a body with one. They're refused otherwise, since being inside a bare line
 means nothing.</p>

@@ -96,19 +96,34 @@ void TextWindow::ScreenOverlapReshapes(int link, uint32_t v) {
 }
 
 // Of an overlap rule, a for its first, b for its second: just that curve, or
-// what it's part of.
+// what it's part of; or c for its first, d for its second: the whole body it
+// moves with, or what it's part of. Not both: either, turned on, turns the
+// other off.
 void TextWindow::ScreenOverlapSide(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->IsOverlapRule()) return;
     SS.UndoRemember();
     c = SK.GetConstraint(hc);
-    bool &flag = (link == 'b') ? c->other2 : c->other;
-    flag = !flag;
+    bool second = (link == 'b' || link == 'd');
+    bool &curveOnly = second ? c->other2 : c->other;
+    int &wholeBody = second ? c->wholeBody2 : c->wholeBody;
+    bool curveWas = curveOnly;
+    int bodyWas = wholeBody;
+    if(link == 'c' || link == 'd') {
+        wholeBody = wholeBody ? 0 : 1;
+        if(wholeBody) curveOnly = false;
+    } else {
+        curveOnly = !curveOnly;
+        if(curveOnly) wholeBody = 0;
+    }
+    // Which body that is, as the moves have it now.
+    SS.FindPoseBodiesFor(*c);
     // And inside, or not, only of what's closed.
-    if(link == 'b' && SolveSpaceUI::OverlapNeedsRegion(c->type) &&
+    if(second && SolveSpaceUI::OverlapNeedsRegion(c->type) &&
        !SS.OverlapSideIsRegion(*c, true)) {
-        flag = !flag;
+        curveOnly = curveWas;
+        wholeBody = bodyWas;
         Error(_("For the first to be inside the second, or not, the second must be closed, "
                 "to fill."));
         return;
@@ -796,6 +811,13 @@ void TextWindow::DescribeSelection() {
                 Printf(false, "    %Fd%f%D%Lp%s  just this curve, not what it's part of",
                        &ScreenOverlapSide, v, second ? 'b' : 'a',
                        (second ? c->other2 : c->other) ? CHECK_TRUE : CHECK_FALSE);
+                // Or all that moves with it, along the moves; as what it's
+                // part of where that isn't known, saying why.
+                Printf(false, "    %Fd%f%D%Lp%s  the whole body it moves with, along the moves",
+                       &ScreenOverlapSide, v, second ? 'd' : 'c',
+                       (second ? c->wholeBody2 : c->wholeBody) ? CHECK_TRUE : CHECK_FALSE);
+                std::string why = SS.OverlapBodyFallback(*c, second != 0);
+                if(!why.empty()) Printf(false, "      %Fd(%s)%E", why.c_str());
             }
             if(c->overlapBroken) {
                 Printf(true, "  %Fxbroken%E, by %s", SS.MmToStringSI(c->overlapBy).c_str());

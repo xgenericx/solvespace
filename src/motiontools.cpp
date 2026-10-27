@@ -1584,6 +1584,30 @@ int SolveSpaceUI::PreviewBodies(const std::vector<std::vector<std::pair<Vector, 
     return bodies;
 }
 
+// Of some lines and curves of a group, which body made rigid each is of, if
+// any: all of whose points it holds; or -1.
+static std::vector<int> RigidBodyOfEach(hGroup hg, const std::vector<hEntity> &curves) {
+    std::vector<int> defined;
+    std::vector<SolveSpaceUI::RigidBody> rigid = SolveSpaceUI::RigidBodiesOf(hg);
+    for(hEntity hc : curves) {
+        int of = -1;
+        Entity *e = SK.entity.FindByIdNoOops(hc);
+        int n = e ? ConstraintBase::CurvePoints(e) : 0;
+        for(size_t b = 0; b < rigid.size() && n > 0 && of < 0; b++) {
+            bool all = true;
+            for(int i = 0; i < n; i++) {
+                if(std::find(rigid[b].points.begin(), rigid[b].points.end(), e->point[i]) ==
+                   rigid[b].points.end()) {
+                    all = false;
+                }
+            }
+            if(all) of = (int)b;
+        }
+        defined.push_back(of);
+    }
+    return defined;
+}
+
 // Of the active group's preview: in its workplane, or the plane of the screen.
 void SolveSpaceUI::UpdatePoseEnvelope() {
     auto &env = poseEnvelope;
@@ -1592,6 +1616,7 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
         env.loops.clear();
         env.hole.clear();
         env.body.clear();
+        env.bodyCurves.clear();
         env.bodies = 0;
         env.key = 0;
         return;
@@ -1637,24 +1662,10 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
     // all of whose points it holds.
     std::vector<int> defined;
     if(env.perBody) {
-        std::vector<RigidBody> rigid = RigidBodiesOf(g->h);
-        for(hEntity hc : posePreview.curves) {
-            int of = -1;
-            Entity *e = SK.entity.FindByIdNoOops(hc);
-            int n = e ? ConstraintBase::CurvePoints(e) : 0;
-            for(size_t b = 0; b < rigid.size() && n > 0 && of < 0; b++) {
-                bool all = true;
-                for(int i = 0; i < n; i++) {
-                    if(std::find(rigid[b].points.begin(), rigid[b].points.end(), e->point[i]) ==
-                       rigid[b].points.end()) {
-                        all = false;
-                    }
-                }
-                if(all) of = (int)b;
-            }
-            defined.push_back(of);
-            mix((double)of);
-        }
+        defined = RigidBodyOfEach(g->h, posePreview.curves);
+        for(int of : defined) mix((double)of);
+        // And which they are, of which the bodies are told.
+        for(hEntity hc : posePreview.curves) mix((double)hc.v);
     }
     if(key == env.key) return;
     env.key = key;
@@ -1662,6 +1673,7 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
     int bodies = env.perBody ? PreviewBodies(posePreview.frames, posePreview.curvePieces,
                                              posePreview.flags, &bodyOf, &defined)
                              : 0;
+    env.bodyCurves.clear();
     if(bodies == 0) {
         SweptOutline(posePreview.frames, posePreview.flags, origin, u, v, cells,
                      &env.loops, &env.hole);
@@ -1675,6 +1687,10 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
     env.hole.clear();
     env.body.clear();
     env.bodies = bodies;
+    env.bodyCurves.assign(bodies, std::vector<hEntity>());
+    for(size_t m = 0; m < bodyOf.size() && m < posePreview.curves.size(); m++) {
+        env.bodyCurves[bodyOf[m]].push_back(posePreview.curves[m]);
+    }
     const auto &frames = posePreview.frames;
     for(int b = 0; b < bodies; b++) {
         std::vector<std::vector<std::pair<Vector, Vector>>> own(frames.size());
@@ -1701,6 +1717,202 @@ void SolveSpaceUI::UpdatePoseEnvelope() {
             env.body.push_back(b);
         }
     }
+}
+
+int SolveSpaceUI::PoseEnvelopeBodyOf(hEntity he) {
+    const auto &env = poseEnvelope;
+    for(size_t b = 0; b < env.bodyCurves.size(); b++) {
+        const std::vector<hEntity> &of = env.bodyCurves[b];
+        if(std::find(of.begin(), of.end(), he) != of.end()) return (int)b;
+    }
+    return -1;
+}
+
+hEntity SolveSpaceUI::PoseEnvelopeStandIn(int body) {
+    const auto &env = poseEnvelope;
+    if(body < 0 || body >= (int)env.bodyCurves.size()) return Entity::NO_ENTITY;
+    hEntity first = Entity::NO_ENTITY;
+    for(hEntity he : env.bodyCurves[body]) {
+        Entity *e = SK.entity.FindByIdNoOops(he);
+        if(!e || ConstraintBase::CurvePoints(e) <= 0) continue;
+        if(!e->construction) return he;
+        if(!first.v) first = he;
+    }
+    return first;
+}
+
+// What the bodies of a group are found from, as one number: how the sketch is
+// made; the group's poses, how many, which are the same as which, and in how
+// many steps it goes from each to the next; and its constraints, what each is
+// and of what, how it takes part in the moves, and its values at the poses,
+// or its own, for one that has none there, which it holds through them. Not
+// where anything is now, nor S, nor what follows from those, nor the overlap
+// rules, which the bodies are for.
+uint64_t SolveSpaceUI::PoseBodiesKey(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return 0;
+    uint64_t key = 1469598103934665603ULL;
+    auto mix = [&](uint64_t x) { key = (key ^ x) * 1099511628211ULL; };
+    auto mixValue = [&](double d) {
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof(bits));
+        mix(bits);
+    };
+    mix(OverlapStructureStamp());
+    mix(hg.v);
+    int n = g->PoseCount();
+    mix((uint64_t)n);
+    mix((uint64_t)g->PoseSteps());
+    mix((uint64_t)g->activeMotionSet);
+    for(int i = 0; i < n; i++) mix(g->poseLink[i] ? (uint64_t)g->PoseRoot(i) + 1 : 0);
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || c.IsOverlapRule()) continue;
+        for(uint64_t x : { (uint64_t)c.h.v, (uint64_t)c.type, (uint64_t)c.ptA.v,
+                           (uint64_t)c.ptB.v, (uint64_t)c.entityA.v, (uint64_t)c.entityB.v,
+                           (uint64_t)c.entityC.v, (uint64_t)c.entityD.v, (uint64_t)c.other,
+                           (uint64_t)c.other2, (uint64_t)c.reference, (uint64_t)c.jointAngle,
+                           (uint64_t)c.jointLeader.v, (uint64_t)c.jointPaused,
+                           (uint64_t)c.poseTaught, (uint64_t)c.poseFree, (uint64_t)c.poseHeld,
+                           (uint64_t)c.poseDefinesOn, (uint64_t)c.poseDefinesOff,
+                           (uint64_t)c.followsCurve }) {
+            mix(x);
+        }
+        mixValue(c.jointRatio);
+        mixValue(c.jointOffset);
+        for(int i = 0; i < n; i++) mixValue(c.poseValue[i]);
+        // Its own value only where it has none at the poses, which would
+        // otherwise go as S does.
+        if(!c.HasAllPoses() && !c.reference && !c.jointLeader.v && !c.heldByRigid) {
+            mixValue(c.valA);
+        }
+    }
+    return key;
+}
+
+bool SolveSpaceUI::FindPoseBodies(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PoseModeActive()) return false;
+    PoseBodies &pb = poseBodies[hg.v];
+    // As last found while the moves are being walked, or something's dragged;
+    // and while what they're found from is the same.
+    if(poseWalk.walking || sweepCollect.on || prodCollect.on || Dragging()) return pb.found;
+    uint64_t key = PoseBodiesKey(hg);
+    if(key != 0 && pb.key == key) return pb.found;
+
+    // Its lines and curves, as short lines, at each step of a walk of the
+    // moves from the first pose to the last, as if it were the active group.
+    std::vector<hEntity> curves;
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(ConstraintBase::CurvePoints(&e) > 0) curves.push_back(e.h);
+    });
+    int lastK = (g->PoseCount() - 1) * g->PoseSteps();
+    std::vector<std::vector<std::vector<std::pair<Vector, Vector>>>> at;
+    bool walked = false;
+    if(!curves.empty()) {
+        hGroup was = GW.activeGroup;
+        GW.activeGroup = hg;
+        sweepCollect.on = true;
+        sweepCollect.curves = curves;
+        sweepCollect.at.assign(lastK + 1, {});
+        PoseWalkResult r;
+        walked = WalkPoseWith(hg, {}, &r);
+        poseBodiesWalks++;
+        GW.activeGroup = was;
+        at = std::move(sweepCollect.at);
+        sweepCollect.on = false;
+        sweepCollect.curves.clear();
+        sweepCollect.at.clear();
+    }
+    // At each step that was solved, all of them, piece by piece, as the
+    // preview has them; and which of them move as one.
+    size_t count = at.size();
+    std::vector<std::vector<std::pair<Vector, Vector>>> frames(count);
+    std::vector<std::vector<int>> pieces(count);
+    std::vector<int> flags(count, POSE_SAMPLE_FAILED);
+    int solved = 0;
+    for(size_t k = 0; k < count; k++) {
+        if(at[k].size() != curves.size()) continue;
+        flags[k] = POSE_SAMPLE_OK;
+        solved++;
+        for(const auto &of : at[k]) {
+            pieces[k].push_back((int)of.size());
+            frames[k].insert(frames[k].end(), of.begin(), of.end());
+        }
+    }
+    std::vector<int> bodyOf;
+    bool found = false;
+    if(walked && solved >= 2) {
+        std::vector<int> defined = RigidBodyOfEach(hg, curves);
+        found = PreviewBodies(frames, pieces, flags, &bodyOf, &defined) > 0;
+    }
+    if(!found) {
+        curves.clear();
+        bodyOf.clear();
+    }
+    if(found != pb.found || curves != pb.curves || bodyOf != pb.bodyOf) {
+        pb.version = ++poseBodiesVersion;
+    }
+    pb.key = key;
+    pb.found = found;
+    pb.curves = std::move(curves);
+    pb.bodyOf = std::move(bodyOf);
+    return found;
+}
+
+// The bodies of the group that a line or curve is of, as last found, and
+// which of them it's of; or none, and why.
+static const SolveSpaceUI::PoseBodies *BodiesWith(hEntity he, int *body, const char **why) {
+    *why = NULL;
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    if(!e || ConstraintBase::CurvePoints(e) <= 0) {
+        *why = "not a line or a curve";
+        return NULL;
+    }
+    Group *g = SK.group.FindByIdNoOops(e->group);
+    if(!g || !g->poseMode) {
+        *why = "out of pose mode";
+        return NULL;
+    }
+    if(g->PoseCount() < 2) {
+        *why = "with fewer than two poses";
+        return NULL;
+    }
+    auto it = SS.poseBodies.find(g->h.v);
+    if(it == SS.poseBodies.end() || !it->second.found) {
+        *why = "the moves not walked, or unable to be";
+        return NULL;
+    }
+    const SolveSpaceUI::PoseBodies &pb = it->second;
+    auto at = std::lower_bound(pb.curves.begin(), pb.curves.end(), he,
+                               [](hEntity a, hEntity b) { return a.v < b.v; });
+    if(at == pb.curves.end() || *at != he) {
+        *why = "drawn since the moves were walked";
+        return NULL;
+    }
+    *body = pb.bodyOf[at - pb.curves.begin()];
+    return &pb;
+}
+
+bool SolveSpaceUI::PoseBodyOf(hEntity he, std::vector<hEntity> *curves, std::string *why) {
+    if(curves) curves->clear();
+    int body;
+    const char *reason;
+    const PoseBodies *pb = BodiesWith(he, &body, &reason);
+    if(why) *why = reason ? reason : "";
+    if(!pb) return false;
+    for(size_t i = 0; curves && i < pb->curves.size(); i++) {
+        if(pb->bodyOf[i] == body && SK.entity.FindByIdNoOops(pb->curves[i])) {
+            curves->push_back(pb->curves[i]);
+        }
+    }
+    return true;
+}
+
+uint64_t SolveSpaceUI::PoseBodyStamp(hEntity he) {
+    int body;
+    const char *reason;
+    const PoseBodies *pb = BodiesWith(he, &body, &reason);
+    return pb ? (pb->version << 24) + (uint64_t)body + 1 : 0;
 }
 
 std::vector<hConstraint> SolveSpaceUI::PoseExportedJoints(hGroup hg) {

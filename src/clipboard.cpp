@@ -246,6 +246,8 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         c.entityD = SS.clipboard.NewEntityFor(cc->entityD);
         c.other = cc->other;
         c.other2 = cc->other2;
+        c.wholeBody = cc->wholeBody;
+        c.wholeBody2 = cc->wholeBody2;
         c.reference = cc->reference;
         c.jointAngle = cc->jointAngle;
         c.disp = cc->disp;
