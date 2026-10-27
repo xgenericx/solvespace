@@ -241,6 +241,11 @@ void TextWindow::ScreenPoseLock(int link, uint32_t v) {
     int i = PoseLinkIndex(v);
     SS.SetPoseLocked(hg, i, !g->PoseLocked(i));
 }
+// A pin let go of: of the group, and which, as PinLink says.
+static uint32_t PinLink(hGroup hg, int i) { return (hg.v << 10) | (uint32_t)(i & 1023); }
+void TextWindow::ScreenPoseUnpin(int link, uint32_t v) {
+    SS.RemovePosePin(hGroup{ v >> 10 }, (int)(v & 1023));
+}
 // A pose's own page, from its letter.
 void TextWindow::ScreenPoseInfo(int link, uint32_t v) {
     SS.TW.shown.pose = v;
@@ -789,6 +794,17 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                    lockColor, link, &ScreenPoseLock, lock,
                    chosen ? 'i' : 'l', link, &ScreenPoseGo, info.c_str(),
                    link, &ScreenPoseChangeTime, time.c_str(), how.c_str(), warn.c_str());
+            // And its pins, each to let go of; red, if it last stopped a push.
+            const auto &blocked = SS.prodBlocked;
+            for(size_t p = 0; p < g->posePins.size(); p++) {
+                if(g->PoseIndexOfId(g->posePins[p].poseId) != i) continue;
+                bool stops = blocked.group == hg && std::find(blocked.pins.begin(),
+                                 blocked.pins.end(), (int)p) != blocked.pins.end();
+                Printf(false, "%Bp      %Fppinned%E %s %Fl%Lu%D%f[unpin]%E",
+                       (i & 1) ? 'd' : 'a', stops ? 'x' : 'd',
+                       SS.PosePinName(g->posePins[p]).c_str(), PinLink(hg, (int)p),
+                       &ScreenPoseUnpin);
+            }
         } else if(g->poseMode) {
             Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Le%D%f%s%E "
                           "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E",
@@ -851,8 +867,11 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // is in, and at a pose, the move to it, which the pose has the drivers of.
     Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");
     Printf(false, "   %Fg driving count, and choose drives, held or free below)%E");
-    // What a pose's lock is for.
+    // What a pose's lock is for; and what last stopped a push, if anything.
     Printf(false, "   %Fg(locked, a prod changes nothing there; grey as by default, the ends)%E");
+    if(SS.prodBlocked.group == hg && !SS.prodBlocked.said.empty()) {
+        Printf(false, "   %Fxstopped:%E %s", SS.prodBlocked.said.c_str());
+    }
     if(editing >= 0) {
         Printf(false, "   %Fg(done, or moving S, stops editing, and the dimensions move with%E");
         Printf(false, "   %Fg S again)%E");

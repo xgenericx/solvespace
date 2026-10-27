@@ -356,6 +356,24 @@ public:
         int chosen = PoseLockChosen(i);
         return (chosen >= 0) ? (chosen == 1) : PoseLockedByDefault(i);
     }
+    // Pins: at a pose, by its number, a point held where it's pinned, or a
+    // line where it starts and the way it points, which a prod keeps it to,
+    // and which, dragged, pulls the pose after it. Where the point is, or the
+    // line's first; and the way the line points, from its first point to
+    // its other, as a unit vector, or none for a point.
+    struct PosePin {
+        int     poseId;
+        hEntity entity;
+        Vector  at;
+        Vector  dir;
+    };
+    std::vector<PosePin> posePins;
+    // Of that entity, at the pose at index, or one linked with it: its place
+    // among the pins, or -1.
+    int PosePinOf(hEntity he, int index) const;
+    // Where pins are measured: in the group's workplane, if it has one, by
+    // its origin, its two ways, and the way square to it, true; or in 3d.
+    bool PosePinPlane(Vector *origin, Vector *u, Vector *v, Vector *n) const;
     // Not saved: while held where two moves are blended, the pose between
     // them, and the time there, and the values that the joints are driven to.
     int         poseBlendAt;
@@ -413,6 +431,7 @@ public:
         int                             poseLink[MAX_POSES];
         std::string                     poseAlias[MAX_POSES];
         int                             poseLockOn, poseLockOff;
+        std::vector<PosePin>            posePins;
         PointMotion                     pointMotion[MAX_POINT_MOTIONS];
         std::vector<MotionSetDimension> dimensions;
         // And where the group's lines and points were, solved, as it was

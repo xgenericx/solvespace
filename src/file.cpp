@@ -573,10 +573,10 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
     for(auto &g : SK.group) KeepActiveMotionSet(&g);
     for(auto &g : SK.group) {
         sv.g = g;
-        // The poses' numbers only matter to what's linked by them; without
-        // links, they're numbered again as they're loaded, so older versions
-        // can read what's saved.
-        bool linked = false;
+        // The poses' numbers only matter to what's linked by them, and to the
+        // pins at them; without either, they're numbered again as they're
+        // loaded, so older versions can read what's saved.
+        bool linked = !g.posePins.empty();
         for(int i = 0; i < Group::MAX_POSES; i++) linked = linked || (g.poseLink[i] != 0);
         if(!linked) {
             for(int i = 0; i < Group::MAX_POSES; i++) sv.g.poseId[i] = 0;

@@ -198,6 +198,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Teach New Pos&e"),             Command::POSE_TEACH_NEW,   C|S|'j', KN, mAna   },
 { 1, N_("Re-teach This Pose"),          Command::POSE_RETEACH,     C|S|'k', KN, mAna   },
 { 1, N_("Preview Pose Pat&hs"),         Command::POSE_PATH_PREVIEW, C|S|'r', KN, mAna  },
+{ 1, N_("Toggle Pose Pin"),             Command::MOTION_TOGGLE_PIN, 0,      KN, mMot   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Play / Stop"),                Command::MOTION_PLAY,      0,       KN, mMot   },
 { 1, N_("Step &Back"),                  Command::MOTION_STEP_BACK, 0,       KN, mMot   },

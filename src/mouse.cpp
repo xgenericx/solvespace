@@ -21,6 +21,27 @@ void GraphicsWindow::UpdateDraggedNum(Vector *pos, double mx, double my) {
     *pos = pos->Plus(projUp.ScaledBy((my - orig.mouse.y)/scale));
 }
 
+// Where the mouse is, in the plane a pin's dragged in, and as far from it as
+// the pin was when it was grabbed: in the group's workplane, where the way
+// the view looks through the mouse meets it; or in 3d, in the plane through
+// where the pin was, square to the view.
+Vector GraphicsWindow::PinDraggedTo(Point2d mp) {
+    Vector at = UnProjectPoint(mp), view = projRight.Cross(projUp);
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    Vector origin, u, v, n;
+    if(g && g->PosePinPlane(&origin, &u, &v, &n)) {
+        double along = view.Dot(n);
+        if(fabs(along) > 1e-6) {
+            at = at.Minus(view.ScaledBy(at.Minus(origin).Dot(n) / along));
+        } else {
+            at = at.Minus(n.ScaledBy(at.Minus(origin).Dot(n)));
+        }
+    } else {
+        at = at.Plus(view.ScaledBy(pending.pinThrough.Minus(at).Dot(view)));
+    }
+    return at.Plus(pending.pinOffset);
+}
+
 void GraphicsWindow::AddPointToDraggedList(hEntity hp) {
     Entity *p = SK.GetEntity(hp);
     // If an entity and its points are both selected, then its points could
@@ -218,6 +239,22 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
         // If we're currently not doing anything, then see if we should
         // start dragging something.
         if(leftDown && dm > 3) {
+            // A pin hovered, dragged: its pose pulled after it, from where it
+            // was grabbed. Remembered for undo as it begins.
+            if(hoveredPin > 0) {
+                Group *g = SK.GetGroup(activeGroup);
+                int pin = hoveredPin - 1;
+                if(pin < (int)g->posePins.size() && SS.StartPinDrag(pin)) {
+                    hover.Clear();
+                    pending.operation = Pending::DRAGGING_PIN;
+                    Vector at = SK.GetGroup(activeGroup)->posePins[pin].at;
+                    pending.pinThrough = at;
+                    pending.pinOffset = Vector::From(0, 0, 0);
+                    pending.pinOffset = at.Minus(PinDraggedTo(orig.mouseOnButtonDown));
+                    Invalidate();
+                    return;
+                }
+            }
             Entity *e = NULL;
             hEntity dragEntity = ChooseFromHoverToDrag().entity;
             if(dragEntity.v) e = SK.GetEntity(dragEntity);
@@ -295,6 +332,14 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
                 // a lag.
                 if(!havePainted) return;
                 HitTestMakeSelection(mp);
+                // And a pin's head, over whatever's under it, which a drag
+                // then takes, and a click doesn't select.
+                int pin = PosePinAt(mp, 10);
+                if(pin + 1 != hoveredPin) {
+                    hoveredPin = pin + 1;
+                    Invalidate();
+                }
+                if(hoveredPin > 0) hover.Clear();
             }
         }
         return;
@@ -329,6 +374,14 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
             Invalidate();
             return;
         }
+
+        case Pending::DRAGGING_PIN:
+            // The pin where the mouse takes it, and its pose after it.
+            SS.PinDragTo(PinDraggedTo(mp));
+            orig.mouse = mp;
+            Invalidate();
+            SS.ScheduleShowTW();
+            return;
 
         case Pending::DRAGGING_ALONG_PATH: {
             // S where the path comes nearest the mouse, and the group solved
@@ -521,8 +574,9 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
 }
 
 void GraphicsWindow::ClearPending(bool scheduleShowTW) {
-    // A prod dragged, let go: the poses as it left them, taught.
+    // A prod dragged, or a pin, let go: the poses as it left them, taught.
     SS.EndProdDrag();
+    SS.EndPinDrag();
     pending.points.Clear();
     pending.requests.Clear();
     pending = {};
@@ -1549,6 +1603,14 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
         case Pending::DRAGGING_MARQUEE:
             SelectByMarquee();
             ClearPending();
+            Invalidate();
+            break;
+
+        case Pending::DRAGGING_PIN:
+            // Let go: the poses taught as it left them, and solved.
+            hoverWasSelectedOnMousedown = false;
+            ClearPending();
+            SS.MarkGroupDirty(activeGroup);
             Invalidate();
             break;
 

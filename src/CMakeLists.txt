@@ -160,6 +160,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         rigid.cpp
         stream.cpp
         prod.cpp
+        pins.cpp
         flips.cpp
         drivers.cpp
         motiontabs.cpp

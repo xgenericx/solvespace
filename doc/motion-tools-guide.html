@@ -88,6 +88,9 @@ as before.</p>
       <td>records them into the pose that S is at</td></tr>
   <tr><td><span class="menu">Preview Pose Paths</span></td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></td>
       <td>draws the paths of the selected points, and the mechanism at every step</td></tr>
+  <tr><td><span class="menu">Toggle Pose Pin</span></td><td>&ndash;</td>
+      <td>pins the selected point or line at the pose S is at, or unpins it; see
+      <a href="#pins">pins</a>, in section 16</td></tr>
   <tr><td><span class="menu">Play / Stop</span>, <span class="menu">Step Back</span>, <span class="menu">Step Forward</span></td><td>&ndash;</td>
       <td>plays the moves, or steps along them</td></tr>
   <tr><td><span class="menu">Watch Selected Dimensions</span></td><td>&ndash;</td>
@@ -1178,6 +1181,54 @@ never adds a pose, nor bends a move between two.</p>
   <li>Other overlap rules that hold now go on holding. One that's already
       broken somewhere is kept no worse: broken by no more than it was at its
       worst, though where along the moves it's broken may move.</li>
+</ul>
+
+<h3 id="pins">Pins: holding a point or a line at a pose</h3>
+<p>A <b>pin</b> says <i>at this pose, this point is here</i>, or <i>this line
+starts here and points this way</i>. A prod keeps every pin exactly, as it keeps
+what's hard; everything else at the pose that isn't locked may give.</p>
+<ul>
+  <li>To pin, put S exactly at the pose (its <span class="link">[go]</span> in
+      the list of poses), or edit it; select one point or one line segment of
+      the active group, and choose <span class="menu">Motion &gt; Toggle Pose
+      Pin</span>. It's pinned where it is now. Choose it again at that pose to
+      unpin it, or click <span class="link">[unpin]</span> beside it, under its
+      pose in the list of poses.</li>
+  <li>A pinned point is held where it is: its two coordinates in the group's
+      workplane, or all three in a group sketched in 3d. A pinned line is held
+      where its first point is, and the way it points; turned right round, to
+      point the other way, doesn't count as held.</li>
+  <li>Pins show how much freedom a pose has left. On a two-link arm, a pin on
+      the tip fixes both joints at that pose: with the tip pinned at B, a prod
+      can't change B at all, and says so. On an arm of three links, the elbow
+      can still bend round with the tip held, so a prod pushes the arm round a
+      post while the tip stays where it's pinned. Pin the middle link too, as a
+      line, and only the wrist is left to turn.</li>
+  <li>In pose mode each pin is drawn at what it holds: a needle up to a round
+      head, with its pose's name by it; a line's with an arrow the way it's
+      pinned to point. Pins of the pose S is at are bright, those of other
+      poses faint.</li>
+  <li><b>Drag a pin</b> by its head to pull its pose after it. The pose follows
+      by the least change of what's soft there, as for a prod, and the other
+      poses stay as they are, unless keeping a rule no worse needs them to. The
+      overlap rules, prods too, are kept no worse than they were as the drag
+      began; they needn't clear. In a workplane the pin moves in the workplane;
+      in 3d, in the plane through it square to the view. Let go and the pose is
+      taught again as it's left; one <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes back the
+      drag and the pose together.</li>
+  <li>Where the pose can't follow any further, because what would have to
+      change is hard, or locked, or held by another pin, or the arm can't
+      reach, the pin stops, the way a dragged prod stops.</li>
+  <li>When a push, a dragged prod or a pin can't go on, the rule's page and the
+      list of poses say what stopped it: the poses at the ends of the moves where
+      what must be kept is still broken that are locked, or have nothing soft,
+      and the pins at them, as <i>held by A (locked), B (pinned: point 2 of
+      r006)</i>. The pins that stopped it are drawn red.</li>
+  <li>A pin belongs to its pose, and stays with it as poses are put in or
+      deleted before it. A pin at a pose linked to others holds at all of them,
+      the same position; deleting its pose moves it to another of those, or if
+      there's none, it goes. Deleting what it's of deletes it too. Each motion
+      set has its own pins, saved with the file.</li>
 </ul>
 
 <h3>What to expect</h3>

@@ -1475,14 +1475,16 @@ public:
     // each of those overlap rules keeps to more than it must, as negative if
     // it's broken, by so much, and the way to move its first thing to keep to
     // it more; and for a rule given a way across, its gap along that, and the
-    // other way; and each of those dimensions' values, as they measure. NaN
-    // where the step can't be solved.
+    // other way; and each of those dimensions' values, as they measure; and
+    // where each of those points is. NaN where the step can't be solved.
     struct {
         bool                                on;
         std::vector<hConstraint>            rules, dims;
         std::vector<Vector>                 across;
         std::vector<std::vector<double>>    margin, gap, gapBack, value;
         std::vector<std::vector<Vector>>    way;
+        std::vector<hEntity>                points;
+        std::vector<std::vector<Vector>>    pointAt;
     } prodCollect;
     // Prods: see prod.cpp. The poses of the active group reshaped, by their
     // soft values, the least, to keep its prods, the overlap rules that
@@ -1539,13 +1541,37 @@ public:
         // it was done, rather than because it can't be.
         int64_t                     budget;
         bool                        late;
+        // Of each of the group's pins, at the first of the poses linked with
+        // its own, a row for each thing it holds, kept exactly, as what's
+        // hard is: where its point is, along a way, of the workplane or of
+        // 3d; and for a line, how much it points along a way square to the
+        // way it's pinned to, which is to be none. Each of the points that
+        // they're measured at, the line's first and then its other, by its
+        // place among those; the way it's measured along; the way that the
+        // line's pinned to, or none for a point; and what it's kept at.
+        struct PinRow {
+            int     pin, pose;
+            int     a, b;
+            Vector  along, dir;
+            double  at;
+        };
+        std::vector<PinRow>         pinRows;
+        std::vector<hEntity>        pinPoints;
+        // As found last, if it's not all held: the moves where what's kept
+        // is broken still, the poses where what's hard there is, and the pins
+        // that are off.
+        std::vector<int>            brokenMoves, brokenPoses, brokenPins;
     };
-    bool StartPoseReshape(hGroup hg, PoseReshape *pr);
+    // With focus, only those rules must be kept, and the rest, prods too, are
+    // kept no worse; without, every prod.
+    bool StartPoseReshape(hGroup hg, PoseReshape *pr,
+                          const std::vector<hConstraint> *focus = NULL);
     bool StepPoseReshape(PoseReshape *pr);
     void ApplyPoseReshape(const PoseReshape &pr, bool teach);
-    // Its prods held all along the moves, by reshaping its poses, as one
-    // change, undone as one; false if they can't all be.
-    bool PushProdsClear(hGroup hg);
+    // Its prods held all along the moves, or those of the focus, by
+    // reshaping its poses, as one change, undone as one; false if they can't
+    // all be.
+    bool PushProdsClear(hGroup hg, const std::vector<hConstraint> *focus = NULL);
     // A prod dragged: the poses reshaped at each step of the drag, from the
     // drag's last, the least from where they were when it began, so that
     // dragged back, they go back; and where they can't be, the prod held
@@ -1565,9 +1591,42 @@ public:
     void StepProdDrag();
     void EndProdDrag();
     // Whether what's dragged, a point or a curve, is part of either side of
-    // any prod of the group.
+    // any prod of the group; and which prods it is of.
     bool DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged);
+    std::vector<hConstraint> ProdsOfDragged(hGroup hg, const std::vector<hEntity> &dragged);
     void PushProdsAfterEdit(hConstraint edited);
+    // A pin dragged: its target where the mouse takes it, and its pose
+    // reshaped after it at each step of the drag, as a prod drags them, the
+    // least from where they were when it began; the rules, prods too, kept
+    // no worse. Where it can't be held, back where it last could, as a prod
+    // stops. Taught when it's let go.
+    // How long each step may take, in milliseconds, or 0 for as long as it
+    // needs; whether the last step taken held the pin; and where it last did.
+    struct {
+        bool                        active, stepping, cleared;
+        int                         pin;
+        int64_t                     budget;
+        PoseReshape                 pr, good;
+        Vector                      held;
+    } pinDrag;
+    bool StartPinDrag(int pin);
+    void PinDragTo(Vector at);
+    void EndPinDrag();
+    // What last stopped a push, a prod dragged or a pin, from keeping what it
+    // must: at the ends of the moves where that's broken, the poses that are
+    // locked, or have nothing soft, or pins; which pins; and as said.
+    struct {
+        hGroup                      group;
+        std::vector<int>            poses, pins;
+        std::string                 said;
+    } prodBlocked;
+    void ProdBlockedBy(const PoseReshape &pr);
+    // Pins: see pins.cpp. One at the pose the group is at, or being edited,
+    // of a point or a line of the active group, where it is; or if there's
+    // one, none. False, saying why, if it can't be.
+    bool TogglePosePin(hEntity he);
+    void RemovePosePin(hGroup hg, int i);
+    std::string PosePinName(const Group::PosePin &pin);
     // The poses where the moves are blended and a prod's broken in the blend,
     // which a prod doesn't push; as the moves are walked now.
     std::vector<int> BlendsBreakingProds(hGroup hg);

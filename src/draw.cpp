@@ -528,6 +528,37 @@ int GraphicsWindow::EnvelopeBodyAt(Point2d mp, double reach) {
     return best;
 }
 
+// Of the active group in pose mode, whether a pin's shown, as it is when its
+// pose is, and what it's of; and the pose it's at. Its head is drawn a little
+// up and to the right of where it holds, which is what's grabbed to drag it.
+static bool PinShown(const Group *g, const Group::PosePin &pin, int *pose) {
+    if(!g || !g->PoseModeActive()) return false;
+    *pose = g->PoseIndexOfId(pin.poseId);
+    return *pose >= 0 && SK.entity.FindByIdNoOops(pin.entity) != NULL;
+}
+static Vector PinHead(const Camera &camera, Vector at) {
+    return at.Plus(camera.projRight.ScaledBy(8 / camera.scale))
+             .Plus(camera.projUp.ScaledBy(16 / camera.scale));
+}
+
+int GraphicsWindow::PosePinAt(Point2d mp, double reach) {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || pending.operation != Pending::NONE) return -1;
+    Camera camera = GetCamera();
+    int best = -1;
+    double nearest = reach;
+    for(size_t i = 0; i < g->posePins.size(); i++) {
+        int pose;
+        if(!PinShown(g, g->posePins[i], &pose)) continue;
+        double d = mp.DistanceTo(ProjectPoint(PinHead(camera, g->posePins[i].at)));
+        if(d < nearest) {
+            nearest = d;
+            best = (int)i;
+        }
+    }
+    return best;
+}
+
 void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
     hoverList = {};
     Selection sel = {};
@@ -1263,6 +1294,73 @@ void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
     }
 }
 
+// The active group's pins, in pose mode: each where it holds its point, or
+// its line's first, a needle up to a round head, and its pose's name by it;
+// a line's, an arrow too, the way it's pinned to point. Those at another pose
+// than the one the group's at, or being edited, faint; the one hovered, or
+// dragged, bright; and those that last stopped a push, red. Sized on the
+// screen, so never cached.
+void GraphicsWindow::DrawPosePins(Canvas *canvas) {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || !g->PoseModeActive() || g->posePins.empty()) return;
+    const Camera &camera = canvas->GetCamera();
+    int here = g->PoseEditing();
+    if(here < 0 && !g->PoseNext()) {
+        int nearest = (int)floor(g->poseS + 0.5);
+        if(fabs(g->poseS - nearest) < 1e-6 && nearest < g->PoseCount()) here = nearest;
+    }
+    const auto &blocked = SS.prodBlocked;
+    int dragged = SS.pinDrag.active ? SS.pinDrag.pin : -1;
+    Vector view = camera.projRight.Cross(camera.projUp);
+    double h = Style::DefaultTextHeight() / camera.scale;
+    for(size_t i = 0; i < g->posePins.size(); i++) {
+        const Group::PosePin &pin = g->posePins[i];
+        int pose;
+        if(!PinShown(g, pin, &pose)) continue;
+        const std::vector<int> &stopping = blocked.pins;
+        bool same = here >= 0 && g->PoseRoot(here) == g->PoseRoot(pose),
+             stops = blocked.group == g->h &&
+                     std::find(stopping.begin(), stopping.end(), (int)i) != stopping.end(),
+             bright = (int)i == dragged || (int)i + 1 == hoveredPin;
+        RgbaColor color = stops  ? Style::Color(Style::DRAW_ERROR) :
+                          bright ? RgbaColor::FromFloat(1.0f, 1.0f, 0.35f)
+                                 : RgbaColor::FromFloat(1.0f, 0.6f, 0.15f);
+        if(!same && !bright && !stops) color = color.WithAlpha(90);
+        Canvas::Stroke stroke = {};
+        stroke.layer = Canvas::Layer::FRONT;
+        stroke.zIndex = 5;
+        stroke.unit = Canvas::Unit::PX;
+        stroke.width = 2;
+        stroke.color = color;
+        Canvas::hStroke hcs = canvas->GetStroke(stroke);
+        Vector head = PinHead(camera, pin.at);
+        canvas->DrawLine(pin.at, head, hcs);
+        const int SIDES = 10;
+        double r = 4 / camera.scale;
+        for(int j = 0; j < SIDES; j++) {
+            double a = 2 * PI * j / SIDES, b = 2 * PI * (j + 1) / SIDES;
+            Vector p = head.Plus(camera.projRight.ScaledBy(r * cos(a)))
+                           .Plus(camera.projUp.ScaledBy(r * sin(a))),
+                   q = head.Plus(camera.projRight.ScaledBy(r * cos(b)))
+                           .Plus(camera.projUp.ScaledBy(r * sin(b)));
+            canvas->DrawLine(p, q, hcs);
+        }
+        Vector text = head.Plus(camera.projRight.ScaledBy(7 / camera.scale))
+                          .Minus(camera.projUp.ScaledBy(4 / camera.scale));
+        canvas->DrawVectorText(g->PoseTitle(pose), h, text, camera.projRight, camera.projUp,
+                               hcs);
+        if(pin.dir.Magnitude() < 0.5) continue;
+        Vector dir = pin.dir.WithMagnitude(1), end = pin.at.Plus(dir.ScaledBy(28 / camera.scale));
+        canvas->DrawLine(pin.at, end, hcs);
+        Vector across = view.Cross(dir);
+        if(across.Magnitude() < 0.2) continue;
+        across = across.WithMagnitude(4 / camera.scale);
+        Vector back = end.Minus(dir.ScaledBy(7 / camera.scale));
+        canvas->DrawLine(end, back.Plus(across), hcs);
+        canvas->DrawLine(end, back.Minus(across), hcs);
+    }
+}
+
 // How the steady entities look, as one number: which groups they're of, what
 // those were made from, and how they're shown; and what else they're drawn
 // by, as the active group, how lines out of sight and curves are drawn, and
@@ -1410,9 +1508,10 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     }
     DrawPosePreview(canvas, /*cached=*/false);
 
-    // And over that, what the motion tools found; and the gap between two
-    // sweeps at the mouse, with how much it is.
+    // And over that, what the motion tools found, and the pins; and the gap
+    // between two sweeps at the mouse, with how much it is.
     DrawOverlays(canvas, /*cached=*/false);
+    DrawPosePins(canvas);
     if(SS.sweepGap.hovering) {
         const auto &gap = SS.sweepGap;
         Canvas::Stroke stroke = {};

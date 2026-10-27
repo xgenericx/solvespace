@@ -880,6 +880,10 @@ void TextWindow::DescribeSelection() {
                 if(!SS.prodPushed.empty()) {
                     Printf(false, "       %Fdlast pushed: %s%E", SS.prodPushed.c_str());
                 }
+                // And what stopped it last, if it was.
+                if(SS.prodBlocked.group == c->group && !SS.prodBlocked.said.empty()) {
+                    Printf(false, "       %Fxstopped:%E %s", SS.prodBlocked.said.c_str());
+                }
             }
         }
         // And whether it's shown and typed with its sign, as a position along

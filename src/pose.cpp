@@ -467,6 +467,20 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
     // What's linked to it is linked to the next of them instead, which takes
     // its name, and its lock.
     std::vector<int> linked = g->PoseLinked(index);
+    // And its pins, at the same position still, go to another of those, the
+    // first of them; or with none, they're gone with it.
+    int keeper = (linked.size() > 1) ? g->PoseRoot(index) : -1;
+    if(keeper == index) keeper = (linked[0] == index) ? linked[1] : linked[0];
+    if(keeper >= 0 && g->poseId[index] != 0) {
+        for(Group::PosePin &pin : g->posePins) {
+            if(pin.poseId != g->poseId[index]) continue;
+            bool there = false;
+            for(const Group::PosePin &other : g->posePins) {
+                there = there || (other.poseId == g->poseId[keeper] && other.entity == pin.entity);
+            }
+            if(!there) pin.poseId = g->poseId[keeper];
+        }
+    }
     if(linked.size() > 1 && g->PoseRoot(index) == index) {
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         int heirId = g->poseId[heir];
@@ -2111,6 +2125,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 for(size_t i = 0; i < prod.dims.size(); i++) {
                     Constraint *c = SK.constraint.FindByIdNoOops(prod.dims[i]);
                     if(c && k < (int)prod.value[i].size()) prod.value[i][k] = CheckedValue(*c);
+                }
+                for(size_t i = 0; i < prod.points.size() && i < prod.pointAt.size(); i++) {
+                    Entity *e = SK.entity.FindByIdNoOops(prod.points[i]);
+                    if(e && k < (int)prod.pointAt[i].size()) prod.pointAt[i][k] = e->PointGetNum();
                 }
             }
             // And, asked for, where those lines and curves are, each as short
