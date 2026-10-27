@@ -964,6 +964,8 @@ public:
         bool                                pathsAdded;
         std::vector<std::vector<Vector>>    paths;
         std::vector<double>                 miss;
+        // And the overlap rules that it breaks, anywhere through it.
+        std::vector<hConstraint>            broken;
     };
     std::vector<PoseBlendSolved> poseBlendsSolved;
     void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
@@ -1357,6 +1359,7 @@ public:
     // Which of them are flipped from as found, a bit for each.
     uint64_t BranchArrangement();
     bool MakeBranchFlip(size_t i);
+    bool MakeBranchFlipAt(size_t i, bool remember, std::string *why, std::string *said);
     // To the next arrangement, or the one before, each one flip from the last.
     bool StepBranchArrangement(int direction);
     // A flip made in every pose, by flip, which puts the group as flipped
@@ -1485,6 +1488,13 @@ public:
     // Its prods held all along the moves, by reshaping its poses, as one
     // change, undone as one; false if they can't all be.
     bool PushProdsClear(hGroup hg);
+    // The poses where the moves are blended and a prod's broken in the blend,
+    // which a prod doesn't push; as the moves are walked now.
+    std::vector<int> BlendsBreakingProds(hGroup hg);
+    // Of prods that can't be pushed clear: which of the group's branch flips,
+    // made in every pose, as an elbow bent the other way, would let them be;
+    // or -1 if none would. Nothing's changed, after.
+    int FlipThatLetsProdsClear(hGroup hg);
     // How much an overlap rule keeps to, as it is now, more than it must; as
     // negative if it's broken, by so much. NaN if it can't be measured.
     // And the way to move the first of its two things to keep to it more, if

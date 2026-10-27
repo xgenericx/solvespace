@@ -1373,6 +1373,13 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
                 bw.where.assign(points, std::vector<Vector>(WINDOW + 1, Vector::From(NAN, NAN, NAN)));
                 solved.pathsAdded = true;
                 solved.paths.resize(previewed.size());
+                // And the overlap rules, checked all through the blend too, as
+                // they are along the moves.
+                std::vector<hConstraint> rules;
+                for(const Constraint &c : SK.constraint) {
+                    if(c.group == hg && c.IsOverlapRule()) rules.push_back(c.h);
+                }
+                uint64_t stamp = rules.empty() ? 0 : OverlapStructureStamp();
                 for(int j = 0; j <= WINDOW && bw.solved; j++) {
                     double t = bw.t0 + j * bw.h;
                     PoseWhen w = PoseWhenAt(hg, t);
@@ -1395,6 +1402,11 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
                     }
                     for(size_t d = 0; d < previewed.size(); d++) {
                         solved.paths[d].push_back(SK.GetEntity(previewed[d])->PointGetNum());
+                    }
+                    for(hConstraint hc : rules) {
+                        std::vector<hConstraint> &broken = solved.broken;
+                        if(std::find(broken.begin(), broken.end(), hc) != broken.end()) continue;
+                        if(OverlapBrokenNow(*SK.GetConstraint(hc), stamp)) broken.push_back(hc);
                     }
                 }
                 SK.GetGroup(hg)->poseBlendAt = 0;
@@ -1452,6 +1464,13 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
             *kept = std::move(solved);
         } else {
             bw = kept->window;
+        }
+        // What it breaks, the move to the pose does, as listed, and drawn.
+        if(at - 1 < (int)poseWalk.pastLimits.size()) {
+            std::vector<hConstraint> &past = poseWalk.pastLimits[at - 1];
+            for(hConstraint hc : kept->broken) {
+                if(std::find(past.begin(), past.end(), hc) == past.end()) past.push_back(hc);
+            }
         }
 
         // And what it found, with the rest: the paths of those previewed, the

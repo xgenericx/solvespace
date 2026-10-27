@@ -710,6 +710,54 @@ void SolveSpaceUI::ApplyPoseReshape(const PoseReshape &pr, bool teach) {
     MovePoseTo(pr.group, s);
 }
 
+std::vector<int> SolveSpaceUI::BlendsBreakingProds(hGroup hg) {
+    std::vector<int> at;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PosesMove()) return at;
+    UpdatePoseWalk();
+    g = SK.GetGroup(hg);
+    for(int i = 1; i + 1 < g->PoseCount() && i < (int)poseBlendsSolved.size(); i++) {
+        for(hConstraint hc : poseBlendsSolved[i].broken) {
+            Constraint *c = SK.constraint.FindByIdNoOops(hc);
+            if(c && c->reshapesPoses) {
+                at.push_back(i);
+                break;
+            }
+        }
+    }
+    return at;
+}
+
+int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg) {
+    // So many tried at most, since each is walked.
+    const size_t MOST_TRIED = 6;
+    std::string why;
+    // Of the flips that the group can make about what's fixed where it is.
+    std::vector<hEntity> fixed;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && c.type == Constraint::Type::WHERE_DRAGGED) fixed.push_back(c.ptA);
+    }
+    if(hg != GW.activeGroup || !FindBranchFlips(fixed, &why)) return -1;
+    size_t count = min(branchFlips.flips.size(), MOST_TRIED);
+    auto found = branchFlips;
+    std::unique_ptr<UndoStack> trial(new UndoStack());
+    *trial = {};
+    int lets = -1;
+    for(size_t i = 0; i < count && lets < 0; i++) {
+        PushFromCurrentOnto(trial.get());
+        branchFlips = found;
+        std::string said;
+        if(MakeBranchFlipAt(i, /*remember=*/false, &why, &said)) {
+            PoseReshape pr;
+            if(StartPoseReshape(hg, &pr) && StepPoseReshape(&pr)) lets = (int)i;
+        }
+        PopOntoCurrentFrom(trial.get());
+    }
+    UndoClearStack(trial.get());
+    branchFlips = found;
+    return lets;
+}
+
 bool SolveSpaceUI::PushProdsClear(hGroup hg) {
     PoseReshape pr;
     if(!StartPoseReshape(hg, &pr)) return false;

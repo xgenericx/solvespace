@@ -638,6 +638,84 @@ TEST_CASE(prod_keeps_limits) {
     }
 }
 
+// Where the moves are blended at B, a small post on the corner that the blend
+// cuts, which the moves themselves keep clear of: the rule's broken in the
+// blend, and so listed with the move to B; and as a prod, which pushes only
+// the moves, it's said to be broken there still.
+TEST_CASE(prod_broken_in_a_blend_is_found) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseTime[1] = 2;
+    G()->poseTime[2] = 3;
+    G()->poseBlend[1] = 1;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.posePreview.blendPaths.size() == 1);
+    const std::vector<Vector> &blend = SS.posePreview.blendPaths[0];
+    CHECK_TRUE(blend.size() > 4);
+    Vector mid = blend[blend.size() / 2];
+    double d = VERY_POSITIVE;
+    for(Vector p : SS.posePreview.paths[0]) d = min(d, p.Minus(mid).Magnitude());
+    CHECK_TRUE(d > 0.05);
+    hRequest post = Post(mid, d / 3);
+    hConstraint rule = Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0, false);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(Least(MarginsAlong(rule)) > 0);
+    const auto &past = SS.poseWalk.pastLimits;
+    CHECK_TRUE(past.size() == 2 &&
+               std::find(past[0].begin(), past[0].end(), rule) != past[0].end());
+    CHECK_TRUE(SS.BlendsBreakingProds(hg).empty());
+    Get(rule)->reshapesPoses = 1;
+    std::vector<int> at = SS.BlendsBreakingProds(hg);
+    CHECK_TRUE(at.size() == 1 && at[0] == 1);
+}
+
+// The arm driven by where its tip is, its joints free: the tip goes straight
+// from pose to pose, and the elbow could be bent either way, a branch flip.
+// A post on the way the elbow goes, everything hard, can't be pushed clear;
+// with the elbow bent the other way, in every pose, it's clear: that flip's
+// found, and nothing's changed after, nor anything to undo.
+TEST_CASE(prod_other_branch_found) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    for(hConstraint hc : { arm.tipX, arm.tipY }) {
+        Get(hc)->poseFree &= ~((1 << 1) | (1 << 2));
+    }
+    for(hConstraint hc : { arm.shoulderAngle, arm.elbowAngle }) {
+        Get(hc)->reference = true;
+        Get(hc)->poseFree |= (1 << 1) | (1 << 2);
+        Get(hc)->poseHeld &= ~((1 << 1) | (1 << 2));
+    }
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.elbow);
+    SS.TogglePosePreview(hg);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.posePreview.paths.size() == 1);
+    const std::vector<Vector> &path = SS.posePreview.paths[0];
+    int mid = G()->PoseSteps() / 2 - SS.posePreview.firstStep;
+    hRequest post = Post(path[mid], 0.5);
+    hConstraint prod = Rule(Constraint::Type::OVERLAP_APART, arm.elbow, post.entity(0), 0.2, true);
+    CHECK_TRUE(Least(MarginsAlong(prod)) < 0);
+    std::vector<double> tipX = PoseValues(arm.tipX), elbow = PoseValues(arm.elbowAngle);
+
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    int undoable = SS.undo.cnt;
+    int flip = SS.FlipThatLetsProdsClear(hg);
+    CHECK_TRUE(flip >= 0);
+    CHECK_TRUE(PoseValues(arm.tipX) == tipX);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+    CHECK_TRUE(SS.undo.cnt == undoable && SS.redo.cnt == 0);
+    CHECK_TRUE(Least(MarginsAlong(prod)) < 0);
+}
+
 // How long pushing a prod clear takes, and how many walks of the moves, run
 // only with PROD_TIMING set: for each of the cases above.
 TEST_CASE(prod_timing) {

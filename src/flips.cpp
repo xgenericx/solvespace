@@ -128,6 +128,9 @@ bool Joined::Build(hGroup h, const char **why) {
     std::vector<Of> ofConstraints;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || c.type == Constraint::Type::COMMENT || c.ActsAsReference()) continue;
+        // An overlap rule holds nothing where it is, only apart, or inside,
+        // as against a stop; so a flip keeps it, or breaks it, as it's shown.
+        if(c.IsOverlapRule()) continue;
         Of of = {};
         of.h = c.h.v;
         for(hEntity he : { c.ptA, c.ptB, c.entityA, c.entityB, c.entityC, c.entityD }) {
@@ -864,6 +867,19 @@ uint64_t SolveSpaceUI::BranchArrangement() {
 }
 
 bool SolveSpaceUI::MakeBranchFlip(size_t i) {
+    std::string why, report;
+    if(!MakeBranchFlipAt(i, /*remember=*/true, &why, &report)) {
+        if(!why.empty()) Error("%s", why.c_str());
+        return false;
+    }
+    if(!report.empty()) Message("%s", report.c_str());
+    return true;
+}
+
+// The flip made, and if asked, remembered for undo first; false, and why, if
+// it can't be; and what's to be said of it, if anything, if it can.
+bool SolveSpaceUI::MakeBranchFlipAt(size_t i, bool remember, std::string *why,
+                                    std::string *said) {
     if(i >= branchFlips.flips.size()) return false;
     const BranchFlip f = branchFlips.flips[i];
     hGroup hg = branchFlips.group;
@@ -887,19 +903,19 @@ bool SolveSpaceUI::MakeBranchFlip(size_t i) {
     };
     std::vector<std::pair<hParam, double>> params;
     if(BranchFlipSide(f) == 0) {
-        Error(_("Where it is now, that flip has nothing to mirror: what it moves is on the "
-                "line through the two points that it hangs from."));
+        *why = _("Where it is now, that flip has nothing to mirror: what it moves is on the "
+                 "line through the two points that it hangs from.");
         return false;
     }
     if(!flipped(&params)) {
-        Error(_("That flip would mirror a rigid body, or an arc, which can't be mirrored."));
+        *why = _("That flip would mirror a rigid body, or an arc, which can't be mirrored.");
         return false;
     }
 
     // Moving between the poses, where the group is is where the moves have it,
     // so a flip is of them all; or as chosen, while a pose is edited.
     if(g->PoseModeActive() && (g->PosesMove() || branchFlips.everyPose)) {
-        UndoRemember();
+        if(remember) UndoRemember();
         std::string report;
         auto flip = [&]() {
             std::vector<std::pair<hParam, double>> here;
@@ -908,10 +924,10 @@ bool SolveSpaceUI::MakeBranchFlip(size_t i) {
             return true;
         };
         if(!FlipInEveryPose(hg, flip, [&]() { return BranchFlipSide(f); }, &report)) {
-            Error("%s", report.c_str());
+            *why = report;
             return false;
         }
-        if(!report.empty()) Message("%s", report.c_str());
+        *said = report;
         ScheduleShowTW();
         ScheduleShowMW();
         return true;
@@ -920,7 +936,7 @@ bool SolveSpaceUI::MakeBranchFlip(size_t i) {
     int was = BranchFlipSide(f);
     std::vector<double> start;
     for(const Param &p : SK.param) start.push_back(p.val);
-    UndoRemember();
+    if(remember) UndoRemember();
     PutParams(hg, params);
     MarkGroupDirty(hg);
     GenerateAll();
@@ -932,8 +948,8 @@ bool SolveSpaceUI::MakeBranchFlip(size_t i) {
         }
         MarkGroupDirty(hg);
         GenerateAll();
-        Error(_("That flip doesn't solve from where the sketch is now: something else holds it "
-                "as it is."));
+        *why = _("That flip doesn't solve from where the sketch is now: something else holds it "
+                 "as it is.");
         return false;
     }
     ScheduleShowTW();
