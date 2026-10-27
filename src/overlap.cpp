@@ -624,6 +624,8 @@ struct SolveSpaceUI::OverlapVerdict {
     Vector                          at, to;
     bool                            hold = false;
     ConstraintBase::OverlapContact  contact = {};
+    // Whether it's held with the place on the second thing first.
+    bool                            secondFirst = false;
     // And, unbroken, how much more it keeps to than it must, held where it's
     // nearest to being broken: where a curve curves away from where it was
     // held, as when sliding round it, to be held again there.
@@ -679,6 +681,7 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
     auto contact = [&](const Side &S1, const Hit &w1, const Side &S2, const Hit &w2,
                        Vector n, double offset) {
         v.hold = n.Magnitude() > 0.5;
+        v.secondFirst = (&S1 == &B);
         v.contact.a = WitnessOf(S1, w1);
         v.contact.b = WitnessOf(S2, w2);
         v.contact.n = f.OutWay(n);
@@ -894,7 +897,18 @@ uint64_t SolveSpaceUI::OverlapStructureStamp() {
 
 double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp, Vector *way) {
     OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
-    if(way) *way = (v.measured && v.hold) ? v.contact.n : Vector::From(0, 0, 0);
+    if(way) {
+        *way = Vector::From(0, 0, 0);
+        if(v.measured && v.hold) {
+            // Held as how far the place on the one is past the other's along
+            // the way across: apart, or not all inside, kept to more as that's
+            // more; inside, or overlapping, as it's less; and moving the first
+            // thing moves the second's place the other way, if that's first.
+            bool more = c.type == Constraint::Type::OVERLAP_APART ||
+                        c.type == Constraint::Type::OVERLAP_NOT_INSIDE;
+            *way = v.contact.n.ScaledBy((more != v.secondFirst) ? 1 : -1);
+        }
+    }
     return v.measured ? -v.by : NAN;
 }
 
