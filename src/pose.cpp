@@ -47,6 +47,13 @@ static int InsertPoseBit(int bits, int i) {
     int low = bits & ((1 << i) - 1);
     return low | ((bits >> i) << (i + 1));
 }
+// Whether the pose at from is locked, as chosen, or neither, chosen for the
+// pose at to too.
+static void CopyPoseLock(Group *g, int from, int to) {
+    int bit = 1 << to;
+    g->poseLockOn = (g->poseLockOn & ~bit) | ((g->poseLockOn >> from & 1) << to);
+    g->poseLockOff = (g->poseLockOff & ~bit) | ((g->poseLockOff >> from & 1) << to);
+}
 
 std::vector<int> Group::PoseLinked(int i) const {
     std::vector<int> linked;
@@ -253,18 +260,21 @@ void SolveSpaceUI::UnlinkPose(hGroup hg, int index) {
     std::vector<int> linked = g->PoseLinked(index);
     if(g->PoseRoot(index) == index) {
         // The rest stay linked, to the next of them, which takes the name,
-        // and where everything is at it.
+        // and where everything is at it, and whether it's locked.
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         g->poseAlias[heir] = g->poseAlias[index];
         g->poseAlias[index].clear();
         g->poseConfig[heir] = g->poseConfig[index];
+        CopyPoseLock(g, index, heir);
         g->poseLink[heir] = 0;
         for(int j : linked) {
             if(j != heir && j != index) g->poseLink[j] = g->poseId[heir];
         }
     } else {
-        // It's where the one it was linked to is, until it's changed.
+        // It's where the one it was linked to is, until it's changed; and
+        // locked or not as that is.
         g->poseConfig[index] = g->poseConfig[g->PoseRoot(index)];
+        CopyPoseLock(g, g->PoseRoot(index), index);
     }
     g->poseLink[index] = 0;
     MarkGroupDirty(hg);
@@ -420,6 +430,8 @@ void SolveSpaceUI::InsertPose(hGroup hg, int after) {
         c.poseSoftOff    = InsertPoseBit(c.poseSoftOff, at);
     }
     g->posesTaught = InsertPoseBit(g->posesTaught, at);
+    g->poseLockOn  = InsertPoseBit(g->poseLockOn, at);
+    g->poseLockOff = InsertPoseBit(g->poseLockOff, at);
     // The new move to it is timed by its limits, to begin with.
     for(int i = n - 1; i >= at; i--) {
         g->poseTime[i + 1] = g->poseTime[i];
@@ -453,13 +465,28 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
     StopPosePlay();
     UndoRemember();
     // What's linked to it is linked to the next of them instead, which takes
-    // its name.
+    // its name, and its lock.
     std::vector<int> linked = g->PoseLinked(index);
+    // And its pins, at the same position still, go to another of those, the
+    // first of them; or with none, they're gone with it.
+    int keeper = (linked.size() > 1) ? g->PoseRoot(index) : -1;
+    if(keeper == index) keeper = (linked[0] == index) ? linked[1] : linked[0];
+    if(keeper >= 0 && g->poseId[index] != 0) {
+        for(Group::PosePin &pin : g->posePins) {
+            if(pin.poseId != g->poseId[index]) continue;
+            bool there = false;
+            for(const Group::PosePin &other : g->posePins) {
+                there = there || (other.poseId == g->poseId[keeper] && other.entity == pin.entity);
+            }
+            if(!there) pin.poseId = g->poseId[keeper];
+        }
+    }
     if(linked.size() > 1 && g->PoseRoot(index) == index) {
         int heir = (linked[0] == index) ? linked[1] : linked[0];
         int heirId = g->poseId[heir];
         g->poseAlias[heir] = g->poseAlias[index];
         g->poseConfig[heir] = g->poseConfig[index];
+        CopyPoseLock(g, index, heir);
         g->poseLink[heir] = 0;
         for(int j : linked) {
             if(j != heir && j != index) g->poseLink[j] = heirId;
@@ -478,6 +505,8 @@ void SolveSpaceUI::DeletePose(hGroup hg, int index) {
         c.poseSoftOff    = RemovePoseBit(c.poseSoftOff, index);
     }
     g->posesTaught = RemovePoseBit(g->posesTaught, index);
+    g->poseLockOn  = RemovePoseBit(g->poseLockOn, index);
+    g->poseLockOff = RemovePoseBit(g->poseLockOff, index);
     for(int i = index; i < Group::MAX_POSES - 1; i++) {
         g->poseTime[i] = g->poseTime[i + 1];
         g->poseAccel[i] = g->poseAccel[i + 1];
@@ -1223,9 +1252,10 @@ void SolveSpaceUI::SetPoseDefines(hConstraint hc, int index, bool defines) {
 }
 
 // Choose whether a prod may change a dimension's value at the pose at index;
-// or for a pose linked to another, the other. As it would be by default, the
-// default again. That changes nothing until a prod is dragged, so there's
-// nothing to solve again.
+// or for a pose linked to another, the other. As it would be with nothing
+// chosen, the default again, as the pose's lock has it. Not at a pose chosen
+// to be locked, where everything's hard. That changes nothing until a prod is
+// dragged, so there's nothing to solve again.
 void SolveSpaceUI::SetPoseSoft(hConstraint hc, int index, bool soft) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanBeSoftAtPose(index)) return;
@@ -1234,17 +1264,46 @@ void SolveSpaceUI::SetPoseSoft(hConstraint hc, int index, bool soft) {
                   "every pose. Unlock it to make it soft."), c->Name().c_str());
         return;
     }
+    Group *g = SK.GetGroup(c->group);
+    if(g->PoseLockChosen(index) == 1) {
+        Message(_("Pose %s is locked: a prod changes nothing at it, and everything there is "
+                  "hard. Unlock it, in the list of poses, to make what's there soft or hard."),
+                g->PoseTitle(index).c_str());
+        return;
+    }
     if(c->SoftAtPose(index) == soft) return;
     UndoRemember();
     c = SK.GetConstraint(hc);
     int bit = 1 << SK.GetGroup(c->group)->PoseRoot(index);
     c->poseSoftOn &= ~bit;
     c->poseSoftOff &= ~bit;
-    if(soft != c->SoftAtPoseByDefault(index)) {
+    if(soft != c->SoftAtPoseUnchosen(index)) {
         if(soft) {
             c->poseSoftOn |= bit;
         } else {
             c->poseSoftOff |= bit;
+        }
+    }
+    ScheduleShowTW();
+}
+
+// Choose whether a pose is locked, so that a prod changes nothing at it; or
+// for a pose linked to another, the first of them, which all of them are as.
+// As it would be by default, the default again, which follows which poses
+// are the first and last. Nothing to solve again, as for soft and hard.
+void SolveSpaceUI::SetPoseLocked(hGroup hg, int index, bool locked) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || index < 0 || index >= g->PoseCount() || g->PoseLocked(index) == locked) return;
+    UndoRemember();
+    g = SK.GetGroup(hg);
+    int bit = 1 << g->PoseRoot(index);
+    g->poseLockOn &= ~bit;
+    g->poseLockOff &= ~bit;
+    if(locked != g->PoseLockedByDefault(index)) {
+        if(locked) {
+            g->poseLockOn |= bit;
+        } else {
+            g->poseLockOff |= bit;
         }
     }
     ScheduleShowTW();
@@ -1608,6 +1667,7 @@ struct WalkCache {
     std::vector<int>                        segmentDof, segmentSolved, mismatch;
     std::vector<std::vector<SolveSpaceUI::PoseOffDefinition>> offDefined;
     std::vector<std::vector<hConstraint>>   pastLimits;
+    std::vector<std::vector<std::pair<hConstraint, int>>> brokenParts;
     std::vector<std::vector<double>>        params;
     std::vector<double>                     conditionAt;
 };
@@ -1661,6 +1721,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     std::vector<int> shownDof = poseWalk.segmentDof, shownSolved = poseWalk.segmentSolved,
                      shownMismatch = poseWalk.mismatch;
     std::vector<std::vector<hConstraint>> shownPastLimits = poseWalk.pastLimits;
+    std::vector<std::vector<std::pair<hConstraint, int>>> shownBrokenParts = poseWalk.brokenParts;
     std::vector<std::vector<PoseOffDefinition>> shownOffDefined = poseWalk.offDefined;
     std::vector<hEntity> shownPoints = poseWalk.points;
     std::vector<std::vector<Vector>> shownPointsAt = std::move(poseWalk.pointsAt);
@@ -1671,6 +1732,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         poseWalk.segmentSolved = shownSolved;
         poseWalk.mismatch = shownMismatch;
         poseWalk.pastLimits = shownPastLimits;
+        poseWalk.brokenParts = shownBrokenParts;
         poseWalk.offDefined = shownOffDefined;
         poseWalk.points = shownPoints;
         poseWalk.pointsAt = std::move(shownPointsAt);
@@ -1681,6 +1743,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     poseWalk.segmentSolved.clear();
     poseWalk.mismatch.clear();
     poseWalk.pastLimits.clear();
+    poseWalk.brokenParts.clear();
     poseWalk.offDefined.clear();
     posePreview.paths.clear();
     posePreview.flags.clear();
@@ -1727,6 +1790,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     if(previewing) {
         SK.ForEachEntityOf(hg, [&](const Entity &e) {
             if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) return;
+            // Not an obstacle, which isn't of the mechanism.
+            if(e.obstacle) return;
             curves.push_back(e.h);
         });
     }
@@ -1767,6 +1832,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     poseWalk.segmentSolved.assign(n - 1, 1);
     poseWalk.mismatch.assign(n, 0);
     poseWalk.pastLimits.assign(n - 1, std::vector<hConstraint>());
+    poseWalk.brokenParts.assign(n - 1, std::vector<std::pair<hConstraint, int>>());
     poseWalk.offDefined.assign(n, std::vector<PoseOffDefinition>());
     // The dimensions with limits, which the moves may take past them; and
     // whether the last step did.
@@ -1796,15 +1862,26 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // that's all that's asked: of all but a prod's rules, of which how much
     // each keeps to all the way is asked, and the gap along its way across,
     // if it has one.
-    std::vector<hConstraint> swept;
-    std::vector<int> sweptOf(limited.size(), -1);
+    // Each such rule, as it's measured: one, or of an obstacle's, each part
+    // of everything that moves, each a body, on its own; and of each rule,
+    // where its first is, and how many.
+    struct Swept {
+        hConstraint rule;
+        int         part;
+    };
+    std::vector<Swept> swept;
+    std::vector<int> sweptOf(limited.size(), -1), sweptParts(limited.size(), 0);
     for(size_t r = 0; r < limited.size(); r++) {
         const Constraint *c = SK.GetConstraint(limited[r]);
         if(!c->IsOverlapRule() || !OverlapSweeps(c->type)) continue;
+        int parts = c->IsObstacleRule() ? OverlapParts(*c, overlapStamp) : 1;
         sweptOf[r] = (int)swept.size();
-        swept.push_back(limited[r]);
+        sweptParts[r] = parts;
+        for(int p = 0; p < parts; p++) swept.push_back({ c->h, c->IsObstacleRule() ? p : -1 });
     }
     std::vector<double> ownAt(swept.size(), NAN);
+    std::vector<Vector> wayAt(swept.size(), Vector::From(0, 0, 0));
+    std::vector<char> boundAt(swept.size(), 0);
     std::vector<std::shared_ptr<OverlapKept>> keptAt(swept.size()), keptBefore(swept.size()),
                                               keptStart(swept.size());
     const int NO_STEP = INT_MIN;
@@ -1812,11 +1889,22 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     std::vector<OverlapSince> between(swept.size());
     std::vector<int> prodOf(swept.size(), -1);
     std::vector<Vector> acrossOf(swept.size(), Vector::From(0, 0, 0));
+    // Of a prod's, measured exactly as far as it's asked, and beyond that,
+    // only to know it's at least so much; of any other, only to tell whether
+    // it's broken.
+    const double prodBand = !prodCollect.on ? NAN :
+                            (prodCollect.band > 0) ? prodCollect.band : VERY_POSITIVE;
+    std::vector<double> partMargins;
+    std::vector<Vector> partWays;
+    std::vector<char> partBound;
     if(prodCollect.on) {
         for(size_t i = 0; i < swept.size(); i++) {
             const auto &prod = prodCollect;
             for(size_t p = 0; p < prod.rules.size(); p++) {
-                if(prod.rules[p] != swept[i]) continue;
+                int part = (p < prod.parts.size()) ? prod.parts[p] : -1;
+                // Of an obstacle's asked for as a whole, each of its parts.
+                if(prod.rules[p] != swept[i].rule) continue;
+                if(part != swept[i].part && !(part < 0 && swept[i].part >= 0)) continue;
                 prodOf[i] = (int)p;
                 if(p < prod.across.size() && prod.across[p].Magnitude() > 0.5) {
                     acrossOf[i] = prod.across[p];
@@ -1827,9 +1915,19 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     }
     auto keepSwept = [&](int k) {
         for(size_t i = 0; i < swept.size(); i++) {
-            OverlapKeep(*SK.GetConstraint(swept[i]), overlapStamp, &keptAt[i]);
+            OverlapKeep(*SK.GetConstraint(swept[i].rule), overlapStamp, &keptAt[i],
+                        swept[i].part);
         }
         keptStep = k;
+    };
+    // Of an obstacle's rule, a part of everything that moves found breaking it
+    // in the move that's solved for, noted, once.
+    int segNow = -1;
+    auto noteBroken = [&](hConstraint hc, int part) {
+        if(segNow < 0 || segNow >= (int)poseWalk.brokenParts.size()) return;
+        auto &parts = poseWalk.brokenParts[segNow];
+        std::pair<hConstraint, int> rp = { hc, part };
+        if(std::find(parts.begin(), parts.end(), rp) == parts.end()) parts.push_back(rp);
     };
     bool pastBetween = false;
     // Where each of the group's points is at each step, from the first pose to
@@ -1921,16 +2019,36 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         gg->poseSegmentOverride = 0;
         bool ok = gg->IsSolvedOkay();
         pastLimit = false;
+        segNow = seg;
         if(ok) {
             poseWalk.segmentDof[seg] = max(poseWalk.segmentDof[seg], gg->solved.dof);
             for(size_t r = 0; r < limited.size(); r++) {
                 hConstraint hc = limited[r];
                 Constraint *c = SK.GetConstraint(hc);
-                double *own = (sweptOf[r] >= 0) ? &ownAt[sweptOf[r]] : NULL;
-                if(c->IsOverlapRule() ? !OverlapBrokenNow(*c, overlapStamp, own)
-                                      : c->LimitsAllow(c->MeasuredValue())) {
-                    continue;
+                bool allowed;
+                if(c->IsObstacleRule()) {
+                    // Each part as far as it's asked: of a prod's, exactly
+                    // as far as its band, with the way out of each; of
+                    // another's, only to tell whether it's broken.
+                    int at = sweptOf[r];
+                    bool prod = at >= 0 && sweptParts[r] > 0 && prodOf[at] >= 0;
+                    allowed = !ObstaclePartsNow(*c, overlapStamp, prod ? prodBand : 0,
+                                                &partMargins, prod ? &partWays : NULL,
+                                                &partBound);
+                    for(int p = 0; at >= 0 && p < sweptParts[r]; p++) {
+                        bool known = p < (int)partMargins.size();
+                        ownAt[at + p] = known ? partMargins[p] : NAN;
+                        wayAt[at + p] = (known && prod) ? partWays[p] : Vector::From(0, 0, 0);
+                        boundAt[at + p] = known ? partBound[p] : 0;
+                        if(known && partMargins[p] < -1e2 * LENGTH_EPS) noteBroken(hc, p);
+                    }
+                } else if(c->IsOverlapRule()) {
+                    double *own = (sweptOf[r] >= 0) ? &ownAt[sweptOf[r]] : NULL;
+                    allowed = !OverlapBrokenNow(*c, overlapStamp, own);
+                } else {
+                    allowed = c->LimitsAllow(c->MeasuredValue());
                 }
+                if(allowed) continue;
                 pastLimit = true;
                 std::vector<hConstraint> &past = poseWalk.pastLimits[seg];
                 if(std::find(past.begin(), past.end(), hc) == past.end()) past.push_back(hc);
@@ -1944,12 +2062,16 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                     std::swap(keptBefore, keptAt);
                     bool next = (keptStep == k - 1 || keptStep == k + 1);
                     for(size_t i = 0; i < swept.size() && next; i++) {
-                        Constraint *c = SK.GetConstraint(swept[i]);
+                        Constraint *c = SK.GetConstraint(swept[i].rule);
+                        // Of a prod's, how much it keeps to, exactly as far
+                        // as asked; of another's, only whether it's broken.
+                        bool prod = prodOf[i] >= 0;
                         between[i] = OverlapMeasureSince(*c, *keptBefore[i], overlapStamp,
-                                                         acrossOf[i],
-                                                         (prodOf[i] >= 0) ? NAN : ownAt[i]);
+                                                         acrossOf[i], ownAt[i], swept[i].part,
+                                                         prod ? prodBand : NAN);
                         if(!between[i].measured || !between[i].broken) continue;
                         pastBetween = true;
+                        if(swept[i].part >= 0) noteBroken(c->h, swept[i].part);
                         std::vector<hConstraint> &past = poseWalk.pastLimits[seg];
                         if(std::find(past.begin(), past.end(), c->h) == past.end()) {
                             past.push_back(c->h);
@@ -2039,33 +2161,62 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 for(size_t i = 0; i < prod.rules.size(); i++) {
                     Constraint *c = SK.constraint.FindByIdNoOops(prod.rules[i]);
                     if(!c || k >= (int)prod.margin[i].size()) continue;
+                    int part = (i < prod.parts.size()) ? prod.parts[i] : -1;
                     bool wayAsked = i < prod.way.size() && k < (int)prod.way[i].size();
-                    prod.margin[i][k] =
-                        OverlapMargin(*c, overlapStamp, wayAsked ? &prod.way[i][k] : NULL);
-                    const OverlapSince *since = NULL;
+                    // As measured at the step, of each part of an obstacle's
+                    // asked for, the least, there and all the way from the
+                    // step before, if that's less; not of what's only at least
+                    // so much.
+                    double m = NAN;
+                    Vector way = Vector::From(0, 0, 0);
+                    bool any = false;
                     for(size_t b = 0; b < swept.size(); b++) {
-                        if(prodOf[b] == (int)i && between[b].measured) since = &between[b];
+                        if(prodOf[b] != (int)i) continue;
+                        any = true;
+                        double own = c->IsObstacleRule() ? ownAt[b] : NAN;
+                        Vector ownWay = wayAt[b];
+                        if(!c->IsObstacleRule()) {
+                            own = OverlapMargin(*c, overlapStamp, wayAsked ? &ownWay : NULL);
+                        }
+                        if(std::isfinite(own) && between[b].measured && !between[b].bound &&
+                           between[b].margin < own) {
+                            own = between[b].margin;
+                            ownWay = between[b].way;
+                        }
+                        if(std::isnan(m) || own < m) {
+                            m = own;
+                            way = ownWay;
+                        }
                     }
-                    if(since && std::isfinite(prod.margin[i][k]) &&
-                       since->margin < prod.margin[i][k]) {
-                        prod.margin[i][k] = since->margin;
-                        if(wayAsked) prod.way[i][k] = since->way;
+                    if(!any) {
+                        if(c->IsObstacleRule()) continue;
+                        m = OverlapMargin(*c, overlapStamp, wayAsked ? &way : NULL);
                     }
+                    prod.margin[i][k] = m;
+                    if(wayAsked) prod.way[i][k] = way;
                     if(i < prod.across.size() && prod.across[i].Magnitude() > 0.5 &&
                        i < prod.gap.size() && k < (int)prod.gap[i].size() &&
                        i < prod.gapBack.size() && k < (int)prod.gapBack[i].size()) {
-                        prod.gap[i][k] = OverlapGapAlong(*c, prod.across[i], overlapStamp);
-                        prod.gapBack[i][k] =
-                            OverlapGapAlong(*c, prod.across[i].ScaledBy(-1), overlapStamp);
-                        if(since && std::isfinite(since->gap)) {
-                            prod.gap[i][k] = min(prod.gap[i][k], since->gap);
-                            prod.gapBack[i][k] = min(prod.gapBack[i][k], since->gapBack);
+                        prod.gap[i][k] = OverlapGapAlong(*c, prod.across[i], overlapStamp, part);
+                        prod.gapBack[i][k] = OverlapGapAlong(*c, prod.across[i].ScaledBy(-1),
+                                                             overlapStamp, part);
+                        // And all the way from the step before.
+                        for(size_t b = 0; b < swept.size(); b++) {
+                            const OverlapSince &since = between[b];
+                            if(prodOf[b] != (int)i || !since.measured) continue;
+                            if(!std::isfinite(since.gap)) continue;
+                            prod.gap[i][k] = min(prod.gap[i][k], since.gap);
+                            prod.gapBack[i][k] = min(prod.gapBack[i][k], since.gapBack);
                         }
                     }
                 }
                 for(size_t i = 0; i < prod.dims.size(); i++) {
                     Constraint *c = SK.constraint.FindByIdNoOops(prod.dims[i]);
                     if(c && k < (int)prod.value[i].size()) prod.value[i][k] = CheckedValue(*c);
+                }
+                for(size_t i = 0; i < prod.points.size() && i < prod.pointAt.size(); i++) {
+                    Entity *e = SK.entity.FindByIdNoOops(prod.points[i]);
+                    if(e && k < (int)prod.pointAt[i].size()) prod.pointAt[i][k] = e->PointGetNum();
                 }
             }
             // And, asked for, where those lines and curves are, each as short
@@ -2146,6 +2297,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             add(c.wholeBody2);
             if(c.wholeBody) add((double)PoseBodyStamp(c.entityA));
             if(c.wholeBody2) add((double)PoseBodyStamp(c.entityB));
+            // And of an obstacle's, the bodies of everything that moves, as
+            // last found.
+            if(c.IsObstacleRule()) {
+                auto it = poseBodies.find(c.group.v);
+                bool found = it != poseBodies.end() && it->second.found;
+                add(found ? (double)it->second.version : 0);
+            }
         }
         // What it holds its own value to, through a move that it's held in,
         // or in all of them, for one that takes no part in them; not a
@@ -2353,10 +2511,12 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         }
         for(int m = 0; m + 1 < n; m++) {
             if(reusedOf[m] == 0) continue;
+            bool partsKept = m < (int)walkCache.brokenParts.size();
             if(solvedOf[m] == 0) {
                 poseWalk.segmentDof[m] = walkCache.segmentDof[m];
                 poseWalk.segmentSolved[m] = walkCache.segmentSolved[m];
                 poseWalk.pastLimits[m] = walkCache.pastLimits[m];
+                if(partsKept) poseWalk.brokenParts[m] = walkCache.brokenParts[m];
                 continue;
             }
             poseWalk.segmentDof[m] = max(poseWalk.segmentDof[m], walkCache.segmentDof[m]);
@@ -2364,6 +2524,11 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             for(hConstraint hc : walkCache.pastLimits[m]) {
                 std::vector<hConstraint> &past = poseWalk.pastLimits[m];
                 if(std::find(past.begin(), past.end(), hc) == past.end()) past.push_back(hc);
+            }
+            for(const auto &rp : partsKept ? walkCache.brokenParts[m]
+                                           : std::vector<std::pair<hConstraint, int>>()) {
+                auto &parts = poseWalk.brokenParts[m];
+                if(std::find(parts.begin(), parts.end(), rp) == parts.end()) parts.push_back(rp);
             }
         }
         for(int j = 0; j < n; j++) {
@@ -2444,6 +2609,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     walkCache.mismatch = poseWalk.mismatch;
     walkCache.offDefined = poseWalk.offDefined;
     walkCache.pastLimits = poseWalk.pastLimits;
+    walkCache.brokenParts = poseWalk.brokenParts;
     walkCache.params = std::move(paramsAt);
     walkCache.conditionAt = conditionAt;
 

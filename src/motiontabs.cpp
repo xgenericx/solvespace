@@ -913,6 +913,22 @@ void MotionWindow::MenuMotion(Command id) {
             SS.ScheduleShowTW();
             break;
         }
+        case Command::MOTION_TOGGLE_PIN: {
+            // A pin at the pose the group is at, of the point or line
+            // selected; or none, if there's one.
+            SS.GW.GroupSelection();
+            const auto &gs = SS.GW.gs;
+            hEntity he = {};
+            if(gs.n == 1 && gs.points == 1) he = gs.point[0];
+            if(gs.n == 1 && gs.lineSegments == 1) he = gs.entity[0];
+            if(!he.v) {
+                Error(_("Select one point, or one line segment, of the active group to pin at "
+                        "the pose it's at, or to unpin."));
+                break;
+            }
+            SS.TogglePosePin(he);
+            break;
+        }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
             if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);

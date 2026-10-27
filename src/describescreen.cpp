@@ -87,9 +87,9 @@ void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
-// The prods of the rule's group pushed clear, by the poses' soft values; and
-// if that can't be, whether a branch flip would let them be; and if it can,
-// whether a blend at a pose still breaks one, which isn't pushed.
+// The prod pushed clear, by the poses' soft values, the other rules kept no
+// worse; and if that can't be, whether a branch flip would let it be; and if
+// it can, whether a blend at a pose still breaks one, which isn't pushed.
 void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -101,28 +101,30 @@ void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
                 "poses: activate the group, and leave any pose being edited."));
         return;
     }
-    if(SS.PushProdsClear(hg)) {
+    std::vector<hConstraint> focus = { hc };
+    if(SS.PushProdsClear(hg, &focus)) {
         std::vector<int> at = SS.BlendsBreakingProds(hg);
         if(!at.empty()) {
             std::string poses;
             for(int i : at) poses += (poses.empty() ? "" : ", ") + SK.GetGroup(hg)->PoseTitle(i);
-            Message(_("The prods are pushed clear along the moves; but where the moves are "
+            Message(_("The prod is pushed clear along the moves; but where the moves are "
                       "blended, at %s, a prod is still broken. Blends aren't pushed: make the "
                       "blend shorter, or push the prod further."), poses.c_str());
         }
     } else {
-        int flip = SS.FlipThatLetsProdsClear(hg);
+        int flip = SS.FlipThatLetsProdsClear(hg, &focus);
         if(flip >= 0) {
             const SolveSpaceUI::BranchFlip &f = SS.branchFlips.flips[flip];
-            Message(_("The prods can't be pushed clear by the poses' soft values. Arranged "
-                      "otherwise, by the branch flip about %s and %s, made in every pose, they "
+            Message(_("The prod can't be pushed clear by the poses' soft values. Arranged "
+                      "otherwise, by the branch flip about %s and %s, made in every pose, it "
                       "could be: select what's fixed, then Motion > Find Branch Flips of "
                       "Selected."),
                     SS.PosePointName(f.a, {}).c_str(), SS.PosePointName(f.b, {}).c_str());
         } else {
-            Message(_("The prods can't be pushed clear by the poses' soft values: make more of "
-                      "them soft, at the poses either side of where a prod is broken, or move "
-                      "the prod."));
+            Message(_("The prod can't be pushed clear by the poses' soft values, keeping the "
+                      "other rules no worse: unlock the poses either side of where it's broken, "
+                      "as the first and last are locked by default, or make more of their "
+                      "values soft, or move the prod."));
         }
     }
     SS.ScheduleShowTW();
@@ -191,6 +193,99 @@ void TextWindow::ScreenConstraintSigned(int link, uint32_t v) {
     c->signedValue = c->signedValue ? 0 : 1;
     SS.GW.Invalidate();
     SS.ScheduleShowTW();
+}
+
+// Of an obstacle, or a work area, as a line or curve of it, or a point, is
+// selected: what it keeps out, or in, and how far; and in each group in pose
+// mode that keeps it, whether the moves do, and if not, where, and by what.
+void TextWindow::ShowObstacleInfo(hEntity of) {
+    hEntity he = of.request().entity(0);
+    Request *r = SK.request.FindByIdNoOops(of.request());
+    if(!r || !r->obstacle) return;
+    bool area = (r->obstacle == Request::WORK_AREA);
+    Printf(true, "%Ft%s%E  %s", area ? "WORK AREA" : "OBSTACLE",
+           area ? "everything that moves kept inside it" : "everything that moves kept out of it");
+    Printf(false, "   %Ftclearance%E %s %Fl%Ll%D%f[change]%E", SS.MmToString(r->obstacleClearance, true).c_str(),
+           he.v, &ScreenChangeObstacleClearance);
+    std::vector<hConstraint> rules = SS.ObstacleRulesOf(he);
+    if(rules.empty()) {
+        Printf(false, "   %Fgno group in pose mode is drawn in or after its group, to keep it%E");
+    }
+    for(hConstraint hc : rules) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        Group *g = c ? SK.group.FindByIdNoOops(c->group) : NULL;
+        if(!g) continue;
+        std::string why, state;
+        if(!SS.ObstacleRuleCounts(*c, &why)) {
+            state = "not kept: " + why;
+        } else {
+            // Of the moves, as last walked, if they're of this group; which
+            // break it, and by which bodies.
+            const auto &walk = SS.poseWalk;
+            std::string moves, by;
+            if(walk.group == g->h) {
+                for(size_t m = 0; m < walk.pastLimits.size(); m++) {
+                    const std::vector<hConstraint> &past = walk.pastLimits[m];
+                    if(std::find(past.begin(), past.end(), hc) == past.end()) continue;
+                    moves += (moves.empty() ? "" : ", ") + g->PoseMoveName((int)m);
+                    if(m >= walk.brokenParts.size()) continue;
+                    for(const auto &rp : walk.brokenParts[m]) {
+                        if(rp.first != hc) continue;
+                        Entity *e = SK.entity.FindByIdNoOops(SS.ObstaclePartStandIn(*c, rp.second));
+                        std::string name = e ? e->DescriptionString() : "";
+                        if(!name.empty() && by.find(name) == std::string::npos) {
+                            by += (by.empty() ? "" : ", ") + name;
+                        }
+                    }
+                }
+            }
+            if(c->overlapBroken) {
+                state = "broken where it is now";
+            } else if(!moves.empty()) {
+                state = "broken in " + moves;
+                if(!by.empty()) state += ", by the body with " + by;
+            } else if(walk.group == g->h) {
+                state = "kept, all along the moves";
+            } else {
+                state = "kept where it is now";
+            }
+        }
+        Printf(false, "   %Fd%s%E: %s", g->DescriptionString().c_str(), state.c_str());
+    }
+    Printf(false, "   %Fgdragged, or its place or clearance typed, it pushes the active group's%E");
+    Printf(false, "   %Fgposes, in pose mode, by their soft values%E");
+    if(area) {
+        Printf(false, "   %Fl%Lo%D%f[make it an obstacle]%E  %Fl%Ln%D%f[not a work area]%E",
+               he.v, &ScreenObstacleKind, he.v, &ScreenObstacleKind);
+    } else {
+        Printf(false, "   %Fl%Lw%D%f[make it a work area]%E  %Fl%Ln%D%f[not an obstacle]%E",
+               he.v, &ScreenObstacleKind, he.v, &ScreenObstacleKind);
+    }
+}
+
+void TextWindow::ScreenChangeObstacleClearance(int link, uint32_t v) {
+    hEntity he = { v };
+    if(!he.isFromRequest()) return;
+    Request *r = SK.request.FindByIdNoOops(he.request());
+    if(!r || !r->obstacle) return;
+    SS.TW.edit.meaning = Edit::OBSTACLE_CLEARANCE;
+    SS.TW.edit.request = r->h;
+    SS.TW.ShowEditControl(17, SS.MmToString(r->obstacleClearance, true));
+}
+// Made an obstacle, a work area, or not one, as the link says: all of its
+// loop, if it's of one.
+void TextWindow::ScreenObstacleKind(int link, uint32_t v) {
+    hEntity he = { v };
+    std::vector<hEntity> shape = SS.ObstacleShapeOf(he);
+    if(shape.empty()) return;
+    Entity *e = SK.GetEntity(he);
+    int kind = (link == 'w') ? Request::WORK_AREA : (link == 'o') ? Request::OBSTACLE : e->obstacle;
+    SS.ToggleObstacles(shape, kind);
+    SS.GenerateAll();
+}
+void TextWindow::ScreenChangeDefaultClearance(int link, uint32_t v) {
+    SS.TW.edit.meaning = Edit::OBSTACLE_DEFAULT;
+    SS.TW.ShowEditControl(3, SS.MmToString(SS.obstacleClearance, true));
 }
 
 void TextWindow::ScreenChangeConstraintAlias(int link, uint32_t v) {
@@ -613,10 +708,12 @@ void TextWindow::DescribeSelection() {
         if(e->construction) {
             Printf(false, "%FtCONSTRUCTION");
         }
+        if(e->obstacle && e->h.isFromRequest()) ShowObstacleInfo(e->h);
 
         std::vector<hConstraint> lhc = {};
         auto FindConstraints = [&](hEntity he) {
             for(const Constraint &c : SK.constraint) {
+                if(c.IsObstacleRule()) continue;
                 if(!(c.ptA == he || c.ptB == he ||
                      c.entityA == he || c.entityB == he || c.entityC == he || c.entityD == he))
                     continue;
@@ -878,6 +975,10 @@ void TextWindow::DescribeSelection() {
                        v, &ScreenOverlapPushClear);
                 if(!SS.prodPushed.empty()) {
                     Printf(false, "       %Fdlast pushed: %s%E", SS.prodPushed.c_str());
+                }
+                // And what stopped it last, if it was.
+                if(SS.prodBlocked.group == c->group && !SS.prodBlocked.said.empty()) {
+                    Printf(false, "       %Fxstopped:%E %s", SS.prodBlocked.said.c_str());
                 }
             }
         }

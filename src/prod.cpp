@@ -26,12 +26,89 @@ namespace {
 
 // What a walk found: whether every move could be solved; and at each step
 // from the first pose to the last, how much each rule keeps to, and each hard
-// dimension's value.
+// dimension's value; and where each point that a pin's measured at is.
 struct Walked {
     bool                             ok = false;
     std::vector<std::vector<double>> margin, gap, gapBack, value;
-    std::vector<std::vector<Vector>> way;
+    std::vector<std::vector<Vector>> way, pointAt;
 };
+
+// What a pin's row measures, as walked, at a step: where its point is along
+// its way; or for a line, how much it points along its way, which is square
+// to the way it's pinned to. NaN where that isn't known.
+double PinValueOf(const PoseReshape::PinRow &row, const Walked &w, int k) {
+    if(row.a < 0 || row.a >= (int)w.pointAt.size() || k >= (int)w.pointAt[row.a].size()) {
+        return NAN;
+    }
+    Vector p = w.pointAt[row.a][k];
+    if(row.b < 0) return p.Dot(row.along);
+    if(row.b >= (int)w.pointAt.size()) return NAN;
+    Vector d = w.pointAt[row.b][k].Minus(p);
+    if(!(d.Magnitude() > LENGTH_EPS)) return NAN;
+    return d.WithMagnitude(1).Dot(row.along);
+}
+
+// How far it's off what it's kept at; and a line turned round, the other way
+// to the way it's pinned to, which points along none of the ways square to
+// that, as not held at all.
+double PinOffOf(const PoseReshape::PinRow &row, const Walked &w, int k) {
+    double v = PinValueOf(row, w, k);
+    if(!std::isfinite(v)) return VERY_POSITIVE;
+    double off = fabs(v - row.at);
+    if(row.b >= 0) {
+        Vector d = w.pointAt[row.b][k].Minus(w.pointAt[row.a][k]).WithMagnitude(1);
+        if(d.Dot(row.dir) < 0) off = max(off, 1 - d.Dot(row.dir));
+    }
+    return off;
+}
+
+// The rows of the group's pins, each at the first of the poses linked with
+// its own; and the points they're measured at. In the group's workplane, a
+// point by its two ways, and a line by one more, square to the way it's
+// pinned to, in the workplane; or in 3d, by all three, and two.
+void MakePinRows(const Group *g, PoseReshape *pr) {
+    pr->pinRows.clear();
+    pr->pinPoints.clear();
+    Vector origin, u, v, n;
+    bool plane = g->PosePinPlane(&origin, &u, &v, &n);
+    std::vector<Vector> ways;
+    if(plane) {
+        ways = { u, v };
+    } else {
+        ways = { Vector::From(1, 0, 0), Vector::From(0, 1, 0), Vector::From(0, 0, 1) };
+    }
+    auto pointOf = [&](hEntity he) {
+        for(size_t i = 0; i < pr->pinPoints.size(); i++) {
+            if(pr->pinPoints[i] == he) return (int)i;
+        }
+        pr->pinPoints.push_back(he);
+        return (int)pr->pinPoints.size() - 1;
+    };
+    const Vector none = Vector::From(0, 0, 0);
+    for(size_t i = 0; i < g->posePins.size(); i++) {
+        const Group::PosePin &pin = g->posePins[i];
+        int pose = g->PoseIndexOfId(pin.poseId);
+        Entity *e = SK.entity.FindByIdNoOops(pin.entity);
+        if(pose < 0 || !e || (!e->IsPoint() && e->type != Entity::Type::LINE_SEGMENT)) continue;
+        pose = g->PoseRoot(pose);
+        bool line = !e->IsPoint();
+        int a = pointOf(line ? e->point[0] : e->h);
+        for(Vector way : ways) {
+            pr->pinRows.push_back({ (int)i, pose, a, -1, way, none, pin.at.Dot(way) });
+        }
+        if(!line) continue;
+        int b = pointOf(e->point[1]);
+        Vector dir = pin.dir.WithMagnitude(1);
+        std::vector<Vector> across;
+        if(plane) {
+            across = { n.Cross(dir).WithMagnitude(1) };
+        } else {
+            Vector e1 = dir.Normal(0).WithMagnitude(1);
+            across = { e1, dir.Cross(e1).WithMagnitude(1) };
+        }
+        for(Vector way : across) pr->pinRows.push_back({ (int)i, pose, a, b, way, dir, 0 });
+    }
+}
 
 // How far a soft value may go in one round, as much of its range; and for a
 // joint angle, in degrees, at most, so that nothing turns to the other way it
@@ -109,6 +186,9 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     collect.on = true;
     collect.rules = pr.prods;
     collect.rules.insert(collect.rules.end(), pr.kept.begin(), pr.kept.end());
+    collect.parts = pr.prodParts;
+    collect.parts.insert(collect.parts.end(), pr.keptParts.begin(), pr.keptParts.end());
+    collect.band = pr.band;
     collect.dims.clear();
     for(const PoseReshape::Hard &h : pr.hard) collect.dims.push_back(h.c);
     for(const PoseReshape::Limit &l : pr.limits) collect.dims.push_back(l.c);
@@ -119,6 +199,9 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     collect.way.assign(collect.rules.size(),
                        std::vector<Vector>(lastK + 1, Vector::From(0, 0, 0)));
     collect.value.assign(collect.dims.size(), std::vector<double>(lastK + 1, NAN));
+    collect.points = pr.pinPoints;
+    collect.pointAt.assign(collect.points.size(),
+                           std::vector<Vector>(lastK + 1, Vector::From(NAN, NAN, NAN)));
     SolveSpaceUI::PoseWalkResult r;
     bool walked = SS.WalkPoseWith(pr.group, overrides, &r);
     w->margin = std::move(collect.margin);
@@ -126,6 +209,7 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     w->gapBack = std::move(collect.gapBack);
     w->way = std::move(collect.way);
     w->value = std::move(collect.value);
+    w->pointAt = std::move(collect.pointAt);
     collect = {};
     // And each limit as a rule: how far within it, at each step where it only
     // measures; and wherever it doesn't, as far as can be.
@@ -155,14 +239,35 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     for(size_t i = 0; i < pr.hard.size(); i++) {
         w->ok = w->ok && std::isfinite(w->value[i][pr.hard[i].pose * steps]);
     }
+    for(const PoseReshape::PinRow &row : pr.pinRows) {
+        w->ok = w->ok && std::isfinite(PinValueOf(row, *w, row.pose * steps));
+    }
     return w->ok;
+}
+
+// How big what a group sweeps through is, as near as its points tell, to
+// tell what's near breaking by.
+double SizeOfGroup(hGroup hg) {
+    Vector lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE),
+           hi = lo.ScaledBy(-1);
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(!e.IsPoint()) return;
+        Vector p = e.PointGetNum();
+        lo = Vector::From(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
+        hi = Vector::From(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
+    });
+    return (hi.x >= lo.x) ? hi.Minus(lo).Magnitude() : 1;
 }
 
 } // namespace
 
 // What may change, what's kept, and as what; and the rules: from the poses as
-// they are, walked.
-bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr) {
+// they are, walked. What must be kept: the prods, or the rules of the focus,
+// if it's given, the rest then kept no worse; and the pins, exactly. Of an
+// obstacle's rule, each part of everything that moves, each a body, a rule of
+// its own.
+bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
+                                    const std::vector<hConstraint> *focus) {
     *pr = {};
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PosesMove() || g->PoseCount() < 2) return false;
@@ -174,14 +279,28 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr) {
     }
     g = SK.GetGroup(hg);
     int n = g->PoseCount();
+    // What's measured exactly, of how much the rules keep to: all that's near
+    // breaking, which is held, and well beyond.
+    pr->size = SizeOfGroup(hg);
+    pr->band = 4 * NEAR * max(pr->size, 1e3 * LENGTH_EPS);
     std::vector<hConstraint> others;
+    std::vector<int> otherParts;
+    uint64_t stamp = OverlapStructureStamp();
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         if(c.IsOverlapRule()) {
-            if(c.reshapesPoses) {
-                pr->prods.push_back(c.h);
-            } else {
-                others.push_back(c.h);
+            bool must = focus ? std::find(focus->begin(), focus->end(), c.h) != focus->end()
+                              : c.reshapesPoses != 0;
+            int parts = OverlapParts(c, stamp);
+            for(int p = 0; p < parts; p++) {
+                int part = c.IsObstacleRule() ? p : -1;
+                if(must) {
+                    pr->prods.push_back(c.h);
+                    pr->prodParts.push_back(part);
+                } else {
+                    others.push_back(c.h);
+                    otherParts.push_back(part);
+                }
             }
             continue;
         }
@@ -241,18 +360,34 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr) {
             if(c.limits & which) pr->limits.push_back({ c.h, which });
         }
     }
-    if(pr->prods.empty()) return false;
+    MakePinRows(g, pr);
+    if(pr->prods.empty() && pr->pinRows.empty()) return false;
     for(const PoseReshape::Soft &s : pr->soft) pr->from.push_back(SK.GetConstraint(s.c)->poseValue[s.pose]);
     pr->now = pr->from;
     // Walked as it is: what's hard kept at what it is; and the other rules,
     // and the limits, kept no worse than they are.
     pr->kept = others;
+    pr->keptParts = otherParts;
     Walked w;
     pr->walks = 1;
     if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) {
-        // Some rule can't be measured, or a move solved: whatever doesn't
-        // measure is let go of, the rest walked again.
-        pr->kept.clear();
+        // Some rule can't be measured, or a move solved: whatever of the
+        // others doesn't measure all along is let go of, the rest walked
+        // again; and if it's that a move can't be solved, that's so again.
+        std::vector<hConstraint> measured;
+        std::vector<int> measuredParts;
+        for(size_t i = 0; i < pr->kept.size(); i++) {
+            size_t r = pr->prods.size() + i;
+            bool all = r < w.margin.size();
+            for(size_t k = 0; all && k < w.margin[r].size(); k++) {
+                all = std::isfinite(w.margin[r][k]);
+            }
+            if(!all) continue;
+            measured.push_back(pr->kept[i]);
+            measuredParts.push_back(pr->keptParts[i]);
+        }
+        pr->kept = measured;
+        pr->keptParts = measuredParts;
         if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) return false;
         pr->walks++;
     }
@@ -310,6 +445,9 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     pr->worst = 0;
     pr->rounds = 0;
     pr->late = false;
+    pr->brokenMoves.clear();
+    pr->brokenPoses.clear();
+    pr->brokenPins.clear();
     // Out of the time it was given, if any.
     int64_t started = GetMilliseconds();
     auto late = [&]() {
@@ -327,20 +465,9 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     const Vector none = Vector::From(0, 0, 0);
     const std::vector<Vector> noWay(nr, none);
 
-    // How big what it sweeps through is, to tell what's near breaking.
-    double size = 0;
-    {
-        Vector lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE),
-               hi = lo.ScaledBy(-1);
-        SK.ForEachEntityOf(pr->group, [&](const Entity &e) {
-            if(!e.IsPoint()) return;
-            Vector p = e.PointGetNum();
-            lo = Vector::From(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
-            hi = Vector::From(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
-        });
-        size = (hi.x >= lo.x) ? hi.Minus(lo).Magnitude() : 1;
-    }
-    const double nearBy = NEAR * max(size, 1e3 * LENGTH_EPS);
+    // How big what it sweeps through is, as found at the start, to tell what's
+    // near breaking.
+    const double nearBy = NEAR * max(pr->size, 1e3 * LENGTH_EPS);
 
     // The dimensions with soft values, each walked with more of it.
     std::vector<hConstraint> dims;
@@ -366,6 +493,9 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
             double v = w.value[i][pr->hard[i].pose * steps];
             worst = max(worst, fabs(v - pr->hard[i].at));
         }
+        for(const PoseReshape::PinRow &row : pr->pinRows) {
+            worst = max(worst, PinOffOf(row, w, row.pose * steps));
+        }
         return worst;
     };
     // How much is broken, all told: each step of each rule by as much as it's
@@ -381,6 +511,11 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
         }
         for(size_t i = 0; i < pr->hard.size(); i++) {
             double off = w.value[i][pr->hard[i].pose * steps] - pr->hard[i].at;
+            broken += off * off;
+        }
+        // And each pin's rows, the same.
+        for(const PoseReshape::PinRow &row : pr->pinRows) {
+            double off = PinOffOf(row, w, row.pose * steps);
             broken += off * off;
         }
         return broken;
@@ -467,6 +602,14 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
             p.hi.push_back(min(s.hi - pr->from[v], sofar[v] + reach));
         }
         auto addRow = [&](std::vector<double> a, double b, bool equal) {
+            // Not one held exactly that no soft value moves, as what's hard at
+            // a pose that none of them is of: it's no choice of theirs, and
+            // what it's off by, walked a little differently each time, can't
+            // be met, and would leave nothing feasible. The walk tells whether
+            // it's kept.
+            bool moves = false;
+            for(size_t v = 0; v < nv; v++) moves = moves || a[v] != 0;
+            if(equal && !moves) return;
             // As y, not the change from now: a.(y - sofar) >= b.
             for(size_t v = 0; v < nv; v++) b += a[v] * sofar[v];
             if(equal) {
@@ -492,6 +635,19 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
             std::vector<double> a(nv);
             for(size_t v = 0; v < nv; v++) a[v] = slopeOf(v, k, /*rule=*/false, i);
             addRow(a, pr->hard[i].at - base.value[i][k], /*equal=*/true);
+        }
+        // And each pin's rows, kept exactly, as what's hard is.
+        for(const PoseReshape::PinRow &row : pr->pinRows) {
+            int k = row.pose * steps;
+            double was = PinValueOf(row, base, k);
+            if(!std::isfinite(was)) continue;
+            std::vector<double> a(nv);
+            for(size_t v = 0; v < nv; v++) {
+                size_t d = std::find(dims.begin(), dims.end(), pr->soft[v].c) - dims.begin();
+                double now = PinValueOf(row, more[d], k);
+                a[v] = std::isfinite(now) ? (now - was) / by[d] * share(v, k) : 0;
+            }
+            addRow(a, row.at - was, /*equal=*/true);
         }
         return LeastChange::Solve(p);
     };
@@ -623,7 +779,34 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     relax = false;
     pr->worst = worstOf(base);
     pr->cleared = pr->worst <= close;
-    if(!pr->cleared) return false;
+    if(!pr->cleared) {
+        // What's still broken: in which moves, of the rules; at which poses,
+        // of what's hard; and which pins, at theirs.
+        auto add = [](std::vector<int> *list, int i) {
+            if(std::find(list->begin(), list->end(), i) == list->end()) list->push_back(i);
+        };
+        for(size_t r = 0; r < nr; r++) {
+            for(int k = 0; k <= lastK; k++) {
+                if(!(target(r, k) - base.margin[r][k] <= close)) {
+                    int move;
+                    double u;
+                    StepAt(g, k, &move, &u);
+                    add(&pr->brokenMoves, move);
+                }
+            }
+        }
+        for(size_t i = 0; i < pr->hard.size(); i++) {
+            if(!(fabs(base.value[i][pr->hard[i].pose * steps] - pr->hard[i].at) <= close)) {
+                add(&pr->brokenPoses, pr->hard[i].pose);
+            }
+        }
+        for(const PoseReshape::PinRow &row : pr->pinRows) {
+            if(PinOffOf(row, base, row.pose * steps) <= close) continue;
+            add(&pr->brokenPoses, row.pose);
+            add(&pr->brokenPins, row.pin);
+        }
+        return false;
+    }
 
     // Then, kept, as little changed as it can be: each step by its own way
     // out again, from the start, so long as it's still kept, and less. If
@@ -741,7 +924,7 @@ std::vector<int> SolveSpaceUI::BlendsBreakingProds(hGroup hg) {
     return at;
 }
 
-int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg) {
+int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg, const std::vector<hConstraint> *focus) {
     // So many tried at most, since each is walked.
     const size_t MOST_TRIED = 6;
     std::string why;
@@ -762,7 +945,7 @@ int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg) {
         std::string said;
         if(MakeBranchFlipAt(i, /*remember=*/false, &why, &said)) {
             PoseReshape pr;
-            if(StartPoseReshape(hg, &pr) && StepPoseReshape(&pr)) lets = (int)i;
+            if(StartPoseReshape(hg, &pr, focus) && StepPoseReshape(&pr)) lets = (int)i;
         }
         PopOntoCurrentFrom(trial.get());
     }
@@ -797,10 +980,14 @@ std::string SolveSpaceUI::DescribePoseReshape(const PoseReshape &pr) {
     return said;
 }
 
-bool SolveSpaceUI::PushProdsClear(hGroup hg) {
+bool SolveSpaceUI::PushProdsClear(hGroup hg, const std::vector<hConstraint> *focus) {
+    prodBlocked = {};
     PoseReshape pr;
-    if(!StartPoseReshape(hg, &pr)) return false;
-    if(!StepPoseReshape(&pr)) return false;
+    if(!StartPoseReshape(hg, &pr, focus)) return false;
+    if(!StepPoseReshape(&pr)) {
+        ProdBlockedBy(pr);
+        return false;
+    }
     if(pr.now != pr.from) {
         UndoRemember();
         prodPushed = DescribePoseReshape(pr);
@@ -818,45 +1005,61 @@ void SolveSpaceUI::PushProdsAfterEdit(hConstraint edited) {
     hGroup hg = c->group;
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PosesMove()) return;
-    bool ofProd = c->IsOverlapRule() && c->reshapesPoses;
-    if(!ofProd) {
+    // The prods it concerns: it, or those that what it places is of.
+    std::vector<hConstraint> concerned;
+    if(c->IsOverlapRule() && c->reshapesPoses) {
+        concerned.push_back(c->h);
+    } else {
         std::vector<hEntity> of;
         for(hEntity he : { c->ptA, c->ptB, c->entityA, c->entityB, c->entityC, c->entityD }) {
             if(he.v) of.push_back(he);
         }
-        ofProd = !of.empty() && DraggedIsProd(hg, of);
+        if(!of.empty()) concerned = ProdsWith(hg, of);
     }
-    if(!ofProd) return;
+    if(concerned.empty()) return;
     GenerateAll();
     UpdatePoseWalk();
     bool broken = false;
     for(const std::vector<hConstraint> &past : poseWalk.pastLimits) {
         for(hConstraint hc : past) {
-            Constraint *r = SK.constraint.FindByIdNoOops(hc);
-            broken = broken || (r && r->IsOverlapRule() && r->reshapesPoses);
+            broken = broken || std::find(concerned.begin(), concerned.end(), hc) != concerned.end();
         }
     }
-    if(broken) PushProdsClear(hg);
+    if(broken) PushProdsClear(hg, &concerned);
+}
+
+std::vector<hConstraint> SolveSpaceUI::ProdsWith(hGroup hg, const std::vector<hEntity> &dragged) {
+    std::vector<hConstraint> prods;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.IsOverlapRule() || !c.reshapesPoses) continue;
+        bool with = false;
+        for(hEntity he : dragged) {
+            for(bool second : { false, true }) {
+                // Of an obstacle's, only the obstacle: everything that moves
+                // is moved by the poses, not dragged.
+                if(c.IsObstacleRule() && !second) continue;
+                with = with || OverlapSideHas(c, second, he);
+            }
+        }
+        if(with) prods.push_back(c.h);
+    }
+    return prods;
 }
 
 bool SolveSpaceUI::DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged) {
-    for(const Constraint &c : SK.constraint) {
-        if(c.group != hg || !c.IsOverlapRule() || !c.reshapesPoses) continue;
-        for(hEntity he : dragged) {
-            for(bool second : { false, true }) {
-                if(OverlapSideHas(c, second, he)) return true;
-            }
-        }
-    }
-    return false;
+    return !ProdsWith(hg, dragged).empty();
 }
 
-// As a drag begins, of a prod, where the poses are, and everything else.
+// As a drag begins, of a prod, where the poses are, and everything else. The
+// prods dragged must be kept; the rest, as other rules, no worse.
 void SolveSpaceUI::StartProdDrag(const std::vector<hEntity> &dragged) {
     prodDrag = {};
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
-    if(!g || !g->PosesMove() || !DraggedIsProd(g->h, dragged)) return;
-    if(!StartPoseReshape(g->h, &prodDrag.pr)) return;
+    if(!g || !g->PosesMove()) return;
+    std::vector<hConstraint> prods = ProdsWith(g->h, dragged);
+    if(prods.empty()) return;
+    prodBlocked = {};
+    if(!StartPoseReshape(g->h, &prodDrag.pr, &prods)) return;
     prodDrag.active = true;
     for(const Param &p : SK.param) prodDrag.good.push_back(p.val);
 }
@@ -886,14 +1089,28 @@ void SolveSpaceUI::StepProdDrag() {
         if(cleared) {
             d.good.clear();
             for(const Param &p : SK.param) d.good.push_back(p.val);
+            prodBlocked = {};
         }
-    } else if(d.good.size() == (size_t)SK.param.n) {
-        size_t i = 0;
-        for(Param &p : SK.param) p.val = d.good[i++];
-        MarkGroupDirty(d.pr.group);
-        GenerateAll(Generate::DIRTY);
+    } else {
+        ProdBlockedBy(trial);
+        if(d.good.size() == (size_t)SK.param.n) {
+            size_t i = 0;
+            for(Param &p : SK.param) p.val = d.good[i++];
+            MarkGroupDirty(d.pr.group);
+            GenerateAll(Generate::DIRTY);
+        }
     }
     d.stepping = false;
+}
+
+// The soft values as found put in the poses, and the poses changed taught
+// again; from the values as they were at the start, since the steps of a
+// drag have put them in already, and so nothing would be seen to change.
+static void TeachFromStart(const PoseReshape &pr) {
+    PoseReshape start = pr;
+    start.now = start.from;
+    SS.ApplyPoseReshape(start, /*teach=*/false);
+    SS.ApplyPoseReshape(pr, /*teach=*/true);
 }
 
 // Let go: the poses as found taught again, which the drag's undo, remembered
@@ -905,9 +1122,143 @@ void SolveSpaceUI::EndProdDrag() {
     d = {};
     if(pr.now != pr.from) {
         prodPushed = DescribePoseReshape(pr);
-        ApplyPoseReshape(pr, /*teach=*/true);
+        TeachFromStart(pr);
     }
     ScheduleShowTW();
+}
+
+// A pin dragged: from where everything is as it begins, its pose reshaped to
+// keep it, and the other pins, exactly; and every rule, prods too, no worse.
+// Remembered for undo once, as it begins, which takes back the poses too.
+bool SolveSpaceUI::StartPinDrag(int pin) {
+    pinDrag = {};
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    if(!g || !g->PosesMove() || pin < 0 || pin >= (int)g->posePins.size()) return false;
+    if(g->PoseIndexOfId(g->posePins[pin].poseId) < 0) return false;
+    prodBlocked = {};
+    std::vector<hConstraint> none;
+    PoseReshape pr;
+    if(!StartPoseReshape(g->h, &pr, &none)) return false;
+    UndoRemember();
+    g = SK.GetGroup(pr.group);
+    auto &d = pinDrag;
+    d.active = true;
+    d.pin = pin;
+    d.budget = 30;
+    d.pr = pr;
+    d.good = pr;
+    d.held = g->posePins[pin].at;
+    return true;
+}
+
+// At each step of the drag, the pin's target where it's dragged to; and from
+// the poses as at the last step, in no more than so long, as for a prod, the
+// poses reshaped to hold it there. If they can't be, the target back where
+// they last held it, so that the pin stops, as a prod does; out of time, as
+// far as it got, to go on from at the next.
+void SolveSpaceUI::PinDragTo(Vector at) {
+    auto &d = pinDrag;
+    if(!d.active || d.stepping) return;
+    Group *g = SK.group.FindByIdNoOops(d.pr.group);
+    if(!g || !g->PosesMove() || d.pin >= (int)g->posePins.size()) return;
+    d.stepping = true;
+    g->posePins[d.pin].at = at;
+    PoseReshape trial = d.pr;
+    MakePinRows(g, &trial);
+    trial.budget = d.budget;
+    bool cleared = StepPoseReshape(&trial);
+    if(cleared || trial.late) {
+        trial.budget = 0;
+        d.pr = trial;
+        d.cleared = cleared;
+        ApplyPoseReshape(d.pr, /*teach=*/false);
+        GenerateAll(Generate::DIRTY);
+        if(cleared) {
+            d.held = at;
+            d.good = d.pr;
+            prodBlocked = {};
+        }
+    } else {
+        ProdBlockedBy(trial);
+        g = SK.GetGroup(d.pr.group);
+        g->posePins[d.pin].at = d.held;
+        MakePinRows(g, &d.pr);
+    }
+    d.stepping = false;
+    GW.Invalidate();
+}
+
+// Let go: the poses as found taught again, as for a prod. Left part way, out
+// of time, found all the way where it's left; or if it can't be held there,
+// back where it last was.
+void SolveSpaceUI::EndPinDrag() {
+    auto &d = pinDrag;
+    if(!d.active) return;
+    Group *g = SK.group.FindByIdNoOops(d.pr.group);
+    PoseReshape pr = d.pr;
+    if(g && !d.cleared && d.pin < (int)g->posePins.size()) {
+        MakePinRows(g, &pr);
+        pr.budget = 0;
+        if(!StepPoseReshape(&pr)) {
+            ProdBlockedBy(pr);
+            g = SK.GetGroup(d.pr.group);
+            g->posePins[d.pin].at = d.held;
+            pr = d.good;
+        }
+    }
+    d = {};
+    if(pr.now != pr.from) prodPushed = DescribePoseReshape(pr);
+    TeachFromStart(pr);
+    ScheduleShowTW();
+}
+
+// Of what was found broken last, the poses at the ends of the moves where it
+// is, and where what's hard is off, or a pin: of those, the ones locked, or
+// with nothing soft, or pins; and the pins; as said, each pose with why.
+void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
+    prodBlocked = {};
+    Group *g = SK.group.FindByIdNoOops(pr.group);
+    if(!g) return;
+    prodBlocked.group = pr.group;
+    int n = g->PoseCount();
+    std::vector<int> ends;
+    auto add = [&](int i) {
+        if(i < 0 || i >= n) return;
+        int root = g->PoseRoot(i);
+        if(std::find(ends.begin(), ends.end(), root) == ends.end()) ends.push_back(root);
+    };
+    for(int move : pr.brokenMoves) {
+        add(move);
+        add(move + 1);
+    }
+    for(int pose : pr.brokenPoses) add(pose);
+    std::sort(ends.begin(), ends.end());
+    std::string said;
+    for(int pose : ends) {
+        bool locked = g->PoseLocked(pose), soft = false;
+        for(const PoseReshape::Soft &s : pr.soft) soft = soft || s.pose == pose;
+        std::vector<int> pins;
+        for(const PoseReshape::PinRow &row : pr.pinRows) {
+            if(row.pose != pose || std::find(pins.begin(), pins.end(), row.pin) != pins.end()) {
+                continue;
+            }
+            pins.push_back(row.pin);
+        }
+        if(!locked && soft && pins.empty()) continue;
+        prodBlocked.poses.push_back(pose);
+        std::string why = locked ? "locked" : !soft ? "nothing soft" : "";
+        std::string names;
+        for(int i : pins) {
+            prodBlocked.pins.push_back(i);
+            if(i < (int)g->posePins.size()) {
+                names += (names.empty() ? "" : ", ") + PosePinName(g->posePins[i]);
+            }
+        }
+        if(!names.empty()) why += (why.empty() ? "pinned: " : "; pinned: ") + names;
+        said += ssprintf("%s%s (%s)", said.empty() ? "" : ", ", g->PoseTitle(pose).c_str(),
+                         why.c_str());
+    }
+    prodBlocked.said = said.empty() ? std::string("what's soft can't keep it") : "held by " + said;
 }
 
 } // namespace SolveSpace

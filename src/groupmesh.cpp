@@ -17,7 +17,9 @@ void Group::AssembleLoops(bool *allClosed,
 
     int i;
     SK.ForEachEntityOf(h, [&](Entity &e) {
-        if(e.construction || e.forceHidden) return;
+        // Not obstacles, which are of what's round the mechanism, any more
+        // than construction.
+        if(e.construction || e.obstacle || e.forceHidden) return;
         e.GenerateBezierCurves(&sbl);
     });
 

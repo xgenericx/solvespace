@@ -662,6 +662,8 @@ void Constraint::DoArcForAngle(Canvas *canvas, Canvas::hStroke hcs,
 bool Constraint::IsVisible() const {
     if(SS.GW.showConstraints == GraphicsWindow::ShowConstraintMode::SCM_NOSHOW)
         return false;
+    // What an obstacle keeps by itself is shown as the obstacle is drawn.
+    if(IsObstacleRule()) return false;
     // In pose mode, everything but what drives the move that the group is in,
     // or the move to the pose being edited, can be hidden, to see what moves
     // it. And in any mode, everything but what has an alias, to see what's

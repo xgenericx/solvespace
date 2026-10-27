@@ -753,10 +753,11 @@ bool SolveSpaceUI::SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int 
     *moved = false;
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g) return false;
-    // Not what's only there to construct the rest.
+    // Not what's only there to construct the rest, nor obstacles, which
+    // aren't of the mechanism.
     std::vector<hEntity> curves;
     for(const Entity &e : SK.entity) {
-        if(e.group != hg || e.construction) continue;
+        if(e.group != hg || e.construction || e.obstacle) continue;
         if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) continue;
         curves.push_back(e.h);
     }
@@ -1840,22 +1841,58 @@ bool SolveSpaceUI::FindPoseBodies(hGroup hg) {
         }
     }
     std::vector<int> bodyOf;
+    std::vector<char> moving;
     bool found = false;
     if(walked && solved >= 2) {
         std::vector<int> defined = RigidBodyOfEach(hg, curves);
-        found = PreviewBodies(frames, pieces, flags, &bodyOf, &defined) > 0;
+        int bodies = PreviewBodies(frames, pieces, flags, &bodyOf, &defined);
+        found = bodies > 0;
+        // And which of them move: any of whose lines and curves is, at any
+        // step solved, in more or fewer pieces than at the first, or
+        // anywhere else.
+        moving.assign(bodies, 0);
+        size_t first = count;
+        for(size_t k = 0; k < count && first == count; k++) {
+            if(flags[k] == POSE_SAMPLE_OK) first = k;
+        }
+        auto startsOf = [&](size_t k) {
+            std::vector<size_t> starts(pieces[k].size() + 1, 0);
+            for(size_t m = 0; m < pieces[k].size(); m++) {
+                starts[m + 1] = starts[m] + (size_t)pieces[k][m];
+            }
+            return starts;
+        };
+        const double tol = 1e3 * LENGTH_EPS;
+        std::vector<size_t> from = (first < count) ? startsOf(first) : std::vector<size_t>();
+        for(size_t k = first + 1; k < count && found; k++) {
+            if(flags[k] != POSE_SAMPLE_OK) continue;
+            std::vector<size_t> at = startsOf(k);
+            for(size_t m = 0; m < curves.size() && m < bodyOf.size(); m++) {
+                if(moving[bodyOf[m]]) continue;
+                size_t n0 = from[m + 1] - from[m], n1 = at[m + 1] - at[m];
+                bool moved = (n0 != n1);
+                for(size_t i = 0; i < n0 && !moved; i++) {
+                    const auto &a = frames[first][from[m] + i], &b = frames[k][at[m] + i];
+                    moved = a.first.Minus(b.first).Magnitude() > tol ||
+                            a.second.Minus(b.second).Magnitude() > tol;
+                }
+                if(moved) moving[bodyOf[m]] = 1;
+            }
+        }
     }
     if(!found) {
         curves.clear();
         bodyOf.clear();
+        moving.clear();
     }
-    if(found != pb.found || curves != pb.curves || bodyOf != pb.bodyOf) {
+    if(found != pb.found || curves != pb.curves || bodyOf != pb.bodyOf || moving != pb.moving) {
         pb.version = ++poseBodiesVersion;
     }
     pb.key = key;
     pb.found = found;
     pb.curves = std::move(curves);
     pb.bodyOf = std::move(bodyOf);
+    pb.moving = std::move(moving);
     return found;
 }
 

@@ -528,6 +528,37 @@ int GraphicsWindow::EnvelopeBodyAt(Point2d mp, double reach) {
     return best;
 }
 
+// Of the active group in pose mode, whether a pin's shown, as it is when its
+// pose is, and what it's of; and the pose it's at. Its head is drawn a little
+// up and to the right of where it holds, which is what's grabbed to drag it.
+static bool PinShown(const Group *g, const Group::PosePin &pin, int *pose) {
+    if(!g || !g->PoseModeActive()) return false;
+    *pose = g->PoseIndexOfId(pin.poseId);
+    return *pose >= 0 && SK.entity.FindByIdNoOops(pin.entity) != NULL;
+}
+static Vector PinHead(const Camera &camera, Vector at) {
+    return at.Plus(camera.projRight.ScaledBy(8 / camera.scale))
+             .Plus(camera.projUp.ScaledBy(16 / camera.scale));
+}
+
+int GraphicsWindow::PosePinAt(Point2d mp, double reach) {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || pending.operation != Pending::NONE) return -1;
+    Camera camera = GetCamera();
+    int best = -1;
+    double nearest = reach;
+    for(size_t i = 0; i < g->posePins.size(); i++) {
+        int pose;
+        if(!PinShown(g, g->posePins[i], &pose)) continue;
+        double d = mp.DistanceTo(ProjectPoint(PinHead(camera, g->posePins[i].at)));
+        if(d < nearest) {
+            nearest = d;
+            best = (int)i;
+        }
+    }
+    return best;
+}
+
 void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
     hoverList = {};
     Selection sel = {};
@@ -1263,6 +1294,233 @@ void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
     }
 }
 
+// The active group's pins, in pose mode: each where it holds its point, or
+// its line's first, a needle up to a round head, and its pose's name by it;
+// a line's, an arrow too, the way it's pinned to point. Those at another pose
+// than the one the group's at, or being edited, faint; the one hovered, or
+// dragged, bright; and those that last stopped a push, red. Sized on the
+// screen, so never cached.
+void GraphicsWindow::DrawPosePins(Canvas *canvas) {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || !g->PoseModeActive() || g->posePins.empty()) return;
+    const Camera &camera = canvas->GetCamera();
+    int here = g->PoseEditing();
+    if(here < 0 && !g->PoseNext()) {
+        int nearest = (int)floor(g->poseS + 0.5);
+        if(fabs(g->poseS - nearest) < 1e-6 && nearest < g->PoseCount()) here = nearest;
+    }
+    const auto &blocked = SS.prodBlocked;
+    int dragged = SS.pinDrag.active ? SS.pinDrag.pin : -1;
+    Vector view = camera.projRight.Cross(camera.projUp);
+    double h = Style::DefaultTextHeight() / camera.scale;
+    for(size_t i = 0; i < g->posePins.size(); i++) {
+        const Group::PosePin &pin = g->posePins[i];
+        int pose;
+        if(!PinShown(g, pin, &pose)) continue;
+        const std::vector<int> &stopping = blocked.pins;
+        bool same = here >= 0 && g->PoseRoot(here) == g->PoseRoot(pose),
+             stops = blocked.group == g->h &&
+                     std::find(stopping.begin(), stopping.end(), (int)i) != stopping.end(),
+             bright = (int)i == dragged || (int)i + 1 == hoveredPin;
+        RgbaColor color = stops  ? Style::Color(Style::DRAW_ERROR) :
+                          bright ? RgbaColor::FromFloat(1.0f, 1.0f, 0.35f)
+                                 : RgbaColor::FromFloat(1.0f, 0.6f, 0.15f);
+        if(!same && !bright && !stops) color = color.WithAlpha(90);
+        Canvas::Stroke stroke = {};
+        stroke.layer = Canvas::Layer::FRONT;
+        stroke.zIndex = 5;
+        stroke.unit = Canvas::Unit::PX;
+        stroke.width = 2;
+        stroke.color = color;
+        Canvas::hStroke hcs = canvas->GetStroke(stroke);
+        Vector head = PinHead(camera, pin.at);
+        canvas->DrawLine(pin.at, head, hcs);
+        const int SIDES = 10;
+        double r = 4 / camera.scale;
+        for(int j = 0; j < SIDES; j++) {
+            double a = 2 * PI * j / SIDES, b = 2 * PI * (j + 1) / SIDES;
+            Vector p = head.Plus(camera.projRight.ScaledBy(r * cos(a)))
+                           .Plus(camera.projUp.ScaledBy(r * sin(a))),
+                   q = head.Plus(camera.projRight.ScaledBy(r * cos(b)))
+                           .Plus(camera.projUp.ScaledBy(r * sin(b)));
+            canvas->DrawLine(p, q, hcs);
+        }
+        Vector text = head.Plus(camera.projRight.ScaledBy(7 / camera.scale))
+                          .Minus(camera.projUp.ScaledBy(4 / camera.scale));
+        canvas->DrawVectorText(g->PoseTitle(pose), h, text, camera.projRight, camera.projUp,
+                               hcs);
+        if(pin.dir.Magnitude() < 0.5) continue;
+        Vector dir = pin.dir.WithMagnitude(1), end = pin.at.Plus(dir.ScaledBy(28 / camera.scale));
+        canvas->DrawLine(pin.at, end, hcs);
+        Vector across = view.Cross(dir);
+        if(across.Magnitude() < 0.2) continue;
+        across = across.WithMagnitude(4 / camera.scale);
+        Vector back = end.Minus(dir.ScaledBy(7 / camera.scale));
+        canvas->DrawLine(end, back.Plus(across), hcs);
+        canvas->DrawLine(end, back.Minus(across), hcs);
+    }
+}
+
+// Of a closed polyline in a workplane, as far out as r, or in, for r less
+// than none: round its corners going out, and where it turns in, the lines
+// either side meeting. Of points on the plane through o across u and v.
+static std::vector<Vector> OffsetLoop(const std::vector<Vector> &loop, Vector o, Vector u,
+                                      Vector v, double r) {
+    std::vector<Vector> offset;
+    if(loop.size() < 2) return offset;
+    // Closed round, as a contour is, its first point again last.
+    SContour in = {}, out = {};
+    for(const Vector &p : loop) {
+        Vector d = p.Minus(o);
+        in.AddPoint(Vector::From(d.Dot(u), d.Dot(v), 0));
+    }
+    in.AddPoint(in.l[0].p);
+    // Whichever way it goes round, out as r is more than none: tried one
+    // way, and if that's smaller, the other.
+    const Vector z = Vector::From(0, 0, 1);
+    double area = fabs(in.SignedAreaProjdToNormal(z));
+    in.OffsetInto(&out, r);
+    if((fabs(out.SignedAreaProjdToNormal(z)) < area) == (r > 0)) {
+        out.l.Clear();
+        in.OffsetInto(&out, -r);
+    }
+    for(const SPoint &p : out.l) {
+        offset.push_back(o.Plus(u.ScaledBy(p.p.x)).Plus(v.ScaledBy(p.p.y)));
+    }
+    in.l.Clear();
+    out.l.Clear();
+    return offset;
+}
+
+void GraphicsWindow::DrawObstacles(Canvas *canvas) {
+    // Which obstacles the active group's moves break, as it is now, or
+    // along them, by the first of each one's lines and curves. Not one that's
+    // being dragged, pushing the poses, which are walked as they were before
+    // each step of the drag pushes them, so would show it broken, though it
+    // can't be: where it can't push, it's put back where it could.
+    std::vector<hEntity> broken;
+    for(const Constraint &c : SK.constraint) {
+        if(!c.IsObstacleRule() || c.group != activeGroup) continue;
+        const std::vector<hConstraint> &pushing = SS.prodDrag.pr.prods;
+        if(SS.prodDrag.active && std::find(pushing.begin(), pushing.end(), c.h) != pushing.end()) {
+            continue;
+        }
+        bool b = c.overlapBroken;
+        for(const std::vector<hConstraint> &past : SS.poseWalk.pastLimits) {
+            b = b || std::find(past.begin(), past.end(), c.h) != past.end();
+        }
+        if(b) broken.push_back(c.entityB);
+    }
+    // Shaded as a filled loop of the sketch is, under its lines.
+    Canvas::Fill fillOut = {}, fillArea = {};
+    fillOut.layer = fillArea.layer = Canvas::Layer::NORMAL;
+    fillOut.zIndex = fillArea.zIndex = 1;
+    fillOut.color = Style::Color(Style::OBSTACLE).WithAlpha(45);
+    fillArea.color = Style::Color(Style::WORK_AREA).WithAlpha(14);
+    Canvas::hFill hcfOut = canvas->GetFill(fillOut), hcfArea = canvas->GetFill(fillArea);
+    Canvas::hStroke hcsClearOut = OverlayStroke(canvas, Style::Color(Style::OBSTACLE).WithAlpha(110), 1),
+                    hcsClearArea = OverlayStroke(canvas, Style::Color(Style::WORK_AREA).WithAlpha(110), 1),
+                    hcsBroken = OverlayStroke(canvas, RgbaColor::FromFloat(1.0f, 0.15f, 0.15f), 3);
+    // Of the sketch as it's made, found once, if there are any, for what each
+    // obstacle's made of, which is found again only as that changes.
+    uint64_t stamp = 0;
+    for(const Request &r : SK.request) {
+        if(!r.obstacle || !SS.CanBeObstacle(&r)) continue;
+        hEntity he = r.h.entity(0);
+        Entity *e = SK.entity.FindByIdNoOops(he);
+        if(!e || !e->IsVisible()) continue;
+        if(stamp == 0) stamp = SS.OverlapStructureStamp();
+        // Each obstacle once, by the first of its lines and curves.
+        std::vector<hEntity> shape = SS.ObstacleShapeOf(he, stamp);
+        if(shape.empty() || shape[0] != he) continue;
+        bool area = (r.obstacle == Request::WORK_AREA);
+        SEdgeList el = {};
+        for(hEntity h : shape) {
+            Entity *c = SK.entity.FindByIdNoOops(h);
+            if(!c) continue;
+            for(const SEdge &se : c->GetOrGenerateEdges()->l) el.AddEdge(se.a, se.b);
+        }
+        if(std::find(broken.begin(), broken.end(), he) != broken.end()) {
+            for(const SEdge &se : el.l) canvas->DrawLine(se.a, se.b, hcsBroken);
+        }
+        Entity *w = SK.entity.FindByIdNoOops(e->workplane);
+        if(w && w->IsWorkplane()) {
+            Vector o = w->WorkplaneGetOffset(), n = w->Normal()->NormalN(),
+                   u = w->Normal()->NormalU(), v = w->Normal()->NormalV();
+            SPolygon poly = {};
+            SEdge errorAt = {};
+            double clearance = max(0.0, r.obstacleClearance);
+            if(el.AssemblePolygon(&poly, &errorAt) && !poly.l.IsEmpty()) {
+                poly.normal = n;
+                poly.FixContourDirections();
+                canvas->DrawPolygon(poly, area ? hcfArea : hcfOut);
+                for(const SContour &sc : poly.l) {
+                    if(clearance <= LENGTH_EPS) break;
+                    std::vector<Vector> loop;
+                    for(int i = 0; i + 1 < sc.l.n; i++) loop.push_back(sc.l[i].p);
+                    std::vector<Vector> off = OffsetLoop(loop, o, u, v, area ? -clearance : clearance);
+                    for(size_t k = 1; k < off.size(); k++) {
+                        canvas->DrawLine(off[k - 1], off[k], area ? hcsClearArea : hcsClearOut);
+                    }
+                }
+            } else if(clearance > LENGTH_EPS && !area) {
+                // A wall: round each of its lines and curves, both sides,
+                // there and back.
+                for(hEntity h : shape) {
+                    Entity *c = SK.entity.FindByIdNoOops(h);
+                    if(!c) continue;
+                    std::vector<Vector> there;
+                    for(const SEdge &se : c->GetOrGenerateEdges()->l) {
+                        if(there.empty()) there.push_back(se.a);
+                        there.push_back(se.b);
+                    }
+                    if(there.size() < 2) continue;
+                    // Back again a hair to one side, so that it's a thin
+                    // loop round, and never turns straight back on itself.
+                    double hair = max(1e2 * LENGTH_EPS, 1e-3 * clearance);
+                    std::vector<Vector> loop = there;
+                    for(int i = (int)there.size() - 1; i >= 0; i--) {
+                        Vector a = there[max(i - 1, 0)],
+                               b = there[min(i + 1, (int)there.size() - 1)];
+                        Vector side = n.Cross(b.Minus(a));
+                        if(side.Magnitude() < 1e-12) continue;
+                        loop.push_back(there[i].Plus(side.WithMagnitude(hair)));
+                    }
+                    std::vector<Vector> off = OffsetLoop(loop, o, u, v, clearance);
+                    for(size_t k = 1; k < off.size(); k++) {
+                        canvas->DrawLine(off[k - 1], off[k], hcsClearOut);
+                    }
+                }
+            }
+            poly.Clear();
+        }
+        el.Clear();
+    }
+
+    // And the push brush, waiting to push, round the mouse.
+    if(pending.operation == Pending::COMMAND && pending.command == Command::PUSH_BRUSH &&
+       pushBrush.radius > 0) {
+        Vector at = PushBrushAt(currentMousePosition), u, v;
+        Entity *w = SK.entity.FindByIdNoOops(ActiveWorkplane());
+        if(LockedInWorkplane() && w && w->IsWorkplane()) {
+            u = w->Normal()->NormalU();
+            v = w->Normal()->NormalV();
+        } else {
+            u = projRight;
+            v = projUp;
+        }
+        Canvas::hStroke hcs = OverlayStroke(canvas, Style::Color(Style::OBSTACLE), 2);
+        const int n = 48;
+        for(int i = 0; i < n; i++) {
+            double a = 2 * PI * i / n, b = 2 * PI * (i + 1) / n;
+            canvas->DrawLine(at.Plus(u.ScaledBy(pushBrush.radius * cos(a)))
+                               .Plus(v.ScaledBy(pushBrush.radius * sin(a))),
+                             at.Plus(u.ScaledBy(pushBrush.radius * cos(b)))
+                               .Plus(v.ScaledBy(pushBrush.radius * sin(b))), hcs);
+        }
+    }
+}
+
 // How the steady entities look, as one number: which groups they're of, what
 // those were made from, and how they're shown; and what else they're drawn
 // by, as the active group, how lines out of sight and curves are drawn, and
@@ -1410,9 +1668,12 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     }
     DrawPosePreview(canvas, /*cached=*/false);
 
-    // And over that, what the motion tools found; and the gap between two
-    // sweeps at the mouse, with how much it is.
+    // And over that, what the motion tools found, and the pins; and the gap
+    // between two sweeps at the mouse, with how much it is.
     DrawOverlays(canvas, /*cached=*/false);
+    DrawPosePins(canvas);
+    // And the obstacles, as obstacles, and the push brush.
+    DrawObstacles(canvas);
     if(SS.sweepGap.hovering) {
         const auto &gap = SS.sweepGap;
         Canvas::Stroke stroke = {};

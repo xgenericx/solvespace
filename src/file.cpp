@@ -279,6 +279,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.poseIdT",           'd',    &(SS.sv.g.poseId[19])         },
     { 'g',  "Group.poseLinkT",         'd',    &(SS.sv.g.poseLink[19])       },
     { 'g',  "Group.poseAliasT",        'S',    &(SS.sv.g.poseAlias[19])      },
+    { 'g',  "Group.poseLockOn",         'd',    &(SS.sv.g.poseLockOn)         },
+    { 'g',  "Group.poseLockOff",        'd',    &(SS.sv.g.poseLockOff)        },
     { 'g',  "Group.pointMotionA.point", 'x',    &(SS.sv.g.pointMotion[0].point.v)  },
     { 'g',  "Group.pointMotionA.follow",'d',    &(SS.sv.g.pointMotion[0].follow)   },
     { 'g',  "Group.pointMotionA.speed", 'f',    &(SS.sv.g.pointMotion[0].maxSpeed) },
@@ -330,6 +332,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'r',  "Request.workplane.v",      'x',    &(SS.sv.r.workplane.v)        },
     { 'r',  "Request.group.v",          'x',    &(SS.sv.r.group.v)            },
     { 'r',  "Request.construction",     'b',    &(SS.sv.r.construction)       },
+    { 'r',  "Request.obstacle",         'd',    &(SS.sv.r.obstacle)           },
+    { 'r',  "Request.obstacleClearance", 'f',   &(SS.sv.r.obstacleClearance)  },
     { 'r',  "Request.style",            'x',    &(SS.sv.r.style)              },
     { 'r',  "Request.str",              'S',    &(SS.sv.r.str)                },
     { 'r',  "Request.font",             'S',    &(SS.sv.r.font)               },
@@ -571,10 +575,10 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
     for(auto &g : SK.group) KeepActiveMotionSet(&g);
     for(auto &g : SK.group) {
         sv.g = g;
-        // The poses' numbers only matter to what's linked by them; without
-        // links, they're numbered again as they're loaded, so older versions
-        // can read what's saved.
-        bool linked = false;
+        // The poses' numbers only matter to what's linked by them, and to the
+        // pins at them; without either, they're numbered again as they're
+        // loaded, so older versions can read what's saved.
+        bool linked = !g.posePins.empty();
         for(int i = 0; i < Group::MAX_POSES; i++) linked = linked || (g.poseLink[i] != 0);
         if(!linked) {
             for(int i = 0; i < Group::MAX_POSES; i++) sv.g.poseId[i] = 0;
@@ -604,6 +608,8 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
     }
 
     for(auto &c : SK.constraint) {
+        // Not what an obstacle keeps by itself, which is made again from it.
+        if(c.IsObstacleRule()) continue;
         sv.c = c;
         SaveUsingTable(filename, 'c');
         fprintf(fh, "AddConstraint\n\n");

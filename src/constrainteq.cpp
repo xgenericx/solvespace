@@ -543,29 +543,88 @@ bool ConstraintBase::CanBeSoftAtPose(int index) const {
     return true;
 }
 
-// By default, soft only where it only measures: free in the move to the
-// pose, and in the move from it. What drives a move, or is held through it,
-// is what the pose is taught as; and so is what only measures, if it's
-// chosen as part of what the pose is, but for a joint angle, which is so by
-// default only to tell which way it's bent.
+// By default, whatever the pose's lock: where it only measures, free in the
+// move to the pose and in the move from it, soft, unless it's chosen as part
+// of what the pose is, but for a joint angle, which is so by default only to
+// tell which way it's bent. And what the moves take from the pose, driving a
+// move to or from it, or a reference held from it: soft if it's a joint
+// angle, or if it moves, not the same at every pose; but hard if it's the
+// same at every pose, as a link's length is, which changed at one pose only
+// would stretch the link through the moves. What's held at its own value is
+// hard. Of a pose linked to others, as at any of them.
 bool ConstraintBase::SoftAtPoseByDefault(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
     Group *g = SK.GetGroup(group);
-    for(int to : { index, index + 1 }) {
-        if(to < 1 || to >= g->PoseCount()) continue;
-        if(PoseStateIn(to) != POSE_FREE) return false;
+    int n = g->PoseCount(), root = g->PoseRoot(index);
+    bool measures = true, used = false;
+    for(int q = 0; q < n; q++) {
+        if(g->PoseRoot(q) != root) continue;
+        for(int to : { q, q + 1 }) {
+            if(to < 1 || to >= n) continue;
+            int state = PoseStateIn(to);
+            if(state != POSE_FREE) measures = false;
+            if(state == POSE_DRIVES || (state == POSE_HELD && reference && to == q + 1)) {
+                used = true;
+            }
+        }
     }
-    return IsJointAngle() || !DefinesPose(index);
+    if(measures) return IsJointAngle() || !DefinesPose(index);
+    if(!used) return false;
+    if(IsJointAngle()) return true;
+    for(int q = 1; q < n; q++) {
+        if(fabs(poseValue[q] - poseValue[0]) > 1e-9 * (1 + fabs(poseValue[0]))) return true;
+    }
+    return false;
 }
 
-// And one locked against drags is hard: a prod is a drag too.
+// And one locked against drags is hard: a prod is a drag too; and so is
+// everything at a pose chosen to be locked. Otherwise as chosen at the pose,
+// even where it's locked by default, as the first and last are; or if not,
+// as it is with nothing chosen.
 bool ConstraintBase::SoftAtPose(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
     if(LockedAgainstProds()) return false;
-    int bit = 1 << SK.GetGroup(group)->PoseRoot(index);
+    const Group *g = SK.GetGroup(group);
+    if(g->PoseLockChosen(index) == 1) return false;
+    int bit = 1 << g->PoseRoot(index);
     if(poseSoftOn & bit) return true;
     if(poseSoftOff & bit) return false;
+    return SoftAtPoseUnchosen(index);
+}
+
+// With nothing chosen at the pose: hard where the pose is locked, by
+// default or as chosen; or else by default. But where it's locked only by
+// default, as the first and last are, and something there has been ticked
+// soft by hand, which is to change, what only measures there is as by
+// default: soft, to go where that takes it, unless it's part of what the
+// pose is. What the moves take from the pose, unticked, stays as locked.
+bool ConstraintBase::SoftAtPoseUnchosen(int index) const {
+    if(!CanBeSoftAtPose(index)) return false;
+    const Group *g = SK.GetGroup(group);
+    if(g->PoseLocked(index)) {
+        if(g->PoseLockChosen(index) == 1 || !OnlyMeasuresAtPose(index)) return false;
+        int bit = 1 << g->PoseRoot(index);
+        bool ticked = false;
+        for(const ConstraintBase &c : SK.constraint) {
+            ticked = ticked || (c.group == group && (c.poseSoftOn & bit));
+        }
+        if(!ticked) return false;
+    }
     return SoftAtPoseByDefault(index);
+}
+
+// Whether it only measures at the pose: free in the move to it, and in the
+// move from it; of a pose linked to others, at all of them.
+bool ConstraintBase::OnlyMeasuresAtPose(int index) const {
+    const Group *g = SK.GetGroup(group);
+    int n = g->PoseCount(), root = g->PoseRoot(index);
+    for(int q = 0; q < n; q++) {
+        if(g->PoseRoot(q) != root) continue;
+        for(int to : { q, q + 1 }) {
+            if(to >= 1 && to < n && PoseStateIn(to) != POSE_FREE) return false;
+        }
+    }
+    return true;
 }
 
 // The pose that the move goes to whose drivers can be chosen now: the move
@@ -1806,7 +1865,9 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
         case Type::OVERLAP_NOT_INSIDE: {
             int i = 0;
             for(const OverlapContact &oc : overlapContacts) {
-                ExprVector d = OverlapWitnessExprs(oc.a).Minus(OverlapWitnessExprs(oc.b));
+                ExprVector b = oc.bFixed ? ExprVector::From(OverlapWitnessNum(oc.b))
+                                         : OverlapWitnessExprs(oc.b);
+                ExprVector d = OverlapWitnessExprs(oc.a).Minus(b);
                 AddEq(l, d.Dot(ExprVector::From(oc.n))->Minus(Expr::From(oc.offset)), i++);
             }
             return;

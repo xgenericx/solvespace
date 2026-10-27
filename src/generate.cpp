@@ -44,14 +44,18 @@ bool SolveSpaceUI::PruneOrphans() {
     deleted.requests += requests - SK.request.n;
 
     const int constraints = SK.constraint.n;
+    // What obstacles keep by themselves, which go with them, untold.
+    int kept = 0;
     SK.constraint.ClearTags();
     for(Constraint &c : SK.constraint) {
-        if(!GroupExists(c.group))
+        if(!GroupExists(c.group)) {
             c.tag = 1;
+            if(c.IsObstacleRule()) kept++;
+        }
     }
     SK.constraint.RemoveTagged();
-    deleted.constraints += constraints - SK.constraint.n;
-    deleted.nonTrivialConstraints += constraints - SK.constraint.n;
+    deleted.constraints += constraints - SK.constraint.n - kept;
+    deleted.nonTrivialConstraints += constraints - SK.constraint.n - kept;
 
     return (requests > SK.request.n) || (constraints > SK.constraint.n);
 }
@@ -126,6 +130,8 @@ bool SolveSpaceUI::PruneRequestsAndConstraints(hGroup hg) {
     deleted.requests += requests - SK.request.n;
 
     const int constraints = SK.constraint.n;
+    // What obstacles keep by themselves, which go with them, untold.
+    int kept = 0;
     SK.constraint.ClearTags();
     for(Constraint &c : SK.constraint) {
         if(c.group != hg)
@@ -141,16 +147,18 @@ bool SolveSpaceUI::PruneRequestsAndConstraints(hGroup hg) {
             continue;
         }
 
-        if(c.type != Constraint::Type::POINTS_COINCIDENT &&
-           c.type != Constraint::Type::HORIZONTAL &&
-           c.type != Constraint::Type::VERTICAL) {
+        if(c.IsObstacleRule()) {
+            kept++;
+        } else if(c.type != Constraint::Type::POINTS_COINCIDENT &&
+                  c.type != Constraint::Type::HORIZONTAL &&
+                  c.type != Constraint::Type::VERTICAL) {
             (deleted.nonTrivialConstraints)++;
         }
 
         c.tag = 1;
     }
     SK.constraint.RemoveTagged();
-    deleted.constraints += constraints - SK.constraint.n;
+    deleted.constraints += constraints - SK.constraint.n - kept;
 
     return (requests > SK.request.n) || (constraints > SK.constraint.n);
 }
@@ -160,6 +168,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
 
     uint64_t startMillis = GetMilliseconds(),
              endMillis;
+
+    // What the obstacles keep by themselves, as they are now, first, which
+    // the groups that keep them are then solved with.
+    SyncObstacleRules();
 
     SK.groupOrder.Clear();
     for(auto &g : SK.group) { SK.groupOrder.Add(&g.h); }

@@ -232,6 +232,20 @@ void TextWindow::ScreenPoseInsert(int link, uint32_t v) {
 void TextWindow::ScreenPoseDelete(int link, uint32_t v) {
     SS.DeletePose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
+// Whether a prod may change anything at a pose: the other way to what it
+// does now.
+void TextWindow::ScreenPoseLock(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    int i = PoseLinkIndex(v);
+    SS.SetPoseLocked(hg, i, !g->PoseLocked(i));
+}
+// A pin let go of: of the group, and which, as PinLink says.
+static uint32_t PinLink(hGroup hg, int i) { return (hg.v << 10) | (uint32_t)(i & 1023); }
+void TextWindow::ScreenPoseUnpin(int link, uint32_t v) {
+    SS.RemovePosePin(hGroup{ v >> 10 }, (int)(v & 1023));
+}
 // A pose's own page, from its letter.
 void TextWindow::ScreenPoseInfo(int link, uint32_t v) {
     SS.TW.shown.pose = v;
@@ -765,15 +779,32 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                 time = ssprintf("  %.3g s", m.time);
                 how = (m.why == SolveSpaceUI::MOVE_TIME_TYPED) ? "" : " auto";
             }
+            // And whether a prod may change anything at it: grey as it is by
+            // default, or as chosen.
+            const char *lock = g->PoseLocked(i) ? CHECK_TRUE : CHECK_FALSE;
+            char lockColor = (g->PoseLockChosen(i) < 0) ? 'g' : 'l';
             Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Lg%D%f[go]%E "
-                          "%Fl%Le%D%f%s%E %Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E"
+                          "%Fl%Le%D%f%s%E %Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E "
+                          "%Fp%Lk%D%f%s lock%E"
                           "  %Fp%Lr%D%f%s%E%Fl%Lw%D%f%s%E%Fg%s%E%Fm%s%E",
                    (i & 1) ? 'd' : 'a', at, link, &ScreenPoseInfo, Group::PoseName(i),
                    named(i).c_str(),
                    link, &ScreenPoseTeach, link, &ScreenPoseGo, link, &ScreenPoseEdit, edit,
                    link, &ScreenPoseInsert, link, &ScreenPoseDelete,
+                   lockColor, link, &ScreenPoseLock, lock,
                    chosen ? 'i' : 'l', link, &ScreenPoseGo, info.c_str(),
                    link, &ScreenPoseChangeTime, time.c_str(), how.c_str(), warn.c_str());
+            // And its pins, each to let go of; red, if it last stopped a push.
+            const auto &blocked = SS.prodBlocked;
+            for(size_t p = 0; p < g->posePins.size(); p++) {
+                if(g->PoseIndexOfId(g->posePins[p].poseId) != i) continue;
+                bool stops = blocked.group == hg && std::find(blocked.pins.begin(),
+                                 blocked.pins.end(), (int)p) != blocked.pins.end();
+                Printf(false, "%Bp      %Fppinned%E %s %Fl%Lu%D%f[unpin]%E",
+                       (i & 1) ? 'd' : 'a', stops ? 'x' : 'd',
+                       SS.PosePinName(g->posePins[p]).c_str(), PinLink(hg, (int)p),
+                       &ScreenPoseUnpin);
+            }
         } else if(g->poseMode) {
             Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Le%D%f%s%E "
                           "%Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E",
@@ -836,6 +867,11 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // is in, and at a pose, the move to it, which the pose has the drivers of.
     Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");
     Printf(false, "   %Fg driving count, and choose drives, held or free below)%E");
+    // What a pose's lock is for; and what last stopped a push, if anything.
+    Printf(false, "   %Fg(locked, a prod changes nothing there; grey as by default, the ends)%E");
+    if(SS.prodBlocked.group == hg && !SS.prodBlocked.said.empty()) {
+        Printf(false, "   %Fxstopped:%E %s", SS.prodBlocked.said.c_str());
+    }
     if(editing >= 0) {
         Printf(false, "   %Fg(done, or moving S, stops editing, and the dimensions move with%E");
         Printf(false, "   %Fg S again)%E");
@@ -944,8 +980,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         Printf(false, "   %Fgarrive at (grey as by default: the joint angles, and what drives it)%E");
         Printf(false, "   %Fgand whether a prod may change its value at %c, as soft (grey as by%E",
                Group::PoseName(SoftShownAt(g)));
-        Printf(false, "   %Fgdefault: what only measures there, unless it defines it; what's%E");
-        Printf(false, "   %Fglocked is hard)%E");
+        Printf(false, "   %Fgdefault: the joints, what changes from pose to pose, and what only%E");
+        Printf(false, "   %Fgmeasures, unless it defines it; but nothing at a locked pose, as%E");
+        Printf(false, "   %Fgthe first and last are by default, nor what's locked)%E");
         // Too many driving or held, as from choosing one to drive before
         // letting another go: which of them could be let go instead. Or, from
         // what walking the move found, whether there are enough: with degrees
@@ -1013,6 +1050,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
+        if(c.IsObstacleRule()) continue;
         // In pose mode, showing only what drives the move, just those; and
         // showing only what has an alias, just those.
         bool driving = posing && c.DrivesChosenMove();
@@ -1061,9 +1099,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         bool canSoften = choose && c.CanBeSoftAtPose(softAt);
         bool soft = canSoften && c.SoftAtPose(softAt);
         const char *softBox = canSoften ? (soft ? CHECK_TRUE : CHECK_FALSE) : "";
-        // Grey as by default; and grey if it's locked, which makes it hard.
-        char softColor = (canSoften && (soft == c.SoftAtPoseByDefault(softAt) ||
-                                        c.LockedAgainstProds())) ? 'g' : 'l';
+        // Grey as by default, with nothing chosen; and grey if it's locked,
+        // or the pose is, as chosen, which makes it hard.
+        char softColor = (canSoften && (soft == c.SoftAtPoseUnchosen(softAt) ||
+                                        c.LockedAgainstProds() ||
+                                        g->PoseLockChosen(softAt) == 1)) ? 'g' : 'l';
         auto pad = [&](const char *s, int cols, bool shown) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };
@@ -1686,6 +1726,8 @@ list_items:
             // A rigid body once, by the one that's labelled, with how many
             // points it holds.
             if(c.type == Constraint::Type::RIGID && c.ptA != c.entityA) continue;
+            // Not what an obstacle keeps by itself, shown with the obstacle.
+            if(c.IsObstacleRule()) continue;
             std::string s = c.DescriptionString();
             if(c.type == Constraint::Type::RIGID) {
                 int points = 1;
@@ -2099,6 +2141,21 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::CONSTRAINT_ALIAS:
             SS.SetConstraintAlias(edit.constraint, s);
+            break;
+
+        case Edit::OBSTACLE_CLEARANCE:
+        case Edit::OBSTACLE_DEFAULT:
+            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                double v = SS.ExprToMm(e);
+                if(!(v >= 0) || !std::isfinite(v)) {
+                    Error(_("A clearance can't be less than none."));
+                } else if(edit.meaning == Edit::OBSTACLE_DEFAULT) {
+                    SS.obstacleClearance = v;
+                } else if(SS.SetObstacleClearance(edit.request.entity(0), v)) {
+                    SS.GenerateAll();
+                    SS.PushObstacleAfterEdit(edit.request.entity(0));
+                }
+            }
             break;
 
         case Edit::POSE_ALIAS:

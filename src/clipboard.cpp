@@ -112,6 +112,12 @@ void GraphicsWindow::CopySelection() {
         cr.font         = e->font;
         cr.file         = e->file;
         cr.construction = e->construction;
+        if(e->h.isFromRequest()) {
+            if(Request *r = SK.request.FindByIdNoOops(e->h.request())) {
+                cr.obstacle          = r->obstacle;
+                cr.obstacleClearance = r->obstacleClearance;
+            }
+        }
         {for(int i = 0; i < pts; i++) {
             Vector pt;
             if(req == Request::Type::DATUM_POINT) {
@@ -145,6 +151,8 @@ void GraphicsWindow::CopySelection() {
     }
 
     for(Constraint &c : SK.constraint) {
+        // Not what an obstacle keeps by itself, which it's made again with.
+        if(c.IsObstacleRule()) continue;
         if(!SS.clipboard.ContainsEntity(c.ptA) ||
            !SS.clipboard.ContainsEntity(c.ptB) ||
            !SS.clipboard.ContainsEntity(c.entityA) ||
@@ -195,6 +203,8 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         r->font         = cr->font;
         r->file         = cr->file;
         r->construction = cr->construction;
+        r->obstacle          = cr->obstacle;
+        r->obstacleClearance = cr->obstacleClearance;
         // Need to regen to get the right number of points, if extraPoints
         // changed.
         SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
