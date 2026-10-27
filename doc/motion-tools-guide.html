@@ -59,6 +59,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#overlays">What's drawn over the sketch</a></li>
   <li><a href="#sets">Motion sets: several motions of one mechanism</a></li>
   <li><a href="#overlap">Overlap rules: inside, overlapping, apart, not inside</a></li>
+  <li><a href="#prods">Prods: pushing the poses clear</a></li>
   <li><a href="#trouble">If something doesn't show</a></li>
 </ol>
 </div>
@@ -525,6 +526,8 @@ stops driving. <b>Lock</b> it instead:</p>
       move.</li>
   <li>A lock belongs to the dimension, not to a pose or a motion set. It's saved
       with the file, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.</li>
+  <li>A prod is a drag too: a locked dimension is hard for prods, at every pose
+      (<a href="#prods">section 16</a>).</li>
 </ul>
 
 <!-- ===================================================================== -->
@@ -1016,9 +1019,10 @@ means nothing.</p>
       shown <b>broken</b>, in red. A drag that would break it doesn't go there.</li>
   <li><span class="menu">Constrain &gt; Toggle Reference Dim</span> makes a rule
       only a <b>check</b>: never held, just shown broken when it is.</li>
-  <li>Along the moves between poses, a rule is checked at every step. A move
-      that breaks it is drawn red, and listed with what goes past its limits, as
-      for a dimension's limits. Sweeps count it the same way.</li>
+  <li>Along the moves between poses, a rule is checked at every step, and
+      through any blend where two moves are joined. A move that breaks it is
+      drawn red, and listed with what goes past its limits, as for a
+      dimension's limits. Sweeps count it the same way.</li>
 </ul>
 
 <p class="note">In a workplane, everything is measured in the workplane, and
@@ -1035,7 +1039,94 @@ sketch changes. One gap: a shape kept inside one with a hole is kept from
 crossing into the hole, but could still cover it whole.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">16. If something doesn't show</h2>
+<h2 id="prods">16. Prods: pushing the poses clear</h2>
+
+<p>A prod is an overlap rule that reshapes the poses. Drag it into the space the
+mechanism sweeps through, a post into the arm's path say, and the poses change
+so that the moves keep the rule at every step. Only the values you've marked
+<b>soft</b> change, by as little as they can. The moves themselves stay as they
+always are, each going straight from one pose's values to the next's; a prod
+never adds a pose, nor bends a move between two.</p>
+
+<ul>
+  <li>Make the rule as usual (<a href="#overlap">section 15</a>), between
+      something of the mechanism, as its tip or a link, and the thing to keep
+      it from, or in. On the rule's page, tick <b>a prod</b>. Any of the four
+      rules can be one: keep apart pushes the moves away from a post; keep
+      inside pulls them back into a work area.</li>
+  <li>Choose what may change. In pose mode the dimensions table has a
+      <b>soft</b> column, for the pose the move you're in goes to (or the one
+      you're editing). A tick means a prod may change that dimension's value at
+      that pose. Grey ticks are the default: what drives a move to or from the
+      pose, or is held through it, is hard; what only measures there is soft,
+      unless you've ticked it to <b>define</b> the pose.</li>
+  <li>Drag the prod. The poses follow as you drag, and the path preview and
+      envelope with them. Drag it back and they go back. Let go and the changed
+      poses are taught again; one Ctrl+Z takes back the drag and the poses
+      together. If the poses can't change any further to keep it, because what
+      would have to change is hard, the prod stops, the way a dragged point
+      stops at a keep-out circle.</li>
+  <li>Typing a value that moves the prod, as the distance placing a post, or
+      its margin, pushes the poses once, the same way.</li>
+  <li>After other edits a prod may be broken again, shown red as any rule is.
+      <span class="menu">[push clear]</span> on its page pushes the poses
+      clear from where they are. The page says what the last push changed, as
+      <i>B: c003 +12.1&deg;, c004 -3.2&deg;</i>.</li>
+</ul>
+
+<h3>Soft, hard, and what else holds a value</h3>
+<ul>
+  <li>A dimension <b>locked</b> against pose drags is hard at every pose for
+      prods too: a prod is a drag. Its soft box is grey, and can't be ticked.</li>
+  <li>Hard on a value that only measures, as the tip's x at a pick pose, keeps
+      it there. Soften the joints, harden the tip, and a prod bends an arm of
+      three or more joints round the post while the tip still arrives where it
+      should. A two-link arm has no such freedom: with its tip hard, nothing can
+      give.</li>
+  <li>Design variables are the mechanism's, and are never soft; nor is a
+      dimension that's held at its own value through the moves, which no pose
+      has a value of. Nor one that a move to the pose goes to while the move
+      from it only measures it, or the other way round: changed, the two moves
+      would arrive at the pose differently.</li>
+  <li>Each motion set has its own soft and hard ticks, as it has its own poses.
+      A prod reshapes only the active set; the others are checked against it,
+      as always.</li>
+  <li>The dimensions' limits hold. Soft values stay within their own, and what
+      only measures stays within its limits all along the moves.</li>
+  <li>Other overlap rules that hold now go on holding. One that's already
+      broken somewhere is kept no worse: broken by no more than it was at its
+      worst, though where along the moves it's broken may move.</li>
+</ul>
+
+<h3>What to expect</h3>
+<ul>
+  <li>A step in the middle of a move is a mix of the two poses either side. So
+      a prod pushes a whole move, and the move on the other side of the pose it
+      changes swings too. Near a pose that's hard, it can hardly push at all.
+      Soften the values at the poses on both sides of where the prod is.</li>
+  <li>Which value gives most is weighed by how much it already changes between
+      the poses, so a joint that sweeps a long way gives more readily.</li>
+  <li>Some prods can't be pushed clear by what's soft, whatever it does. With
+      only an arm's shoulder soft, say, turning it just slides where the tip
+      passes through a post along the moves: the tip's reach at each step is
+      the elbow's. The prod then stops. <span class="menu">[push clear]</span>
+      says so; and if one of the group's branch flips, made in every pose, as
+      the elbow bent the other way, would let it be pushed clear, it names that
+      flip.</li>
+  <li>The prod never flips a branch itself, since that changes what the poses
+      are.</li>
+  <li>Where two moves are blended, the corner taken through the blend isn't
+      pushed. If a prod is still broken in a blend, it's shown, and
+      <span class="menu">[push clear]</span> says where.</li>
+  <li>Each push finds the least change from where the poses were when it
+      started, so two prods one after the other can end up differently from both
+      at once; undo to go back.</li>
+  <li>Moves are timed by the dimensions' limits, so a push that adds travel
+      makes the moves longer.</li>
+</ul>
+
+<!-- ===================================================================== -->
+<h2 id="trouble">17. If something doesn't show</h2>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>
