@@ -519,6 +519,14 @@ void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
     SS.GW.ClearSelection();
     SS.GW.Invalidate();
 }
+void TextWindow::ScreenHideUnaliased(int link, uint32_t v) {
+    Group *g = SK.GetGroup(hGroup{ v });
+    g->hideUnaliased = !g->hideUnaliased;
+    SS.unsaved = true;
+    SS.GW.hover.Clear();
+    SS.GW.ClearSelection();
+    SS.GW.Invalidate();
+}
 void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
     hGroup hg = { v };
     Group *g = SK.GetGroup(hg);
@@ -917,14 +925,17 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     // In pose mode, which move is chosen, what each does in it, and whether
     // that's enough to make it; and a choice to show only what drives it.
     // And in pose mode, before there are two poses too, what's locked against
-    // a drag that shapes a pose.
+    // a drag that shapes a pose. In any mode, a choice to show only what has
+    // an alias.
     Group *g = SK.group.FindByIdNoOops(hg);
     bool posing = g && g->PoseModeActive(), lockable = g && g->poseMode;
+    const char *here = (hg == SS.GW.activeGroup) ? "active" : "this";
     if(posing) {
         int to = g->PoseDriversTo(g->poseS);
-        Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E show only what drives",
-               (hg == SS.GW.activeGroup) ? "active" : "this",
-               hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE);
+        Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E show only what drives"
+                     "   %Fl%La%D%f%s%E show only with aliases",
+               here, hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE,
+               hg.v, &ScreenHideUnaliased, g->hideUnaliased ? CHECK_TRUE : CHECK_FALSE);
         Printf(false, "   %Fgin the move%E %Fi%c to %c%E%Fg, each dimension: drives, set by S, from%E",
                Group::PoseName(to - 1), Group::PoseName(to));
         Printf(false, "   %Fgits value in one pose to the next; is held at its own; or is free%E");
@@ -960,8 +971,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                 Printf(false, "   %Fsthe move is fully driven%E");
             }
         }
+    } else if(g) {
+        Printf(true, "%Ft dimensions in %s group%E   %Fl%La%D%f%s%E show only with aliases",
+               here, hg.v, &ScreenHideUnaliased, g->hideUnaliased ? CHECK_TRUE : CHECK_FALSE);
     } else {
-        Printf(true, "%Ft dimensions in %s group", (hg == SS.GW.activeGroup) ? "active" : "this");
+        Printf(true, "%Ft dimensions in %s group", here);
     }
     // How far the spinners step them.
     Printf(false, "   %Fgstep by%E %Fl%La%f%s%E%Fg,%E %Fl%Ll%f%s%E",
@@ -999,9 +1013,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
-        // In pose mode, showing only what drives the move, just those.
+        // In pose mode, showing only what drives the move, just those; and
+        // showing only what has an alias, just those.
         bool driving = posing && c.DrivesChosenMove();
-        if(posing && g->poseHideOthers && !driving) {
+        if((posing && g->poseHideOthers && !driving) ||
+           (g && g->hideUnaliased && c.alias.empty())) {
             hidden++;
             continue;
         }
@@ -1170,7 +1186,10 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         a++;
     }
     if(hidden > 0) {
-        Printf(false, "   %Fg(%d not driving the move, hidden)%E", hidden);
+        bool notDriving = posing && g->poseHideOthers, unaliased = g && g->hideUnaliased;
+        const char *why = (notDriving && unaliased) ? "not driving the move or without an alias" :
+                          notDriving ? "not driving the move" : "without an alias";
+        Printf(false, "   %Fg(%d %s, hidden)%E", hidden, why);
     } else if(a == 0) {
         Printf(false, "%Ba   (none)");
     }

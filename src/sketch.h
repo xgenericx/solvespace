@@ -270,6 +270,7 @@ public:
     int         poseSteps;      // steps in each move, to play and preview it; 0 for the default
     int         posesTaught;    // a bit for each pose taught, from bit 0 for A
     int         poseHideOthers; // in pose mode, hide all but what drives the move
+    int         hideUnaliased;  // hide all but what has an alias
     // 2 once a dimension that doesn't drive a move is held or free during it
     // as chosen for the move; 1 when as it's a reference or not; before, it
     // was free.

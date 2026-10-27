@@ -819,6 +819,21 @@ TEST_CASE(hide_non_driving) {
     SS.SetPoseMode(hg, true);
     TextWindow::ScreenPoseHideOthers(0, hg.v);
     for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible());
+
+    // And everything but what has an alias, in any mode; with only what
+    // drives as well, what's both.
+    CHECK_TRUE(SS.SetConstraintAlias(arm.shoulderAngle, "JT1"));
+    CHECK_TRUE(SS.SetConstraintAlias(arm.upperLength, "UPPER"));
+    TextWindow::ScreenHideUnaliased(0, hg.v);
+    CHECK_TRUE(G()->hideUnaliased);
+    auto named = [&](hConstraint hc) { return hc == arm.shoulderAngle || hc == arm.upperLength; };
+    for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible() == named(hc));
+    TextWindow::ScreenPoseHideOthers(0, hg.v);
+    for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible() == (hc == arm.shoulderAngle));
+    SS.SetPoseMode(hg, false);
+    for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible() == named(hc));
+    TextWindow::ScreenHideUnaliased(0, hg.v);
+    for(hConstraint hc : shown) CHECK_TRUE(Get(hc)->IsVisible());
 }
 
 // Poses can be inserted and deleted, the others keeping their values and

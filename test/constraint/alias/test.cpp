@@ -258,6 +258,68 @@ TEST_CASE(alias_saved) {
     remove(file.raw.c_str());
 }
 
+// The tick before what's written, on its row, clicked.
+static bool ClickTickBefore(const std::string &what) {
+    int r = FindRow(what);
+    if(r < 0) return false;
+    for(int c = (int)RowText(r).find(what) - 1; c >= 0; c--) {
+        auto item = SS.TW.meta[r][c];
+        if(item.link == TextGridWindow::NOT_A_LINK || !item.f) continue;
+        item.f(item.link, item.data);
+        SS.TW.Show();
+        return true;
+    }
+    return false;
+}
+
+// The list of dimensions can show just those with aliases, and the sketch
+// too; and it's saved with the group.
+TEST_CASE(alias_only_shown) {
+    CHECK_LOAD("workplane.slvs");
+    Gears g = MakeGears();
+    TextWindowShown shown;
+    CHECK_TRUE(SS.SetConstraintAlias(g.lead.angle, "JT1"));
+    CHECK_TRUE(SS.SetConstraintAlias(g.follow.length, "LEN2"));
+    // By its handle, which reads the same in any language.
+    std::string unnamed = ssprintf("c%03x-", g.lead.length.v);
+    std::vector<hConstraint> all = { g.lead.angle, g.lead.length, g.follow.angle,
+                                     g.follow.length };
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    SS.TW.Show();
+    CHECK_TRUE(FindRow(unnamed) >= 0);
+    CHECK_TRUE(FindRow("follows JT1") >= 0);
+    for(hConstraint hc : all) CHECK_TRUE(Get(hc)->IsVisible());
+
+    CHECK_TRUE(ClickTickBefore(" show only with aliases"));
+    Group *grp = SK.GetGroup(SS.GW.activeGroup);
+    CHECK_TRUE(grp->hideUnaliased);
+    CHECK_TRUE(FindRow("JT1  ") >= 0);
+    CHECK_TRUE(FindRow("LEN2") >= 0);
+    CHECK_TRUE(FindRow(unnamed) < 0);
+    CHECK_TRUE(FindRow("follows JT1") < 0);
+    CHECK_TRUE(FindRow("without an alias, hidden)") >= 0);
+    for(hConstraint hc : all) {
+        CHECK_TRUE(Get(hc)->IsVisible() == (hc == g.lead.angle || hc == g.follow.length));
+    }
+
+    Platform::Path file = helper->GetAssetPath(__FILE__, "aliased_only.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(file));
+    std::string text;
+    CHECK_TRUE(ReadFile(file, &text));
+    CHECK_TRUE(text.find("Group.hideUnaliased=1\n") != std::string::npos);
+    CHECK_TRUE(SS.LoadFromFile(file));
+    SS.AfterNewFile();
+    CHECK_TRUE(SK.GetGroup(SS.GW.activeGroup)->hideUnaliased);
+    remove(file.raw.c_str());
+
+    SS.TW.Show();
+    CHECK_TRUE(ClickTickBefore(" show only with aliases"));
+    CHECK_FALSE(SK.GetGroup(SS.GW.activeGroup)->hideUnaliased);
+    CHECK_TRUE(FindRow(unnamed) >= 0);
+    CHECK_TRUE(FindRow("hidden)") < 0);
+    for(hConstraint hc : all) CHECK_TRUE(Get(hc)->IsVisible());
+}
+
 // How many pixels of two pictures of the same size differ.
 static int Differing(const std::shared_ptr<Pixmap> &a, const std::shared_ptr<Pixmap> &b) {
     int n = 0;

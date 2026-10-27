@@ -123,6 +123,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.poseSteps",          'd',    &(SS.sv.g.poseSteps)          },
     { 'g',  "Group.posesTaught",        'd',    &(SS.sv.g.posesTaught)        },
     { 'g',  "Group.poseHideOthers",     'd',    &(SS.sv.g.poseHideOthers)     },
+    { 'g',  "Group.hideUnaliased",      'd',    &(SS.sv.g.hideUnaliased)      },
     { 'g',  "Group.poseVersion",        'd',    &(SS.sv.g.poseVersion)        },
     { 'g',  "Group.poseTimeB",          'f',    &(SS.sv.g.poseTime[1])        },
     { 'g',  "Group.poseTimeC",          'f',    &(SS.sv.g.poseTime[2])        },

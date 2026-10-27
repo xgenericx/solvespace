@@ -650,6 +650,7 @@ public:
     static void ScreenShowMotion(int link, uint32_t v);
     static void ScreenFollowPoint(int link, uint32_t v);
     static void ScreenPoseHideOthers(int link, uint32_t v);
+    static void ScreenHideUnaliased(int link, uint32_t v);
     static void ScreenMotionSet(int link, uint32_t v);
     void ShowMotionSets(hGroup hg);
 

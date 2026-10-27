@@ -664,11 +664,13 @@ bool Constraint::IsVisible() const {
         return false;
     // In pose mode, everything but what drives the move that the group is in,
     // or the move to the pose being edited, can be hidden, to see what moves
-    // it.
+    // it. And in any mode, everything but what has an alias, to see what's
+    // named.
     if(Group *g = SK.group.FindByIdNoOops(group)) {
         if(g->PoseModeActive() && g->poseHideOthers && !DrivesChosenMove()) {
             return false;
         }
+        if(g->hideUnaliased && alias.empty()) return false;
     }
     bool isDim = false;
 
