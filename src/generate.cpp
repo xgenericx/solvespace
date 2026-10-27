@@ -270,7 +270,9 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // The entities of a linked group, before anything to be solved, and
     // made from what they were, are kept as they are, with the curves they're
     // drawn with; a large drawing, say, linked in to move something over,
-    // isn't made again at each frame of the move.
+    // isn't made again at each frame of the move. Just those made from its
+    // file, though: what's drawn in it is made again from its requests, as
+    // everywhere else.
     SK.keptGroups.clear();
     for(i = 0; i < SK.groupOrder.n; i++) {
         Group *g = SK.GetGroup(SK.groupOrder[i]);
@@ -286,7 +288,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     SK.param.ReserveMore(prev.n);
     if(!SK.keptGroups.empty()) {
         for(Entity &e : SK.entity) {
-            e.tag = !SK.IsKept(e.group);
+            e.tag = e.h.isFromRequest() || !SK.IsKept(e.group);
         }
         SK.entity.RemoveTagged();
     } else {

@@ -665,6 +665,41 @@ TEST_CASE(rigid_drawing_through_undo) {
     RemoveFile(path);
 }
 
+// A line drawn in the drawing's own group, and then the sketch after it made
+// active: the drawing is kept as it was, but the line made again, just the
+// once, where it was drawn; and so as each frame of a change after it is.
+TEST_CASE(line_drawn_in_rigid_drawing) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "drawn-in.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(4)));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    ImportDxf(path, /*rigid=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(hg != sketch);
+    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    CHECK_TRUE(SK.GetRequest(hr)->group == hg);
+    Vector ends[2] = { Vector::From(1, 7, 0), Vector::From(3, 8, 0) };
+    for(int i = 0; i < 2; i++) SK.GetEntity(hr.entity(1 + i))->PointForceTo(ends[i]);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(hg)->IsSolvedOkay());
+
+    SS.GW.activeGroup = sketch;
+    SK.GetGroup(sketch)->Activate();
+    SS.GenerateAll();
+    for(int frame = 0; frame < 3; frame++) {
+        SS.MarkGroupDirty(sketch);
+        SS.GenerateAll();
+        CHECK_TRUE(SK.GetGroup(hg)->entitiesKept);
+        int made = 0;
+        for(const Entity &e : SK.entity) made += (e.h.isFromRequest() && e.h.request() == hr);
+        CHECK_TRUE(made == 3);
+        for(int i = 0; i < 2; i++) CHECK_TRUE(At(hr.entity(1 + i)).Equals(ends[i]));
+    }
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
+}
+
 // Read just the once, checking as it goes whether it's 3d; and one that is,
 // found so only once it's read, isn't left half in the workplane, but all of
 // it in 3d, as construction, as when that was checked first. And as a rigid
