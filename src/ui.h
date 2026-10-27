@@ -1132,7 +1132,11 @@ public:
     void FixConstraintsForPointBeingDeleted(hEntity hpt);
     void EditConstraint(hConstraint constraint);
 
-    // A selected entity.
+    // A selected entity. Or picked from the envelope of a group's moves, one
+    // of each body, as body says: the whole body that the entity, one of its
+    // lines or curves, moves with, which it stands for; to be the side of an
+    // overlap rule, as all of that, and nothing else that acts on what's
+    // selected, as on the entity.
     class Selection {
     public:
         int         tag;
@@ -1140,6 +1144,7 @@ public:
         hEntity     entity;
         hConstraint constraint;
         bool        emphasized;
+        bool        body;
 
         void Draw(bool isHovered, Canvas *canvas);
 
@@ -1166,6 +1171,10 @@ public:
 
     Selection ChooseFromHoverToSelect();
     Selection ChooseFromHoverToDrag();
+    // Of the envelope of the active group's moves, one of each body, as it's
+    // shown, the body whose outline is nearest the mouse, within so many
+    // pixels; or -1.
+    int EnvelopeBodyAt(Point2d mp, double reach);
     void HitTestMakeSelection(Point2d mp);
     void ClearSelection();
     void ClearNonexistentSelectionItems();
@@ -1177,6 +1186,10 @@ public:
         std::vector<hEntity>     vector;
         std::vector<hEntity>     face;
         std::vector<hConstraint> constraint;
+        // And the bodies picked from the envelope, each as the line or curve
+        // that stands for it; counted in n, but as nothing else.
+        std::vector<hEntity>     body;
+        int         bodies;
         int         points;
         int         entities;
         int         workplanes;

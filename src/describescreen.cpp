@@ -895,9 +895,40 @@ void TextWindow::DescribeSelection() {
                 a++;
             }
         }
+    } else if(gs.n == 1 && gs.bodies == 1) {
+        // A body picked from the envelope: what it's made of, as the envelope
+        // has it, and what it's for.
+        hEntity he = gs.body[0];
+        std::vector<hEntity> curves;
+        int b = SS.PoseEnvelopeBodyOf(he);
+        if(b >= 0) {
+            curves = SS.poseEnvelope.bodyCurves[b];
+        } else if(!SS.PoseBodyOf(he, &curves)) {
+            curves = { he };
+        }
+        Printf(false, "%FtBODY%E  that %s moves with, along the moves",
+               SK.GetEntity(he)->DescriptionString().c_str());
+        Printf(true, "%Ft%d LINE%s AND CURVE%s:%E", (int)curves.size(),
+               curves.size() == 1 ? "" : "S", curves.size() == 1 ? "" : "S");
+        int a = 0;
+        for(hEntity hc : curves) {
+            Entity *e = SK.entity.FindByIdNoOops(hc);
+            if(!e) continue;
+            Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E", (a & 1) ? 'd' : 'a', e->h.v,
+                   (&TextWindow::ScreenSelectEntity), &(TextWindow::ScreenHoverEntity),
+                   e->DescriptionString().c_str());
+            a++;
+        }
+        Printf(true, "%Fd  Select something else too, then Constrain > Keep Apart, Keep%E");
+        Printf(false, "%Fd  Inside, Keep Overlapping or Keep Not Inside, for a rule against%E");
+        Printf(false, "%Fd  all of it, as the whole body it moves with.%E");
     } else {
         int n = SS.GW.selection.n;
         Printf(false, "%FtSELECTED:%E %d item%s", n, n == 1 ? "" : "s");
+        if(gs.bodies > 0) {
+            Printf(false, "%Fd  %d of them a body picked from the envelope, for an overlap rule%E",
+                   gs.bodies);
+        }
     }
 
     if(shown.screen == Screen::STYLE_INFO &&

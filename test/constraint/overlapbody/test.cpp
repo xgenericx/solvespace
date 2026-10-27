@@ -4,8 +4,8 @@
 
 // Overlap rules whose sides count as the whole body their curves move with,
 // along the moves between poses: found from a walk of the moves, kept, and
-// counted so, shown, saved and undone; and as what they're part of out of
-// pose mode.
+// counted so, shown, saved and undone; as what they're part of out of pose
+// mode; and picked from the envelope, one of each body.
 
 class NullMenuItem : public Platform::MenuItem {
 public:
@@ -370,4 +370,118 @@ TEST_CASE(whole_body_with_one_pose) {
     CHECK_TRUE(Curves(hc, false) == std::vector<hEntity>({ arm.upper.entity(0) }));
     std::string why = SS.OverlapBodyFallback(*Get(hc), false);
     CHECK_TRUE(why.find("fewer than two poses") != std::string::npos);
+}
+
+// The distance from a place on the screen to a list of places, joined, as on
+// the screen.
+static double ScreenDistance(Point2d p, const std::vector<Vector> &along) {
+    double d = VERY_POSITIVE;
+    for(size_t k = 1; k < along.size(); k++) {
+        Point2d a = SS.GW.ProjectPoint(along[k - 1]), b = SS.GW.ProjectPoint(along[k]);
+        d = min(d, p.DistanceToLine(a, b.Minus(a), /*asSegment=*/true));
+    }
+    if(along.size() == 1) d = p.DistanceTo(SS.GW.ProjectPoint(along[0]));
+    return d;
+}
+
+// Picked from the per-body envelope: hovered on a body's outline, away from
+// anything drawn, it's that body, as the curve that stands for it; selected,
+// and with the post, Keep Apart makes a rule whose first side is all of that
+// body. On a curve, the curve; and nothing as a body without the envelope
+// one of each body.
+TEST_CASE(whole_body_picked_from_the_envelope) {
+    CHECK_LOAD("../overlap/workplane.slvs");
+    SS.poseEnvelope.shown = SS.poseEnvelope.perBody = false;
+    Arm arm = MakeArm();
+    hEntity upper = arm.upper.entity(0), brace = arm.brace.entity(0),
+            lower = arm.lower.entity(0);
+    SS.GW.offset    = Vector::From(-2, -6, 0);
+    SS.GW.projRight = Vector::From(1, 0, 0);
+    SS.GW.projUp    = Vector::From(0, 1, 0);
+    SS.GW.scale     = 8;
+    TextWindow::ScreenPoseEnvelope('b', arm.group.v);
+    SS.UpdatePoseEnvelope();
+    const auto &env = SS.poseEnvelope;
+    int b = SS.PoseEnvelopeBodyOf(upper);
+    CHECK_TRUE(b >= 0);
+    CHECK_TRUE(SS.PoseEnvelopeStandIn(b) == upper);
+
+    // Of the places along the body's outline, the one furthest from anything
+    // drawn, and from the other body's outline.
+    std::vector<std::vector<Vector>> drawn;
+    for(hRequest hr : { arm.base, arm.upper, arm.brace, arm.lower }) {
+        drawn.push_back({ At(hr.entity(1)), At(hr.entity(2)) });
+    }
+    drawn.push_back({ At(arm.post) });
+    Point2d best = {};
+    double clear = -1;
+    for(size_t i = 0; i < env.loops.size(); i++) {
+        if(env.body[i] != b) continue;
+        const std::vector<Vector> &loop = env.loops[i];
+        for(size_t k = 1; k < loop.size(); k++) {
+            for(int t = 0; t < 10; t++) {
+                Vector q = loop[k - 1].Plus(loop[k].Minus(loop[k - 1]).ScaledBy(t / 10.0));
+                Point2d p = SS.GW.ProjectPoint(q);
+                double d = VERY_POSITIVE;
+                for(const auto &along : drawn) d = min(d, ScreenDistance(p, along));
+                for(size_t j = 0; j < env.loops.size(); j++) {
+                    if(env.body[j] != b) d = min(d, ScreenDistance(p, env.loops[j]));
+                }
+                if(d > clear) {
+                    clear = d;
+                    best = p;
+                }
+            }
+        }
+    }
+    CHECK_TRUE(clear > 20);
+    SS.GW.HitTestMakeSelection(best);
+    CHECK_TRUE(SS.GW.hover.entity == upper && SS.GW.hover.body);
+    // A little off it, still.
+    SS.GW.HitTestMakeSelection(best.Plus(Point2d::From(4, 3)));
+    CHECK_TRUE(SS.GW.hover.entity == upper && SS.GW.hover.body);
+
+    // Selected, it's a body, not the curve.
+    SS.GW.ClearSelection();
+    GraphicsWindow::Selection picked = SS.GW.hover;
+    SS.GW.MakeSelected(&picked);
+    CHECK_FALSE(SS.GW.IsSelected(upper));
+    SS.GW.GroupSelection();
+    CHECK_TRUE(SS.GW.gs.n == 1 && SS.GW.gs.bodies == 1 && SS.GW.gs.entities == 0);
+    CHECK_TRUE(SS.GW.gs.body == std::vector<hEntity>({ upper }));
+    SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
+    SS.TW.Show();
+    CHECK_TRUE(FindRow(&SS.TW, "BODY") >= 0);
+    CHECK_TRUE(FindRow(&SS.TW, "2 LINES AND CURVES") >= 0);
+    SS.TW.canvas = nullptr;
+
+    // With the post after it, kept apart: from all of the body.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(&picked);
+    SS.GW.MakeSelected(arm.post);
+    Constraint::MenuConstrain(Command::KEEP_APART);
+    Regenerate();
+    hConstraint hc = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.IsOverlapRule()) hc = c.h;
+    }
+    CHECK_TRUE(hc.v != 0);
+    CHECK_TRUE(Get(hc)->entityA == upper && Get(hc)->wholeBody && !Get(hc)->other);
+    CHECK_TRUE(Get(hc)->entityB == arm.post && !Get(hc)->wholeBody2);
+    CHECK_TRUE(Curves(hc, false) == std::vector<hEntity>({ upper, brace }));
+
+    // On a curve itself, that curve, as it is.
+    Point2d middle = SS.GW.ProjectPoint(At(arm.lower.entity(1)).Plus(At(arm.lower.entity(2)))
+                                            .ScaledBy(0.5));
+    SS.GW.HitTestMakeSelection(middle);
+    CHECK_TRUE(SS.GW.hover.entity == lower && !SS.GW.hover.body);
+    // And with the envelope one of all, no body.
+    TextWindow::ScreenPoseEnvelope('b', arm.group.v);
+    SS.UpdatePoseEnvelope();
+    CHECK_FALSE(SS.poseEnvelope.perBody);
+    SS.GW.HitTestMakeSelection(best);
+    CHECK_FALSE(SS.GW.hover.body);
+    SS.GW.hover.Clear();
+    SS.GW.ClearSelection();
+    SS.poseEnvelope.shown = SS.poseEnvelope.perBody = false;
 }

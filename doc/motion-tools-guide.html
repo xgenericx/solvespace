@@ -231,6 +231,15 @@ every step are one body. So:</p>
       link's end takes, which is the next link's inner edge too. Where two run
       together the later body's colour shows.</li>
 </ul>
+<p>A body can be picked from its outline, for an <a href="#overlap">overlap
+rule</a> against all of it. With <b>per body</b> shown, hover an outline away
+from any curve: the body's curves and its outline light up. Click to select it as
+that body; the text window lists its curves. Then select something else too, and
+<span class="menu">Constrain &gt; Keep Apart</span> (or <b>Inside</b>,
+<b>Overlapping</b>, <b>Not Inside</b>) makes a rule whose side is <b>the whole
+body it moves with</b>. Curves, points and dimensions under the mouse come first;
+and a body picked this way is only for overlap rules, so deleting, copying or
+dragging what's selected leaves it alone.</p>
 
 <h3 id="chain">An arm drawn without dimensions</h3>
 <p>Draw the arm's links as lines, end to end from its base, snapping each to the
@@ -1006,7 +1015,8 @@ Overlapping</b> and <b>Keep Not Inside</b>.</p>
       keep their distances from it at every step. So a link drawn as several
       lines counts as all of them without being made rigid, and a rigid body
       counts as itself and anything else that moves with it. Ticking it unticks
-      <b>just this curve</b>, and the other way round.</li>
+      <b>just this curve</b>, and the other way round. A body picked from the
+      envelope makes a rule with it ticked.</li>
 </ul>
 <p>The body is found by walking the moves on their own, so the preview needn't
 be shown, and found again only when the moves or how the sketch is made change;
