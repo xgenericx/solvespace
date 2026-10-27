@@ -283,6 +283,149 @@ double RefSignedGap(const Geometry &g, Vector p) {
     return RefInside(g, p) ? -d : d;
 }
 
+// Between two pieces, by brute force: a grid of places on each, then finer,
+// round the nearest. Lines in the plane, exactly.
+double RefPieceGap(const Piece &a, const Piece &b) {
+    if(a.kind == K::SEGMENT && b.kind == K::SEGMENT) {
+        return SegSegDist(a.p[0], a.p[1], b.p[0], b.p[1]);
+    }
+    const int N = 160;
+    double best = VERY_POSITIVE, ta = a.t0, tb = b.t0;
+    for(int x = 0; x <= N; x++) {
+        Vector pa = a.At(a.t0 + (a.t1 - a.t0) * x / N);
+        for(int y = 0; y <= N; y++) {
+            double d = pa.Minus(b.At(b.t0 + (b.t1 - b.t0) * y / N)).MagSquared();
+            if(d < best) {
+                best = d;
+                ta = a.t0 + (a.t1 - a.t0) * x / N;
+                tb = b.t0 + (b.t1 - b.t0) * y / N;
+            }
+        }
+    }
+    double ha = (a.t1 - a.t0) / N, hb = (b.t1 - b.t0) / N;
+    for(int level = 0; level < 7; level++) {
+        double alo = max(a.t0, ta - ha), ahi = min(a.t1, ta + ha),
+               blo = max(b.t0, tb - hb), bhi = min(b.t1, tb + hb);
+        double nta = ta, ntb = tb;
+        for(int x = 0; x <= 24; x++) {
+            double sa = alo + (ahi - alo) * x / 24;
+            Vector pa = a.At(sa);
+            for(int y = 0; y <= 24; y++) {
+                double sb = blo + (bhi - blo) * y / 24,
+                       d = pa.Minus(b.At(sb)).MagSquared();
+                if(d < best) {
+                    best = d;
+                    nta = sa;
+                    ntb = sb;
+                }
+            }
+        }
+        ta = nta;
+        tb = ntb;
+        ha = (ahi - alo) / 12;
+        hb = (bhi - blo) / 12;
+    }
+    return sqrt(best);
+}
+
+Vector Random3(double s) {
+    return Vector::From(Uni(-s, s), Uni(-s, s), Uni(-s, s));
+}
+
+// Axes for an arc any way up in 3d.
+void RandomAxes3(Vector *u, Vector *v) {
+    *u = Random3(1).WithMagnitude(1);
+    Vector w = Random3(1);
+    *v = w.Minus(u->ScaledBy(w.Dot(*u))).WithMagnitude(1);
+}
+
+// A line, an arc or a cubic, as kind is 0, 1 or 2, about c and about so
+// big: in the plane, or any way in 3d.
+Piece RandomPiece(int kind, Vector c, double s, bool flat) {
+    auto off = [&](double m) { return flat ? V(Uni(-m, m), Uni(-m, m)) : Random3(m); };
+    if(kind == 0) return MakeSegment(c.Plus(off(s)), c.Plus(off(s)));
+    if(kind == 1) {
+        Vector u, v;
+        if(flat) {
+            RandomAxes(&u, &v);
+        } else {
+            RandomAxes3(&u, &v);
+        }
+        double t0 = Uni(-7, 7), span = UniInt(0, 4) ? Uni(0.1, 2 * PI) : 2 * PI;
+        return MakeArc(c.Plus(off(s / 2)), Uni(0.2, 1) * s, u, v, t0, t0 + span);
+    }
+    double t0 = UniInt(0, 3);
+    return MakeBezier(c.Plus(off(s)), c.Plus(off(s)), c.Plus(off(s)), c.Plus(off(s)), t0, t0 + 1);
+}
+
+Piece Moved(Piece pc, Vector d) {
+    for(Vector &p : pc.p) p = p.Plus(d);
+    pc.c = pc.c.Plus(d);
+    return pc;
+}
+
+// Two pieces of these kinds, the first no later a kind than the second, made
+// as how says: at random, near each other; crossing, the second moved so a
+// place on it is a place on the first; nearly touching, so, then moved off
+// that a little, any way; or running alongside, a little way off, as near as
+// the second's kind can follow the first.
+void PiecePair(int ka, int kb, int how, bool flat, Piece *a, Piece *b) {
+    auto any = [&](double m) { return flat ? V(Uni(-m, m), Uni(-m, m)) : Random3(m); };
+    double little = pow(10, Uni(-6, -1)) * (UniInt(0, 1) ? 1 : -1);
+    *a = RandomPiece(ka, V(0, 0), 5, flat);
+    *b = RandomPiece(kb, any(3), 5, flat);
+    if(how == 1 || how == 2) {
+        Vector x = a->At(Uni(a->t0, a->t1)), y = b->At(Uni(b->t0, b->t1));
+        Vector off = (how == 2) ? any(1).WithMagnitude(pow(10, Uni(-7, -2))) : V(0, 0);
+        *b = Moved(*b, x.Minus(y).Plus(off));
+    } else if(how == 3) {
+        double s = Uni(a->t0, a->t1);
+        if(ka == kb && ka == 1) {
+            // Round much the same centre, as big as near as can be, over
+            // much the same angles.
+            b->c = a->c.Plus(any(1).WithMagnitude(fabs(little) * Uni(0, 1)));
+            b->u = a->u;
+            b->v = a->v;
+            b->r = a->r * (1 + little);
+            b->t0 = a->t0 + Uni(-0.5, 0.5);
+            b->t1 = b->t0 + min(2 * PI, (a->t1 - a->t0) * Uni(0.5, 1.5));
+        } else if(ka == kb && ka == 2) {
+            Vector d = any(1).WithMagnitude(fabs(little));
+            for(int i = 0; i < 4; i++) b->p[i] = a->p[i].Plus(d).Plus(any(1e-3 * fabs(little)));
+            b->t0 = a->t0;
+            b->t1 = a->t1;
+        } else if(ka == 1 && kb == 2) {
+            // A cubic round part of the arc, as cubics are drawn round arcs.
+            double phi = Uni(0.2, PI / 2) * (UniInt(0, 1) ? 1 : -1), k = 4.0 / 3 * tan(phi / 4),
+                   r = a->r * (1 + little), th[2] = { s, s + phi };
+            Vector e[2], de[2];
+            for(int i = 0; i < 2; i++) {
+                e[i] = a->u.ScaledBy(cos(th[i])).Plus(a->v.ScaledBy(sin(th[i])));
+                de[i] = a->u.ScaledBy(-sin(th[i])).Plus(a->v.ScaledBy(cos(th[i])));
+            }
+            b->p[0] = a->c.Plus(e[0].ScaledBy(r));
+            b->p[1] = b->p[0].Plus(de[0].ScaledBy(r * k));
+            b->p[3] = a->c.Plus(e[1].ScaledBy(r));
+            b->p[2] = b->p[3].Minus(de[1].ScaledBy(r * k));
+        } else if(ka == 0) {
+            // A line along the curve, off it a little way across.
+            double t = Uni(b->t0, b->t1);
+            Vector on = b->At(t), way = b->Tangent(t).WithMagnitude(1), across = any(1);
+            across = across.Minus(way.ScaledBy(across.Dot(way))).WithMagnitude(fabs(little));
+            *a = MakeSegment(on.Plus(across).Minus(way.ScaledBy(Uni(0.1, 4))),
+                             on.Plus(across).Plus(way.ScaledBy(Uni(0.1, 4))));
+        }
+    }
+}
+
+Geometry Single(const Piece &pc, bool flat) {
+    Geometry g;
+    g.flat = flat;
+    g.pieces.push_back(pc);
+    g.Build();
+    return g;
+}
+
 int Report(int *fails, const char *what, const std::string &detail) {
     (*fails)++;
     if(*fails <= 12) printf("  FAIL %s: %s\n", what, detail.c_str());
@@ -535,50 +678,7 @@ TEST_CASE(nearest_pair_curves) {
         PairHit pr = NearestPair(A, B, false);
         double ref = VERY_POSITIVE;
         for(const Piece &a : A.pieces) {
-            for(const Piece &b : B.pieces) {
-                if(a.kind == K::SEGMENT && b.kind == K::SEGMENT) {
-                    ref = min(ref, SegSegDist(a.p[0], a.p[1], b.p[0], b.p[1]));
-                    continue;
-                }
-                // A grid of places on each, then finer, round the nearest.
-                const int N = 160;
-                double best = VERY_POSITIVE, ta = a.t0, tb = b.t0;
-                for(int x = 0; x <= N; x++) {
-                    Vector pa = a.At(a.t0 + (a.t1 - a.t0) * x / N);
-                    for(int y = 0; y <= N; y++) {
-                        double d = pa.Minus(b.At(b.t0 + (b.t1 - b.t0) * y / N)).MagSquared();
-                        if(d < best) {
-                            best = d;
-                            ta = a.t0 + (a.t1 - a.t0) * x / N;
-                            tb = b.t0 + (b.t1 - b.t0) * y / N;
-                        }
-                    }
-                }
-                double ha = (a.t1 - a.t0) / N, hb = (b.t1 - b.t0) / N;
-                for(int level = 0; level < 7; level++) {
-                    double alo = max(a.t0, ta - ha), ahi = min(a.t1, ta + ha),
-                           blo = max(b.t0, tb - hb), bhi = min(b.t1, tb + hb);
-                    double nta = ta, ntb = tb;
-                    for(int x = 0; x <= 24; x++) {
-                        double sa = alo + (ahi - alo) * x / 24;
-                        Vector pa = a.At(sa);
-                        for(int y = 0; y <= 24; y++) {
-                            double sb = blo + (bhi - blo) * y / 24,
-                                   d = pa.Minus(b.At(sb)).MagSquared();
-                            if(d < best) {
-                                best = d;
-                                nta = sa;
-                                ntb = sb;
-                            }
-                        }
-                    }
-                    ta = nta;
-                    tb = ntb;
-                    ha = (ahi - alo) / 12;
-                    hb = (bhi - blo) / 12;
-                }
-                ref = min(ref, sqrt(best));
-            }
+            for(const Piece &b : B.pieces) ref = min(ref, RefPieceGap(a, b));
         }
         tested++;
         worst = max(worst, pr.d - ref);
@@ -588,6 +688,143 @@ TEST_CASE(nearest_pair_curves) {
         }
     }
     printf("  nearest_pair_curves: %d tested, %d failed, worst excess %.3g\n", tested, fails, worst);
+    CHECK_TRUE(fails == 0);
+}
+
+// Between two pieces, one curved, of each kind against each, in the plane and
+// any way in 3d: at random, crossing, nearly touching, and alongside, which
+// is where a search from a few places along each can settle somewhere that's
+// only nearer than all round it. Against every pair of places, finely; each
+// either way round.
+TEST_CASE(nearest_pair_of_pieces) {
+    const int pairs[5][2] = { { 0, 1 }, { 0, 2 }, { 1, 1 }, { 1, 2 }, { 2, 2 } };
+    const char *hows[4] = { "random", "crossing", "touching", "alongside" };
+    int fails = 0, tested = 0, failsOf[5][4][2] = {};
+    double worst = 0;
+    for(int i = 0; i < Reps(8000); i++) {
+        int pair = i % 5, how = (i / 5) % 4;
+        bool flat = (i / 20) % 2 == 0;
+        Piece a, b;
+        PiecePair(pairs[pair][0], pairs[pair][1], how, flat, &a, &b);
+        if(UniInt(0, 1)) std::swap(a, b);
+        Geometry A = Single(a, flat), B = Single(b, flat);
+        PairHit pr = NearestPair(A, B, false);
+        double ref = RefPieceGap(a, b);
+        tested++;
+        worst = max(worst, pr.d - ref);
+        bool consistent = pr.a.piece == 0 && pr.b.piece == 0 &&
+                          pr.a.t >= a.t0 - 1e-12 && pr.a.t <= a.t1 + 1e-12 &&
+                          pr.b.t >= b.t0 - 1e-12 && pr.b.t <= b.t1 + 1e-12 &&
+                          a.At(pr.a.t).Equals(pr.a.at, 1e-12) && b.At(pr.b.t).Equals(pr.b.at, 1e-12) &&
+                          fabs(pr.a.at.Minus(pr.b.at).Magnitude() - pr.d) < 1e-12;
+        if(pr.d > ref + 1e-9 || !consistent) {
+            failsOf[pair][how][flat ? 0 : 1]++;
+            Report(&fails, "nearest_pair_of_pieces",
+                   ssprintf("kinds %d, %d %s %s: d %.12g vs %.12g, consistent %d", (int)a.kind,
+                            (int)b.kind, hows[how], flat ? "flat" : "3d", pr.d, ref, consistent));
+        }
+    }
+    printf("  nearest_pair_of_pieces: %d tested, %d failed, worst excess %.3g\n", tested, fails, worst);
+    for(int p = 0; p < 5; p++) {
+        for(int h = 0; h < 4; h++) {
+            for(int f = 0; f < 2; f++) {
+                if(failsOf[p][h][f] == 0) continue;
+                printf("    kinds %d, %d %s %s: %d failed\n", pairs[p][0], pairs[p][1], hows[h],
+                       f ? "3d" : "flat", failsOf[p][h][f]);
+            }
+        }
+    }
+    CHECK_TRUE(fails == 0);
+}
+
+// Pairs where the nearest places were once missed, found at random: two arcs
+// in 3d that pass near each other twice, a little way apart along each; and
+// cubics that cross, or nearly touch, just beside where they run close
+// alongside, in the plane and in 3d, one round a loop. Each as near as the
+// nearest on b to so many places along a, finely, or nearer, and nearer than
+// it was missed by; either way round.
+TEST_CASE(nearest_pair_of_pieces_once_missed) {
+    auto P = [](double x, double y, double z) { return Vector::From(x, y, z); };
+    struct Case {
+        Piece  a, b;
+        bool   flat;
+        double most;
+    };
+    std::vector<Case> cases = {
+        { MakeArc(P(0.49147865988671047, 1.2412962943443056, -1.6865337530783084), 3.9232078748725141,
+                  P(0.29399830658766579, 0.90915682457522373, -0.29495569845636271),
+                  P(-0.070806816722680854, -0.28702913093087234, -0.95530135177475217),
+                  -5.9582944614410494, -0.92434245819269023),
+          MakeArc(P(-1.8475836032613899, 2.7095848959711306, 3.7722957900634873), 3.0466181701831174,
+                  P(-0.58693043499885222, -0.75181693285498019, 0.30047290051615017),
+                  P(-0.61642747981891222, 0.6555608480156645, 0.4361847506196056),
+                  3.9155742902409969, 5.7328952628943908),
+          false, 1e-4 },
+        { MakeBezier(P(0.15006502427557411, 0.22353900752404599, -0.55214316651170137),
+                     P(0.88992846204856502, -3.2539578459785332, -0.81342373809061197),
+                     P(2.79484176214297, -1.0499017100854098, 4.2666776301821923),
+                     P(3.6233731087500836, 3.7880769565469379, 3.7614414256573543), 1, 2),
+          MakeBezier(P(2.7590533313207226, 0.62801608633019157, 3.3637325176671466),
+                     P(4.678634789508874, 4.7096318878136056, 4.0097196178962422),
+                     P(-0.50411548266022432, 0.85042584490758699, 6.9391597051525489),
+                     P(4.9588612704209707, 9.7243307849375515, 2.4749236452484693), 3, 4),
+          false, 1e-5 },
+        { MakeBezier(P(2.7556725286179216, 3.5775843602022999, 0), P(-0.46584515289590378, -2.4409691149927086, 0),
+                     P(-4.7259642764262688, 4.6550274527590307, 0), P(0.69514964795765799, -1.2312038417895566, 0),
+                     0, 1),
+          MakeBezier(P(-0.1481893231162954, 0.0055742091406996153, 0), P(0.57560043433017105, -1.9673466673726412, 0),
+                     P(3.5441852374377634, -2.8584639101994793, 0), P(2.3893008333077157, -2.0653995246059451, 0),
+                     1, 2),
+          true, 1e-12 },
+        { MakeBezier(P(2.4550795301560568, -1.3106655245931378, 0), P(-4.9040577950881437, 4.4869246409627248, 0),
+                     P(4.4387376884643297, -1.1736416617915477, 0), P(-1.8218709353797387, -3.8440717117249603, 0),
+                     2, 3),
+          MakeBezier(P(2.4555580356872824, -1.3106561279858098, 0), P(-4.9035791585757798, 4.4869337051896565, 0),
+                     P(4.4392163724170128, -1.17363238147894, 0), P(-1.8213929718915201, -3.844062372592377, 0),
+                     2, 3),
+          true, 1e-12 },
+        { MakeBezier(P(-0.95216440679999614, 3.5198714133522664, 4.8396840104250511),
+                     P(2.7765364577140321, 0.013979132727566679, -4.1752620119201449),
+                     P(0.44513374063041233, -2.2941933914538843, 0.032448706266375638),
+                     P(0.52556223626842336, -3.1222670283800227, -0.01731158144852607), 3, 4),
+          MakeBezier(P(8.5442003022780995, 3.1846176489808533, -0.87034168294744241),
+                     P(6.8487068154744772, -4.8965131549871828, -3.9157558761334537),
+                     P(0.8944420818844816, -3.9456623986436345, -3.3270910525233015),
+                     P(1.0378137131221901, 1.3994364726997066, 0.21737182170558), 2, 3),
+          false, 1e-6 },
+        { MakeBezier(P(-4.8874745286920236, -2.9394214434453785, -2.0942217482386489),
+                     P(0.74501111564615385, 6.8307045670442523, -5.3360705200164604),
+                     P(-7.6133250829098973, -0.71792985198557613, -3.9637228120523877),
+                     P(-3.5746888533130416, 3.8842594558329187, 0.96618974984348949), 3, 4),
+          MakeBezier(P(-3.8666935948749757, -1.2686644900632786, -2.5424211753733661),
+                     P(-4.0867996751944391, 0.3350428730426156, -4.2392237873854937),
+                     P(3.258299680707065, 1.2046340508411895, 3.1405012830284864),
+                     P(-2.0550797058427799, -3.9517339174391624, -4.7319852919771339), 1, 2),
+          false, 1e-6 },
+    };
+    int fails = 0;
+    for(size_t k = 0; k < cases.size(); k++) {
+        const Case &c = cases[k];
+        double ref = VERY_POSITIVE;
+        for(int x = 0; x <= 20000; x++) {
+            Vector p = c.a.At(c.a.t0 + (c.a.t1 - c.a.t0) * x / 20000), at;
+            NearestOn(c.b, p, &at);
+            ref = min(ref, at.Minus(p).Magnitude());
+        }
+        for(int way = 0; way < 2; way++) {
+            const Piece &a = way ? c.b : c.a, &b = way ? c.a : c.b;
+            Geometry A = Single(a, c.flat), B = Single(b, c.flat);
+            PairHit pr = NearestPair(A, B, false);
+            bool consistent = a.At(pr.a.t).Equals(pr.a.at, 1e-12) && b.At(pr.b.t).Equals(pr.b.at, 1e-12) &&
+                              fabs(pr.a.at.Minus(pr.b.at).Magnitude() - pr.d) < 1e-12;
+            if(pr.d > ref + 1e-12 || pr.d > c.most || !consistent) {
+                Report(&fails, "nearest_pair_of_pieces_once_missed",
+                       ssprintf("case %d way %d: d %.12g, along a %.12g, at most %.3g, consistent %d", (int)k,
+                                way, pr.d, ref, c.most, consistent));
+            }
+        }
+    }
+    printf("  nearest_pair_of_pieces_once_missed: %d failed\n", fails);
     CHECK_TRUE(fails == 0);
 }
 
@@ -1078,6 +1315,34 @@ TEST_CASE(timing) {
             (void)sink;
             printf("  %8d %8d %10.2f %10.2f %10.2f %10.2f %10.2f %10.2f\n", na, nb, build, pair, sg, in,
                    eo, ei);
+        }
+    }
+    // The nearest places on two pieces, of each kind against each, curved, as
+    // made at random, crossing, nearly touching and alongside, in turn.
+    {
+        const int pairs[5][2] = { { 0, 1 }, { 0, 2 }, { 1, 1 }, { 1, 2 }, { 2, 2 } };
+        const char *names[3] = { "line", "arc", "cubic" };
+        printf("  nearest of two pieces, microseconds each:\n");
+        printf("  %12s %10s %10s\n", "pieces", "plane", "3d");
+        for(int p = 0; p < 5; p++) {
+            double us[2];
+            for(int f = 0; f < 2; f++) {
+                std::vector<Geometry> as, bs;
+                for(int i = 0; i < 400; i++) {
+                    Piece a, b;
+                    PiecePair(pairs[p][0], pairs[p][1], i % 4, f == 0, &a, &b);
+                    as.push_back(Single(a, f == 0));
+                    bs.push_back(Single(b, f == 0));
+                }
+                volatile double sink = 0;
+                int reps = 40000;
+                Clock::time_point t0 = Clock::now();
+                for(int r = 0; r < reps; r++) sink = sink + NearestPair(as[r % 400], bs[r % 400], false).d;
+                (void)sink;
+                us[f] = per(t0, reps);
+            }
+            printf("  %12s %10.2f %10.2f\n",
+                   ssprintf("%s-%s", names[pairs[p][0]], names[pairs[p][1]]).c_str(), us[0], us[1]);
         }
     }
     // The nearest place on a cubic, of a point anywhere about it, or near it.

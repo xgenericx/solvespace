@@ -3,6 +3,7 @@
 // of boxes round them, and the measures, nearest places, inside or out, and
 // furthest out or deepest in. See overlapgeom.h.
 //-----------------------------------------------------------------------------
+#include <complex>
 #include "solvespace.h"
 #include "overlapgeom.h"
 
@@ -47,8 +48,10 @@ double BoxToBox(const Vector &alo, const Vector &ahi, const Vector &blo, const V
     return sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-// The nearest places on two short lines, as how far along each.
-double SegmentGap(Vector p1, Vector q1, Vector p2, Vector q2, double *s, double *t) {
+// The nearest places on two short lines, as how far along each. Inline, as
+// so much is of lines alone.
+inline double SegmentGap(const Vector &p1, const Vector &q1, const Vector &p2, const Vector &q2,
+                         double *s, double *t) {
     Vector d1 = q1.Minus(p1), d2 = q2.Minus(p2), r = p1.Minus(p2);
     double a = d1.Dot(d1), e = d2.Dot(d2), ff = d2.Dot(r);
     if(a <= 1e-30 && e <= 1e-30) {
@@ -103,34 +106,39 @@ double Golden(const F &f, double lo, double hi, double *best) {
     return (f1 < f2) ? x1 : x2;
 }
 
-// A polynomial of degree 5 on an interval, as its Bernstein coefficients
+// A polynomial of degree N on an interval, as its Bernstein coefficients
 // there; its value so far along it, by de Casteljau's.
-double Bernstein5At(const double c[6], double u) {
-    double b[6] = { c[0], c[1], c[2], c[3], c[4], c[5] };
-    for(int r = 1; r < 6; r++) {
-        for(int i = 0; i < 6 - r; i++) b[i] += u * (b[i + 1] - b[i]);
+template<int N>
+double BernsteinAt(const double *c, double u) {
+    double b[N + 1];
+    for(int i = 0; i <= N; i++) b[i] = c[i];
+    for(int r = 1; r <= N; r++) {
+        for(int i = 0; i <= N - r; i++) b[i] += u * (b[i + 1] - b[i]);
     }
     return b[0];
 }
 
 // The same, split at the middle: the coefficients on each half.
-void Bernstein5Split(const double c[6], double left[6], double right[6]) {
-    double b[6] = { c[0], c[1], c[2], c[3], c[4], c[5] };
+template<int N>
+void BernsteinSplit(const double *c, double *left, double *right) {
+    double b[N + 1];
+    for(int i = 0; i <= N; i++) b[i] = c[i];
     left[0] = b[0];
-    right[5] = b[5];
-    for(int r = 1; r < 6; r++) {
-        for(int i = 0; i < 6 - r; i++) b[i] = (b[i] + b[i + 1]) / 2;
+    right[N] = b[N];
+    for(int r = 1; r <= N; r++) {
+        for(int i = 0; i <= N - r; i++) b[i] = (b[i] + b[i + 1]) / 2;
         left[r] = b[0];
-        right[5 - r] = b[5 - r];
+        right[N - r] = b[N - r];
     }
 }
 
 // How many times they change sign, zeroes passed over: as many as it has
 // roots in the open interval, or more by an even number.
-int Bernstein5SignChanges(const double c[6]) {
+template<int N>
+int BernsteinSignChanges(const double *c) {
     int n = 0;
     double last = 0;
-    for(int i = 0; i < 6; i++) {
+    for(int i = 0; i <= N; i++) {
         if(c[i] == 0) continue;
         if(last != 0 && (c[i] > 0) != (last > 0)) n++;
         last = c[i];
@@ -138,27 +146,28 @@ int Bernstein5SignChanges(const double c[6]) {
     return n;
 }
 
-// Places along, between 0 and 1, so few that they're kept by value.
+// Places along, so few that they're kept by value.
 struct Places {
-    double at[32];
+    double at[64];
     int    n = 0;
     void Add(double s) {
-        if(n < 32) at[n++] = s;
+        if(n < 64) at[n++] = s;
     }
 };
 
-// Where a polynomial of degree 5 is 0, between lo and hi, given its Bernstein
+// Where a polynomial of degree N is 0, between lo and hi, given its Bernstein
 // coefficients there: nowhere, where they don't change sign; where they
 // change it once, exactly once, closed in on from both sides; and where more
 // often, in either half, split at its middle, which is told too, as a root
 // may be just there. Down to where so many are all at one place, that.
-void Bernstein5Roots(const double c[6], double lo, double hi, int depth, Places *roots) {
-    int changes = Bernstein5SignChanges(c);
+template<int N>
+void BernsteinRoots(const double *c, double lo, double hi, int depth, Places *roots) {
+    int changes = BernsteinSignChanges<N>(c);
     if(changes == 0) return;
     if(changes == 1) {
         // Closed in on till it's known to within a few of the smallest steps
         // a number near 1 can take, or can't be closed in on further.
-        double a = 0, b = 1, fa = c[0], fb = c[5], close = 1e-15 / (hi - lo);
+        double a = 0, b = 1, fa = c[0], fb = c[N], close = 1e-15 / (hi - lo);
         if(fa == 0 || fb == 0) {
             // A root at an end, which is told already, and one between: by
             // halving, on the signs either side of it.
@@ -166,7 +175,7 @@ void Bernstein5Roots(const double c[6], double lo, double hi, int depth, Places 
             while(c[i] == 0) i++;
             bool left = c[i] > 0;
             for(int it = 0; it < 60 && b - a > close; it++) {
-                double m = (a + b) / 2, fm = Bernstein5At(c, m);
+                double m = (a + b) / 2, fm = BernsteinAt<N>(c, m);
                 if(fm == 0 || m <= a || m >= b) {
                     a = b = m;
                     break;
@@ -185,7 +194,7 @@ void Bernstein5Roots(const double c[6], double lo, double hi, int depth, Places 
                 double m = (a * fb - b * fa) / (fb - fa);
                 if(!(m > a && m < b)) m = (a + b) / 2;
                 if(m <= a || m >= b) break;
-                double fm = Bernstein5At(c, m);
+                double fm = BernsteinAt<N>(c, m);
                 if(fm == 0) {
                     a = b = m;
                     break;
@@ -209,10 +218,157 @@ void Bernstein5Roots(const double c[6], double lo, double hi, int depth, Places 
     double mid = (lo + hi) / 2;
     roots->Add(mid);
     if(depth >= 48 || hi - lo < 1e-13) return;
-    double left[6], right[6];
-    Bernstein5Split(c, left, right);
-    Bernstein5Roots(left, lo, mid, depth + 1, roots);
-    Bernstein5Roots(right, mid, hi, depth + 1, roots);
+    double left[N + 1], right[N + 1];
+    BernsteinSplit<N>(c, left, right);
+    BernsteinRoots<N>(left, lo, mid, depth + 1, roots);
+    BernsteinRoots<N>(right, mid, hi, depth + 1, roots);
+}
+
+// Of a cubic with control points q, where q.q' is 0, which is of degree 5: as
+// its Bernstein coefficients, the products of those of q and of q'. So where
+// it's nearest or furthest from where q is measured from, or it turns.
+void SquareTo(const Vector q[4], double c[6]) {
+    Vector b[3];
+    for(int j = 0; j < 3; j++) b[j] = q[j + 1].Minus(q[j]).ScaledBy(3);
+    c[0] = q[0].Dot(b[0]);
+    c[1] = (3 * q[1].Dot(b[0]) + 2 * q[0].Dot(b[1])) / 5;
+    c[2] = (3 * q[2].Dot(b[0]) + 6 * q[1].Dot(b[1]) + q[0].Dot(b[2])) / 10;
+    c[3] = (q[3].Dot(b[0]) + 6 * q[2].Dot(b[1]) + 3 * q[1].Dot(b[2])) / 10;
+    c[4] = (2 * q[3].Dot(b[1]) + 3 * q[2].Dot(b[2])) / 5;
+    c[5] = q[3].Dot(b[2]);
+}
+
+// And where q.q is r^2, which is of degree 6: so where it crosses a circle of
+// radius r round where q's measured from.
+void RoundTo(const Vector q[4], double r, double c[7]) {
+    c[0] = q[0].Dot(q[0]);
+    c[1] = q[0].Dot(q[1]);
+    c[2] = (6 * q[0].Dot(q[2]) + 9 * q[1].Dot(q[1])) / 15;
+    c[3] = (2 * q[0].Dot(q[3]) + 18 * q[1].Dot(q[2])) / 20;
+    c[4] = (6 * q[1].Dot(q[3]) + 9 * q[2].Dot(q[2])) / 15;
+    c[5] = q[2].Dot(q[3]);
+    c[6] = q[3].Dot(q[3]);
+    for(int i = 0; i < 7; i++) c[i] -= r * r;
+}
+
+// How many ways to choose k of n, for n to 32, made once.
+double Choose(int n, int k) {
+    static const std::vector<double> table = [] {
+        std::vector<double> t(33 * 33, 0);
+        for(int m = 0; m <= 32; m++) {
+            t[33 * m] = 1;
+            for(int j = 1; j <= m; j++) t[33 * m + j] = t[33 * (m - 1) + j - 1] + t[33 * (m - 1) + j];
+        }
+        return t;
+    }();
+    return table[33 * n + k];
+}
+
+// Of polynomials of degrees m and n, as Bernstein coefficients, the product's;
+// so, by the m + n coefficients of 1, all 1, a polynomial's to a higher degree.
+void BernsteinProduct(const double *f, int m, const double *g, int n, double *h) {
+    for(int k = 0; k <= m + n; k++) h[k] = 0;
+    for(int i = 0; i <= m; i++) {
+        for(int j = 0; j <= n; j++) h[i + j] += Choose(m, i) * Choose(n, j) * f[i] * g[j];
+    }
+    for(int k = 0; k <= m + n; k++) h[k] /= Choose(m + n, k);
+}
+
+// A polynomial of degree N on 0 to 1, from its coefficients of each power of
+// x to its Bernstein coefficients.
+template<int N>
+void PowerToBernstein(const double *q, double *b) {
+    for(int k = 0; k <= N; k++) {
+        b[k] = 0;
+        for(int i = 0; i <= k; i++) b[k] += Choose(k, i) / Choose(N, i) * q[i];
+    }
+}
+
+typedef std::complex<double> Complex;
+
+// A polynomial in cos t and sin t of degree M, as how much of e^(ikt) there
+// is in it, for each k from -M to M, at M + k: each the other's conjugate.
+template<int M>
+struct Trig {
+    Complex c[2 * M + 1];
+};
+
+// a0 + a1 cos t + b1 sin t + a2 cos 2t + b2 sin 2t, as that.
+Trig<2> TrigOf(double a0, double a1, double b1, double a2, double b2) {
+    Trig<2> t;
+    t.c[2] = a0;
+    t.c[3] = Complex(a1, -b1) / 2.0;
+    t.c[1] = std::conj(t.c[3]);
+    t.c[4] = Complex(a2, -b2) / 2.0;
+    t.c[0] = std::conj(t.c[4]);
+    return t;
+}
+
+template<int A, int B>
+Trig<A + B> TrigProduct(const Trig<A> &x, const Trig<B> &y) {
+    Trig<A + B> z;
+    for(int i = 0; i <= 2 * A; i++) {
+        for(int j = 0; j <= 2 * B; j++) z.c[i + j] += x.c[i] * y.c[j];
+    }
+    return z;
+}
+
+// Of k + cos t x + sin t y, as it goes round, its dot with how fast it goes,
+// and with itself: each of degree 2.
+Trig<2> TrigSquareTo(Vector k, Vector x, Vector y) {
+    return TrigOf(0, k.Dot(y), -k.Dot(x), x.Dot(y), (y.Dot(y) - x.Dot(x)) / 2);
+}
+Trig<2> TrigRound(Vector k, Vector x, Vector y) {
+    return TrigOf(k.Dot(k) + (x.Dot(x) + y.Dot(y)) / 2, 2 * k.Dot(x), 2 * k.Dot(y),
+                  (x.Dot(x) - y.Dot(y)) / 2, x.Dot(y));
+}
+
+// Where a polynomial in cos t and sin t of degree M is 0, from t0 to t1: in
+// parts no wider than a quarter turn, each by its half angle from its middle,
+// w = tan((t - middle)/2), as e^(it) there is (1 + iw)/(1 - iw), so as a
+// polynomial of degree 2M in w, times (1 + w^2)^M, which is never 0.
+template<int M>
+void TrigRoots(const Trig<M> &g, double t0, double t1, Places *roots) {
+    // (1 + iw)^(M + k) (1 - iw)^(M - k), for each k from 0 to M, by powers of w.
+    static const std::vector<std::vector<Complex>> basis = [] {
+        std::vector<std::vector<Complex>> all;
+        for(int k = 0; k <= M; k++) {
+            std::vector<Complex> p(2 * M + 1, Complex(0, 0));
+            p[0] = 1;
+            for(int f = 0; f < 2 * M; f++) {
+                Complex by = (f < M + k) ? Complex(0, 1) : Complex(0, -1);
+                for(int e = f + 1; e >= 1; e--) p[e] += by * p[e - 1];
+            }
+            all.push_back(p);
+        }
+        return all;
+    }();
+    const int N = 2 * M;
+    int parts = max(1, (int)ceil((t1 - t0) / (PI / 2)));
+    for(int i = 0; i < parts; i++) {
+        double lo = t0 + (t1 - t0) * i / parts, hi = t0 + (t1 - t0) * (i + 1) / parts,
+               m = (lo + hi) / 2, w = tan((hi - lo) / 4);
+        // From the middle: e^(ikt) is e^(ikm) e^(ikp).
+        double p[N + 1] = {};
+        for(int k = 0; k <= M; k++) {
+            Complex ck = g.c[M + k] * std::polar(1.0, k * m);
+            for(int e = 0; e <= N; e++) p[e] += (k == 0 ? 1 : 2) * (ck * basis[k][e]).real();
+        }
+        // As w goes from -w to w, x from 0 to 1, by Horner's.
+        double q[N + 1] = {};
+        q[0] = p[N];
+        for(int j = N - 1; j >= 0; j--) {
+            for(int e = N; e >= 1; e--) q[e] = -w * q[e] + 2 * w * q[e - 1];
+            q[0] = -w * q[0] + p[j];
+        }
+        double c[N + 1];
+        PowerToBernstein<N>(q, c);
+        Places xs;
+        BernsteinRoots<N>(c, 0, 1, 0, &xs);
+        for(int j = 0; j < xs.n; j++) {
+            roots->Add(max(lo, min(hi, m + 2 * atan(-w + 2 * w * xs.at[j]))));
+        }
+    }
 }
 
 // How fast a piece goes along as t does, or how fast that changes.
@@ -264,8 +420,625 @@ double ParamAt(const Piece &pc, int i, int steps) {
     return (steps == 0) ? pc.t0 : pc.t0 + (pc.t1 - pc.t0) * i / steps;
 }
 
-// The nearest places on two pieces, exactly on lines, closely otherwise:
-// from the nearest of places along each to the other, nearer by turns.
+// Of a piece, the part from t0 to t1 of its own, as a piece, with its box: of
+// a cubic, its control points just that part's, from where it starts and
+// ends there and the way it goes.
+Piece PartOf(const Piece &pc, double t0, double t1) {
+    Piece q = pc;
+    q.t0 = t0;
+    q.t1 = t1;
+    if(pc.kind == Piece::Kind::BEZIER) {
+        double w = pc.t1 - pc.t0, s0 = (t0 - pc.t0) / w, s1 = (t1 - pc.t0) / w, h = (s1 - s0) / 3;
+        q.p[0] = Bezier(pc.p, s0, 0);
+        q.p[3] = Bezier(pc.p, s1, 0);
+        q.p[1] = q.p[0].Plus(Bezier(pc.p, s0, 1).ScaledBy(h));
+        q.p[2] = q.p[3].Minus(Bezier(pc.p, s1, 1).ScaledBy(h));
+    }
+    q.MakeBox();
+    return q;
+}
+
+// Whether a part's about straight: an arc of no more than a sixteenth of a
+// turn, or a cubic whose control legs, and so all the ways it goes, are as
+// near the same way as that.
+bool Straightish(const Piece &pc) {
+    if(pc.kind == Piece::Kind::ARC) return pc.t1 - pc.t0 <= PI / 8 + 1e-12;
+    if(pc.kind != Piece::Kind::BEZIER) return true;
+    Vector l[3] = { pc.p[1].Minus(pc.p[0]), pc.p[2].Minus(pc.p[1]), pc.p[3].Minus(pc.p[2]) };
+    const double within = cos(PI / 8);
+    for(int i = 0; i < 3; i++) {
+        for(int j = i + 1; j < 3; j++) {
+            double m = l[i].Magnitude() * l[j].Magnitude();
+            if(m > 1e-30 && l[i].Dot(l[j]) < within * m) return false;
+        }
+    }
+    return true;
+}
+
+// From s along a and t along b, nearer, kept between these: by Newton's,
+// along both, or along the one not pressed against an end; where it doesn't
+// curve up both ways, as in a saddle, as if it did, so it still goes down;
+// each step halved till it's nearer, until none is, or it's too small to tell.
+void Descend(const Piece &a, const Piece &b, double alo, double ahi, double blo, double bhi,
+             double *s, double *t) {
+    Vector pa = a.At(*s), pb = b.At(*t);
+    double f = pa.Minus(pb).MagSquared();
+    for(int it = 0; it < 40 && f > 0; it++) {
+        Vector d = pa.Minus(pb), da = Derivative(a, *s, 1), db = Derivative(b, *t, 1);
+        double ga = d.Dot(da), gb = -d.Dot(db);
+        bool fa = ahi > alo && !((*s <= alo && ga > 0) || (*s >= ahi && ga < 0)),
+             fb = bhi > blo && !((*t <= blo && gb > 0) || (*t >= bhi && gb < 0));
+        if(!fa && !fb) break;
+        double haa = da.Dot(da) + d.Dot(Derivative(a, *s, 2)),
+               hbb = db.Dot(db) - d.Dot(Derivative(b, *t, 2)), hab = -da.Dot(db);
+        double ss = 0, st = 0;
+        if(fa && fb) {
+            // Along each of the two ways it curves most and least, by how
+            // much it does, whichever way.
+            double m = (haa + hbb) / 2, h = sqrt((haa - hbb) * (haa - hbb) / 4 + hab * hab),
+                   l[2] = { m + h, m - h }, most = max(fabs(l[0]), fabs(l[1]));
+            if(!(most > 0)) break;
+            for(int i = 0; i < 2; i++) {
+                double x = hab, y = l[i] - haa;
+                if(fabs(l[i] - hbb) > fabs(y)) {
+                    x = l[i] - hbb;
+                    y = hab;
+                }
+                double len = sqrt(x * x + y * y);
+                if(len < 1e-300) {
+                    x = (i == 0) ? 1 : 0;
+                    y = (i == 0) ? 0 : 1;
+                    len = 1;
+                }
+                double g = (x * ga + y * gb) / (len * len * max(fabs(l[i]), 1e-12 * most));
+                ss -= g * x;
+                st -= g * y;
+            }
+        } else if(fa) {
+            ss = -ga / max(fabs(haa), 1e-12 * da.Dot(da) + 1e-300);
+        } else {
+            st = -gb / max(fabs(hbb), 1e-12 * db.Dot(db) + 1e-300);
+        }
+        if(fabs(ss) <= 1e-15 * (ahi - alo) && fabs(st) <= 1e-15 * (bhi - blo)) break;
+        // No further than across what it's kept to, the same way.
+        double scale = 1;
+        if(fabs(ss) > ahi - alo) scale = min(scale, (ahi - alo) / fabs(ss));
+        if(fabs(st) > bhi - blo) scale = min(scale, (bhi - blo) / fabs(st));
+        ss *= scale;
+        st *= scale;
+        double was = f;
+        bool nearer = false;
+        for(int k = 0; k < 20 && !nearer; k++) {
+            double ns = max(alo, min(ahi, *s + ss)), nt = max(blo, min(bhi, *t + st));
+            Vector qa = a.At(ns), qb = b.At(nt);
+            double fn = qa.Minus(qb).MagSquared();
+            if(fn < f) {
+                *s = ns;
+                *t = nt;
+                pa = qa;
+                pb = qb;
+                f = fn;
+                nearer = true;
+            }
+            ss /= 2;
+            st /= 2;
+        }
+        if(!nearer || was - f <= 1e-16 * was) break;
+    }
+}
+
+// The nearest two places on two pieces found so far, as how far along each,
+// and the square of how far apart.
+struct Closest {
+    const Piece &a, &b;
+    double d2 = VERY_POSITIVE, ta, tb;
+    Closest(const Piece &pa, const Piece &pb) : a(pa), b(pb), ta(pa.t0), tb(pb.t0) {}
+    void Try(double s, double t) {
+        double d = a.At(s).Minus(b.At(t)).MagSquared();
+        if(d < d2) {
+            d2 = d;
+            ta = s;
+            tb = t;
+        }
+    }
+    // A place on one, with the nearest on the other to it.
+    void FromA(double s) {
+        Vector at;
+        Try(s, NearestOn(b, a.At(s), &at));
+    }
+    void FromB(double t) {
+        Vector at;
+        Try(NearestOn(a, b.At(t), &at), t);
+    }
+};
+
+// Of two cubics, where the line between them is square to both: where f =
+// (a - b).a' and g = (a - b).b' are both 0, as polynomials in how far along
+// each, s and t, by their Bernstein coefficients, f's of degree 5 in s and 3
+// in t, and g's 3 and 5. Where all of either's are of one sign, over some
+// part of each, the line between is square to both nowhere there; and so
+// they don't cross there either.
+struct Normals {
+    double f[6][4], g[4][6];
+};
+
+Normals NormalsOf(const Piece &a, const Piece &b) {
+    // From where a starts, as it's the same from anywhere.
+    Vector P[4], Q[4], L[3], M[3];
+    for(int i = 0; i < 4; i++) {
+        P[i] = a.p[i].Minus(a.p[0]);
+        Q[i] = b.p[i].Minus(a.p[0]);
+    }
+    for(int k = 0; k < 3; k++) {
+        L[k] = P[k + 1].Minus(P[k]).ScaledBy(3);
+        M[k] = Q[k + 1].Minus(Q[k]).ScaledBy(3);
+    }
+    double aa[6], bb[6];
+    SquareTo(P, aa);
+    SquareTo(Q, bb);
+    // Of degree 2, as of degree 5.
+    auto up = [](int k, int i) {
+        return (i - k < 0 || i - k > 3) ? 0.0 : Choose(2, k) * Choose(3, i - k) / Choose(5, i);
+    };
+    Normals n;
+    for(int i = 0; i < 6; i++) {
+        for(int j = 0; j < 4; j++) {
+            double ba = 0;
+            for(int k = 0; k < 3; k++) ba += up(k, i) * Q[j].Dot(L[k]);
+            n.f[i][j] = aa[i] - ba;
+        }
+    }
+    for(int i = 0; i < 4; i++) {
+        for(int j = 0; j < 6; j++) {
+            double ab = 0;
+            for(int k = 0; k < 3; k++) ab += up(k, j) * P[i].Dot(M[k]);
+            n.g[i][j] = ab - bb[j];
+        }
+    }
+    return n;
+}
+
+// Of coefficients so many apart, N + 1 of them, split at the middle.
+template<int N>
+void SplitAlong(const double *c, int apart, double *left, double *right) {
+    double x[N + 1], l[N + 1], r[N + 1];
+    for(int k = 0; k <= N; k++) x[k] = c[k * apart];
+    BernsteinSplit<N>(x, l, r);
+    for(int k = 0; k <= N; k++) {
+        left[k * apart] = l[k];
+        right[k * apart] = r[k];
+    }
+}
+
+bool OneSign(const double *c, int n) {
+    bool pos = true, neg = true;
+    for(int k = 0; k < n; k++) {
+        pos = pos && c[k] > 0;
+        neg = neg && c[k] < 0;
+    }
+    return pos || neg;
+}
+
+// Nor, so, where how fast the square of how far apart changes, as both go
+// along together, u of the way along a's part for each v along b's, is of one
+// sign: so where they run near the same way, and it gets nearer that way
+// throughout, as it would where it's square to both, along each, and so any
+// way. Of f and g both to degree 5 in each.
+bool NowhereAlong(const Normals &n, double u, double v) {
+    const double one[3] = { 1, 1, 1 };
+    double f[6][6], g[6][6], c[36];
+    for(int i = 0; i < 6; i++) BernsteinProduct(n.f[i], 3, one, 2, f[i]);
+    for(int j = 0; j < 6; j++) {
+        double col[4], up[6];
+        for(int i = 0; i < 4; i++) col[i] = n.g[i][j];
+        BernsteinProduct(col, 3, one, 2, up);
+        for(int i = 0; i < 6; i++) g[i][j] = up[i];
+    }
+    for(int i = 0; i < 6; i++) {
+        for(int j = 0; j < 6; j++) c[6 * i + j] = u * f[i][j] - v * g[i][j];
+    }
+    return OneSign(c, 36);
+}
+
+// Of two cubics, by halves of each, and halves of those, and so on: those
+// that could be nearest looked in first, by their boxes, or by their chords
+// less how far each is off its own, till none left could be nearer than
+// what's been found; passed by where it's nowhere square to both, so not
+// nearest there, unless at an end, which is told already. Once they're
+// sixteenths of each, or less, and about straight: where they go near the
+// same way, along one, as below; otherwise from where their chords are
+// nearest, by Newton's, kept to those parts. Where they turn too much for
+// that, as round a loop, halves again, to a thousandth or so of each. Till
+// they're found to cross.
+void SearchCubics(Closest *cl) {
+    const Piece &a = cl->a, &b = cl->b;
+    const int LEAST = 4, MOST = 10;
+    struct Box {
+        double s0, s1, t0, t1;
+        int    ds, dt;
+        bool   sa, sb;
+        // No nearer than d anywhere in it; and where along each part their
+        // chords, from a0 to a1 and b0 to b1, are nearest.
+        double d, cs, ct, chords;
+        Vector a0, a1, b0, b1;
+        Normals n;
+    };
+    auto along = [](const Piece &pc, double u) { return pc.t0 + (pc.t1 - pc.t0) * u; };
+    // How far a cubic's off its chord, at most: as far as its control points
+    // between, as it's in their hull.
+    auto off = [](const Piece &q) {
+        double s, t;
+        return max(SegmentGap(q.p[1], q.p[1], q.p[0], q.p[3], &s, &t),
+                   SegmentGap(q.p[2], q.p[2], q.p[0], q.p[3], &s, &t));
+    };
+    // By their boxes, or by their chords, less how far each is off its own.
+    auto far = [&](Box *x) {
+        Piece pa = PartOf(a, along(a, x->s0), along(a, x->s1)),
+              pb = PartOf(b, along(b, x->t0), along(b, x->t1));
+        x->a0 = pa.p[0];
+        x->a1 = pa.p[3];
+        x->b0 = pb.p[0];
+        x->b1 = pb.p[3];
+        x->chords = SegmentGap(x->a0, x->a1, x->b0, x->b1, &x->cs, &x->ct);
+        x->d = max(BoxToBox(pa.lo, pa.hi, pb.lo, pb.hi), x->chords - off(pa) - off(pb));
+        x->sa = Straightish(pa);
+        x->sb = Straightish(pb);
+    };
+    // Those still to look in, the nearest first, by how near they could be,
+    // then by their chords.
+    std::vector<Box> boxes;
+    std::vector<int> heap;
+    boxes.reserve(256);
+    heap.reserve(256);
+    auto later = [&](int i, int j) {
+        const Box &x = boxes[i], &y = boxes[j];
+        return x.d > y.d || (x.d == y.d && x.chords > y.chords);
+    };
+    auto add = [&](const Box &x) {
+        boxes.push_back(x);
+        heap.push_back((int)boxes.size() - 1);
+        std::push_heap(heap.begin(), heap.end(), later);
+    };
+    Box whole;
+    whole.s0 = whole.t0 = 0;
+    whole.s1 = whole.t1 = 1;
+    whole.ds = whole.dt = 0;
+    whole.n = NormalsOf(a, b);
+    far(&whole);
+    add(whole);
+    Piece wa = PartOf(a, a.t0, a.t1), wb = PartOf(b, b.t0, b.t1);
+    double close = 1e-14 * max(wa.hi.Minus(wa.lo).Magnitude(), wb.hi.Minus(wb.lo).Magnitude());
+    while(!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end(), later);
+        Box x = boxes[heap.back()];
+        heap.pop_back();
+        // None left could be nearer.
+        if(x.d * x.d >= cl->d2) return;
+        if(OneSign(&x.n.f[0][0], 24) || OneSign(&x.n.g[0][0], 24)) continue;
+        // Going near the same way, they may come nearest at more than one
+        // place along, so smaller still; unless it gets nearer that way
+        // throughout.
+        Vector ca = x.a1.Minus(x.a0), cb = x.b1.Minus(x.b0);
+        double la = ca.Magnitude(), lb = cb.Magnitude();
+        bool same = fabs(ca.Dot(cb)) >= cos(PI / 6) * la * lb;
+        if(same && la > 1e-30 && lb > 1e-30) {
+            double u = (x.s1 - x.s0) / la, v = (x.t1 - x.t0) / lb;
+            if(NowhereAlong(x.n, u, ca.Dot(cb) > 0 ? v : -v)) continue;
+        }
+        bool valley = same && x.sa && x.sb && x.ds >= LEAST && x.dt >= LEAST;
+        bool intoA = !valley && x.ds < MOST && (x.ds < LEAST || !x.sa),
+             intoB = !valley && x.dt < MOST && (x.dt < LEAST || !x.sb);
+        if(!intoA && !intoB) {
+            double as = along(a, x.s0), ae = along(a, x.s1), bs = along(b, x.t0), be = along(b, x.t1),
+                   s = as + (ae - as) * x.cs, t = bs + (be - bs) * x.ct;
+            if(valley) {
+                // Going near the same way, they may come nearest at more than
+                // one place along. So at so many places along a's part, the
+                // nearest of b's part to each, by Newton's along b from the
+                // last, and which way that's getting nearer, as a goes along:
+                // from each that's nearer than either side, and from either
+                // side of where it stops getting nearer and starts getting
+                // further, as it does past somewhere between.
+                const int n = 32;
+                double ss[n + 1], ts[n + 1], ds[n + 1], gs[n + 1];
+                for(int i = 0; i <= n; i++) {
+                    ss[i] = as + (ae - as) * i / n;
+                    Vector p = a.At(ss[i]), q = b.At(t);
+                    for(int k = 0; k < 8; k++) {
+                        Vector d1 = Derivative(b, t, 1), d2 = Derivative(b, t, 2), e = q.Minus(p);
+                        double h = e.Dot(d1), hp = d1.Dot(d1) + e.Dot(d2),
+                               nt = max(bs, min(be, (hp > 0) ? t - h / hp : (h > 0 ? bs : be)));
+                        bool still = fabs(nt - t) <= 1e-15 * (be - bs);
+                        t = nt;
+                        q = b.At(t);
+                        if(still) break;
+                    }
+                    ts[i] = t;
+                    Vector e = p.Minus(q);
+                    ds[i] = e.MagSquared();
+                    gs[i] = e.Dot(Derivative(a, ss[i], 1));
+                }
+                for(int i = 0; i <= n; i++) {
+                    bool least = (i == 0 || ds[i] <= ds[i - 1]) && (i == n || ds[i] <= ds[i + 1]),
+                         turns = (i > 0 && gs[i - 1] < 0 && gs[i] > 0) ||
+                                 (i < n && gs[i] < 0 && gs[i + 1] > 0);
+                    if(!least && !turns) continue;
+                    double si = ss[i], ti = ts[i];
+                    Descend(a, b, as, ae, bs, be, &si, &ti);
+                    cl->Try(si, ti);
+                }
+                if(cl->d2 <= close * close) return;
+                continue;
+            }
+            Descend(a, b, as, ae, bs, be, &s, &t);
+            cl->Try(s, t);
+            if(cl->d2 <= close * close) return;
+            // Come only to its edge, where it's nearer still past that, it may
+            // still be nearer somewhere in it, the other side of where it
+            // started, if it could be by its chords: from its middle, and
+            // from as far the other side.
+            bool edge = (s <= as && as > a.t0) || (s >= ae && ae < a.t1) ||
+                        (t <= bs && bs > b.t0) || (t >= be && be < b.t1);
+            if(edge && x.d * x.d < cl->d2) {
+                double from[2][2] = { { (as + ae) / 2, (bs + be) / 2 }, { as + ae - s, bs + be - t } };
+                for(int k = 0; k < 2; k++) {
+                    double sk = from[k][0], tk = from[k][1];
+                    Descend(a, b, as, ae, bs, be, &sk, &tk);
+                    cl->Try(sk, tk);
+                }
+                if(cl->d2 <= close * close) return;
+            }
+            continue;
+        }
+        Box one = x, two = x;
+        if(intoA && (!intoB || x.ds <= x.dt)) {
+            double m = (x.s0 + x.s1) / 2;
+            one.s1 = two.s0 = m;
+            one.ds = two.ds = x.ds + 1;
+            for(int j = 0; j < 4; j++) SplitAlong<5>(&x.n.f[0][j], 4, &one.n.f[0][j], &two.n.f[0][j]);
+            for(int j = 0; j < 6; j++) SplitAlong<3>(&x.n.g[0][j], 6, &one.n.g[0][j], &two.n.g[0][j]);
+        } else {
+            double m = (x.t0 + x.t1) / 2;
+            one.t1 = two.t0 = m;
+            one.dt = two.dt = x.dt + 1;
+            for(int i = 0; i < 6; i++) SplitAlong<3>(&x.n.f[i][0], 1, &one.n.f[i][0], &two.n.f[i][0]);
+            for(int i = 0; i < 4; i++) SplitAlong<5>(&x.n.g[i][0], 1, &one.n.g[i][0], &two.n.g[i][0]);
+        }
+        far(&one);
+        far(&two);
+        add(one);
+        add(two);
+    }
+}
+
+// Of two cubics in the plane, z = 0, every place they cross, as the roots of
+// one polynomial: b's curve as the polynomial in x and y of degree 3 that's
+// 0 just on it (Sederberg's), the determinant of a 3 by 3 matrix of l_ij(X) =
+// C(3,i) C(3,j) |X b_i b_j|, each of which is linear in X; so along a, of
+// degree 9. Where a's on the curve b's part of, but not on b, it's not near.
+void CubicsCross(Closest *cl) {
+    const Piece &a = cl->a, &b = cl->b;
+    // From where b starts, so they're no bigger than they need be.
+    double ax[4], ay[4], bx[4], by[4];
+    for(int i = 0; i < 4; i++) {
+        ax[i] = a.p[i].x - b.p[0].x;
+        ay[i] = a.p[i].y - b.p[0].y;
+        bx[i] = b.p[i].x - b.p[0].x;
+        by[i] = b.p[i].y - b.p[0].y;
+    }
+    // Along a, as a's control points are, as it's linear.
+    auto l = [&](int i, int j, double *c) {
+        double k = Choose(3, i) * Choose(3, j), ex = by[i] - by[j], ey = bx[i] - bx[j],
+               e0 = bx[i] * by[j] - bx[j] * by[i];
+        for(int m = 0; m < 4; m++) c[m] = k * (ax[m] * ex - ay[m] * ey + e0);
+    };
+    double l32[4], l31[4], l30[4], l21[4], l20[4], l10[4], m22[4];
+    l(3, 2, l32);
+    l(3, 1, l31);
+    l(3, 0, l30);
+    l(2, 1, l21);
+    l(2, 0, l20);
+    l(1, 0, l10);
+    for(int m = 0; m < 4; m++) m22[m] = l30[m] + l21[m];
+    // | l32 l31 l30 ; l31 m22 l20 ; l30 l20 l10 |, by its first row.
+    auto minor = [](const double *w, const double *x, const double *y, const double *z, double *out) {
+        double u[7], v[7];
+        BernsteinProduct(w, 3, x, 3, u);
+        BernsteinProduct(y, 3, z, 3, v);
+        for(int k = 0; k < 7; k++) out[k] = u[k] - v[k];
+    };
+    double p[7], q[7], r[7], t1[10], t2[10], t3[10], g[10];
+    minor(m22, l10, l20, l20, p);
+    minor(l31, l10, l20, l30, q);
+    minor(l31, l20, m22, l30, r);
+    BernsteinProduct(l32, 3, p, 6, t1);
+    BernsteinProduct(l31, 3, q, 6, t2);
+    BernsteinProduct(l30, 3, r, 6, t3);
+    for(int k = 0; k < 10; k++) g[k] = t1[k] - t2[k] + t3[k];
+    Places at;
+    BernsteinRoots<9>(g, 0, 1, 0, &at);
+    for(int i = 0; i < at.n; i++) cl->FromA(a.t0 + (a.t1 - a.t0) * at.at[i]);
+}
+
+// Whether two cubics are both in the plane z = 0, as in a workplane.
+bool BothFlat(const Piece &a, const Piece &b) {
+    double size = 0, off = 0;
+    for(const Piece *pc : { &a, &b }) {
+        for(const Vector &p : pc->p) {
+            size = max(size, p.Minus(a.p[0]).Magnitude());
+            off = max(off, fabs(p.z));
+        }
+    }
+    return off <= 1e-12 * size;
+}
+
+// Whether an arc and another curved piece are in one plane, so nearly that
+// what's off it is no more than rounding.
+bool InPlaneOf(const Piece &arc, const Piece &o) {
+    Vector n = arc.u.Cross(arc.v).WithMagnitude(1);
+    double size = arc.r, off = 0;
+    if(o.kind == Piece::Kind::ARC) {
+        if(n.Cross(o.u.Cross(o.v).WithMagnitude(1)).Magnitude() > 1e-12) return false;
+        off = fabs(n.Dot(o.c.Minus(arc.c)));
+        size = max(size, o.r + o.c.Minus(arc.c).Magnitude());
+    } else {
+        for(const Vector &p : o.p) {
+            off = max(off, fabs(n.Dot(p.Minus(arc.c))));
+            size = max(size, p.Minus(arc.c).Magnitude());
+        }
+    }
+    return off <= 1e-12 * size;
+}
+
+double AngleOn(const Piece &arc, Vector p) {
+    Vector q = p.Minus(arc.c);
+    return atan2(q.Dot(arc.v), q.Dot(arc.u));
+}
+
+}
+
+// The nearest places on two pieces, one or both curved: either's ends, with
+// the nearest on the other to each; and between, of every pair of kinds but
+// two cubics, every place it's square to both, or they cross, as the roots of
+// a polynomial, every one found; of two cubics, by parts of each, passed by
+// only where that's nowhere, or they're too far apart. Then as near as it can
+// be, along both, by Newton's. Not made part of PieceGap, as it's asked of
+// lines alone so often, and all this needs to hand would slow it.
+double CurvedGap(const Piece &a, const Piece &b, Hit *ha, Hit *hb) {
+    using K = Piece::Kind;
+    // The other way round, so a's no later a kind than b.
+    if(a.kind > b.kind) return CurvedGap(b, a, hb, ha);
+    Closest cl(a, b);
+    cl.FromA(a.t0);
+    cl.FromA(a.t1);
+    cl.FromB(b.t0);
+    cl.FromB(b.t1);
+    Places at;
+    if(a.kind == K::SEGMENT) {
+        // Where it's square to a line, the nearest on the line is where it's
+        // square to that too: so where what's of b across the line, as it's
+        // seen along it, is nearest or furthest from it, or turns.
+        Vector d = a.p[1].Minus(a.p[0]);
+        double dd = d.Dot(d);
+        auto across = [&](Vector x) { return x.Minus(d.ScaledBy(x.Dot(d) / dd)); };
+        if(dd > 1e-30 && b.kind == K::ARC) {
+            // An ellipse, k + r cos t u + r sin t v, as it's seen.
+            TrigRoots(TrigSquareTo(across(b.c.Minus(a.p[0])), across(b.u).ScaledBy(b.r),
+                                   across(b.v).ScaledBy(b.r)), b.t0, b.t1, &at);
+            for(int i = 0; i < at.n; i++) cl.FromB(at.at[i]);
+        } else if(dd > 1e-30) {
+            // A cubic, as it's seen.
+            Vector q[4];
+            for(int i = 0; i < 4; i++) q[i] = across(b.p[i].Minus(a.p[0]));
+            double c[6];
+            SquareTo(q, c);
+            BernsteinRoots<5>(c, 0, 1, 0, &at);
+            for(int i = 0; i < at.n; i++) cl.FromB(b.t0 + (b.t1 - b.t0) * at.at[i]);
+        }
+    } else if(a.kind == K::ARC && InPlaneOf(a, b)) {
+        if(b.kind == K::ARC) {
+            // Two arcs in a plane: where it's square to both, each on the line
+            // through both centres; or where they cross.
+            Vector e = b.c.Minus(a.c);
+            double dc = e.Magnitude();
+            if(dc > 1e-12 * max(a.r, b.r)) {
+                for(int side = 0; side < 2; side++) {
+                    const Piece &p = side ? b : a;
+                    Vector w = side ? e.ScaledBy(-1) : e;
+                    double th = atan2(w.Dot(p.v), w.Dot(p.u)), on;
+                    for(double x : { th, th + PI }) {
+                        if(!p.OnArc(x, &on)) continue;
+                        if(side) {
+                            cl.FromB(on);
+                        } else {
+                            cl.FromA(on);
+                        }
+                    }
+                }
+                double x = (dc * dc + a.r * a.r - b.r * b.r) / (2 * dc), yy = a.r * a.r - x * x;
+                if(yy >= 0) {
+                    Vector ex = e.ScaledBy(1 / dc), ey = a.u.Cross(a.v).WithMagnitude(1).Cross(ex);
+                    for(double y : { -sqrt(yy), sqrt(yy) }) {
+                        Vector p = a.c.Plus(ex.ScaledBy(x)).Plus(ey.ScaledBy(y));
+                        double sa, sb;
+                        if(a.OnArc(AngleOn(a, p), &sa) && b.OnArc(AngleOn(b, p), &sb)) cl.Try(sa, sb);
+                    }
+                }
+            }
+        } else {
+            // An arc and a cubic in its plane: where the cubic's square to the
+            // way from the centre, and so to the circle; or crosses it.
+            Vector q[4];
+            for(int i = 0; i < 4; i++) q[i] = b.p[i].Minus(a.c);
+            double c5[6], c6[7];
+            SquareTo(q, c5);
+            RoundTo(q, a.r, c6);
+            BernsteinRoots<5>(c5, 0, 1, 0, &at);
+            BernsteinRoots<6>(c6, 0, 1, 0, &at);
+            for(int i = 0; i < at.n; i++) cl.FromB(b.t0 + (b.t1 - b.t0) * at.at[i]);
+        }
+    } else if(a.kind == K::ARC) {
+        // Not in its plane. The nearest on the circle to anywhere is in the
+        // circle's plane, the way that is from the centre, w: so how far, as
+        // b goes along, q from the centre, is |q|^2 - 2r|w| + r^2, squared,
+        // which is least, or most, where q.q' = r w.w'/|w|; so, squared again,
+        // where (q.q')^2 |w|^2 = r^2 (w.w')^2, as it is where it's furthest
+        // from the circle too.
+        Vector n = a.u.Cross(a.v).WithMagnitude(1);
+        auto inPlane = [&](Vector x) { return x.Minus(n.ScaledBy(n.Dot(x))); };
+        if(b.kind == K::ARC) {
+            // Of degree 6 in cos t and sin t.
+            Vector k = b.c.Minus(a.c), x = b.u.ScaledBy(b.r), y = b.v.ScaledBy(b.r);
+            Trig<2> qq = TrigSquareTo(k, x, y), ww = TrigRound(inPlane(k), inPlane(x), inPlane(y)),
+                    wd = TrigSquareTo(inPlane(k), inPlane(x), inPlane(y));
+            Trig<6> g = TrigProduct(TrigProduct(qq, qq), ww);
+            Trig<4> h = TrigProduct(wd, wd);
+            for(int i = 0; i <= 8; i++) g.c[i + 2] -= a.r * a.r * h.c[i];
+            TrigRoots(g, b.t0, b.t1, &at);
+            for(int i = 0; i < at.n; i++) cl.FromB(at.at[i]);
+        } else {
+            // Of degree 16.
+            Vector q[4], w[4];
+            for(int i = 0; i < 4; i++) {
+                q[i] = b.p[i].Minus(a.c);
+                w[i] = inPlane(q[i]);
+            }
+            double qq[6], ww[7], wd[6], qq2[11], wd2[11], g[17], h[17],
+                   one[7] = { 1, 1, 1, 1, 1, 1, 1 };
+            SquareTo(q, qq);
+            RoundTo(w, 0, ww);
+            SquareTo(w, wd);
+            BernsteinProduct(qq, 5, qq, 5, qq2);
+            BernsteinProduct(qq2, 10, ww, 6, g);
+            BernsteinProduct(wd, 5, wd, 5, wd2);
+            BernsteinProduct(wd2, 10, one, 6, h);
+            for(int i = 0; i <= 16; i++) g[i] -= a.r * a.r * h[i];
+            BernsteinRoots<16>(g, 0, 1, 0, &at);
+            for(int i = 0; i < at.n; i++) cl.FromB(b.t0 + (b.t1 - b.t0) * at.at[i]);
+        }
+    } else {
+        // Two cubics: in the plane, where they cross, if they do, as that's
+        // nearest; only if they don't, by parts.
+        double size = 0;
+        for(const Piece *pc : { &a, &b }) {
+            for(const Vector &p : pc->p) size = max(size, p.Minus(a.p[0]).Magnitude());
+        }
+        if(BothFlat(a, b)) CubicsCross(&cl);
+        if(cl.d2 > 1e-28 * size * size) SearchCubics(&cl);
+    }
+    double ta = cl.ta, tb = cl.tb;
+    Descend(a, b, a.t0, a.t1, b.t0, b.t1, &ta, &tb);
+    ha->t = ta;
+    hb->t = tb;
+    ha->at = a.At(ta);
+    hb->at = b.At(tb);
+    return ha->at.Minus(hb->at).Magnitude();
+}
+
+namespace {
+
+// The nearest places on two pieces: a point's, and two lines', exactly, here;
+// otherwise as above.
 double PieceGap(const Piece &a, const Piece &b, Hit *ha, Hit *hb) {
     using K = Piece::Kind;
     if(a.kind == K::POINT || b.kind == K::POINT) {
@@ -288,53 +1061,7 @@ double PieceGap(const Piece &a, const Piece &b, Hit *ha, Hit *hb) {
         hb->at = b.At(hb->t);
         return d;
     }
-    double best = VERY_POSITIVE, ta = a.t0, tb = b.t0;
-    for(int side = 0; side < 2; side++) {
-        const Piece &from = side ? b : a, &to = side ? a : b;
-        int steps = StepsAlong(from);
-        for(int i = 0; i <= steps; i++) {
-            double tf = ParamAt(from, i, steps);
-            Vector pf = from.At(tf), pt;
-            double tt = NearestOn(to, pf, &pt), d = pf.Minus(pt).Magnitude();
-            if(d < best) {
-                best = d;
-                ta = side ? tt : tf;
-                tb = side ? tf : tt;
-            }
-        }
-    }
-    for(int it = 0; it < 32; it++) {
-        Vector pa = a.At(ta), pb;
-        double nb = NearestOn(b, pa, &pb), na = NearestOn(a, pb, &pa),
-               d = pa.Minus(pb).Magnitude();
-        if(d >= best - 1e-15) break;
-        best = d;
-        ta = na;
-        tb = nb;
-    }
-    // Then along both at once, to where it's square to both, or they cross:
-    // which by turns only gets slowly, where they nearly run together.
-    for(int it = 0; it < 12; it++) {
-        Vector d = a.At(ta).Minus(b.At(tb)),
-               da = Derivative(a, ta, 1), db = Derivative(b, tb, 1),
-               dda = Derivative(a, ta, 2), ddb = Derivative(b, tb, 2);
-        double ga = d.Dot(da), gb = -d.Dot(db),
-               haa = da.Dot(da) + d.Dot(dda), hbb = db.Dot(db) - d.Dot(ddb), hab = -da.Dot(db),
-               det = haa * hbb - hab * hab;
-        if(fabs(det) < 1e-30) break;
-        double na = max(a.t0, min(a.t1, ta - (hbb * ga - hab * gb) / det)),
-               nb = max(b.t0, min(b.t1, tb - (haa * gb - hab * ga) / det)),
-               dn = a.At(na).Minus(b.At(nb)).Magnitude();
-        if(dn >= best) break;
-        best = dn;
-        ta = na;
-        tb = nb;
-    }
-    ha->t = ta;
-    hb->t = tb;
-    ha->at = a.At(ta);
-    hb->at = b.At(tb);
-    return ha->at.Minus(hb->at).Magnitude();
+    return CurvedGap(a, b, ha, hb);
 }
 
 // How many times a line from p, toward +x, crosses a piece: only ever once
@@ -547,21 +1274,14 @@ double NearestOn(const Piece &pc, Vector p, Vector *at) {
             // degree 5: as its Bernstein coefficients, the products of those
             // of B - p and of B'; every root of it found, so that however it
             // curves, none is missed; of those, and the ends, the nearest.
-            Vector a[4], b[3];
+            Vector a[4];
             for(int i = 0; i < 4; i++) a[i] = pc.p[i].Minus(p);
-            for(int j = 0; j < 3; j++) b[j] = pc.p[j + 1].Minus(pc.p[j]).ScaledBy(3);
-            double c[6] = {
-                a[0].Dot(b[0]),
-                (3 * a[1].Dot(b[0]) + 2 * a[0].Dot(b[1])) / 5,
-                (3 * a[2].Dot(b[0]) + 6 * a[1].Dot(b[1]) + a[0].Dot(b[2])) / 10,
-                (a[3].Dot(b[0]) + 6 * a[2].Dot(b[1]) + 3 * a[1].Dot(b[2])) / 10,
-                (2 * a[3].Dot(b[1]) + 3 * a[2].Dot(b[2])) / 5,
-                a[3].Dot(b[2]),
-            };
+            double c[6];
+            SquareTo(a, c);
             Places places;
             places.Add(0);
             places.Add(1);
-            Bernstein5Roots(c, 0, 1, 0, &places);
+            BernsteinRoots<5>(c, 0, 1, 0, &places);
             double s = 0, best = VERY_POSITIVE;
             for(int i = 0; i < places.n; i++) {
                 double si = max(0.0, min(1.0, places.at[i])),
