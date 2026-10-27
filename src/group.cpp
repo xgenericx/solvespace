@@ -80,8 +80,9 @@ bool Group::IsVisible() {
 }
 
 size_t Group::GetNumConstraints() {
+    // Not what obstacles keep by themselves, which aren't made by hand.
     return std::count_if(SK.constraint.begin(), SK.constraint.end(),
-                         [&](Constraint const &c) { return c.group == h; });
+                         [&](Constraint const &c) { return c.group == h && !c.IsObstacleRule(); });
 }
 
 Vector Group::ExtrusionGetVector() {

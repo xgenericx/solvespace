@@ -102,6 +102,7 @@ uint64_t StructureStamp() {
         mix(r.h.v);
         mix((uint64_t)r.type);
         mix(r.construction);
+        mix((uint64_t)r.obstacle);
         mix(r.group.v);
         mix(r.workplane.v);
         mix((uint64_t)r.extraPoints);
@@ -184,12 +185,14 @@ bool Meet(Vector p, Vector q) {
 }
 
 // The open curves joined end to end with he, if they make a closed loop, all
-// of them, each end meeting just one other; or none.
+// of them, each end meeting just one other; or none. Only those of the same
+// kind, for construction, or an obstacle, as it is.
 std::vector<hEntity> LoopThrough(hEntity he) {
     Entity *e = SK.GetEntity(he);
     std::vector<Ends> all;
     for(const Entity &o : SK.entity) {
         if(o.group != e->group || o.construction != e->construction) continue;
+        if(o.obstacle != e->obstacle) continue;
         Ends ends;
         if(!EndsOf(&o, &ends) || ends.closed) continue;
         all.push_back(ends);
@@ -334,12 +337,14 @@ void Once(std::vector<H> *list) {
     list->erase(std::unique(list->begin(), list->end()), list->end());
 }
 
+void CollectMadeFrom(Side *s);
+
 // What a thing is to a rule: the point; or the curve, just it, if asked; or
 // the whole body it moves with, if asked, and that's known: all the lines and
-// curves that move with it, but those for construction; or else what it's
-// part of: the rigid body it's of, all its curves but those for construction;
-// or the closed loop of curves joined end to end that it's in; and what's
-// closed of those filled, in a workplane.
+// curves that move with it, but those for construction, and obstacles; or
+// else what it's part of: the rigid body it's of, all its curves but those
+// for construction; or the closed loop of curves joined end to end that it's
+// in; and what's closed of those filled, in a workplane.
 bool ResolveSide(hEntity he, bool curveOnly, bool wholeBody, bool flat, Side *s) {
     s->from = he;
     s->curveOnly = curveOnly;
@@ -360,14 +365,15 @@ bool ResolveSide(hEntity he, bool curveOnly, bool wholeBody, bool flat, Side *s)
         s->ofBody = true;
         for(hEntity h : movesWith) {
             Entity *o = SK.entity.FindByIdNoOops(h);
-            if(h == he || !o || !IsCurveType(o) || o->construction) continue;
+            if(h == he || !o || !IsCurveType(o) || o->construction || o->obstacle) continue;
             s->curves.push_back(h);
         }
         Once(&s->curves);
     }
     if(!e->IsPoint() && !curveOnly && !s->ofBody) {
         bool inBody = false;
-        if(e->group.v != 0) {
+        // An obstacle is never of a rigid body, which is of the mechanism.
+        if(e->group.v != 0 && !e->obstacle) {
             for(const SolveSpaceUI::RigidBody &body : SolveSpaceUI::RigidBodiesOf(e->group)) {
                 auto ofBody = [&](const Entity *x) {
                     int n = ConstraintBase::CurvePoints(x);
@@ -384,7 +390,7 @@ bool ResolveSide(hEntity he, bool curveOnly, bool wholeBody, bool flat, Side *s)
                 s->curves.clear();
                 for(const Entity &o : SK.entity) {
                     if(o.group != e->group || !IsCurveType(&o) || !ofBody(&o)) continue;
-                    if(o.construction && o.h != he) continue;
+                    if((o.construction && o.h != he) || o.obstacle) continue;
                     s->curves.push_back(o.h);
                 }
                 inBody = true;
@@ -398,7 +404,12 @@ bool ResolveSide(hEntity he, bool curveOnly, bool wholeBody, bool flat, Side *s)
         }
     }
     if(!curveOnly) FindLoops(s);
-    // And what the pieces will be made from, all of it, once each.
+    CollectMadeFrom(s);
+    return true;
+}
+
+// What a side's pieces will be made from, all of it, once each.
+void CollectMadeFrom(Side *s) {
     s->params.clear();
     s->copied.clear();
     std::function<void(hEntity, int)> from = [&](hEntity h, int depth) {
@@ -428,7 +439,24 @@ bool ResolveSide(hEntity he, bool curveOnly, bool wholeBody, bool flat, Side *s)
     for(hEntity h : s->curves) from(h, 0);
     Once(&s->params);
     Once(&s->copied);
-    return true;
+}
+
+// A side that's just these lines and curves, as a body of them: what's
+// closed of them filled, in a workplane.
+void ResolveCurves(const std::vector<hEntity> &curves, bool flat, Side *s) {
+    s->curves = curves;
+    Once(&s->curves);
+    s->from = s->curves.empty() ? Entity::NO_ENTITY : s->curves[0];
+    s->curveOnly = false;
+    s->wholeBody = false;
+    s->body = 0;
+    s->ofBody = true;
+    s->flat = flat;
+    s->loops.clear();
+    s->region = false;
+    s->made = false;
+    FindLoops(s);
+    CollectMadeFrom(s);
 }
 
 // Of a list kept in order, those with these handles, also in order, each as
@@ -631,6 +659,112 @@ Side *SideOf(const Constraint &c, bool second, const Frame &f, uint64_t stamp) {
     return NULL;
 }
 
+// Everything that moves in a group, as the first thing of its obstacles'
+// rules: each of its bodies that moves, as the moves have them, a part of its
+// own, measured on its own, all its lines and curves but those for
+// construction, and obstacles; or, while the bodies aren't known, all of the
+// group's own, as one. Found once for all of a group's obstacles, in a frame,
+// and found again when how the sketch is made changes, or the bodies do; its
+// parts each made only as they're asked for. And the lines and curves that
+// move, in order, to tell an obstacle that moves with them.
+struct Everything {
+    uint64_t                stamp = 0;
+    uint64_t                bodies = 0;
+    bool                    flat = false;
+    std::vector<Side>       parts;
+    std::vector<hEntity>    moving;
+    // Which finding of any of it this is, never the same twice.
+    uint64_t                resolvedAs = 0;
+};
+std::map<std::pair<uint32_t, uint32_t>, Everything> everything;
+// How many times any of it has been found again.
+uint64_t everythingResolves = 0;
+
+// Which bodies a group's are, as last found, as one number; 0 if not known.
+uint64_t BodiesKeyOf(hGroup hg) {
+    auto it = SS.poseBodies.find(hg.v);
+    return (it != SS.poseBodies.end() && it->second.found) ? it->second.version : 0;
+}
+
+void ResolveEverything(hGroup hg, bool flat, Everything *ev) {
+    ev->resolvedAs = ++everythingResolves;
+    ev->parts.clear();
+    ev->moving.clear();
+    auto counts = [](const Entity *e) {
+        return e && IsCurveType(e) && !e->construction && !e->obstacle;
+    };
+    std::vector<std::vector<hEntity>> of;
+    auto it = SS.poseBodies.find(hg.v);
+    if(it != SS.poseBodies.end() && it->second.found) {
+        const SolveSpaceUI::PoseBodies &pb = it->second;
+        for(size_t i = 0; i < pb.curves.size() && i < pb.bodyOf.size(); i++) {
+            int b = pb.bodyOf[i];
+            if(b < 0 || b >= (int)pb.moving.size() || !pb.moving[b]) continue;
+            ev->moving.push_back(pb.curves[i]);
+            if(!counts(SK.entity.FindByIdNoOops(pb.curves[i]))) continue;
+            if((int)of.size() <= b) of.resize(b + 1);
+            of[b].push_back(pb.curves[i]);
+        }
+    } else {
+        of.resize(1);
+        SK.ForEachEntityOf(hg, [&](const Entity &e) {
+            if(counts(&e)) of[0].push_back(e.h);
+        });
+    }
+    Once(&ev->moving);
+    for(const std::vector<hEntity> &curves : of) {
+        if(curves.empty()) continue;
+        ev->parts.emplace_back();
+        ResolveCurves(curves, flat, &ev->parts.back());
+    }
+}
+
+// Found as it is now, its parts not yet made.
+Everything *EverythingOf(const Constraint &c, const Frame &f, uint64_t stamp) {
+    Everything &ev = everything[{ c.group.v, c.workplane.v }];
+    uint64_t bodies = BodiesKeyOf(c.group);
+    if(ev.stamp != stamp || ev.bodies != bodies || ev.flat != f.flat) {
+        ResolveEverything(c.group, f.flat, &ev);
+        ev.stamp = stamp;
+        ev.bodies = bodies;
+        ev.flat = f.flat;
+    }
+    return &ev;
+}
+
+// One of its parts, made as it is now; found all again, once, if it can't
+// be, as where a loop's come open; or none.
+Side *PartOf(Everything *ev, int p, hGroup hg, const Frame &f) {
+    for(int attempt = 0; attempt < 2; attempt++) {
+        if(p < 0 || p >= (int)ev->parts.size()) return NULL;
+        if(MakeGeometry(&ev->parts[p], f)) return &ev->parts[p];
+        ResolveEverything(hg, f.flat, ev);
+    }
+    return NULL;
+}
+
+// Whether an obstacle's rule counts: only that of the first of the lines and
+// curves of its loop, as each has one; and not while the obstacle moves with
+// the mechanism, which then can't be kept out of it.
+bool ObstacleCounts(const Constraint &c, const Side &B, const Everything &ev) {
+    for(hEntity h : B.curves) {
+        if(h.v < c.entityB.v) return false;
+        if(std::binary_search(ev.moving.begin(), ev.moving.end(), h,
+                              [](hEntity a, hEntity b) { return a.v < b.v; })) {
+            return false;
+        }
+    }
+    return !B.curves.empty();
+}
+
+// How far apart two boxes are, in a frame: none where they overlap.
+double BoxGap(Vector alo, Vector ahi, Vector blo, Vector bhi) {
+    double dx = max(0.0, max(alo.x - bhi.x, blo.x - ahi.x)),
+           dy = max(0.0, max(alo.y - bhi.y, blo.y - ahi.y)),
+           dz = max(0.0, max(alo.z - bhi.z, blo.z - ahi.z));
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 // The place on a side, as the curve, and where along it, that a rule's held
 // at: on a circle or an arc, the way from its centre, too.
 ConstraintBase::OverlapWitness WitnessOf(const Side &s, const Hit &h) {
@@ -653,7 +787,8 @@ struct Remembered {
     ConstraintBase::OverlapWitness a, b;
     Vector                         n, rel;
 };
-std::map<uint32_t, Remembered> remembered;
+// By the rule, and of an obstacle's, which part; -1 for any other.
+std::map<std::pair<uint32_t, int>, Remembered> remembered;
 
 }
 
@@ -680,6 +815,12 @@ bool SolveSpaceUI::OverlapNeedsRegion(Constraint::Type type) {
 
 // What a side of a rule is, in words.
 std::string SolveSpaceUI::OverlapSideName(const Constraint &c, bool second) {
+    if(c.IsObstacleRule() && !second) {
+        Everything *ev = EverythingOf(c, FrameOf(c), StructureStamp());
+        int n = (int)ev->parts.size();
+        if(BodiesKeyOf(c.group) == 0) return "everything of the group's own";
+        return ssprintf("everything that moves, %d bod%s", n, n == 1 ? "y" : "ies");
+    }
     Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
     if(!s) return "(missing)";
     Entity *e = SK.GetEntity(second ? c.entityB : c.entityA);
@@ -697,16 +838,31 @@ std::string SolveSpaceUI::OverlapSideName(const Constraint &c, bool second) {
 }
 
 bool SolveSpaceUI::OverlapSideIsRegion(const Constraint &c, bool second) {
+    if(c.IsObstacleRule() && !second) {
+        Everything *ev = EverythingOf(c, FrameOf(c), StructureStamp());
+        for(const Side &s : ev->parts) {
+            if(s.region) return true;
+        }
+        return false;
+    }
     Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
     return s && s->region;
 }
 
 std::vector<hEntity> SolveSpaceUI::OverlapSideCurves(const Constraint &c, bool second) {
+    if(c.IsObstacleRule() && !second) {
+        Everything *ev = EverythingOf(c, FrameOf(c), StructureStamp());
+        std::vector<hEntity> all;
+        for(const Side &s : ev->parts) all.insert(all.end(), s.curves.begin(), s.curves.end());
+        Once(&all);
+        return all;
+    }
     Side *s = SideOf(c, second, FrameOf(c), StructureStamp());
     return s ? s->curves : std::vector<hEntity>();
 }
 
 std::string SolveSpaceUI::OverlapBodyFallback(const Constraint &c, bool second) {
+    if(c.IsObstacleRule()) return "";
     if((second ? c.other2 : c.other) || !(second ? c.wholeBody2 : c.wholeBody)) return "";
     hEntity he = second ? c.entityB : c.entityA;
     Entity *e = SK.entity.FindByIdNoOops(he);
@@ -721,6 +877,11 @@ namespace {
 // they move with, each once.
 void BodyGroupsOf(const Constraint &c, std::vector<hGroup> *groups) {
     if(!c.IsOverlapRule()) return;
+    // And of an obstacle's, its own, of which everything that moves is.
+    if(c.IsObstacleRule() &&
+       std::find(groups->begin(), groups->end(), c.group) == groups->end()) {
+        groups->push_back(c.group);
+    }
     for(bool second : { false, true }) {
         if((second ? c.other2 : c.other) || !(second ? c.wholeBody2 : c.wholeBody)) continue;
         Entity *e = SK.entity.FindByIdNoOops(second ? c.entityB : c.entityA);
@@ -739,19 +900,19 @@ void SolveSpaceUI::FindPoseBodiesFor(const Constraint &c) {
 }
 
 void SolveSpaceUI::ForgetOverlapRule(hConstraint hc) {
-    remembered.erase(hc.v);
+    remembered.erase(remembered.lower_bound({ hc.v, INT_MIN }),
+                     remembered.upper_bound({ hc.v, INT_MAX }));
     sides.erase({ hc.v, 0 });
     sides.erase({ hc.v, 1 });
 }
 
-SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, bool remember,
-                                                        bool dragging, uint64_t stamp) {
-    OverlapVerdict v;
-    Frame f = FrameOf(c);
-    if(stamp == 0) stamp = StructureStamp();
-    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
-    if(!sa || !sb) return v;
-    const Side &A = *sa, &B = *sb;
+// The verdict of a rule between two sides, as they're made; of an obstacle's,
+// the first being one part of everything that moves, and remembered as that
+// part, as held apart.
+static SolveSpaceUI::OverlapVerdict JudgePair(const Constraint &c, const Side &A, const Side &B,
+                                              const Frame &f, bool remember, bool dragging,
+                                              int part) {
+    SolveSpaceUI::OverlapVerdict v;
     const Geometry &GA = A.geom, &GB = B.geom;
     PairHit pair = OverlapGeom::NearestPair(GA, GB, /*bEdge=*/false), swapped;
     if(pair.a.piece < 0 || pair.b.piece < 0) return v;
@@ -788,7 +949,7 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
                                   : g - pair.d;
             // Where they've crossed since they were last held apart, there,
             // as they were.
-            auto it = remembered.find(c.h.v);
+            auto it = remembered.find({ c.h.v, part });
             bool known = it != remembered.end() &&
                          SK.entity.FindByIdNoOops(it->second.a.entity) &&
                          SK.entity.FindByIdNoOops(it->second.b.entity);
@@ -936,7 +1097,7 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
         r.b = WitnessOf(B, pair.b);
         r.n = f.OutWay(pair.a.at.Minus(pair.b.at).WithMagnitude(1));
         r.rel = f.OutWay(pair.a.at.Minus(pair.b.at));
-        remembered[c.h.v] = r;
+        remembered[{ c.h.v, part }] = r;
     }
     // What it would hold must be where the places are, or it's not held.
     if(v.hold) {
@@ -948,6 +1109,89 @@ SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, boo
         }
     }
     return v;
+}
+
+namespace {
+// Of each part asked for, or all of them, made as they are now; false if
+// any can't be. Found again once, at most, if what they're of has changed.
+bool MakeParts(Everything *ev, int part, hGroup hg, const Frame &f) {
+    for(int attempt = 0; attempt < 2; attempt++) {
+        uint64_t was = everythingResolves;
+        int count = (int)ev->parts.size();
+        if(part >= count) return false;
+        for(int p = (part >= 0) ? part : 0; p < ((part >= 0) ? part + 1 : count); p++) {
+            if(!PartOf(ev, p, hg, f)) return false;
+        }
+        if(everythingResolves == was) return true;
+    }
+    return false;
+}
+}
+
+// Of an obstacle's rule, everything that moves, part by part, each against
+// the obstacle: the worst of them, or the one part asked for. Of keeping
+// apart, those whose boxes are so far from the obstacle's that they can't be
+// worse than the worst so far aren't measured; nor, given a band, those that
+// must keep to more than that, as far as their boxes are, which is then said,
+// as the least that they keep to, and bound.
+static SolveSpaceUI::OverlapVerdict JudgeObstacle(const Constraint &c, bool remember,
+                                                  bool dragging, uint64_t stamp, int part,
+                                                  double band, bool *bound) {
+    SolveSpaceUI::OverlapVerdict v;
+    if(bound) *bound = false;
+    Frame f = FrameOf(c);
+    Side *sb = SideOf(c, true, f, stamp);
+    if(!sb) return v;
+    Everything *ev = EverythingOf(c, f, stamp);
+    if(!ObstacleCounts(c, *sb, *ev) || !MakeParts(ev, part, c.group, f)) return v;
+    const double tol = 1e2 * LENGTH_EPS;
+    const bool apart = (c.type == Constraint::Type::OVERLAP_APART);
+    // As much apart as it must be, as JudgePair has it.
+    const double g = apart ? max(max(0.0, c.valA), 10 * tol) : max(0.0, c.valA);
+    Vector blo = sb->geom.Lo(), bhi = sb->geom.Hi();
+    std::vector<std::pair<double, int>> near;
+    int count = (int)ev->parts.size();
+    for(int p = (part >= 0) ? part : 0; p < ((part >= 0) ? part + 1 : count); p++) {
+        const Geometry &ga = ev->parts[p].geom;
+        near.push_back({ BoxGap(ga.Lo(), ga.Hi(), blo, bhi), p });
+    }
+    std::sort(near.begin(), near.end());
+    for(const auto &pn : near) {
+        if(apart) {
+            // The most it can be broken by, as near as its box is; and so of
+            // every one after it.
+            double most = g - pn.first;
+            if(v.measured && most <= v.by) break;
+            if(-most > band) {
+                if(!v.measured || most > v.by) {
+                    v = SolveSpaceUI::OverlapVerdict();
+                    v.measured = true;
+                    v.by = most;
+                    if(bound) *bound = true;
+                }
+                break;
+            }
+        }
+        SolveSpaceUI::OverlapVerdict pv =
+            JudgePair(c, ev->parts[pn.second], *sb, f, remember, dragging, pn.second);
+        if(pv.measured && (!v.measured || pv.by > v.by)) {
+            v = pv;
+            if(bound) *bound = false;
+        }
+    }
+    return v;
+}
+
+SolveSpaceUI::OverlapVerdict SolveSpaceUI::JudgeOverlap(const Constraint &c, bool remember,
+                                                        bool dragging, uint64_t stamp) {
+    if(stamp == 0) stamp = StructureStamp();
+    if(c.IsObstacleRule()) {
+        return JudgeObstacle(c, remember, dragging, stamp, -1, VERY_POSITIVE, NULL);
+    }
+    Frame f = FrameOf(c);
+    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
+    if(!sa || !sb) return OverlapVerdict();
+    return JudgePair(c, *sa, *sb, f, remember, dragging, -1);
 }
 
 // Shown as each is now, for every rule; after it's all solved, when the moves
@@ -978,14 +1222,77 @@ void SolveSpaceUI::UpdateOverlapRules() {
             ++it;
         }
     }
+    // And everything that moves, of a group that's gone, or that has no
+    // obstacles now.
+    for(auto it = everything.begin(); it != everything.end();) {
+        bool used = false;
+        for(const Constraint &c : SK.constraint) {
+            used = used || (c.IsObstacleRule() && c.group.v == it->first.first &&
+                            c.workplane.v == it->first.second);
+        }
+        if(!used) {
+            it = everything.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 uint64_t SolveSpaceUI::OverlapStructureStamp() {
     return StructureStamp();
 }
 
-double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp, Vector *way) {
-    OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
+int SolveSpaceUI::OverlapParts(const Constraint &c, uint64_t stamp) {
+    if(!c.IsObstacleRule()) return 1;
+    if(stamp == 0) stamp = StructureStamp();
+    Frame f = FrameOf(c);
+    Side *sb = SideOf(c, true, f, stamp);
+    if(!sb) return 0;
+    Everything *ev = EverythingOf(c, f, stamp);
+    return ObstacleCounts(c, *sb, *ev) ? (int)ev->parts.size() : 0;
+}
+
+bool SolveSpaceUI::ObstacleRuleCounts(const Constraint &c, std::string *why) {
+    if(why) why->clear();
+    if(!c.IsObstacleRule()) return true;
+    uint64_t stamp = StructureStamp();
+    Frame f = FrameOf(c);
+    Side *sb = SideOf(c, true, f, stamp);
+    if(!sb) {
+        if(why) *why = "it can't be measured";
+        return false;
+    }
+    Everything *ev = EverythingOf(c, f, stamp);
+    for(hEntity h : sb->curves) {
+        if(h.v < c.entityB.v) {
+            if(why) *why = "another of its loop's counts for it";
+            return false;
+        }
+    }
+    if(!ObstacleCounts(c, *sb, *ev)) {
+        if(why) *why = "it moves with the mechanism, so can't be kept out of";
+        return false;
+    }
+    if(ev->parts.empty()) {
+        if(why) *why = "nothing moves";
+        return false;
+    }
+    if(c.type == Constraint::Type::OVERLAP_INSIDE && !sb->region) {
+        if(why) *why = f.flat ? "it isn't closed round, so has no inside"
+                              : "in 3d nothing's filled, so it has no inside";
+        return false;
+    }
+    return true;
+}
+
+double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp, Vector *way, int part,
+                                   double band, bool *bound) {
+    if(stamp == 0) stamp = StructureStamp();
+    if(bound) *bound = false;
+    OverlapVerdict v = c.IsObstacleRule()
+                           ? JudgeObstacle(c, /*remember=*/false, /*dragging=*/false, stamp, part,
+                                           band, bound)
+                           : JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
     if(way) {
         *way = Vector::From(0, 0, 0);
         if(v.measured && v.hold) {
@@ -1001,11 +1308,41 @@ double SolveSpaceUI::OverlapMargin(const Constraint &c, uint64_t stamp, Vector *
     return v.measured ? -v.by : NAN;
 }
 
+std::vector<hEntity> SolveSpaceUI::ObstacleShapeOf(hEntity he) {
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    if(!e || !e->obstacle || !IsCurveType(e)) return {};
+    std::vector<hEntity> shape = { he };
+    if(e->type != Entity::Type::CIRCLE && e->type != Entity::Type::CUBIC_PERIODIC) {
+        std::vector<hEntity> loop = LoopThrough(he);
+        if(!loop.empty()) shape = loop;
+    }
+    Once(&shape);
+    return shape;
+}
+
+hEntity SolveSpaceUI::ObstaclePartStandIn(const Constraint &c, int part) {
+    if(!c.IsObstacleRule()) return Entity::NO_ENTITY;
+    Everything *ev = EverythingOf(c, FrameOf(c), StructureStamp());
+    if(part < 0 || part >= (int)ev->parts.size() || ev->parts[part].curves.empty()) {
+        return Entity::NO_ENTITY;
+    }
+    return ev->parts[part].curves[0];
+}
+
+std::vector<hConstraint> SolveSpaceUI::ObstacleRulesOf(hEntity he) {
+    std::vector<hConstraint> rules;
+    std::vector<hEntity> shape = ObstacleShapeOf(he);
+    if(shape.empty()) return rules;
+    // Of the first of them, which counts for all.
+    for(const Constraint &c : SK.constraint) {
+        if(c.IsObstacleRule() && c.entityB == shape[0]) rules.push_back(c.h);
+    }
+    return rules;
+}
+
 bool SolveSpaceUI::OverlapSideHas(const Constraint &c, bool second, hEntity he) {
-    Frame f = FrameOf(c);
-    Side *s = SideOf(c, second, f, StructureStamp());
-    if(!s) return false;
-    for(hEntity h : s->curves) {
+    std::vector<hEntity> curves = OverlapSideCurves(c, second);
+    for(hEntity h : curves) {
         if(h == he) return true;
         Entity *e = SK.entity.FindByIdNoOops(h);
         if(!e || e->IsPoint()) continue;
@@ -1047,17 +1384,34 @@ static void ExtentAlong(const Piece &pc, Vector d, double *lo, double *hi) {
     }
 }
 
-double SolveSpaceUI::OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp) {
+double SolveSpaceUI::OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp, int part) {
     if(c.type != Constraint::Type::OVERLAP_APART) return NAN;
     Frame f = FrameOf(c);
     if(stamp == 0) stamp = StructureStamp();
-    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
-    if(!sa || !sb || sa->geom.pieces.empty() || sb->geom.pieces.empty()) return NAN;
+    Side *sb = SideOf(c, true, f, stamp);
+    if(!sb || sb->geom.pieces.empty()) return NAN;
+    // The first thing's pieces; of an obstacle's, of the part asked for, or
+    // all of them.
+    std::vector<const Geometry *> as;
+    if(c.IsObstacleRule()) {
+        Everything *ev = EverythingOf(c, f, stamp);
+        if(!ObstacleCounts(c, *sb, *ev) || !MakeParts(ev, part, c.group, f)) return NAN;
+        for(int p = 0; p < (int)ev->parts.size(); p++) {
+            if(part < 0 || p == part) as.push_back(&ev->parts[p].geom);
+        }
+    } else {
+        Side *sa = SideOf(c, false, f, stamp);
+        if(!sa) return NAN;
+        as.push_back(&sa->geom);
+    }
     Vector d = f.InWay(way);
     if(d.Magnitude() < 1e-12) return NAN;
     d = d.WithMagnitude(1);
     double aLo = VERY_POSITIVE, aHi = -VERY_POSITIVE, bLo = VERY_POSITIVE, bHi = -VERY_POSITIVE;
-    for(const Piece &pc : sa->geom.pieces) ExtentAlong(pc, d, &aLo, &aHi);
+    for(const Geometry *ga : as) {
+        for(const Piece &pc : ga->pieces) ExtentAlong(pc, d, &aLo, &aHi);
+    }
+    if(aLo > aHi) return NAN;
     for(const Piece &pc : sb->geom.pieces) ExtentAlong(pc, d, &bLo, &bHi);
     // As much apart as it must be, as JudgeOverlap has it.
     double g = max(max(0.0, c.valA), 10 * 1e2 * LENGTH_EPS);
@@ -1070,6 +1424,61 @@ bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c, uint64_t stamp, double 
     OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
     if(margin) *margin = v.measured ? -v.by : NAN;
     return v.measured && v.broken;
+}
+
+// Of an obstacle's rule, part by part: whether it's broken now, by as much
+// as each part keeps to, or at least so much where that's more than band, as
+// OverlapMargin has it; and the way out of each, if asked, as OverlapMargin
+// has it, none where that's only at least. The verdict of the whole is the
+// worst, but for those that only say they're no worse than band.
+bool SolveSpaceUI::ObstaclePartsNow(const Constraint &c, uint64_t stamp, double band,
+                                    std::vector<double> *margins, std::vector<Vector> *ways,
+                                    std::vector<char> *bound) {
+    margins->clear();
+    if(ways) ways->clear();
+    if(bound) bound->clear();
+    if(stamp == 0) stamp = StructureStamp();
+    // The obstacle, and everything that moves, found once, all of its parts
+    // made; then each part on its own.
+    Frame f = FrameOf(c);
+    Side *sb = SideOf(c, true, f, stamp);
+    if(!sb) return false;
+    Everything *ev = EverythingOf(c, f, stamp);
+    if(!ObstacleCounts(c, *sb, *ev) || !MakeParts(ev, -1, c.group, f)) return false;
+    const double tol = 1e2 * LENGTH_EPS;
+    const bool apart = (c.type == Constraint::Type::OVERLAP_APART);
+    const double g = apart ? max(max(0.0, c.valA), 10 * tol) : max(0.0, c.valA);
+    Vector blo = sb->geom.Lo(), bhi = sb->geom.Hi();
+    bool broken = false;
+    for(size_t p = 0; p < ev->parts.size(); p++) {
+        const Side &part = ev->parts[p];
+        double m = NAN;
+        Vector way = Vector::From(0, 0, 0);
+        bool b = false;
+        double near = BoxGap(part.geom.Lo(), part.geom.Hi(), blo, bhi);
+        if(apart && near - g > band) {
+            // Keeps to more than band, as far as its box is: said so.
+            m = near - g;
+            b = true;
+        } else {
+            OverlapVerdict v = JudgePair(c, part, *sb, f, /*remember=*/false, /*dragging=*/false,
+                                         (int)p);
+            if(v.measured) {
+                m = -v.by;
+                if(ways && v.hold) {
+                    // As OverlapMargin has it.
+                    bool more = c.type == Constraint::Type::OVERLAP_APART ||
+                                c.type == Constraint::Type::OVERLAP_NOT_INSIDE;
+                    way = v.contact.n.ScaledBy((more != v.secondFirst) ? 1 : -1);
+                }
+            }
+        }
+        margins->push_back(m);
+        if(ways) ways->push_back(way);
+        if(bound) bound->push_back(b ? 1 : 0);
+        broken = broken || (std::isfinite(m) && m < -tol);
+    }
+    return broken;
 }
 
 namespace {
@@ -1386,6 +1795,10 @@ struct SolveSpaceUI::OverlapKept {
     bool                                        ok = false;
     uint64_t                                    stamp = 0;
     Frame                                       frame;
+    // Of an obstacle's rule, the part of everything that moves that's kept;
+    // and of everything that moves, which finding of it that's of.
+    int                                         part = -1;
+    uint64_t                                    resolved = 0;
     std::shared_ptr<const std::vector<Piece>>   a, b;
     uint64_t                                    aMaking = 0, bMaking = 0;
 };
@@ -1394,16 +1807,41 @@ bool SolveSpaceUI::OverlapSweeps(Constraint::Type type) {
     return type == Constraint::Type::OVERLAP_APART || type == Constraint::Type::OVERLAP_INSIDE;
 }
 
+namespace {
+// A rule's two sides as they're made now, the first of an obstacle's being
+// the part asked for; or false. And of everything that moves, which finding
+// of it that's of.
+bool SidesNow(const Constraint &c, int part, const Frame &f, uint64_t stamp, Side **sa,
+              Side **sb, uint64_t *resolved) {
+    *sa = *sb = NULL;
+    *resolved = 0;
+    *sb = SideOf(c, true, f, stamp);
+    if(!*sb) return false;
+    if(!c.IsObstacleRule()) {
+        *sa = SideOf(c, false, f, stamp);
+        return *sa != NULL;
+    }
+    Everything *ev = EverythingOf(c, f, stamp);
+    if(part < 0 || !ObstacleCounts(c, **sb, *ev) || !MakeParts(ev, part, c.group, f)) {
+        return false;
+    }
+    *sa = &ev->parts[part];
+    *resolved = ev->resolvedAs;
+    return true;
+}
+}
+
 void SolveSpaceUI::OverlapKeep(const Constraint &c, uint64_t stamp,
-                               std::shared_ptr<OverlapKept> *kept) {
+                               std::shared_ptr<OverlapKept> *kept, int part) {
     if(!*kept || kept->use_count() > 1) *kept = std::make_shared<OverlapKept>();
     OverlapKept &k = **kept;
     k.ok = false;
     if(!OverlapSweeps(c.type)) return;
     Frame f = FrameOf(c);
     if(stamp == 0) stamp = StructureStamp();
-    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
-    if(!sa || !sb) return;
+    Side *sa, *sb;
+    if(!SidesNow(c, part, f, stamp, &sa, &sb, &k.resolved)) return;
+    k.part = c.IsObstacleRule() ? part : -1;
     k.a = InOrder(sa);
     k.b = InOrder(sb);
     k.aMaking = sa->making;
@@ -1416,7 +1854,8 @@ void SolveSpaceUI::OverlapKeep(const Constraint &c, uint64_t stamp,
 SolveSpaceUI::OverlapSince SolveSpaceUI::OverlapMeasureSince(const Constraint &c,
                                                              const OverlapKept &was,
                                                              uint64_t stamp, Vector across,
-                                                             double own) {
+                                                             double own, int part,
+                                                             double band) {
     OverlapSince r = {};
     r.margin = r.gap = r.gapBack = NAN;
     r.way = Vector::From(0, 0, 0);
@@ -1424,8 +1863,13 @@ SolveSpaceUI::OverlapSince SolveSpaceUI::OverlapMeasureSince(const Constraint &c
     Frame f = FrameOf(c);
     if(stamp == 0) stamp = StructureStamp();
     if(was.stamp != stamp || !was.frame.Same(f)) return r;
-    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
-    if(!sa || !sb) return r;
+    if(c.IsObstacleRule() && was.part != part) return r;
+    Side *sa, *sb;
+    uint64_t resolved;
+    if(!SidesNow(c, part, f, stamp, &sa, &sb, &resolved)) return r;
+    // Of everything that moves, found again since, its parts aren't what
+    // they were.
+    if(c.IsObstacleRule() && resolved != was.resolved) return r;
     // Neither made again since, nothing's moved.
     bool bSame = (sb->making == was.bMaking);
     if(sa->making == was.aMaking && bSame) return r;
@@ -1455,7 +1899,15 @@ SolveSpaceUI::OverlapSince SolveSpaceUI::OverlapMeasureSince(const Constraint &c
     // it must, and it's only asked whether it's broken, it isn't.
     double moved = MostMoved(*aWas, aNow);
     if(moved <= tol) return r;
-    if(std::isfinite(own) && own - moved > tol) return r;
+    if(std::isnan(band)) {
+        if(std::isfinite(own) && own - moved > tol) return r;
+    } else if(std::isfinite(own) && own - moved > band) {
+        // Asked how much it keeps to, which is at least that: said so.
+        r.measured = true;
+        r.bound = true;
+        r.margin = own - moved;
+        return r;
+    }
     const Geometry &GB = sb->geom;
     if(GB.nodes.empty()) return r;
     MakeSwept(*aWas, aNow, f.flat, &S);
@@ -1532,6 +1984,42 @@ SolveSpaceUI::OverlapSince SolveSpaceUI::OverlapMeasureSince(const Constraint &c
     return r;
 }
 
+// Of an obstacle's rule, which part of everything that moves a line or curve
+// is of; or -1.
+static int ObstaclePartWith(const Constraint &c, hEntity he, uint64_t stamp) {
+    Everything *ev = EverythingOf(c, FrameOf(c), stamp);
+    for(size_t p = 0; p < ev->parts.size(); p++) {
+        const std::vector<hEntity> &curves = ev->parts[p].curves;
+        if(std::binary_search(curves.begin(), curves.end(), he,
+                              [](hEntity a, hEntity b) { return a.v < b.v; })) {
+            return (int)p;
+        }
+    }
+    return -1;
+}
+
+// What an obstacle of the group is made from, its parameters, each held at
+// what it is now, while the rule's held, as a stop.
+static void HoldObstacleStill(Constraint *c, hGroup hg, uint64_t stamp) {
+    c->overlapHeld.clear();
+    Side *sb = SideOf(*c, true, FrameOf(*c), stamp);
+    if(!sb) return;
+    std::vector<hParam> params;
+    std::function<void(hEntity)> of = [&](hEntity h) {
+        Entity *e = SK.entity.FindByIdNoOops(h);
+        if(!e || e->group != hg) return;
+        for(int i = 0; i < 8; i++) if(e->param[i].v) params.push_back(e->param[i]);
+        for(int i = 0; i < MAX_POINTS_IN_ENTITY; i++) if(e->point[i].v) of(e->point[i]);
+        if(e->normal.v) of(e->normal);
+        if(e->distance.v) of(e->distance);
+    };
+    for(hEntity h : sb->curves) of(h);
+    Once(&params);
+    for(hParam hp : params) {
+        if(Param *p = SK.param.FindByIdNoOops(hp)) c->overlapHeld.push_back({ hp, p->val });
+    }
+}
+
 // Held, as a stop, wherever a solve breaks one: a place on each where they'd
 // touch, held there, and solved again, in rounds, as many as it takes, up to
 // so many. Where that can't be solved, or still breaks one, while dragging,
@@ -1543,7 +2031,12 @@ void SolveSpaceUI::EnforceOverlapRules(hGroup hg, bool andFindFree) {
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.IsOverlapRule() || c.reference) continue;
         if(stamp == 0) stamp = StructureStamp();
-        // Only one that something of this group is of, which can move.
+        // Only one that something of this group is of, which can move; as
+        // everything that moves in the group is, of an obstacle's.
+        if(c.IsObstacleRule()) {
+            if(OverlapParts(c, stamp) > 0) rules.push_back(c.h);
+            continue;
+        }
         Frame f = FrameOf(c);
         bool moves = false;
         for(bool second : { false, true }) {
@@ -1582,26 +2075,55 @@ void SolveSpaceUI::EnforceOverlapRules(hGroup hg, bool andFindFree) {
         std::vector<std::pair<hConstraint, std::vector<ConstraintBase::OverlapContact>>> was;
         for(hConstraint hc : rules) {
             Constraint *c = SK.GetConstraint(hc);
-            OverlapVerdict v = JudgeOverlap(*c, /*remember=*/false, dragging, stamp);
-            if(!v.measured || !v.hold) continue;
-            // Broken, or held but more than it must be, as where what's held
-            // curves away: held as it is now, where it's held already, the
-            // way across much the same, or else held there too.
-            bool loose = !v.broken && v.slack > tol && !c->overlapContacts.empty();
-            if(!v.broken && !loose) continue;
-            int at = -1;
-            for(size_t i = 0; i < c->overlapContacts.size(); i++) {
-                const ConstraintBase::OverlapContact &oc = c->overlapContacts[i];
-                if(oc.b.entity == v.contact.b.entity && oc.n.Dot(v.contact.n) > 0.9) at = (int)i;
-            }
-            if(at < 0 && (!v.broken || c->overlapContacts.size() >= (size_t)MOST)) continue;
-            if(at >= 0 && same(c->overlapContacts[at], v.contact)) continue;
-            was.push_back({ hc, c->overlapContacts });
-            if(at >= 0) {
-                c->overlapContacts[at] = v.contact;
+            // Of an obstacle's, each part of everything that moves, each held
+            // where it touches, the same round; of any other, the rule.
+            std::vector<OverlapVerdict> verdicts;
+            std::vector<int> partOf;
+            if(c->IsObstacleRule()) {
+                int parts = OverlapParts(*c, stamp);
+                for(int p = 0; p < parts; p++) {
+                    verdicts.push_back(JudgeObstacle(*c, /*remember=*/false, dragging, stamp, p,
+                                                     VERY_POSITIVE, NULL));
+                    partOf.push_back(p);
+                }
             } else {
-                c->overlapContacts.push_back(v.contact);
+                verdicts.push_back(JudgeOverlap(*c, /*remember=*/false, dragging, stamp));
+                partOf.push_back(-1);
             }
+            bool changed = false;
+            std::vector<ConstraintBase::OverlapContact> before = c->overlapContacts;
+            for(size_t j = 0; j < verdicts.size(); j++) {
+                const OverlapVerdict &v = verdicts[j];
+                if(!v.measured || !v.hold) continue;
+                // Broken, or held but more than it must be, as where what's
+                // held curves away: held as it is now, where it's held
+                // already, the way across much the same, or else held there
+                // too; of an obstacle's, by the same part.
+                bool loose = !v.broken && v.slack > tol && !c->overlapContacts.empty();
+                if(!v.broken && !loose) continue;
+                int at = -1;
+                for(size_t i = 0; i < c->overlapContacts.size(); i++) {
+                    const ConstraintBase::OverlapContact &oc = c->overlapContacts[i];
+                    if(oc.b.entity != v.contact.b.entity || oc.n.Dot(v.contact.n) <= 0.9) continue;
+                    if(partOf[j] >= 0 && ObstaclePartWith(*c, oc.a.entity, stamp) != partOf[j]) {
+                        continue;
+                    }
+                    at = (int)i;
+                }
+                if(at < 0 && (!v.broken || c->overlapContacts.size() >= (size_t)MOST)) continue;
+                if(at >= 0 && same(c->overlapContacts[at], v.contact)) continue;
+                changed = true;
+                if(at >= 0) {
+                    c->overlapContacts[at] = v.contact;
+                } else {
+                    c->overlapContacts.push_back(v.contact);
+                }
+            }
+            if(!changed) continue;
+            was.push_back({ hc, before });
+            // An obstacle held where it is, so that it's what moves that the
+            // stop holds back, never the obstacle.
+            if(c->IsObstacleRule()) HoldObstacleStill(c, hg, stamp);
         }
         if(was.empty()) break;
         std::vector<double> before;

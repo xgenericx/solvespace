@@ -526,6 +526,9 @@ void GraphicsWindow::ClearPending(bool scheduleShowTW) {
     pending.points.Clear();
     pending.requests.Clear();
     pending = {};
+    // And the push brush, if it was pushing, gone, or left; and waiting to
+    // push again.
+    if(pushBrush.circle.v) EndBrushPush();
     if(scheduleShowTW) {
         SS.ScheduleShowTW();
     }
@@ -1100,6 +1103,13 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
             break;
 
         case MouseEvent::Type::SCROLL_VERT:
+            // With the push brush, its size, unless it's to zoom.
+            if(!event.controlDown && (pushBrush.circle.v ||
+               (pending.operation == Pending::COMMAND &&
+                pending.command == Command::PUSH_BRUSH))) {
+                SizePushBrush(event.shiftDown ? event.scrollDelta / 10 : event.scrollDelta);
+                break;
+            }
             this->MouseScroll(event.shiftDown ? event.scrollDelta / 10 : event.scrollDelta);
             break;
 
@@ -1341,6 +1351,10 @@ void GraphicsWindow::MouseLeftDown(double mx, double my, bool shiftDown, bool ct
                     SS.PickImageFitPoint(v, hover.body ? Entity::NO_ENTITY : hover.entity);
                     break;
 
+                case Command::PUSH_BRUSH:
+                    BeginBrushPush(PushBrushAt(mouse));
+                    break;
+
                 case Command::COMMENT: {
                     ClearSuper();
                     Constraint c = {};
@@ -1528,6 +1542,8 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
         case Pending::DRAGGING_CONSTRAINT:
         case Pending::DRAGGING_NORMAL:
         case Pending::DRAGGING_RADIUS:
+            // The push brush, let go with Shift, left where it is.
+            if(pushBrush.circle.v) pushBrush.leave = shiftDown;
             if(!hoverWasSelectedOnMousedown) {
                 // And then clear the selection again, since they
                 // probably didn't want that selected if they just
@@ -1980,6 +1996,111 @@ void GraphicsWindow::MouseScroll(double zoomMultiplyer) {
     //     scale * a * b != scale * (a+b)
     // So this constant is ln(1.2) = 0.1823216 to make the default zoom 1.2x
     ZoomToMouse(zoomMultiplyer);
+}
+
+static const char *PushBrushSays() {
+    return _("press and drag into the moves to push them; scroll to size the brush, "
+             "Ctrl to zoom; Shift as it's let go leaves a post; Esc to stop");
+}
+
+void GraphicsWindow::StartPushBrush() {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || !g->PosesMove()) {
+        Error(_("The push brush pushes the moves between poses: in pose mode, with two "
+                "poses or more, and none being edited."));
+        return;
+    }
+    ClearSuper();
+    // To begin with, about so big on the screen.
+    if(!(pushBrush.radius > 0)) pushBrush.radius = 30 / scale;
+    pending.operation = Pending::COMMAND;
+    pending.command = Command::PUSH_BRUSH;
+    pending.description = PushBrushSays();
+    SS.ScheduleShowTW();
+    Invalidate();
+}
+
+Vector GraphicsWindow::PushBrushAt(Point2d mouse) {
+    Vector at = UnProjectPoint(mouse);
+    if(LockedInWorkplane()) at = at.ProjectInto(ActiveWorkplane());
+    return at;
+}
+
+bool GraphicsWindow::BeginBrushPush(Vector at) {
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    if(!g || !g->PosesMove()) return false;
+    if(!(pushBrush.radius > 0)) pushBrush.radius = 30 / scale;
+    // Undone, all of it, as one, back to before it was pressed.
+    SS.UndoRemember();
+    hRequest hr = AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
+    Request *r = SK.GetRequest(hr);
+    r->obstacle = Request::OBSTACLE;
+    r->obstacleClearance = 0;
+    // Made again as an obstacle, with what it keeps; then put there.
+    SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
+    SK.GetEntity(hr.entity(1))->PointForceTo(at);
+    SK.GetEntity(hr.entity(32))->NormalForceTo(Quaternion::From(projRight, projUp));
+    SK.GetEntity(hr.entity(64))->DistanceForceTo(pushBrush.radius);
+    pushBrush.circle = hr;
+    pushBrush.leave = false;
+    // Dragged by its centre, as a point is, from now on, which a drag of a
+    // prod pushes the poses for.
+    hEntity centre = hr.entity(1);
+    pending.points.Clear();
+    pending.operation = Pending::DRAGGING_POINTS;
+    pending.points.Add(&centre);
+    pending.description = PushBrushSays();
+    SS.MarkGroupDirty(activeGroup);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    SS.StartProdDrag({ centre });
+    if(!SS.prodDrag.active) {
+        // Nothing it could push, as when nothing moves: as it was before,
+        // with nothing to undo, and waiting to push again.
+        SS.UndoUndo();
+        SS.UndoClearStack(&SS.redo);
+        SS.UndoEnableMenus();
+        pushBrush.circle = {};
+        pending.operation = Pending::COMMAND;
+        pending.command = Command::PUSH_BRUSH;
+        pending.description = PushBrushSays();
+        return false;
+    }
+    return true;
+}
+
+void GraphicsWindow::EndBrushPush() {
+    hRequest hr = pushBrush.circle;
+    bool leave = pushBrush.leave;
+    pushBrush.circle = {};
+    pushBrush.leave = false;
+    if(!hr.v || !SK.request.FindByIdNoOops(hr)) return;
+    if(leave) {
+        // Left where it is, as a post: fixed there, of its size.
+        hEntity centre = hr.entity(1), circle = hr.entity(0);
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, centre, Entity::NO_ENTITY,
+                              Entity::NO_ENTITY);
+        hConstraint d = Constraint::Constrain(Constraint::Type::DIAMETER, Entity::NO_ENTITY,
+                                              Entity::NO_ENTITY, circle);
+        if(Constraint *c = SK.constraint.FindByIdNoOops(d)) c->valA = 2 * pushBrush.radius;
+    } else {
+        SK.request.RemoveById(hr);
+    }
+    SS.MarkGroupDirty(activeGroup);
+    // And waiting to push again.
+    pending.operation = Pending::COMMAND;
+    pending.command = Command::PUSH_BRUSH;
+    pending.description = PushBrushSays();
+}
+
+void GraphicsWindow::SizePushBrush(double steps) {
+    pushBrush.radius *= exp(0.1823216 * steps);
+    pushBrush.radius = max(pushBrush.radius, 2 / scale);
+    // Pushing, the obstacle the size it's now.
+    if(pushBrush.circle.v && SK.request.FindByIdNoOops(pushBrush.circle)) {
+        SK.GetEntity(pushBrush.circle.entity(64))->DistanceForceTo(pushBrush.radius);
+        SS.MarkGroupDirty(activeGroup);
+    }
+    Invalidate();
 }
 
 void GraphicsWindow::MouseLeave() {

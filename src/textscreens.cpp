@@ -1013,6 +1013,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         if(!c.HasLabel() || c.type == Constraint::Type::COMMENT) continue;
+        if(c.IsObstacleRule()) continue;
         // In pose mode, showing only what drives the move, just those; and
         // showing only what has an alias, just those.
         bool driving = posing && c.DrivesChosenMove();
@@ -1686,6 +1687,8 @@ list_items:
             // A rigid body once, by the one that's labelled, with how many
             // points it holds.
             if(c.type == Constraint::Type::RIGID && c.ptA != c.entityA) continue;
+            // Not what an obstacle keeps by itself, shown with the obstacle.
+            if(c.IsObstacleRule()) continue;
             std::string s = c.DescriptionString();
             if(c.type == Constraint::Type::RIGID) {
                 int points = 1;
@@ -2099,6 +2102,21 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::CONSTRAINT_ALIAS:
             SS.SetConstraintAlias(edit.constraint, s);
+            break;
+
+        case Edit::OBSTACLE_CLEARANCE:
+        case Edit::OBSTACLE_DEFAULT:
+            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                double v = SS.ExprToMm(e);
+                if(!(v >= 0) || !std::isfinite(v)) {
+                    Error(_("A clearance can't be less than none."));
+                } else if(edit.meaning == Edit::OBSTACLE_DEFAULT) {
+                    SS.obstacleClearance = v;
+                } else {
+                    SS.SetObstacleClearance(edit.request.entity(0), v);
+                    SS.GenerateAll();
+                }
+            }
             break;
 
         case Edit::POSE_ALIAS:

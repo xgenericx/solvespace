@@ -25,6 +25,8 @@ const Style::Default Style::Defaults[] = {
     { { DIM_SOLID },    "DimSolid",     RGBf(0.1, 0.1, 0.1), 1.0, 0, true,  StipplePattern::CONTINUOUS },
     { { HIDDEN_EDGE },  "HiddenEdge",   RGBf(0.8, 0.8, 0.8), 1.0, 1, true,  StipplePattern::DASH },
     { { OUTLINE },      "Outline",      RGBf(0.8, 0.8, 0.8), 3.0, 5, true,  StipplePattern::CONTINUOUS },
+    { { OBSTACLE },     "Obstacle",     RGBf(1.0, 0.45, 0.1), 2.0, 0, false, StipplePattern::CONTINUOUS },
+    { { WORK_AREA },    "WorkArea",     RGBf(0.2, 0.6, 1.0), 1.5, 0, false, StipplePattern::DASH },
     { { 0 },            NULL,           RGBf(0.0, 0.0, 0.0), 0.0, 0, true,  StipplePattern::CONTINUOUS }
 };
 
@@ -377,9 +379,14 @@ hStyle Style::ForEntity(hEntity he) {
         return e->style;
     }
 
-    // Otherwise, we use the default rules.
+    // Otherwise, we use the default rules: an obstacle, or a work area, as
+    // one, in whichever group.
     hStyle hs;
-    if(e->group != SS.GW.activeGroup) {
+    if(e->obstacle == Request::OBSTACLE) {
+        hs.v = OBSTACLE;
+    } else if(e->obstacle == Request::WORK_AREA) {
+        hs.v = WORK_AREA;
+    } else if(e->group != SS.GW.activeGroup) {
         hs.v = INACTIVE_GRP;
     } else if(e->construction) {
         hs.v = CONSTRUCTION;

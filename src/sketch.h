@@ -677,6 +677,15 @@ public:
     hStyle      style;
 
     bool        construction;
+    // Whether it's an obstacle: of what's round the mechanism, as a post or
+    // a fixture, which everything that moves must keep out of; or a work
+    // area, which everything that moves must keep inside. Either way not of
+    // the mechanism, nor of any solid. And how far clear of it, or in from
+    // its edge, the mechanism must keep: as configured when it was made one,
+    // or as given since; kept with it, so that the file says it.
+    enum { OBSTACLE = 1, WORK_AREA = 2 };
+    int         obstacle;
+    double      obstacleClearance;
 
     std::string str;
     std::string font;
@@ -871,7 +880,7 @@ public:
     // the base class, MSVC2013 will default-initialize it, leaving
     // POD members with indeterminate value.
     Entity() : EntityBase({}), forceHidden(), actPoint(), actNormal(),
-        actDistance(), actVisible(), style(), construction(),
+        actDistance(), actVisible(), style(), construction(), obstacle(),
         beziers(), edges(), edgesChordTol(), screenBBox(), screenBBoxOf(), screenBBoxAhead() {};
 
     // A linked entity that was hidden in the source file ends up hidden
@@ -889,6 +898,8 @@ public:
 
     hStyle      style;
     bool        construction;
+    // As its request is, an obstacle or a work area, or neither.
+    int         obstacle;
 
     SBezierList beziers;
     SEdgeList   edges;
@@ -1110,6 +1121,16 @@ public:
     // out of pose mode, or till that's known.
     int         wholeBody;
     int         wholeBody2;
+    // Nonzero if it's what an obstacle keeps by itself, in a group in pose
+    // mode, not made by hand: an overlap rule that everything that moves in
+    // its group, as the first thing, keeps out of the obstacle, entityB, or
+    // inside a work area, by its clearance; and a prod, so that dragged, the
+    // obstacle pushes the poses. One for each line or curve of the obstacle,
+    // of which just one, the first of a closed loop, counts. Made again from
+    // the obstacles whenever they change, and so not saved, nor shown, nor
+    // copied.
+    int         obstacleRule;
+    bool IsObstacleRule() const { return obstacleRule != 0; }
     // Whether it's locked against a drag that shapes a pose: kept as it is,
     // however it takes part in the moves, so that the drag changes the rest;
     // as a joint that drives the moves, which a drag would otherwise turn, or
@@ -1177,6 +1198,10 @@ public:
         double         offset;
     };
     std::vector<OverlapContact> overlapContacts;
+    // And of an obstacle's, while it's held so, what the obstacle's made from
+    // in the group, each parameter at what it was, held there too, so that
+    // what moves is held back, and the obstacle never pushed. Likewise.
+    std::vector<std::pair<hParam, double>> overlapHeld;
     // And whether it's broken now, as last measured, by how much; and where
     // it's shown, between the nearest places on the two, or where it's broken.
     bool        overlapBroken;
@@ -1258,6 +1283,7 @@ public:
             poseSoftOn == c.poseSoftOn && poseSoftOff == c.poseSoftOff &&
             reshapesPoses == c.reshapesPoses &&
             wholeBody == c.wholeBody && wholeBody2 == c.wholeBody2 &&
+            obstacleRule == c.obstacleRule &&
             maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
             designVar == c.designVar && signedValue == c.signedValue;
     }
@@ -1480,6 +1506,8 @@ public:
         DIM_SOLID      = 13,
         HIDDEN_EDGE    = 14,
         OUTLINE        = 15,
+        OBSTACLE       = 16,
+        WORK_AREA      = 17,
 
         FIRST_CUSTOM   = 0x100
     };
@@ -1640,6 +1668,9 @@ public:
     std::string font;
     Platform::Path file;
     bool        construction;
+    // And as an obstacle, as its request is.
+    int         obstacle;
+    double      obstacleClearance;
 
     Vector      point[MAX_POINTS_IN_ENTITY];
     double      distance;

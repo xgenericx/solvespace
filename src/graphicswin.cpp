@@ -146,6 +146,9 @@ const MenuEntry Menu[] = {
 { 1, N_("Snap to Imag&e"),              Command::SNAP_TO_IMAGE,    0,       KC, mReq   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("To&ggle Construction"),        Command::CONSTRUCTION,     'g',     KN, mReq   },
+{ 1, N_("Toggle Obstac&le"),            Command::OBSTACLE,         0,       KN, mReq   },
+{ 1, N_("Toggle Work Area"),            Command::WORK_AREA,        0,       KN, mReq   },
+{ 1, N_("Push Brush"),                  Command::PUSH_BRUSH,       0,       KN, mReq   },
 { 1, N_("Ta&ngent Arc at Point"),       Command::TANGENT_ARC,      S|'a',   KN, mReq   },
 { 1, N_("Split Curves at &Intersection"), Command::SPLIT_CURVES,   'i',     KN, mReq   },
 
@@ -1536,6 +1539,27 @@ c:
             SS.GW.ClearSelection();
             break;
         }
+
+        // Lines and curves made obstacles, or work areas, of what's round the
+        // mechanism; or made not, if they all are already.
+        case Command::OBSTACLE:
+        case Command::WORK_AREA: {
+            SS.GW.GroupSelection();
+            std::vector<hEntity> of;
+            for(int i = 0; i < SS.GW.gs.entities; i++) of.push_back(SS.GW.gs.entity[i]);
+            int kind = (id == Command::OBSTACLE) ? Request::OBSTACLE : Request::WORK_AREA;
+            if(!SS.ToggleObstacles(of, kind)) {
+                Error(_("Select the lines, circles, arcs or splines to make %s, or not."),
+                      (id == Command::OBSTACLE) ? _("obstacles") : _("work areas"));
+                break;
+            }
+            SS.GW.ClearSelection();
+            break;
+        }
+
+        case Command::PUSH_BRUSH:
+            SS.GW.StartPushBrush();
+            break;
 
         case Command::SPLIT_CURVES:
             SS.GW.SplitLinesOrCurves();

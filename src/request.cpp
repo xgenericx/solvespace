@@ -133,6 +133,7 @@ void Request::Generate(EntityList *entity, ParamList *param)
     e.style = style;
     e.workplane = workplane;
     e.construction = construction;
+    e.obstacle = obstacle;
     e.str = str;
     e.font = font;
     e.file = file;
@@ -148,6 +149,7 @@ void Request::Generate(EntityList *entity, ParamList *param)
         p.group = group;
         p.style = style;
         p.construction = e.construction;
+        p.obstacle = e.obstacle;
         if(workplane == Entity::FREE_IN_3D) {
             p.type = Entity::Type::POINT_IN_3D;
             // params for x y z
@@ -170,6 +172,7 @@ void Request::Generate(EntityList *entity, ParamList *param)
         n.group = group;
         n.style = style;
         n.construction = e.construction;
+        n.obstacle = e.obstacle;
         if(workplane == Entity::FREE_IN_3D) {
             n.type = Entity::Type::NORMAL_IN_3D;
             n.param[0] = AddParam(param, h.param(32+0));
