@@ -63,6 +63,10 @@ public:
     bool                region = false;
     bool                allEdge = false;
     int                 loops = 0;
+    // Or what's in any of its loops, each filled on its own, even-odd, is in
+    // it, none a hole in another: as what each piece of something sweeps
+    // through, which may overlap.
+    bool                anyLoop = false;
     std::vector<Piece>  pieces;
 
     // The tree: each node a box, either round two others, or round pieces.

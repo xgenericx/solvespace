@@ -281,6 +281,13 @@ int Crossings(const Piece &pc, Vector p) {
             return n;
         }
         case K::ARC: {
+            // A whole circle, round its centre in the plane: crossed an odd
+            // number of times from inside it, and an even number from
+            // outside it, however it's crossed.
+            if(pc.t1 - pc.t0 >= 2 * PI - 1e-12) {
+                double dx = p.x - pc.c.x, dy = p.y - pc.c.y;
+                return (dx * dx + dy * dy < pc.r * pc.r) ? 1 : 0;
+            }
             // In parts that only go up, or down: split where it turns.
             std::vector<double> at = { pc.t0 };
             double turn = atan2(pc.v.y, pc.u.y);
@@ -612,13 +619,14 @@ void Geometry::FindOutward() {
     }
     std::vector<int> depth(loops, 0);
     std::vector<char> in;
-    for(int l = 0; l < loops; l++) {
+    for(int l = 0; l < loops && !anyLoop; l++) {
         if(!seen[l]) continue;
         Inside(on[l], &in);
         for(int m = 0; m < loops; m++) if(m != l && in[m]) depth[l]++;
     }
     // Going round the way that area's more than nothing, out's to the right;
-    // and the other way, of what's in another, as a hole is.
+    // and the other way, of what's in another, as a hole is, unless each is
+    // filled on its own.
     for(Piece &pc : pieces) {
         if(pc.loop < 0) continue;
         double a = area[pc.loop];
@@ -674,6 +682,28 @@ bool Geometry::Inside(Vector p, std::vector<char> *inLoop) const {
     if(inLoop) inLoop->assign(loops, 0);
     if(!flat || nodes.empty()) return false;
     bool in = false;
+    // Of each filled on its own, those crossed an odd number of times so
+    // far: as few as a line crosses, kept as a list, the first of them here.
+    int few[16], nFew = 0;
+    std::vector<int> more;
+    auto flip = [&](int l) {
+        for(int i = 0; i < nFew; i++) {
+            if(few[i] != l) continue;
+            few[i] = few[--nFew];
+            return;
+        }
+        for(size_t i = 0; i < more.size(); i++) {
+            if(more[i] != l) continue;
+            more[i] = more.back();
+            more.pop_back();
+            return;
+        }
+        if(nFew < 16) {
+            few[nFew++] = l;
+        } else {
+            more.push_back(l);
+        }
+    };
     int stack[128], top = 0;
     stack[top++] = 0;
     while(top > 0) {
@@ -687,6 +717,7 @@ bool Geometry::Inside(Vector p, std::vector<char> *inLoop) const {
                 if(Crossings(pc, p) % 2 == 1) {
                     in = !in;
                     if(inLoop) (*inLoop)[pc.loop] ^= 1;
+                    if(anyLoop) flip(pc.loop);
                 }
             }
             continue;
@@ -695,7 +726,7 @@ bool Geometry::Inside(Vector p, std::vector<char> *inLoop) const {
         stack[top++] = nd.left;
         stack[top++] = nd.right;
     }
-    return in;
+    return anyLoop ? (nFew > 0 || !more.empty()) : in;
 }
 
 Vector Geometry::OutwardAt(const Hit &h) const {
@@ -887,14 +918,26 @@ Extreme ExtremeGap(const Geometry &A, const Geometry &B, bool outermost, double 
     auto leastOf = [&](const Part &pt) {
         const Piece &pc = A.pieces[pt.piece];
         double least = pt.key - MostSpeed(pc) * (pt.b - pt.a) / 2;
-        if(pc.kind == Piece::Kind::SEGMENT && pt.edge >= 0 &&
-           B.pieces[pt.edge].kind == Piece::Kind::SEGMENT) {
+        if(pc.kind == Piece::Kind::SEGMENT && pt.edge >= 0) {
+            const Piece &e = B.pieces[pt.edge];
             Vector pa = pc.At(pt.a), pb = pc.At(pt.b), x;
-            NearestOn(B.pieces[pt.edge], pa, &x);
-            double da = x.Minus(pa).Magnitude();
-            NearestOn(B.pieces[pt.edge], pb, &x);
-            double db = x.Minus(pb).Magnitude();
-            least = max(least, -max(da, db));
+            if(e.kind == Piece::Kind::SEGMENT) {
+                NearestOn(e, pa, &x);
+                double da = x.Minus(pa).Magnitude();
+                NearestOn(e, pb, &x);
+                double db = x.Minus(pb).Magnitude();
+                least = max(least, -max(da, db));
+            } else if(e.kind == Piece::Kind::ARC && B.flat && e.t1 - e.t0 >= 2 * PI - 1e-12) {
+                // Measured from a whole circle, in the plane, as far from it
+                // as from its centre, but its radius: along a line, that's
+                // least where it's nearest the centre, and most at an end.
+                Vector d = pb.Minus(pa);
+                double dd = d.Dot(d),
+                       s = (dd > 1e-30) ? max(0.0, min(1.0, e.c.Minus(pa).Dot(d) / dd)) : 0,
+                       near = pa.Plus(d.ScaledBy(s)).Minus(e.c).Magnitude(),
+                       far = max(pa.Minus(e.c).Magnitude(), pb.Minus(e.c).Magnitude());
+                least = max(least, -max(e.r - near, far - e.r));
+            }
         }
         return least;
     };
