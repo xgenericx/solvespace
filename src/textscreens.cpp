@@ -933,7 +933,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         Printf(false, "   %Fgarrive at (grey as by default: the joint angles, and what drives it)%E");
         Printf(false, "   %Fgand whether a prod may change its value at %c, as soft (grey as by%E",
                Group::PoseName(SoftShownAt(g)));
-        Printf(false, "   %Fgdefault: what only measures there)%E");
+        Printf(false, "   %Fgdefault: what only measures there, unless it defines it; what's%E");
+        Printf(false, "   %Fglocked is hard)%E");
         // Too many driving or held, as from choosing one to drive before
         // letting another go: which of them could be let go instead. Or, from
         // what walking the move found, whether there are enough: with degrees
@@ -1044,7 +1045,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         bool canSoften = choose && c.CanBeSoftAtPose(softAt);
         bool soft = canSoften && c.SoftAtPose(softAt);
         const char *softBox = canSoften ? (soft ? CHECK_TRUE : CHECK_FALSE) : "";
-        char softColor = (canSoften && soft == c.SoftAtPoseByDefault(softAt)) ? 'g' : 'l';
+        // Grey as by default; and grey if it's locked, which makes it hard.
+        char softColor = (canSoften && (soft == c.SoftAtPoseByDefault(softAt) ||
+                                        c.LockedAgainstProds())) ? 'g' : 'l';
         auto pad = [&](const char *s, int cols, bool shown) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };

@@ -500,6 +500,144 @@ TEST_CASE(prod_leaves_other_motion_sets_alone) {
     CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
 }
 
+// What a dimension measures at each step of the moves, walked with those
+// values.
+static std::vector<double> ValuesAlong(hConstraint hc,
+                                       const std::vector<SolveSpaceUI::PoseOverride> &with = {}) {
+    auto &collect = SS.prodCollect;
+    int last = (G()->PoseCount() - 1) * G()->PoseSteps();
+    collect.on = true;
+    collect.rules.clear();
+    collect.dims = { hc };
+    collect.margin.clear();
+    collect.value.assign(1, std::vector<double>(last + 1, NAN));
+    SolveSpaceUI::PoseWalkResult r;
+    SS.WalkPoseWith(SS.GW.activeGroup, with, &r);
+    std::vector<double> v = collect.value[0];
+    collect = {};
+    return v;
+}
+
+static double Most(const std::vector<double> &v) {
+    double most = -VERY_POSITIVE;
+    for(double x : v) most = max(most, x);
+    return most;
+}
+
+// Locked against drags, it's hard for prods too, at every pose, and can't be
+// made soft: the elbow alone pushes the post clear, the shoulder as it was.
+// What only measures is soft by default, unless it's chosen to define the
+// pose, which makes it hard there by default.
+TEST_CASE(prod_lock_and_defines_make_it_hard) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm(0.85, 0.4, 0.2);
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1));
+    Get(arm.shoulderAngle)->poseLocked = 1;
+    CHECK_TRUE(!Get(arm.shoulderAngle)->SoftAtPose(1));
+    int was = Get(arm.shoulderAngle)->poseSoftOn;
+    SS.SetPoseSoft(arm.shoulderAngle, 2, true);
+    CHECK_TRUE(Get(arm.shoulderAngle)->poseSoftOn == was);
+    double shoulder = Get(arm.shoulderAngle)->poseValue[1],
+           elbow = Get(arm.elbowAngle)->poseValue[1];
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(EXACT(Get(arm.shoulderAngle)->poseValue[1] == shoulder));
+    CHECK_TRUE(fabs(Get(arm.elbowAngle)->poseValue[1] - elbow) > 0.1);
+
+    CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1) && Get(arm.tipY)->SoftAtPose(1));
+    SS.SetPoseDefines(arm.tipX, 1, true);
+    CHECK_TRUE(!Get(arm.tipX)->SoftAtPose(1) && Get(arm.tipY)->SoftAtPose(1));
+    CHECK_TRUE(Get(arm.tipX)->SoftAtPose(2));
+}
+
+// Another rule, broken somewhere along the moves before the prod's dragged,
+// is no worse after: broken by no more than it was at its worst, wherever it's
+// broken along the moves now.
+TEST_CASE(prod_keeps_the_broken_no_worse) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    // A second post, kept apart from too, that the tip goes through from B to
+    // C, near C, nine tenths of the way: the shoulder at 87, the elbow at 12.
+    double a1 = 87 * PI / 180, a2 = 99 * PI / 180;
+    Vector at = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
+    hRequest other = Post(at, 0.6);
+    hConstraint apart = Rule(Constraint::Type::OVERLAP_APART, arm.tip, other.entity(0), 0, false);
+    std::vector<double> before = MarginsAlong(apart);
+    CHECK_TRUE(Least(before) < -0.1);
+
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    std::vector<double> after = MarginsAlong(apart);
+    CHECK_TRUE(Least(after) >= Least(before) - 1e-3);
+}
+
+// What only measures stays within its limits all along the moves: of how
+// far the tip reaches from the shoulder, which goes as the elbow does, the
+// least or the most, whichever pushing the prod clear takes further past
+// where it went before, limited to half as far, isn't taken past that.
+TEST_CASE(prod_keeps_limits) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm();
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    hConstraint reach = AddConstraint(Constraint::Type::PT_PT_DISTANCE, arm.shoulder, arm.tip,
+                                      {}, {}, 0);
+    Get(reach)->reference = true;
+    Get(reach)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Get(reach)->HasAllPoses());
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    struct Way {
+        hConstraint c;
+        bool        most;
+        double      was, pushed;
+    } ways[2] = { { reach, true }, { reach, false } };
+    auto extreme = [&](const Way &w) {
+        std::vector<double> v = ValuesAlong(w.c);
+        if(w.most) return Most(v);
+        for(double &x : v) x = -x;
+        return -Most(v);
+    };
+    for(Way &w : ways) w.was = extreme(w);
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    Way *furthest = NULL;
+    for(Way &w : ways) {
+        w.pushed = extreme(w);
+        double past = w.most ? w.pushed - w.was : w.was - w.pushed;
+        if(!furthest || past > (furthest->most ? furthest->pushed - furthest->was
+                                               : furthest->was - furthest->pushed)) {
+            furthest = &w;
+        }
+    }
+    double past = furthest->most ? furthest->pushed - furthest->was
+                                 : furthest->was - furthest->pushed;
+    CHECK_TRUE(past > 0.1);
+    SS.UndoUndo();
+
+    double limit = (furthest->was + furthest->pushed) / 2;
+    Constraint *c = Get(furthest->c);
+    c->limits = furthest->most ? Constraint::LIMIT_MAX : Constraint::LIMIT_MIN;
+    (furthest->most ? c->limitMax : c->limitMin) = limit;
+    bool cleared = SS.PushProdsClear(hg);
+    double now = extreme(*furthest);
+    CHECK_TRUE(furthest->most ? now <= limit + 1e-6 : now >= limit - 1e-6);
+    // Kept within it, cleared still, another way; or if there's none, not
+    // changed at all.
+    if(cleared) {
+        CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    } else {
+        CHECK_EQ_EPS(now, furthest->was);
+    }
+}
+
 // How long pushing a prod clear takes, and how many walks of the moves, run
 // only with PROD_TIMING set: for each of the cases above.
 TEST_CASE(prod_timing) {

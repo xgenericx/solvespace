@@ -1228,7 +1228,13 @@ void SolveSpaceUI::SetPoseDefines(hConstraint hc, int index, bool defines) {
 // nothing to solve again.
 void SolveSpaceUI::SetPoseSoft(hConstraint hc, int index, bool soft) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || !c->CanBeSoftAtPose(index) || c->SoftAtPose(index) == soft) return;
+    if(!c || !c->CanBeSoftAtPose(index)) return;
+    if(soft && c->LockedAgainstProds()) {
+        Message(_("%s is locked against drags, and so against prods too: it's hard at "
+                  "every pose. Unlock it to make it soft."), c->Name().c_str());
+        return;
+    }
+    if(c->SoftAtPose(index) == soft) return;
     UndoRemember();
     c = SK.GetConstraint(hc);
     int bit = 1 << SK.GetGroup(c->group)->PoseRoot(index);

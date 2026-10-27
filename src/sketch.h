@@ -1109,6 +1109,8 @@ public:
     // changes it. Not part of any motion set, nor of the moves.
     int         poseLocked;
     bool LockedWhileShaping() const;
+    // Locked so, it's locked against prods too, which drag the poses.
+    bool LockedAgainstProds() const { return poseLocked && CanBePosed(); }
     // Whether it was added to drive the moves from how the group was dragged
     // between its poses, rather than by hand. It drives every move, as a
     // joint angle does, from its value in one pose to that in the next, which

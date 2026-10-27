@@ -1450,9 +1450,23 @@ public:
         hGroup                      group;
         std::vector<Soft>           soft;
         std::vector<Hard>           hard;
-        // The prods, and the other rules, which held all along the moves at
-        // the start, and so are held still.
+        // The prods, and the other rules, which are kept as they were.
         std::vector<hConstraint>    prods, kept;
+        // A dimension's least or most, kept at each step where it only
+        // measures.
+        struct Limit {
+            hConstraint c;
+            int         which;
+        };
+        std::vector<Limit>          limits;
+        // Of the prods, then the other rules, then the limits, as rows, at
+        // each step, what each must keep to: a prod, a little more than just
+        // what it must; another, the same, or if it didn't at the start,
+        // what it did, so that it's no worse. And which steps are kept so,
+        // no worse, which may be let go of while the prods are first pushed
+        // clear, and then kept.
+        std::vector<std::vector<double>> floor;
+        std::vector<std::vector<char>>   relaxed;
         // The soft values as they were at the start, and as found last.
         std::vector<double>         from, now;
         // The steps of each rule, by its place in prods then kept, that are

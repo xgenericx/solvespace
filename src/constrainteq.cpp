@@ -524,15 +524,29 @@ bool ConstraintBase::DefinesPose(int index) const {
 // Any dimension with a value at every pose; not a design variable, which is
 // the mechanism's, the same at every pose, nor an overlap rule, which is what
 // a prod keeps.
+// Nor one that a move to or from the pose goes from or to its value there,
+// while the other only measures it there; changed, the two moves would come
+// to the pose otherwise. Of a pose linked to others, at any of them.
 bool ConstraintBase::CanBeSoftAtPose(int index) const {
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || index < 0 || index >= g->PoseCount() || !HasAllPoses()) return false;
-    return !designVar && !IsOverlapRule() && HasLabel() && type != Type::COMMENT;
+    if(designVar || IsOverlapRule() || !HasLabel() || type == Type::COMMENT) return false;
+    int n = g->PoseCount();
+    for(int q : g->PoseLinked(index)) {
+        bool into = q >= 1, from = q + 1 < n;
+        int in = into ? PoseStateIn(q) : -1, out = from ? PoseStateIn(q + 1) : -1;
+        bool inUses = in == POSE_DRIVES,
+             outUses = out == POSE_DRIVES || (out == POSE_HELD && reference);
+        if((inUses && out == POSE_FREE) || (outUses && in == POSE_FREE)) return false;
+    }
+    return true;
 }
 
 // By default, soft only where it only measures: free in the move to the
 // pose, and in the move from it. What drives a move, or is held through it,
-// is what the pose is taught as.
+// is what the pose is taught as; and so is what only measures, if it's
+// chosen as part of what the pose is, but for a joint angle, which is so by
+// default only to tell which way it's bent.
 bool ConstraintBase::SoftAtPoseByDefault(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
     Group *g = SK.GetGroup(group);
@@ -540,11 +554,13 @@ bool ConstraintBase::SoftAtPoseByDefault(int index) const {
         if(to < 1 || to >= g->PoseCount()) continue;
         if(PoseStateIn(to) != POSE_FREE) return false;
     }
-    return true;
+    return IsJointAngle() || !DefinesPose(index);
 }
 
+// And one locked against drags is hard: a prod is a drag too.
 bool ConstraintBase::SoftAtPose(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
+    if(LockedAgainstProds()) return false;
     int bit = 1 << SK.GetGroup(group)->PoseRoot(index);
     if(poseSoftOn & bit) return true;
     if(poseSoftOff & bit) return false;
