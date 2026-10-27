@@ -380,6 +380,61 @@ TEST_CASE(nearest_on) {
     CHECK_TRUE(fails == 0);
 }
 
+// The nearest place on cubics that turn sharply, or back on themselves, which
+// can be near a point twice over between places not far apart along them:
+// one that was missed so, found at random; one with a cusp; one with a loop;
+// and one the same either side of its middle, where it's nearest exactly
+// there. Of points all round each, and on and near each.
+TEST_CASE(nearest_on_cubics_that_turn) {
+    struct Cubic {
+        Vector p[4];
+    };
+    std::vector<Cubic> cubics = {
+        { { V(6.0471309718851316, 1.5086918847766739), V(-6.0349069969219631, -3.5768257550113427),
+            V(-8.4177800488571659, -9.2525316713943901), V(3.5320261954680809, 3.5552147576377262) } },
+        { { V(0, 0), V(10, 10), V(0, 10), V(10, 0) } },
+        { { V(-5, 0), V(10, 10), V(-10, 10), V(5, 0) } },
+        { { V(-1, 0), V(-1, 1), V(1, 1), V(1, 0) } },
+    };
+    int fails = 0, tested = 0;
+    double worst = 0;
+    for(const Cubic &cu : cubics) {
+        Piece pc = MakeBezier(cu.p[0], cu.p[1], cu.p[2], cu.p[3], 4, 5);
+        std::vector<Vector> pts;
+        for(int i = 0; i <= 40; i++) {
+            for(int j = 0; j <= 40; j++) pts.push_back(V(-12 + 0.6 * i, -12 + 0.6 * j));
+        }
+        for(int i = 0; i <= 400; i++) {
+            Vector on = pc.At(4 + i / 400.0), off = V(1e-4 * cos(i), 1e-4 * sin(i));
+            pts.push_back(on);
+            pts.push_back(on.Plus(off));
+        }
+        pts.push_back(V(4.0e-3 - 4.3032771152119729, -4.2325230776105478));
+        pts.push_back(V(-4.3032771152119729, -4.2325230776105478));
+        for(Vector p : pts) {
+            Vector at, ref;
+            double t = NearestOn(pc, p, &at);
+            RefNearestOn(pc, p, &ref);
+            double d = at.Minus(p).Magnitude(), dr = ref.Minus(p).Magnitude();
+            tested++;
+            worst = max(worst, d - dr);
+            if(d > dr + 1e-9 || !(t >= 4 && t <= 5) || !pc.At(t).Equals(at, 1e-12)) {
+                Report(&fails, "nearest_on_cubics_that_turn",
+                       ssprintf("at (%.6g, %.6g): d %.12g vs %.12g, t %.9g", p.x, p.y, d, dr, t));
+            }
+        }
+    }
+    // The last, nearest exactly at its middle, above and below it.
+    Piece sym = MakeBezier(V(-1, 0), V(-1, 1), V(1, 1), V(1, 0), 0, 1);
+    for(double y : { 2.0, 0.75, 0.5 }) {
+        Vector at;
+        CHECK_EQ_EPS(NearestOn(sym, V(0, y), &at), 0.5);
+    }
+    printf("  nearest_on_cubics_that_turn: %d tested, %d failed, worst excess %.3g\n", tested, fails,
+           worst);
+    CHECK_TRUE(fails == 0);
+}
+
 // The boxes round pieces hold all of them, and no more than that.
 TEST_CASE(boxes) {
     int fails = 0;
@@ -1024,6 +1079,27 @@ TEST_CASE(timing) {
             printf("  %8d %8d %10.2f %10.2f %10.2f %10.2f %10.2f %10.2f\n", na, nb, build, pair, sg, in,
                    eo, ei);
         }
+    }
+    // The nearest place on a cubic, of a point anywhere about it, or near it.
+    {
+        std::vector<Piece> cubics;
+        std::vector<Vector> pts;
+        for(int i = 0; i < 1000; i++) {
+            cubics.push_back(MakeBezier(V(Uni(-10, 10), Uni(-10, 10)), V(Uni(-10, 10), Uni(-10, 10)),
+                                        V(Uni(-10, 10), Uni(-10, 10)), V(Uni(-10, 10), Uni(-10, 10)),
+                                        0, 1));
+            pts.push_back((i % 2) ? V(Uni(-15, 15), Uni(-15, 15))
+                                  : cubics.back().At(Uni(0, 1)).Plus(V(Uni(-1e-2, 1e-2), Uni(-1e-2, 1e-2))));
+        }
+        volatile double sink = 0;
+        int reps = 200000;
+        Clock::time_point t0 = Clock::now();
+        for(int r = 0; r < reps; r++) {
+            Vector at;
+            sink = sink + NearestOn(cubics[r % 1000], pts[r % 1000], &at);
+        }
+        (void)sink;
+        printf("  nearest on a cubic: %.3f microseconds each\n", per(t0, reps));
     }
     CHECK_TRUE(true);
 }

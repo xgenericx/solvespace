@@ -103,6 +103,118 @@ double Golden(const F &f, double lo, double hi, double *best) {
     return (f1 < f2) ? x1 : x2;
 }
 
+// A polynomial of degree 5 on an interval, as its Bernstein coefficients
+// there; its value so far along it, by de Casteljau's.
+double Bernstein5At(const double c[6], double u) {
+    double b[6] = { c[0], c[1], c[2], c[3], c[4], c[5] };
+    for(int r = 1; r < 6; r++) {
+        for(int i = 0; i < 6 - r; i++) b[i] += u * (b[i + 1] - b[i]);
+    }
+    return b[0];
+}
+
+// The same, split at the middle: the coefficients on each half.
+void Bernstein5Split(const double c[6], double left[6], double right[6]) {
+    double b[6] = { c[0], c[1], c[2], c[3], c[4], c[5] };
+    left[0] = b[0];
+    right[5] = b[5];
+    for(int r = 1; r < 6; r++) {
+        for(int i = 0; i < 6 - r; i++) b[i] = (b[i] + b[i + 1]) / 2;
+        left[r] = b[0];
+        right[5 - r] = b[5 - r];
+    }
+}
+
+// How many times they change sign, zeroes passed over: as many as it has
+// roots in the open interval, or more by an even number.
+int Bernstein5SignChanges(const double c[6]) {
+    int n = 0;
+    double last = 0;
+    for(int i = 0; i < 6; i++) {
+        if(c[i] == 0) continue;
+        if(last != 0 && (c[i] > 0) != (last > 0)) n++;
+        last = c[i];
+    }
+    return n;
+}
+
+// Places along, between 0 and 1, so few that they're kept by value.
+struct Places {
+    double at[32];
+    int    n = 0;
+    void Add(double s) {
+        if(n < 32) at[n++] = s;
+    }
+};
+
+// Where a polynomial of degree 5 is 0, between lo and hi, given its Bernstein
+// coefficients there: nowhere, where they don't change sign; where they
+// change it once, exactly once, closed in on from both sides; and where more
+// often, in either half, split at its middle, which is told too, as a root
+// may be just there. Down to where so many are all at one place, that.
+void Bernstein5Roots(const double c[6], double lo, double hi, int depth, Places *roots) {
+    int changes = Bernstein5SignChanges(c);
+    if(changes == 0) return;
+    if(changes == 1) {
+        // Closed in on till it's known to within a few of the smallest steps
+        // a number near 1 can take, or can't be closed in on further.
+        double a = 0, b = 1, fa = c[0], fb = c[5], close = 1e-15 / (hi - lo);
+        if(fa == 0 || fb == 0) {
+            // A root at an end, which is told already, and one between: by
+            // halving, on the signs either side of it.
+            int i = 0;
+            while(c[i] == 0) i++;
+            bool left = c[i] > 0;
+            for(int it = 0; it < 60 && b - a > close; it++) {
+                double m = (a + b) / 2, fm = Bernstein5At(c, m);
+                if(fm == 0 || m <= a || m >= b) {
+                    a = b = m;
+                    break;
+                }
+                if((fm > 0) == left) {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+        } else {
+            // Regula falsi, the end that's stayed halved each time it does,
+            // so that both close in (Illinois).
+            int kept = 0;
+            for(int it = 0; it < 60 && b - a > close; it++) {
+                double m = (a * fb - b * fa) / (fb - fa);
+                if(!(m > a && m < b)) m = (a + b) / 2;
+                if(m <= a || m >= b) break;
+                double fm = Bernstein5At(c, m);
+                if(fm == 0) {
+                    a = b = m;
+                    break;
+                }
+                if((fm > 0) == (fb > 0)) {
+                    b = m;
+                    fb = fm;
+                    if(kept == -1) fa /= 2;
+                    kept = -1;
+                } else {
+                    a = m;
+                    fa = fm;
+                    if(kept == 1) fb /= 2;
+                    kept = 1;
+                }
+            }
+        }
+        roots->Add(lo + (hi - lo) * (a + b) / 2);
+        return;
+    }
+    double mid = (lo + hi) / 2;
+    roots->Add(mid);
+    if(depth >= 48 || hi - lo < 1e-13) return;
+    double left[6], right[6];
+    Bernstein5Split(c, left, right);
+    Bernstein5Roots(left, lo, mid, depth + 1, roots);
+    Bernstein5Roots(right, mid, hi, depth + 1, roots);
+}
+
 // How fast a piece goes along as t does, or how fast that changes.
 Vector Derivative(const Piece &pc, double t, int order) {
     Vector zero = Vector::From(0, 0, 0);
@@ -431,32 +543,29 @@ double NearestOn(const Piece &pc, Vector p, Vector *at) {
             return pc.t1;
         }
         case K::BEZIER: {
-            // Places along it; and from each nearer than those either side,
-            // nearer still, between them, then square to it there; of those,
-            // the nearest. However it curves, there's no more than three.
-            const int SAMPLES = 32;
-            auto f = [&](double x) { return Bezier(pc.p, x, 0).Minus(p).MagSquared(); };
-            double d[SAMPLES + 1];
-            for(int i = 0; i <= SAMPLES; i++) d[i] = f((double)i / SAMPLES);
+            // Where it's square to the way from p, (B - p).B' = 0, which is of
+            // degree 5: as its Bernstein coefficients, the products of those
+            // of B - p and of B'; every root of it found, so that however it
+            // curves, none is missed; of those, and the ends, the nearest.
+            Vector a[4], b[3];
+            for(int i = 0; i < 4; i++) a[i] = pc.p[i].Minus(p);
+            for(int j = 0; j < 3; j++) b[j] = pc.p[j + 1].Minus(pc.p[j]).ScaledBy(3);
+            double c[6] = {
+                a[0].Dot(b[0]),
+                (3 * a[1].Dot(b[0]) + 2 * a[0].Dot(b[1])) / 5,
+                (3 * a[2].Dot(b[0]) + 6 * a[1].Dot(b[1]) + a[0].Dot(b[2])) / 10,
+                (a[3].Dot(b[0]) + 6 * a[2].Dot(b[1]) + 3 * a[1].Dot(b[2])) / 10,
+                (2 * a[3].Dot(b[1]) + 3 * a[2].Dot(b[2])) / 5,
+                a[3].Dot(b[2]),
+            };
+            Places places;
+            places.Add(0);
+            places.Add(1);
+            Bernstein5Roots(c, 0, 1, 0, &places);
             double s = 0, best = VERY_POSITIVE;
-            for(int i = 0; i <= SAMPLES; i++) {
-                if((i > 0 && d[i] > d[i - 1]) || (i < SAMPLES && d[i] > d[i + 1])) continue;
-                double lo = (double)max(0, i - 1) / SAMPLES, hi = (double)min(SAMPLES, i + 1) / SAMPLES,
-                       fs, si = Golden(f, lo, hi, &fs);
-                if(d[i] <= fs) {
-                    fs = d[i];
-                    si = (double)i / SAMPLES;
-                }
-                for(int it = 0; it < 4; it++) {
-                    Vector b0 = Bezier(pc.p, si, 0).Minus(p), b1 = Bezier(pc.p, si, 1),
-                           b2 = Bezier(pc.p, si, 2);
-                    double g = b0.Dot(b1), dg = b1.Dot(b1) + b0.Dot(b2);
-                    if(fabs(dg) < 1e-30) break;
-                    double next = max(lo, min(hi, si - g / dg)), fn = f(next);
-                    if(fn >= fs) break;
-                    fs = fn;
-                    si = next;
-                }
+            for(int i = 0; i < places.n; i++) {
+                double si = max(0.0, min(1.0, places.at[i])),
+                       fs = Bezier(pc.p, si, 0).Minus(p).MagSquared();
                 if(fs < best) {
                     best = fs;
                     s = si;
