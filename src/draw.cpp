@@ -1296,10 +1296,17 @@ static std::vector<Vector> OffsetLoop(const std::vector<Vector> &loop, Vector o,
 
 void GraphicsWindow::DrawObstacles(Canvas *canvas) {
     // Which obstacles the active group's moves break, as it is now, or
-    // along them, by the first of each one's lines and curves.
+    // along them, by the first of each one's lines and curves. Not one that's
+    // being dragged, pushing the poses, which are walked as they were before
+    // each step of the drag pushes them, so would show it broken, though it
+    // can't be: where it can't push, it's put back where it could.
     std::vector<hEntity> broken;
     for(const Constraint &c : SK.constraint) {
         if(!c.IsObstacleRule() || c.group != activeGroup) continue;
+        const std::vector<hConstraint> &pushing = SS.prodDrag.pr.prods;
+        if(SS.prodDrag.active && std::find(pushing.begin(), pushing.end(), c.h) != pushing.end()) {
+            continue;
+        }
         bool b = c.overlapBroken;
         for(const std::vector<hConstraint> &past : SS.poseWalk.pastLimits) {
             b = b || std::find(past.begin(), past.end(), c.h) != past.end();
