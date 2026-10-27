@@ -2297,6 +2297,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             add(c.wholeBody2);
             if(c.wholeBody) add((double)PoseBodyStamp(c.entityA));
             if(c.wholeBody2) add((double)PoseBodyStamp(c.entityB));
+            // And of an obstacle's, the bodies of everything that moves, as
+            // last found.
+            if(c.IsObstacleRule()) {
+                auto it = poseBodies.find(c.group.v);
+                bool found = it != poseBodies.end() && it->second.found;
+                add(found ? (double)it->second.version : 0);
+            }
         }
         // What it holds its own value to, through a move that it's held in,
         // or in all of them, for one that takes no part in them; not a

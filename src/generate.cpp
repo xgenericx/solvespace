@@ -709,9 +709,7 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
 void SolveSpaceUI::SolveGroupOnce(hGroup hg, bool andFindFree) {
     // And then held to its overlap rules, as against stops, likewise.
     for(Constraint &c : SK.constraint) {
-        if(c.group != hg) continue;
-        c.overlapContacts.clear();
-        c.overlapHeld.clear();
+        if(c.group == hg) c.overlapContacts.clear();
     }
     SolveGroupLimited(hg, andFindFree);
     if(poseWalk.walking || SK.GetGroup(hg)->PosesMove()) return;

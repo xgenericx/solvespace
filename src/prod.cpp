@@ -371,10 +371,23 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
     Walked w;
     pr->walks = 1;
     if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) {
-        // Some rule can't be measured, or a move solved: whatever doesn't
-        // measure is let go of, the rest walked again.
-        pr->kept.clear();
-        pr->keptParts.clear();
+        // Some rule can't be measured, or a move solved: whatever of the
+        // others doesn't measure all along is let go of, the rest walked
+        // again; and if it's that a move can't be solved, that's so again.
+        std::vector<hConstraint> measured;
+        std::vector<int> measuredParts;
+        for(size_t i = 0; i < pr->kept.size(); i++) {
+            size_t r = pr->prods.size() + i;
+            bool all = r < w.margin.size();
+            for(size_t k = 0; all && k < w.margin[r].size(); k++) {
+                all = std::isfinite(w.margin[r][k]);
+            }
+            if(!all) continue;
+            measured.push_back(pr->kept[i]);
+            measuredParts.push_back(pr->keptParts[i]);
+        }
+        pr->kept = measured;
+        pr->keptParts = measuredParts;
         if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) return false;
         pr->walks++;
     }
@@ -589,6 +602,14 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
             p.hi.push_back(min(s.hi - pr->from[v], sofar[v] + reach));
         }
         auto addRow = [&](std::vector<double> a, double b, bool equal) {
+            // Not one held exactly that no soft value moves, as what's hard at
+            // a pose that none of them is of: it's no choice of theirs, and
+            // what it's off by, walked a little differently each time, can't
+            // be met, and would leave nothing feasible. The walk tells whether
+            // it's kept.
+            bool moves = false;
+            for(size_t v = 0; v < nv; v++) moves = moves || a[v] != 0;
+            if(equal && !moves) return;
             // As y, not the change from now: a.(y - sofar) >= b.
             for(size_t v = 0; v < nv; v++) b += a[v] * sofar[v];
             if(equal) {
@@ -903,7 +924,7 @@ std::vector<int> SolveSpaceUI::BlendsBreakingProds(hGroup hg) {
     return at;
 }
 
-int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg) {
+int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg, const std::vector<hConstraint> *focus) {
     // So many tried at most, since each is walked.
     const size_t MOST_TRIED = 6;
     std::string why;
@@ -924,7 +945,7 @@ int SolveSpaceUI::FlipThatLetsProdsClear(hGroup hg) {
         std::string said;
         if(MakeBranchFlipAt(i, /*remember=*/false, &why, &said)) {
             PoseReshape pr;
-            if(StartPoseReshape(hg, &pr) && StepPoseReshape(&pr)) lets = (int)i;
+            if(StartPoseReshape(hg, &pr, focus) && StepPoseReshape(&pr)) lets = (int)i;
         }
         PopOntoCurrentFrom(trial.get());
     }

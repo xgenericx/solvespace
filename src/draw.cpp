@@ -1421,13 +1421,17 @@ void GraphicsWindow::DrawObstacles(Canvas *canvas) {
     Canvas::hStroke hcsClearOut = OverlayStroke(canvas, Style::Color(Style::OBSTACLE).WithAlpha(110), 1),
                     hcsClearArea = OverlayStroke(canvas, Style::Color(Style::WORK_AREA).WithAlpha(110), 1),
                     hcsBroken = OverlayStroke(canvas, RgbaColor::FromFloat(1.0f, 0.15f, 0.15f), 3);
+    // Of the sketch as it's made, found once, if there are any, for what each
+    // obstacle's made of, which is found again only as that changes.
+    uint64_t stamp = 0;
     for(const Request &r : SK.request) {
         if(!r.obstacle || !SS.CanBeObstacle(&r)) continue;
         hEntity he = r.h.entity(0);
         Entity *e = SK.entity.FindByIdNoOops(he);
         if(!e || !e->IsVisible()) continue;
+        if(stamp == 0) stamp = SS.OverlapStructureStamp();
         // Each obstacle once, by the first of its lines and curves.
-        std::vector<hEntity> shape = SS.ObstacleShapeOf(he);
+        std::vector<hEntity> shape = SS.ObstacleShapeOf(he, stamp);
         if(shape.empty() || shape[0] != he) continue;
         bool area = (r.obstacle == Request::WORK_AREA);
         SEdgeList el = {};
@@ -1465,12 +1469,23 @@ void GraphicsWindow::DrawObstacles(Canvas *canvas) {
                 for(hEntity h : shape) {
                     Entity *c = SK.entity.FindByIdNoOops(h);
                     if(!c) continue;
-                    std::vector<Vector> loop;
+                    std::vector<Vector> there;
                     for(const SEdge &se : c->GetOrGenerateEdges()->l) {
-                        if(loop.empty()) loop.push_back(se.a);
-                        loop.push_back(se.b);
+                        if(there.empty()) there.push_back(se.a);
+                        there.push_back(se.b);
                     }
-                    for(int i = (int)loop.size() - 2; i > 0; i--) loop.push_back(loop[i]);
+                    if(there.size() < 2) continue;
+                    // Back again a hair to one side, so that it's a thin
+                    // loop round, and never turns straight back on itself.
+                    double hair = max(1e2 * LENGTH_EPS, 1e-3 * clearance);
+                    std::vector<Vector> loop = there;
+                    for(int i = (int)there.size() - 1; i >= 0; i--) {
+                        Vector a = there[max(i - 1, 0)],
+                               b = there[min(i + 1, (int)there.size() - 1)];
+                        Vector side = n.Cross(b.Minus(a));
+                        if(side.Magnitude() < 1e-12) continue;
+                        loop.push_back(there[i].Plus(side.WithMagnitude(hair)));
+                    }
                     std::vector<Vector> off = OffsetLoop(loop, o, u, v, clearance);
                     for(size_t k = 1; k < off.size(); k++) {
                         canvas->DrawLine(off[k - 1], off[k], hcsClearOut);

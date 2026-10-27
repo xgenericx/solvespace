@@ -349,6 +349,8 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
     // completed it, then just do the selection.
     if(pending.operation == Pending::COMMAND) {
         HitTestMakeSelection(mp);
+        // The push brush drawn round the mouse, wherever it's gone.
+        if(pending.command == Command::PUSH_BRUSH) Invalidate();
         return;
     }
 
@@ -2093,7 +2095,13 @@ bool GraphicsWindow::BeginBrushPush(Vector at) {
     if(!g || !g->PosesMove()) return false;
     if(!(pushBrush.radius > 0)) pushBrush.radius = 30 / scale;
     // Undone, all of it, as one, back to before it was pressed.
+    bool wasUnsaved = SS.unsaved;
     SS.UndoRemember();
+    // Dragged from now on, so that the bodies of the moves aren't found
+    // again for it, as the sketch is made again with it.
+    pending.points.Clear();
+    pending.operation = Pending::DRAGGING_POINTS;
+    pending.description = PushBrushSays();
     hRequest hr = AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
     Request *r = SK.GetRequest(hr);
     r->obstacle = Request::OBSTACLE;
@@ -2105,26 +2113,26 @@ bool GraphicsWindow::BeginBrushPush(Vector at) {
     SK.GetEntity(hr.entity(64))->DistanceForceTo(pushBrush.radius);
     pushBrush.circle = hr;
     pushBrush.leave = false;
-    // Dragged by its centre, as a point is, from now on, which a drag of a
-    // prod pushes the poses for.
+    // Dragged by its centre, as a point is, which a drag of a prod pushes the
+    // poses for.
     hEntity centre = hr.entity(1);
-    pending.points.Clear();
-    pending.operation = Pending::DRAGGING_POINTS;
     pending.points.Add(&centre);
-    pending.description = PushBrushSays();
     SS.MarkGroupDirty(activeGroup);
     SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
     SS.StartProdDrag({ centre });
     if(!SS.prodDrag.active) {
-        // Nothing it could push, as when nothing moves: as it was before,
-        // with nothing to undo, and waiting to push again.
-        SS.UndoUndo();
-        SS.UndoClearStack(&SS.redo);
-        SS.UndoEnableMenus();
+        // Nothing it could push, as when nothing moves: gone again, with
+        // nothing to undo, and waiting to push again.
         pushBrush.circle = {};
+        SK.request.RemoveById(hr);
+        SS.UndoForget();
+        SS.unsaved = wasUnsaved;
+        pending.points.Clear();
         pending.operation = Pending::COMMAND;
         pending.command = Command::PUSH_BRUSH;
         pending.description = PushBrushSays();
+        SS.MarkGroupDirty(activeGroup);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
         return false;
     }
     return true;
@@ -2136,6 +2144,10 @@ void GraphicsWindow::EndBrushPush() {
     pushBrush.circle = {};
     pushBrush.leave = false;
     if(!hr.v || !SK.request.FindByIdNoOops(hr)) return;
+    // Its size as it's left, which a step of the drag that couldn't push may
+    // have put back, from what it was sized to since.
+    Entity *e = SK.entity.FindByIdNoOops(hr.entity(0));
+    if(e) pushBrush.radius = e->CircleGetRadiusNum();
     if(leave) {
         // Left where it is, as a post: fixed there, of its size.
         hEntity centre = hr.entity(1), circle = hr.entity(0);
@@ -2155,10 +2167,13 @@ void GraphicsWindow::EndBrushPush() {
 }
 
 void GraphicsWindow::SizePushBrush(double steps) {
+    // Pushing, from the size the obstacle is, which a step of the drag that
+    // couldn't push may have put back; and then it that size.
+    bool pushing = pushBrush.circle.v && SK.request.FindByIdNoOops(pushBrush.circle);
+    if(pushing) pushBrush.radius = SK.GetEntity(pushBrush.circle.entity(0))->CircleGetRadiusNum();
     pushBrush.radius *= exp(0.1823216 * steps);
     pushBrush.radius = max(pushBrush.radius, 2 / scale);
-    // Pushing, the obstacle the size it's now.
-    if(pushBrush.circle.v && SK.request.FindByIdNoOops(pushBrush.circle)) {
+    if(pushing) {
         SK.GetEntity(pushBrush.circle.entity(64))->DistanceForceTo(pushBrush.radius);
         SS.MarkGroupDirty(activeGroup);
     }

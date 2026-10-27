@@ -153,6 +153,29 @@ bool SolveSpaceUI::ToggleObstacles(const std::vector<hEntity> &entities, int kin
     return true;
 }
 
+// Its clearance typed, or what places it, so that the active group's moves
+// break it: the poses pushed to keep it, once, as a drag would, the rest kept
+// no worse; undone apart from the typing.
+void SolveSpaceUI::PushObstacleAfterEdit(hEntity he) {
+    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
+    if(!g || !g->PosesMove()) return;
+    std::vector<hConstraint> focus;
+    for(hConstraint hc : ObstacleRulesOf(he)) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        if(c && c->group == g->h) focus.push_back(hc);
+    }
+    if(focus.empty()) return;
+    GenerateAll();
+    UpdatePoseWalk();
+    bool broken = false;
+    for(const std::vector<hConstraint> &past : poseWalk.pastLimits) {
+        for(hConstraint hc : past) {
+            broken = broken || std::find(focus.begin(), focus.end(), hc) != focus.end();
+        }
+    }
+    if(broken) PushProdsClear(GW.activeGroup, &focus);
+}
+
 bool SolveSpaceUI::SetObstacleClearance(hEntity he, double clearance) {
     if(!he.isFromRequest() || !(clearance >= 0) || !std::isfinite(clearance)) return false;
     Request *r = SK.request.FindByIdNoOops(he.request());

@@ -2151,9 +2151,9 @@ void TextWindow::EditControlDone(std::string s) {
                     Error(_("A clearance can't be less than none."));
                 } else if(edit.meaning == Edit::OBSTACLE_DEFAULT) {
                     SS.obstacleClearance = v;
-                } else {
-                    SS.SetObstacleClearance(edit.request.entity(0), v);
+                } else if(SS.SetObstacleClearance(edit.request.entity(0), v)) {
                     SS.GenerateAll();
+                    SS.PushObstacleAfterEdit(edit.request.entity(0));
                 }
             }
             break;

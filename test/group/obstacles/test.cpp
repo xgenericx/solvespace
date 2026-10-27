@@ -1166,4 +1166,272 @@ TEST_CASE(obstacle_timing) {
         fprintf(stderr, "%d obstacles round the arm: a walk %.2f ms; dragged on, %.1f ms a step, "
                         "the longest %.1f ms\n", obstacles, walk, total / frames, most);
     }
+    // And an obstacle of 200 lines, a loop, near where the arm goes.
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    std::vector<Vector> corners;
+    for(int i = 0; i < 200; i++) {
+        double t = 2 * PI * i / 200;
+        corners.push_back(Vector::From(4 + 2 * cos(t), 20 + 2 * sin(t), 0));
+    }
+    MakeObstacle(LoopFrom(FixedLoop(corners), 200));
+    double least = VERY_POSITIVE;
+    for(int i = 0; i < 10; i++) {
+        auto t0 = std::chrono::steady_clock::now();
+        SolveSpaceUI::PoseWalkResult r;
+        SS.WalkPoseWith(SS.GW.activeGroup, {}, &r);
+        least = min(least, std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - t0).count());
+    }
+    fprintf(stderr, "an obstacle of 200 lines: a walk %.2f ms\n", least);
+}
+
+// A work area not closed round, which has no inside, isn't kept; and doesn't
+// stop anything else being pushed.
+TEST_CASE(work_area_open_isnt_kept) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    Vector p[4] = { Vector::From(-30, -30, 0), Vector::From(30, -30, 0),
+                    Vector::From(30, 30, 0), Vector::From(-30, 30, 0) };
+    std::vector<hEntity> sides;
+    for(int i = 0; i < 3; i++) {
+        hRequest hr = AddLine(p[i], p[i + 1]);
+        for(int e : { 1, 2 }) Fix(hr.entity(e));
+        sides.push_back(hr.entity(0));
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    MakeObstacle(sides, Request::WORK_AREA);
+    int open = 0;
+    for(hEntity side : sides) {
+        hConstraint rule = RuleOf(side);
+        std::string why;
+        CHECK_FALSE(SS.ObstacleRuleCounts(*Get(rule), &why));
+        if(why.find("isn't closed round") != std::string::npos) open++;
+        CHECK_TRUE(SS.OverlapParts(*Get(rule)) == 0);
+    }
+    // Each its own, as they're not a loop.
+    CHECK_TRUE(open == 3);
+    // An obstacle on the tip's way pushed clear, by B, all the same.
+    hRequest post = ObstaclePost(TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), 0.5);
+    hConstraint rule = RuleOf(post.entity(0));
+    CHECK_TRUE(Least(MarginsAlong(rule)) < 0);
+    CHECK_TRUE(SS.PushProdsClear(SS.GW.activeGroup));
+    CHECK_TRUE(Least(MarginsAlong(rule)) >= 0);
+}
+
+// Shaping a pose, the tip dragged into a post that's fixed where it is, its
+// size held, as one left by the push brush is: it stops at the post, and,
+// dragged on, slides round it toward where it's dragged; the post as it was.
+TEST_CASE(obstacle_stop_slides_round_a_fixed_post) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->PoseShaping());
+    // Beside the tip, round the shoulder from it, as far out, so within the
+    // arm's reach, and ahead of the lower link, which trails the other way.
+    Vector tip = At(arm.tip), out = tip.WithMagnitude(1), side = Vector::From(-out.y, out.x, 0);
+    hRequest post = ObstaclePost(tip.Plus(side.ScaledBy(3)), 1);
+    hConstraint rule = RuleOf(post.entity(0));
+    CHECK_TRUE(rule.v != 0);
+    Vector centre = At(post.entity(1));
+    // Into it, to a place in it nearer the shoulder: the tip meets it at
+    // first 0.49 of the way round toward the shoulder, and nearest that place,
+    // on it, is 0.83.
+    Vector to = centre.Plus(side.ScaledBy(-0.4)).Plus(out.ScaledBy(-0.6));
+    SS.GW.pending.point = arm.tip;
+    for(int i = 1; i <= 30; i++) {
+        SK.GetEntity(arm.tip)->PointForceTo(tip.Plus(to.Minus(tip).ScaledBy(i / 30.0)));
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.point = {};
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->IsSolvedOkay());
+    CHECK_TRUE(At(post.entity(1)).Equals(centre, 1e-6));
+    double d = At(arm.tip).Minus(centre).Magnitude();
+    CHECK_TRUE(d >= 1 - 1e-3 && d <= 1.05);
+    CHECK_TRUE(At(arm.tip).Minus(centre).WithMagnitude(1).Dot(out) < -0.7);
+    CHECK_FALSE(Get(rule)->overlapBroken);
+}
+
+// Nor is an obstacle pushed by what has no joints, whose angles the solver
+// would rather turn than move anything: a link, its length held, turned
+// about a fixed end by dragging the other into a post that nothing holds.
+TEST_CASE(obstacle_not_pushed_by_a_link_without_joints) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest link = AddLine(Vector::From(0, 0, 0), Vector::From(10, 0, 0));
+    Fix(link.entity(1));
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link.entity(1), link.entity(2), {}, {}, 10);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->PoseShaping());
+    hRequest post = SS.GW.AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
+    Vector centre = Vector::From(10, 3, 0);
+    SK.GetEntity(post.entity(1))->PointForceTo(centre);
+    SK.GetEntity(post.entity(64))->DistanceForceTo(1);
+    AddConstraint(Constraint::Type::DIAMETER, {}, {}, post.entity(0), {}, 2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    MakeObstacle({ post.entity(0) });
+    hConstraint rule = RuleOf(post.entity(0));
+    CHECK_TRUE(rule.v != 0);
+    hEntity tip = link.entity(2);
+    Vector from = At(tip), to = Vector::From(10, 5, 0);
+    SS.GW.pending.point = tip;
+    for(int i = 1; i <= 20; i++) {
+        SK.GetEntity(tip)->PointForceTo(from.Plus(to.Minus(from).ScaledBy(i / 20.0)));
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.GW.pending.point = {};
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(G()->IsSolvedOkay());
+    CHECK_TRUE(At(post.entity(1)).Equals(centre, 1e-9));
+    CHECK_EQ_EPS(At(tip).Magnitude(), 10);
+    // Turned up to it, and stopped there.
+    CHECK_TRUE(At(tip).y > 1);
+    CHECK_TRUE(SS.OverlapMargin(*Get(rule)) >= -1e-3);
+    CHECK_FALSE(Get(rule)->overlapBroken);
+}
+
+// Before the moves are known, as while the first pose is shaped, what's
+// fixed where it is, as the base, isn't of what moves, and nothing of it is
+// filled: a post on the base, or within a loop of lines that move, isn't
+// broken.
+TEST_CASE(obstacle_before_the_moves_are_known) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    // A triangle of lines, joined, free, away from the arm.
+    Vector a = Vector::From(-20, 10, 0), b = Vector::From(-10, 10, 0), c = Vector::From(-15, 18, 0);
+    hRequest ab = AddLine(a, b), bc = AddLine(b, c), ca = AddLine(c, a);
+    Constraint::ConstrainCoincident(ab.entity(2), bc.entity(1));
+    Constraint::ConstrainCoincident(bc.entity(2), ca.entity(1));
+    Constraint::ConstrainCoincident(ca.entity(2), ab.entity(1));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest onBase = ObstaclePost(Vector::From(-5, 0.2, 0), 0.5);
+    hRequest inLoop = ObstaclePost(Vector::From(-15, 12.5, 0), 0.5);
+    for(hRequest post : { onBase, inLoop }) {
+        hConstraint rule = RuleOf(post.entity(0));
+        CHECK_TRUE(SS.ObstacleRuleCounts(*Get(rule)));
+        CHECK_FALSE(Get(rule)->overlapBroken);
+        std::vector<hEntity> moving = SS.OverlapSideCurves(*Get(rule), false);
+        CHECK_TRUE(Has(moving, arm.upperLink) && Has(moving, ab.entity(0)));
+        CHECK_FALSE(Has(moving, arm.baseLine) || Has(moving, arm.acrossLine));
+        CHECK_FALSE(SS.OverlapSideIsRegion(*Get(rule), false));
+    }
+}
+
+// The push brush, sized as the obstacle is, which a step of the drag that
+// can't push may have put back: sized from that, and left that size.
+TEST_CASE(push_brush_sized_as_it_is) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    SS.GW.pushBrush.radius = 0.5;
+    CHECK_TRUE(SS.GW.BeginBrushPush(Vector::From(-25, 25, 0)));
+    hRequest brush = SS.GW.pushBrush.circle;
+    SK.GetEntity(brush.entity(64))->DistanceForceTo(0.7);
+    SS.GW.pushBrush.radius = 1.3;
+    SS.GW.SizePushBrush(0);
+    CHECK_EQ_EPS(SS.GW.pushBrush.radius, 0.7);
+    SS.GW.pushBrush.radius = 1.3;
+    SS.GW.pushBrush.leave = true;
+    SS.GW.ClearPending();
+    CHECK_EQ_EPS(SS.GW.pushBrush.radius, 0.7);
+    bool sized = false;
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::DIAMETER && c.entityA == brush.entity(0)) {
+            sized = fabs(c.valA - 1.4) < 1e-9;
+        }
+    }
+    CHECK_TRUE(sized);
+    SS.GW.ClearPending();
+}
+
+// A wall's clearance drawn round it, both sides, and nowhere else.
+TEST_CASE(obstacle_wall_clearance_drawn_round_it) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    StubUndoMenus();
+    hRequest wall = AddLine(Vector::From(40, 40, 0), Vector::From(50, 40, 0));
+    for(int e : { 1, 2 }) Fix(wall.entity(e));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    MakeObstacle({ wall.entity(0) });
+    SS.GW.offset = Vector::From(-25, -20, 0);
+    SS.GW.scale  = 5;
+    std::shared_ptr<Pixmap> none = Test::RenderGraphics(400, 300);
+    CHECK_TRUE(SS.SetObstacleClearance(wall.entity(0), 2));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    std::shared_ptr<Pixmap> clear = Test::RenderGraphics(400, 300);
+    // On the screen, the wall from x 275 to 325, so with its clearance, from
+    // 265 to 335.
+    int differ = 0, elsewhere = 0;
+    size_t bpp = clear->GetBytesPerPixel();
+    for(size_t i = 0; i < clear->data.size() && i < none->data.size(); i++) {
+        if(clear->data[i] == none->data[i]) continue;
+        size_t x = (i % clear->stride) / bpp;
+        differ++;
+        if(x < 255 || x > 345) elsewhere++;
+    }
+    CHECK_TRUE(differ > 50);
+    CHECK_TRUE(elsewhere == 0);
+}
+
+// A prod's push clear, from its page, just it: kept clear, the rest no
+// worse, though an obstacle elsewhere can't be pushed clear at all.
+TEST_CASE(push_clear_of_one_keeps_the_rest_no_worse) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    hRequest post = Post(TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), 0.5);
+    hConstraint prod = AddConstraint(Constraint::Type::OVERLAP_APART, {}, {}, arm.tip,
+                                     post.entity(0), 0.2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SetReshapesPoses(prod, true);
+    double a = 30 * PI / 180;
+    hRequest other = ObstaclePost(Vector::From(5 * cos(a), 5 * sin(a), 0), 0.4);
+    hConstraint otherRule = RuleOf(other.entity(0));
+    double worst = Least(MarginsAlong(otherRule));
+    CHECK_TRUE(worst < 0);
+    CHECK_TRUE(Least(MarginsAlong(prod)) < 0);
+    // Every prod at once can't be, the obstacle on the upper link at A, which
+    // is locked.
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    std::vector<hConstraint> focus = { prod };
+    CHECK_TRUE(SS.PushProdsClear(hg, &focus));
+    CHECK_TRUE(Least(MarginsAlong(prod)) >= 0);
+    CHECK_TRUE(Least(MarginsAlong(otherRule)) >= worst - 1e-3);
+}
+
+// Its clearance typed, so that the moves break it, pushes the poses.
+TEST_CASE(obstacle_clearance_typed_pushes) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    Vector at = TipAt(0.5);
+    hRequest post = ObstaclePost(at.Plus(at.WithMagnitude(1.5)), 0.5);
+    hConstraint rule = RuleOf(post.entity(0));
+    CHECK_TRUE(Least(MarginsAlong(rule)) > 0.5);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    StubUndoMenus();
+    CHECK_TRUE(SS.SetObstacleClearance(post.entity(0), 1.5));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Least(MarginsAlong(rule)) < 0);
+    SS.PushObstacleAfterEdit(post.entity(0));
+    CHECK_TRUE(Least(MarginsAlong(rule)) >= 0);
+    // By B's joints, soft there by default; A and C, locked, as they were.
+    std::vector<double> now = PoseValues(arm.shoulderAngle), elbowNow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(now[1] != shoulder[1] || elbowNow[1] != elbow[1]);
+    CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2] &&
+                     elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
 }

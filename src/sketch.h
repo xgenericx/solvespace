@@ -1240,16 +1240,16 @@ public:
         double  t;
         Vector  dir;
     };
+    // And whether the place on the second is held as where it is, a number,
+    // as an obstacle's is: so that only the first, what moves, can be held
+    // back by it, and the obstacle is never pushed.
     struct OverlapContact {
         OverlapWitness a, b;
         Vector         n;
         double         offset;
+        bool           bFixed;
     };
     std::vector<OverlapContact> overlapContacts;
-    // And of an obstacle's, while it's held so, what the obstacle's made from
-    // in the group, each parameter at what it was, held there too, so that
-    // what moves is held back, and the obstacle never pushed. Likewise.
-    std::vector<std::pair<hParam, double>> overlapHeld;
     // And whether it's broken now, as last measured, by how much; and where
     // it's shown, between the nearest places on the two, or where it's broken.
     bool        overlapBroken;

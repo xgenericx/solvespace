@@ -616,6 +616,7 @@ public:
 
     void UndoEnableMenus();
     void UndoRemember();
+    void UndoForget();
     void UndoUndo();
     void UndoRedo();
     void PushFromCurrentOnto(UndoStack *uk);
@@ -1348,7 +1349,8 @@ public:
     bool SyncObstacleRules();
     bool ToggleObstacles(const std::vector<hEntity> &entities, int kind);
     bool SetObstacleClearance(hEntity he, double clearance);
-    std::vector<hEntity> ObstacleShapeOf(hEntity he);
+    void PushObstacleAfterEdit(hEntity he);
+    std::vector<hEntity> ObstacleShapeOf(hEntity he, uint64_t stamp = 0);
     std::vector<hConstraint> ObstacleRulesOf(hEntity he);
     // Of an obstacle's rule, a line or curve of a part of everything that
     // moves, to name it by; or none.
@@ -1671,8 +1673,9 @@ public:
     std::vector<int> BlendsBreakingProds(hGroup hg);
     // Of prods that can't be pushed clear: which of the group's branch flips,
     // made in every pose, as an elbow bent the other way, would let them be;
-    // or -1 if none would. Nothing's changed, after.
-    int FlipThatLetsProdsClear(hGroup hg);
+    // or -1 if none would. Nothing's changed, after. Of those of the focus,
+    // if it's given, as PushProdsClear has it.
+    int FlipThatLetsProdsClear(hGroup hg, const std::vector<hConstraint> *focus = NULL);
     // How much an overlap rule keeps to, as it is now, more than it must; as
     // negative if it's broken, by so much. NaN if it can't be measured.
     // And the way to move the first of its two things to keep to it more, if

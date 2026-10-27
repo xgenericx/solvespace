@@ -1865,17 +1865,10 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
         case Type::OVERLAP_NOT_INSIDE: {
             int i = 0;
             for(const OverlapContact &oc : overlapContacts) {
-                ExprVector d = OverlapWitnessExprs(oc.a).Minus(OverlapWitnessExprs(oc.b));
+                ExprVector b = oc.bFixed ? ExprVector::From(OverlapWitnessNum(oc.b))
+                                         : OverlapWitnessExprs(oc.b);
+                ExprVector d = OverlapWitnessExprs(oc.a).Minus(b);
                 AddEq(l, d.Dot(ExprVector::From(oc.n))->Minus(Expr::From(oc.offset)), i++);
-            }
-            // And of an obstacle's, the obstacle held where it is, while it's
-            // held so; numbered after any contacts there can be.
-            if(!overlapContacts.empty()) {
-                const int HELD_FROM = 64;
-                for(size_t k = 0; k < overlapHeld.size(); k++) {
-                    AddEq(l, Expr::From(overlapHeld[k].first)->Minus(
-                                 Expr::From(overlapHeld[k].second)), HELD_FROM + (int)k);
-                }
             }
             return;
         }
