@@ -1265,7 +1265,7 @@ public:
     // Of the sketch as it's made, as one number, to give those that follow,
     // for as long as nothing's made or deleted, rather than each finding it.
     uint64_t OverlapStructureStamp();
-    bool OverlapBrokenNow(const Constraint &c, uint64_t stamp = 0);
+    bool OverlapBrokenNow(const Constraint &c, uint64_t stamp = 0, double *margin = NULL);
     void UpdateOverlapRules();
     void EnforceOverlapRules(hGroup hg, bool andFindFree);
     std::map<uint32_t, std::vector<std::pair<hParam, double>>> overlapGood;
@@ -1480,6 +1480,30 @@ public:
     // that way, as across a line between them square to it, more than it
     // must be; as negative, if it isn't.
     double OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp = 0);
+    // Between two steps of the moves: a rule's two things as they are, kept,
+    // made again only if it's shared; and then, as they've moved from there,
+    // the first sweeping through all that's between, as seen from the
+    // second, if that's moved as a whole: how much it keeps to, all the way,
+    // more than it must, as OverlapMargin, and the way to move the first to
+    // keep to it more; whether that's broken; and of keeping apart, given a
+    // way across, the gap that way, and the other, as OverlapGapAlong. Only
+    // of keeping apart, or inside, which are of all the first comes to; and
+    // not measured if it can't be, as if the second's changed shape, or
+    // nothing's moved. Nor, given how much it keeps to as it is now, if all
+    // that's asked is whether it's broken, and it can't be, not having moved
+    // so far. See overlap.cpp.
+    struct OverlapKept;
+    void OverlapKeep(const Constraint &c, uint64_t stamp, std::shared_ptr<OverlapKept> *kept);
+    struct OverlapSince {
+        bool    measured;
+        bool    broken;
+        double  margin;
+        Vector  way;
+        double  gap, gapBack;
+    };
+    OverlapSince OverlapMeasureSince(const Constraint &c, const OverlapKept &was, uint64_t stamp,
+                                     Vector across, double own = NAN);
+    static bool OverlapSweeps(Constraint::Type type);
     bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved,
                       int set = -1);
     // All of its motion sets' sweeps together, or as it is if it has none

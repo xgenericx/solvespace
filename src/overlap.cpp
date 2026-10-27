@@ -12,6 +12,14 @@
 // the sketch is made of something else; and its pieces, made again only when
 // what they're made from has changed, the tree round them refitted, not
 // built again.
+//
+// Along the moves between poses, a rule is measured at each step; and kept
+// apart, or inside, all the way between two steps too, as the first thing
+// sweeps through what's between where it was and where it is: each piece of
+// it at both, and the trails of its ends between, closed round, filled. Seen
+// from the second, if that moves too, as a whole; not if it changes shape.
+// Overlapping, or not all inside, is said of the two at each time, not of
+// all the places the first comes to, so only the steps can tell it.
 //-----------------------------------------------------------------------------
 #include <tuple>
 #include "solvespace.h"
@@ -247,7 +255,15 @@ struct Side {
     Geometry                        geom;
     // Where each piece, in the order they're made in, is in the tree's.
     std::vector<int>                order;
+    // Which time the pieces were made, counted over all the sides, so never
+    // the same twice; and the pieces in the order they're made in, as of
+    // which time, if they've been asked for since, kept to be shared.
+    uint64_t                        making = 0;
+    uint64_t                        inOrderOf = 0;
+    std::shared_ptr<const std::vector<Piece>> inOrder;
 };
+
+uint64_t makings = 0;
 
 // The loops of the curves, each closed curve, and each run of open ones
 // joined end to end round to where it started; as they are now.
@@ -531,7 +547,8 @@ bool LoopsClosed(const Side &s, const std::vector<Piece> &pieces) {
 // same pieces; or the tree built again, if not. False if what it was found
 // to be isn't so any more, as a loop that's come open.
 bool MakeGeometry(Side *s, const Frame &f) {
-    std::vector<double> now;
+    // Kept, rather than made for each, as it's asked for so often.
+    static std::vector<double> now;
     ValuesNow(*s, &now);
     if(s->made && s->frame.Same(f) && now == s->values) return true;
     std::vector<Piece> pieces;
@@ -565,6 +582,7 @@ bool MakeGeometry(Side *s, const Frame &f) {
     s->values = now;
     s->frame = f;
     s->made = true;
+    s->making = ++makings;
     return true;
 }
 
@@ -960,10 +978,472 @@ double SolveSpaceUI::OverlapGapAlong(const Constraint &c, Vector way, uint64_t s
     return aLo - bHi - g;
 }
 
-// Whether a rule is broken as it is now, along the moves.
-bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c, uint64_t stamp) {
+// Whether a rule is broken as it is now, along the moves; and how much it
+// keeps to, as OverlapMargin, if asked.
+bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c, uint64_t stamp, double *margin) {
     OverlapVerdict v = JudgeOverlap(c, /*remember=*/false, /*dragging=*/false, stamp);
+    if(margin) *margin = v.measured ? -v.by : NAN;
     return v.measured && v.broken;
+}
+
+namespace {
+
+// A side's pieces in the order they're made in, the same at every step, so
+// that those at one are matched with those at the next: as they're made
+// now, kept, to be shared, till they're made again.
+std::shared_ptr<const std::vector<Piece>> InOrder(Side *s) {
+    if(!s->inOrder || s->inOrderOf != s->making) {
+        std::shared_ptr<std::vector<Piece>> pieces = std::make_shared<std::vector<Piece>>();
+        pieces->resize(s->order.size());
+        for(size_t i = 0; i < s->order.size(); i++) (*pieces)[i] = s->geom.pieces[s->order[i]];
+        s->inOrder = pieces;
+        s->inOrderOf = s->making;
+    }
+    return s->inOrder;
+}
+
+// Where a piece is, as places: its ends, or its control points; an arc's
+// centre and ends; but a whole circle just by its centre, since turned round
+// it, it's where it was.
+void PlacesOf(const Piece &pc, std::vector<Vector> *places) {
+    switch(pc.kind) {
+        case Piece::Kind::POINT:
+            places->push_back(pc.p[0]);
+            break;
+        case Piece::Kind::SEGMENT:
+            places->push_back(pc.p[0]);
+            places->push_back(pc.p[1]);
+            break;
+        case Piece::Kind::ARC:
+            places->push_back(pc.c);
+            if(pc.t1 - pc.t0 < 2 * PI - 1e-12) {
+                places->push_back(pc.At(pc.t0));
+                places->push_back(pc.At(pc.t1));
+            }
+            break;
+        case Piece::Kind::BEZIER:
+            for(int i = 0; i < 4; i++) places->push_back(pc.p[i]);
+            break;
+    }
+}
+
+// Each of two lists of pieces, the places of each, as long as they're the
+// same kinds of pieces, and circles and arcs of the same radii.
+bool PlacesOfBoth(const std::vector<Piece> &was, const std::vector<Piece> &now, double tol,
+                  std::vector<Vector> *p, std::vector<Vector> *q) {
+    p->clear();
+    q->clear();
+    if(was.size() != now.size()) return false;
+    for(size_t i = 0; i < was.size(); i++) {
+        if(was[i].kind != now[i].kind) return false;
+        if(was[i].kind == Piece::Kind::ARC && fabs(was[i].r - now[i].r) > tol) return false;
+        PlacesOf(was[i], p);
+        PlacesOf(now[i], q);
+    }
+    return p->size() == q->size();
+}
+
+// Whether each of the pieces is where it was, as near as matters.
+bool Unmoved(const std::vector<Piece> &was, const std::vector<Piece> &now, double tol) {
+    std::vector<Vector> p, q;
+    if(!PlacesOfBoth(was, now, tol, &p, &q)) return false;
+    for(size_t i = 0; i < p.size(); i++) {
+        if(p[i].Minus(q[i]).Magnitude() > tol) return false;
+    }
+    return true;
+}
+
+// The most that anywhere on any of the pieces has moved, or a little more:
+// of a line or a cubic, as much as its ends or control points did, each
+// place on it being as much of each of those; of an arc, its centre, and
+// the way round it, as far out as it is.
+double MostMoved(const std::vector<Piece> &was, const std::vector<Piece> &now) {
+    double most = 0;
+    for(size_t i = 0; i < was.size() && i < now.size(); i++) {
+        const Piece &a = was[i], &b = now[i];
+        switch(a.kind) {
+            case Piece::Kind::POINT:
+                most = max(most, b.p[0].Minus(a.p[0]).Magnitude());
+                break;
+            case Piece::Kind::SEGMENT:
+                for(int k = 0; k < 2; k++) most = max(most, b.p[k].Minus(a.p[k]).Magnitude());
+                break;
+            case Piece::Kind::BEZIER:
+                for(int k = 0; k < 4; k++) most = max(most, b.p[k].Minus(a.p[k]).Magnitude());
+                break;
+            case Piece::Kind::ARC:
+                most = max(most, b.c.Minus(a.c).Magnitude() +
+                                 a.r * (b.u.Minus(a.u).Magnitude() + b.v.Minus(a.v).Magnitude()));
+                break;
+        }
+    }
+    return most;
+}
+
+// A move in the workplane, as a whole: turned round from, by so much, then
+// put at to.
+struct Motion {
+    double cs = 1, sn = 0;
+    Vector from, to;
+    Vector Way(Vector d) const {
+        return Vector::From(cs * d.x - sn * d.y, sn * d.x + cs * d.y, d.z);
+    }
+    Vector Place(Vector p) const { return to.Plus(Way(p.Minus(from))); }
+    Piece Moved(const Piece &pc) const {
+        Piece m = pc;
+        for(int i = 0; i < 4; i++) m.p[i] = Place(pc.p[i]);
+        m.c = Place(pc.c);
+        m.u = Way(pc.u);
+        m.v = Way(pc.v);
+        return m;
+    }
+};
+
+// How pieces moved as a whole, from where they were to where they are, in a
+// workplane: from the middle of their places to the middle, turned as they
+// most nearly are round it; false if that doesn't put every place where it
+// is, as they've changed shape.
+bool MotionBetween(const std::vector<Piece> &was, const std::vector<Piece> &now, double tol,
+                   Motion *m) {
+    std::vector<Vector> p, q;
+    if(!PlacesOfBoth(was, now, tol, &p, &q) || p.empty()) return false;
+    Vector cp = Vector::From(0, 0, 0), cq = cp;
+    for(size_t i = 0; i < p.size(); i++) {
+        cp = cp.Plus(p[i]);
+        cq = cq.Plus(q[i]);
+    }
+    cp = cp.ScaledBy(1.0 / p.size());
+    cq = cq.ScaledBy(1.0 / q.size());
+    double dot = 0, cross = 0;
+    for(size_t i = 0; i < p.size(); i++) {
+        Vector a = p[i].Minus(cp), b = q[i].Minus(cq);
+        dot += a.x * b.x + a.y * b.y;
+        cross += a.x * b.y - a.y * b.x;
+    }
+    double turn = (fabs(dot) + fabs(cross) > 1e-30) ? atan2(cross, dot) : 0;
+    m->cs = cos(turn);
+    m->sn = sin(turn);
+    m->from = cp;
+    m->to = cq;
+    for(size_t i = 0; i < p.size(); i++) {
+        if(m->Place(p[i]).Minus(q[i]).Magnitude() > tol) return false;
+    }
+    return true;
+}
+
+// Of a cubic segment, the part from s0 to s1 of the way along it.
+Piece PartOf(const Piece &pc, double s0, double s1) {
+    Piece q = pc;
+    double w = pc.t1 - pc.t0;
+    q.t0 = pc.t0 + s0 * w;
+    q.t1 = pc.t0 + s1 * w;
+    if(pc.kind != Piece::Kind::BEZIER) return q;
+    auto lerp = [](Vector a, Vector b, double s) { return a.Plus(b.Minus(a).ScaledBy(s)); };
+    // Up to s1, then of that, from s0.
+    Vector a[4], b[4];
+    {
+        Vector p01 = lerp(pc.p[0], pc.p[1], s1), p12 = lerp(pc.p[1], pc.p[2], s1),
+               p23 = lerp(pc.p[2], pc.p[3], s1), p012 = lerp(p01, p12, s1),
+               p123 = lerp(p12, p23, s1);
+        a[0] = pc.p[0];
+        a[1] = p01;
+        a[2] = p012;
+        a[3] = lerp(p012, p123, s1);
+    }
+    double s = (s1 > 1e-12) ? s0 / s1 : 0;
+    Vector p01 = lerp(a[0], a[1], s), p12 = lerp(a[1], a[2], s), p23 = lerp(a[2], a[3], s),
+           p012 = lerp(p01, p12, s), p123 = lerp(p12, p23, s);
+    b[0] = lerp(p012, p123, s);
+    b[1] = p123;
+    b[2] = p23;
+    b[3] = a[3];
+    for(int i = 0; i < 4; i++) q.p[i] = b[i];
+    return q;
+}
+
+// A piece as it was and as it is, cut where it goes along the way that it
+// moves, as that's told by how its centre or its control points did: there,
+// where it's furthest across that way, the trails between where it was and
+// is bound what it sweeps through, as those of its ends don't. Each the same
+// part of both, by how far along it is. So a circle moved across, as its two
+// sides.
+void CutForSweep(const Piece &a, const Piece &b, bool flat,
+                 std::vector<std::pair<Piece, Piece>> *parts) {
+    parts->clear();
+    std::vector<double> at;
+    if(a.kind == Piece::Kind::ARC) {
+        Vector d = b.c.Minus(a.c);
+        double along = d.Dot(a.u), across = d.Dot(a.v);
+        if(along * along + across * across > 1e-24) {
+            double theta = atan2(-along, across), on;
+            for(double th : { theta, theta + PI }) {
+                if(!a.OnArc(th, &on)) continue;
+                double s = (on - a.t0) / (a.t1 - a.t0);
+                if(s > 1e-9 && s < 1 - 1e-9) at.push_back(s);
+            }
+        }
+    } else if(a.kind == Piece::Kind::BEZIER && flat) {
+        // Where its tangent goes the way it moved, as a quadratic.
+        Vector d = Vector::From(0, 0, 0);
+        for(int i = 0; i < 4; i++) d = d.Plus(b.p[i].Minus(a.p[i]).ScaledBy(0.25));
+        auto cross = [&](Vector x) { return x.x * d.y - x.y * d.x; };
+        double q0 = cross(a.p[1].Minus(a.p[0])), q1 = cross(a.p[2].Minus(a.p[1])),
+               q2 = cross(a.p[3].Minus(a.p[2]));
+        double qa = q0 - 2 * q1 + q2, qb = 2 * (q1 - q0), qc = q0;
+        std::vector<double> roots;
+        if(fabs(qa) > 1e-30) {
+            double disc = qb * qb - 4 * qa * qc;
+            if(disc >= 0) {
+                double r = sqrt(disc);
+                roots.push_back((-qb - r) / (2 * qa));
+                roots.push_back((-qb + r) / (2 * qa));
+            }
+        } else if(fabs(qb) > 1e-30) {
+            roots.push_back(-qc / qb);
+        }
+        for(double s : roots) if(s > 1e-9 && s < 1 - 1e-9) at.push_back(s);
+    }
+    std::sort(at.begin(), at.end());
+    at.push_back(1);
+    double from = 0;
+    for(double s : at) {
+        if(s - from < 1e-9) continue;
+        parts->push_back({ PartOf(a, from, s), PartOf(b, from, s) });
+        from = s;
+    }
+}
+
+// What the first of a rule sweeps through, between two steps: each piece as
+// it was and as it is, and the trails of its ends between; in a workplane,
+// each piece's own closed round, as a loop of its own, filled, what's in any
+// of them in it. Of a point, its trail. The trails straight, as the moves are
+// drawn swept.
+void MakeSwept(const std::vector<Piece> &was, const std::vector<Piece> &now, bool flat,
+               Geometry *g) {
+    g->pieces.clear();
+    g->flat = flat;
+    g->anyLoop = true;
+    int loops = 0;
+    auto trail = [&](Vector p, Vector q, int loop, int along) {
+        Piece t;
+        t.kind = Piece::Kind::SEGMENT;
+        t.p[0] = p;
+        t.p[1] = q;
+        t.t0 = 0;
+        t.t1 = 1;
+        t.loop = loop;
+        t.along = along;
+        g->pieces.push_back(t);
+    };
+    std::vector<std::pair<Piece, Piece>> parts;
+    for(size_t i = 0; i < now.size(); i++) {
+        if(now[i].kind == Piece::Kind::POINT) {
+            trail(was[i].p[0], now[i].p[0], -1, 1);
+            continue;
+        }
+        CutForSweep(was[i], now[i], flat, &parts);
+        for(const auto &ab : parts) {
+            Piece a = ab.first, b = ab.second;
+            int loop = flat ? loops++ : -1;
+            a.loop = b.loop = loop;
+            a.along = 1;
+            b.along = -1;
+            g->pieces.push_back(a);
+            g->pieces.push_back(b);
+            trail(a.At(a.t1), b.At(b.t1), loop, 1);
+            trail(a.At(a.t0), b.At(b.t0), loop, -1);
+        }
+    }
+    g->loops = loops;
+    g->Build();
+    g->FindOutward();
+}
+
+// Whether any of B is in what's swept, S, by more than tol: where B doesn't
+// cross S's edge, each part of it is all in, or all out, which a place on
+// each of its pieces near tells, of those in S's box. Then the deepest of it
+// in S, if that's found to be in, or else the deepest of those places.
+bool InSwept(const Geometry &S, const Geometry &B, double tol, Extreme *ex) {
+    *ex = Extreme();
+    if(!S.region) return false;
+    std::vector<int> near;
+    Vector lo = S.Lo(), hi = S.Hi();
+    B.Within(lo, hi, 0, /*edge=*/false, &near);
+    for(int k : near) {
+        const Piece &pc = B.pieces[k];
+        Vector p = pc.At(pc.t0);
+        if(p.x < lo.x || p.x > hi.x || p.y < lo.y || p.y > hi.y) continue;
+        Hit e;
+        Vector out;
+        double gap = S.SignedGap(p, &e, &out);
+        if(gap >= -tol || (ex->found && gap >= ex->gap)) continue;
+        ex->found = true;
+        ex->at.piece = k;
+        ex->at.t = pc.t0;
+        ex->at.at = p;
+        ex->edge = e;
+        ex->gap = gap;
+        Vector d = e.at.Minus(p);
+        ex->out = (d.Magnitude() > 1e-12) ? d.WithMagnitude(1) : out;
+    }
+    if(!ex->found) return false;
+    Extreme deepest = OverlapGeom::ExtremeGap(B, S, /*outermost=*/false, tol);
+    if(deepest.found && deepest.gap < ex->gap) *ex = deepest;
+    return true;
+}
+
+}
+
+// A rule's two things, as their pieces, at a step; and which making of them,
+// to tell that one hasn't been made again since, so hasn't moved.
+struct SolveSpaceUI::OverlapKept {
+    bool                                        ok = false;
+    uint64_t                                    stamp = 0;
+    Frame                                       frame;
+    std::shared_ptr<const std::vector<Piece>>   a, b;
+    uint64_t                                    aMaking = 0, bMaking = 0;
+};
+
+bool SolveSpaceUI::OverlapSweeps(Constraint::Type type) {
+    return type == Constraint::Type::OVERLAP_APART || type == Constraint::Type::OVERLAP_INSIDE;
+}
+
+void SolveSpaceUI::OverlapKeep(const Constraint &c, uint64_t stamp,
+                               std::shared_ptr<OverlapKept> *kept) {
+    if(!*kept || kept->use_count() > 1) *kept = std::make_shared<OverlapKept>();
+    OverlapKept &k = **kept;
+    k.ok = false;
+    if(!OverlapSweeps(c.type)) return;
+    Frame f = FrameOf(c);
+    if(stamp == 0) stamp = StructureStamp();
+    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
+    if(!sa || !sb) return;
+    k.a = InOrder(sa);
+    k.b = InOrder(sb);
+    k.aMaking = sa->making;
+    k.bMaking = sb->making;
+    k.frame = f;
+    k.stamp = stamp;
+    k.ok = true;
+}
+
+SolveSpaceUI::OverlapSince SolveSpaceUI::OverlapMeasureSince(const Constraint &c,
+                                                             const OverlapKept &was,
+                                                             uint64_t stamp, Vector across,
+                                                             double own) {
+    OverlapSince r = {};
+    r.margin = r.gap = r.gapBack = NAN;
+    r.way = Vector::From(0, 0, 0);
+    if(!was.ok || !OverlapSweeps(c.type)) return r;
+    Frame f = FrameOf(c);
+    if(stamp == 0) stamp = StructureStamp();
+    if(was.stamp != stamp || !was.frame.Same(f)) return r;
+    Side *sa = SideOf(c, false, f, stamp), *sb = SideOf(c, true, f, stamp);
+    if(!sa || !sb) return r;
+    // Neither made again since, nothing's moved.
+    bool bSame = (sb->making == was.bMaking);
+    if(sa->making == was.aMaking && bSame) return r;
+    std::shared_ptr<const std::vector<Piece>> aNowOf = InOrder(sa), bNowOf = InOrder(sb);
+    const std::vector<Piece> &aNow = *aNowOf, &bNow = *bNowOf, *aWas = was.a.get();
+    if(aNow.size() != aWas->size() || bNow.size() != was.b->size()) return r;
+    for(size_t i = 0; i < aNow.size(); i++) {
+        if(aNow[i].kind != (*aWas)[i].kind) return r;
+    }
+    const double tol = 1e2 * LENGTH_EPS;
+    // Seen from the second: where the first was, as the second is now, if
+    // the second's moved as a whole, in a workplane; not if it's changed
+    // shape, as then nothing's where it was to it, or moved in 3d. Kept,
+    // rather than made for each, as it's done at every step.
+    static std::vector<Piece> aMoved;
+    static Geometry S;
+    if(!bSame && !Unmoved(*was.b, bNow, tol)) {
+        Motion m;
+        if(!f.flat || !MotionBetween(*was.b, bNow, tol, &m)) return r;
+        aMoved.resize(aWas->size());
+        for(size_t i = 0; i < aWas->size(); i++) aMoved[i] = m.Moved((*aWas)[i]);
+        aWas = &aMoved;
+    }
+    // Nor, if the first hasn't moved, so seen, anything but the steps. And
+    // all of what it sweeps through is as near what it is now as it moved,
+    // so keeps to as much as it does now, but that: if that's still more than
+    // it must, and it's only asked whether it's broken, it isn't.
+    double moved = MostMoved(*aWas, aNow);
+    if(moved <= tol) return r;
+    if(std::isfinite(own) && own - moved > tol) return r;
+    const Geometry &GB = sb->geom;
+    if(GB.nodes.empty()) return r;
+    MakeSwept(*aWas, aNow, f.flat, &S);
+    if(S.nodes.empty()) return r;
+
+    double g = max(0.0, c.valA), by;
+    Vector way = Vector::From(0, 0, 0);
+    if(c.type == Constraint::Type::OVERLAP_APART) {
+        // As JudgeOverlap has it, of what's swept: crossing, or nearer than
+        // it must be, or in the second; or the second, or some of it, in it.
+        PairHit pair = OverlapGeom::NearestPair(S, GB, /*bEdge=*/false);
+        if(pair.a.piece < 0 || pair.b.piece < 0) return r;
+        g = max(g, 10 * tol);
+        bool crossing = pair.d < tol;
+        Extreme ab, ba;
+        if(GB.region) ab = OverlapGeom::ExtremeGap(S, GB, /*outermost=*/false, tol, &pair);
+        bool abIn = ab.found && ab.gap < -tol,
+             baIn = !crossing && InSwept(S, GB, tol, &ba);
+        r.broken = crossing || pair.d < g - tol || abIn || baIn;
+        by = (abIn || baIn) ? g + max(abIn ? -ab.gap : 0.0, baIn ? -ba.gap : 0.0) : g - pair.d;
+        // And the way out: of the second, for what's swept in it; for the
+        // second in what's swept, the way that the edge of that comes to it
+        // and past it; or from the second to the nearest of what's swept.
+        if(abIn && (!baIn || -ab.gap >= -ba.gap)) {
+            way = ab.out;
+        } else if(baIn) {
+            way = ba.out.ScaledBy(-1);
+        } else if(!crossing) {
+            way = pair.a.at.Minus(pair.b.at).WithMagnitude(1);
+        } else if(f.flat) {
+            // Crossing, with nothing to go by: square to the second there,
+            // toward what's swept, as most of it is.
+            Vector t = GB.pieces[pair.b.piece].Tangent(pair.b.t),
+                   n = Vector::From(t.y, -t.x, 0);
+            if(n.Magnitude() > 1e-30) {
+                n = n.WithMagnitude(1);
+                Vector mid = S.Lo().Plus(S.Hi()).ScaledBy(0.5);
+                way = (mid.Minus(pair.b.at).Dot(n) < 0) ? n.ScaledBy(-1) : n;
+            }
+        }
+        // Along the way across, what's swept goes as far as the first did,
+        // where it was and is, since its trails are straight between.
+        Vector d = f.InWay(across);
+        if(d.Magnitude() > 1e-12) {
+            d = d.WithMagnitude(1);
+            double aLo = VERY_POSITIVE, aHi = -VERY_POSITIVE,
+                   bLo = VERY_POSITIVE, bHi = -VERY_POSITIVE;
+            for(const std::vector<Piece> *list : { aWas, &aNow }) {
+                for(const Piece &pc : *list) ExtentAlong(pc, d, &aLo, &aHi);
+            }
+            for(const Piece &pc : bNow) ExtentAlong(pc, d, &bLo, &bHi);
+            r.gap = aLo - bHi - g;
+            r.gapBack = bLo - aHi - g;
+        }
+    } else {
+        // Of what's swept, the furthest out of the second, which it must be
+        // in, by the margin; and if some of the second's edge is in what's
+        // swept, as a hole in it swept over, so far out of it too.
+        if(!GB.region) return r;
+        Extreme out = OverlapGeom::ExtremeGap(S, GB, /*outermost=*/true, tol);
+        if(!out.found) return r;
+        by = out.gap + g;
+        way = out.out.ScaledBy(-1);
+        Extreme in;
+        if(InSwept(S, GB, tol, &in) && g - in.gap > by) {
+            by = g - in.gap;
+            way = in.out.ScaledBy(-1);
+        }
+        r.broken = by > tol;
+    }
+    r.measured = true;
+    r.margin = -by;
+    r.way = f.OutWay(way);
+    return r;
 }
 
 // Held, as a stop, wherever a solve breaks one: a place on each where they'd
