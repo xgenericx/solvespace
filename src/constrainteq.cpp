@@ -593,11 +593,38 @@ bool ConstraintBase::SoftAtPose(int index) const {
 }
 
 // With nothing chosen at the pose: hard where the pose is locked, by
-// default or as chosen; or else by default.
+// default or as chosen; or else by default. But where it's locked only by
+// default, as the first and last are, and something there has been ticked
+// soft by hand, which is to change, what only measures there is as by
+// default: soft, to go where that takes it, unless it's part of what the
+// pose is. What the moves take from the pose, unticked, stays as locked.
 bool ConstraintBase::SoftAtPoseUnchosen(int index) const {
     if(!CanBeSoftAtPose(index)) return false;
-    if(SK.GetGroup(group)->PoseLocked(index)) return false;
+    const Group *g = SK.GetGroup(group);
+    if(g->PoseLocked(index)) {
+        if(g->PoseLockChosen(index) == 1 || !OnlyMeasuresAtPose(index)) return false;
+        int bit = 1 << g->PoseRoot(index);
+        bool ticked = false;
+        for(const ConstraintBase &c : SK.constraint) {
+            ticked = ticked || (c.group == group && (c.poseSoftOn & bit));
+        }
+        if(!ticked) return false;
+    }
     return SoftAtPoseByDefault(index);
+}
+
+// Whether it only measures at the pose: free in the move to it, and in the
+// move from it; of a pose linked to others, at all of them.
+bool ConstraintBase::OnlyMeasuresAtPose(int index) const {
+    const Group *g = SK.GetGroup(group);
+    int n = g->PoseCount(), root = g->PoseRoot(index);
+    for(int q = 0; q < n; q++) {
+        if(g->PoseRoot(q) != root) continue;
+        for(int to : { q, q + 1 }) {
+            if(to >= 1 && to < n && PoseStateIn(to) != POSE_FREE) return false;
+        }
+    }
+    return true;
 }
 
 // The pose that the move goes to whose drivers can be chosen now: the move
@@ -1840,6 +1867,15 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             for(const OverlapContact &oc : overlapContacts) {
                 ExprVector d = OverlapWitnessExprs(oc.a).Minus(OverlapWitnessExprs(oc.b));
                 AddEq(l, d.Dot(ExprVector::From(oc.n))->Minus(Expr::From(oc.offset)), i++);
+            }
+            // And of an obstacle's, the obstacle held where it is, while it's
+            // held so; numbered after any contacts there can be.
+            if(!overlapContacts.empty()) {
+                const int HELD_FROM = 64;
+                for(size_t k = 0; k < overlapHeld.size(); k++) {
+                    AddEq(l, Expr::From(overlapHeld[k].first)->Minus(
+                                 Expr::From(overlapHeld[k].second)), HELD_FROM + (int)k);
+                }
             }
             return;
         }

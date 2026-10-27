@@ -186,6 +186,9 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     collect.on = true;
     collect.rules = pr.prods;
     collect.rules.insert(collect.rules.end(), pr.kept.begin(), pr.kept.end());
+    collect.parts = pr.prodParts;
+    collect.parts.insert(collect.parts.end(), pr.keptParts.begin(), pr.keptParts.end());
+    collect.band = pr.band;
     collect.dims.clear();
     for(const PoseReshape::Hard &h : pr.hard) collect.dims.push_back(h.c);
     for(const PoseReshape::Limit &l : pr.limits) collect.dims.push_back(l.c);
@@ -242,11 +245,27 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
     return w->ok;
 }
 
+// How big what a group sweeps through is, as near as its points tell, to
+// tell what's near breaking by.
+double SizeOfGroup(hGroup hg) {
+    Vector lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE),
+           hi = lo.ScaledBy(-1);
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(!e.IsPoint()) return;
+        Vector p = e.PointGetNum();
+        lo = Vector::From(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
+        hi = Vector::From(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
+    });
+    return (hi.x >= lo.x) ? hi.Minus(lo).Magnitude() : 1;
+}
+
 } // namespace
 
 // What may change, what's kept, and as what; and the rules: from the poses as
 // they are, walked. What must be kept: the prods, or the rules of the focus,
-// if it's given, the rest then kept no worse; and the pins, exactly.
+// if it's given, the rest then kept no worse; and the pins, exactly. Of an
+// obstacle's rule, each part of everything that moves, each a body, a rule of
+// its own.
 bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
                                     const std::vector<hConstraint> *focus) {
     *pr = {};
@@ -260,16 +279,28 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
     }
     g = SK.GetGroup(hg);
     int n = g->PoseCount();
+    // What's measured exactly, of how much the rules keep to: all that's near
+    // breaking, which is held, and well beyond.
+    pr->size = SizeOfGroup(hg);
+    pr->band = 4 * NEAR * max(pr->size, 1e3 * LENGTH_EPS);
     std::vector<hConstraint> others;
+    std::vector<int> otherParts;
+    uint64_t stamp = OverlapStructureStamp();
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         if(c.IsOverlapRule()) {
             bool must = focus ? std::find(focus->begin(), focus->end(), c.h) != focus->end()
                               : c.reshapesPoses != 0;
-            if(must) {
-                pr->prods.push_back(c.h);
-            } else {
-                others.push_back(c.h);
+            int parts = OverlapParts(c, stamp);
+            for(int p = 0; p < parts; p++) {
+                int part = c.IsObstacleRule() ? p : -1;
+                if(must) {
+                    pr->prods.push_back(c.h);
+                    pr->prodParts.push_back(part);
+                } else {
+                    others.push_back(c.h);
+                    otherParts.push_back(part);
+                }
             }
             continue;
         }
@@ -336,12 +367,14 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
     // Walked as it is: what's hard kept at what it is; and the other rules,
     // and the limits, kept no worse than they are.
     pr->kept = others;
+    pr->keptParts = otherParts;
     Walked w;
     pr->walks = 1;
     if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) {
         // Some rule can't be measured, or a move solved: whatever doesn't
         // measure is let go of, the rest walked again.
         pr->kept.clear();
+        pr->keptParts.clear();
         if(!WalkWith(*pr, pr->now, {}, 0, {}, &w)) return false;
         pr->walks++;
     }
@@ -419,20 +452,9 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
     const Vector none = Vector::From(0, 0, 0);
     const std::vector<Vector> noWay(nr, none);
 
-    // How big what it sweeps through is, to tell what's near breaking.
-    double size = 0;
-    {
-        Vector lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE),
-               hi = lo.ScaledBy(-1);
-        SK.ForEachEntityOf(pr->group, [&](const Entity &e) {
-            if(!e.IsPoint()) return;
-            Vector p = e.PointGetNum();
-            lo = Vector::From(min(lo.x, p.x), min(lo.y, p.y), min(lo.z, p.z));
-            hi = Vector::From(max(hi.x, p.x), max(hi.y, p.y), max(hi.z, p.z));
-        });
-        size = (hi.x >= lo.x) ? hi.Minus(lo).Magnitude() : 1;
-    }
-    const double nearBy = NEAR * max(size, 1e3 * LENGTH_EPS);
+    // How big what it sweeps through is, as found at the start, to tell what's
+    // near breaking.
+    const double nearBy = NEAR * max(pr->size, 1e3 * LENGTH_EPS);
 
     // The dimensions with soft values, each walked with more of it.
     std::vector<hConstraint> dims;
@@ -962,7 +984,7 @@ void SolveSpaceUI::PushProdsAfterEdit(hConstraint edited) {
     hGroup hg = c->group;
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PosesMove()) return;
-    // The prods it concerns: it, or those that what it's of is part of.
+    // The prods it concerns: it, or those that what it places is of.
     std::vector<hConstraint> concerned;
     if(c->IsOverlapRule() && c->reshapesPoses) {
         concerned.push_back(c->h);
@@ -971,7 +993,7 @@ void SolveSpaceUI::PushProdsAfterEdit(hConstraint edited) {
         for(hEntity he : { c->ptA, c->ptB, c->entityA, c->entityB, c->entityC, c->entityD }) {
             if(he.v) of.push_back(he);
         }
-        if(!of.empty()) concerned = ProdsOfDragged(hg, of);
+        if(!of.empty()) concerned = ProdsWith(hg, of);
     }
     if(concerned.empty()) return;
     GenerateAll();
@@ -985,22 +1007,26 @@ void SolveSpaceUI::PushProdsAfterEdit(hConstraint edited) {
     if(broken) PushProdsClear(hg, &concerned);
 }
 
-bool SolveSpaceUI::DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged) {
-    return !ProdsOfDragged(hg, dragged).empty();
-}
-
-std::vector<hConstraint> SolveSpaceUI::ProdsOfDragged(hGroup hg,
-                                                      const std::vector<hEntity> &dragged) {
+std::vector<hConstraint> SolveSpaceUI::ProdsWith(hGroup hg, const std::vector<hEntity> &dragged) {
     std::vector<hConstraint> prods;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.IsOverlapRule() || !c.reshapesPoses) continue;
-        bool of = false;
+        bool with = false;
         for(hEntity he : dragged) {
-            for(bool second : { false, true }) of = of || OverlapSideHas(c, second, he);
+            for(bool second : { false, true }) {
+                // Of an obstacle's, only the obstacle: everything that moves
+                // is moved by the poses, not dragged.
+                if(c.IsObstacleRule() && !second) continue;
+                with = with || OverlapSideHas(c, second, he);
+            }
         }
-        if(of) prods.push_back(c.h);
+        if(with) prods.push_back(c.h);
     }
     return prods;
+}
+
+bool SolveSpaceUI::DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged) {
+    return !ProdsWith(hg, dragged).empty();
 }
 
 // As a drag begins, of a prod, where the poses are, and everything else. The
@@ -1009,7 +1035,7 @@ void SolveSpaceUI::StartProdDrag(const std::vector<hEntity> &dragged) {
     prodDrag = {};
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     if(!g || !g->PosesMove()) return;
-    std::vector<hConstraint> prods = ProdsOfDragged(g->h, dragged);
+    std::vector<hConstraint> prods = ProdsWith(g->h, dragged);
     if(prods.empty()) return;
     prodBlocked = {};
     if(!StartPoseReshape(g->h, &prodDrag.pr, &prods)) return;

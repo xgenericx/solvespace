@@ -152,6 +152,9 @@ enum class Command : uint32_t {
     SPLIT_CURVES,
     TANGENT_ARC,
     CONSTRUCTION,
+    OBSTACLE,
+    WORK_AREA,
+    PUSH_BRUSH,
     // Group
     GROUP_3D,
     GROUP_WRKPL,
@@ -479,6 +482,8 @@ public:
         POSE_ALIAS            = 922,
         POSE_LINK             = 923,
         MOTION_SET_NAME       = 924,
+        OBSTACLE_CLEARANCE    = 925,
+        OBSTACLE_DEFAULT      = 926,
         // In the motion tools.
         DESIGN_VALUE          = 950,
         SWEEP_FROM            = 951,
@@ -522,6 +527,7 @@ public:
     void ShowPoseInfo();
     // Special screen, based on selection
     void DescribeSelection();
+    void ShowObstacleInfo(hEntity of);
 
     void GoToScreen(Screen screen);
 
@@ -539,6 +545,11 @@ public:
     static void ScreenConstraintSigned(int link, uint32_t v);
     static void ScreenOverlapSide(int link, uint32_t v);
     static void ScreenOverlapReshapes(int link, uint32_t v);
+    // An obstacle's clearance typed; it made the other kind, or not one; and
+    // the clearance that new ones keep.
+    static void ScreenChangeObstacleClearance(int link, uint32_t v);
+    static void ScreenObstacleKind(int link, uint32_t v);
+    static void ScreenChangeDefaultClearance(int link, uint32_t v);
     static void ScreenOverlapPushClear(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
@@ -1284,8 +1295,31 @@ public:
     void DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part = PreviewPart::ALL);
     void RedrawPosePreview(BatchCanvas *still, BatchCanvas *edited);
     void DrawImageFit(Canvas *canvas);
+    // Obstacles, over the sketch, as obstacles: shaded, how far clear of
+    // them the moves keep, and which the moves break; and the push brush.
+    void DrawObstacles(Canvas *canvas);
     void Draw(Canvas *canvas);
     void Paint();
+
+    // The push brush, in pose mode: an obstacle held at the mouse, a circle
+    // of its radius, which pushes the moves as it's pressed and dragged into
+    // them, as an obstacle dragged does; gone again when it's let go, unless
+    // it's left, as a post, fixed there. Waiting to push while its command is
+    // pending; pushing while its circle's there. Its radius in millimetres.
+    struct {
+        double      radius;
+        hRequest    circle;
+        bool        leave;
+    } pushBrush;
+    void StartPushBrush();
+    // Pressed at a place: false if it can't push there, as out of pose mode.
+    bool BeginBrushPush(Vector at);
+    // Let go: gone, or left where it is.
+    void EndBrushPush();
+    // So many steps of the wheel bigger, or smaller.
+    void SizePushBrush(double steps);
+    // Where it is, at the mouse: in the active workplane, if any.
+    Vector PushBrushAt(Point2d mouse);
 
     bool MouseEvent(Platform::MouseEvent event);
     void MouseMoved(double x, double y, bool leftDown, bool middleDown,

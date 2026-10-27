@@ -9,6 +9,13 @@
 namespace SolveSpace {
 
 std::string Constraint::Name() const {
+    // What an obstacle keeps by itself, by the obstacle, as its handle comes
+    // and goes with it.
+    if(IsObstacleRule()) {
+        Entity *e = SK.entity.FindByIdNoOops(entityB);
+        return (type == Type::OVERLAP_INSIDE ? "work area " : "obstacle ") +
+               (e ? e->DescriptionString() : std::string("(gone)"));
+    }
     return alias.empty() ? ssprintf("c%03x", h.v) : alias;
 }
 
@@ -146,6 +153,7 @@ double ConstraintBase::ClearanceBetween(hEntity ha, hEntity hb, Vector *pa, Vect
 }
 
 std::string Constraint::DescriptionString() const {
+    if(IsObstacleRule()) return Name();
     if(!alias.empty()) return alias;
     return HandleDescription();
 }

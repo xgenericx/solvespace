@@ -162,10 +162,12 @@ TEST_CASE(soft_and_hard_by_default_and_as_chosen) {
     hGroup hg = SS.GW.activeGroup;
     CHECK_EQ_STR(SoftAt(arm), "hsh hsh hhh hhh hsh hsh ");
 
-    // The shoulder hard at B; the tip's x soft at C.
+    // The shoulder hard at B; the tip's x soft at C. Something there ticked
+    // soft, what else only measures there, the tip's y, follows, as by
+    // default; but C's joints, unticked, stay as it's locked.
     SS.SetPoseSoft(arm.shoulderAngle, 1, false);
     SS.SetPoseSoft(arm.tipX, 2, true);
-    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hss hsh ");
+    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hss hss ");
     CHECK_TRUE(Get(arm.shoulderAngle)->poseSoftOn == 0 && Get(arm.shoulderAngle)->poseSoftOff == 2);
     CHECK_TRUE(Get(arm.tipX)->poseSoftOn == 4 && Get(arm.tipX)->poseSoftOff == 0);
     // Undone, the last of them.
@@ -208,9 +210,9 @@ TEST_CASE(soft_and_hard_through_poses_put_in_and_linked) {
     SS.SetPoseSoft(arm.tipY, 2, true);
     SS.InsertPose(hg, 0);
     CHECK_TRUE(G()->PoseCount() == 4);
-    CHECK_EQ_STR(SoftAt(arm), "hshh hssh hhhh hhhh hssh hsss ");
+    CHECK_EQ_STR(SoftAt(arm), "hshh hssh hhhh hhhh hsss hsss ");
     SS.DeletePose(hg, 1);
-    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hsh hss ");
+    CHECK_EQ_STR(SoftAt(arm), "hhh hsh hhh hhh hss hss ");
 
     // C linked to A, which it's then the same as: chosen at C, it's chosen at
     // A, the first of them, and shown at both; and with nothing chosen at A,

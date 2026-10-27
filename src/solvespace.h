@@ -641,6 +641,9 @@ public:
     // How far a dimension's spinners step it: angles, in degrees, and lengths.
     double   nudgeAngle;
     double   nudgeLength;
+    // How far clear of an obstacle, or in from a work area's edge, the moves
+    // keep, as one's made, in millimetres; kept then with it.
+    double   obstacleClearance;
     double   exportScale;
     double   exportOffset;
     bool     arcDimDefaultDiameter;
@@ -1045,6 +1048,9 @@ public:
         std::vector<int>    mismatch;
         // For each move, the dimensions that go past their limits in it.
         std::vector<std::vector<hConstraint>> pastLimits;
+        // And for each move, of the obstacles' rules it breaks, which parts of
+        // everything that moves break them, each once.
+        std::vector<std::vector<std::pair<hConstraint, int>>> brokenParts;
         // How many steps the last walk solved at, rather than found again as
         // the walk before had them.
         int                 samplesSolved;
@@ -1172,6 +1178,8 @@ public:
         bool                    found;
         std::vector<hEntity>    curves;
         std::vector<int>        bodyOf;
+        // And of each body, whether it moves, anywhere along the moves.
+        std::vector<char>       moving;
         uint64_t                version;
     };
     std::map<uint32_t, PoseBodies> poseBodies;
@@ -1328,6 +1336,23 @@ public:
     // what it's part of instead; or empty.
     std::string OverlapBodyFallback(const Constraint &c, bool second);
     void ForgetOverlapRule(hConstraint hc);
+    // Obstacles; see obstacle.cpp. Whether a request can be one: a line or a
+    // curve. What each obstacle keeps by itself, made again as the obstacles
+    // are now, true if that's changed. Lines and curves made obstacles of a
+    // kind, or work areas, all of them, or else, if they all are already,
+    // made not; false if none can be. An obstacle's clearance, all of its
+    // loop's. The lines and curves of the obstacle a line or curve is of:
+    // the closed loop of them it's in, or itself. And the rules that an
+    // obstacle keeps, of each group, by the line or curve of it that counts.
+    static bool CanBeObstacle(const Request *r);
+    bool SyncObstacleRules();
+    bool ToggleObstacles(const std::vector<hEntity> &entities, int kind);
+    bool SetObstacleClearance(hEntity he, double clearance);
+    std::vector<hEntity> ObstacleShapeOf(hEntity he);
+    std::vector<hConstraint> ObstacleRulesOf(hEntity he);
+    // Of an obstacle's rule, a line or curve of a part of everything that
+    // moves, to name it by; or none.
+    hEntity ObstaclePartStandIn(const Constraint &c, int part);
     // Rigid bodies of a group, each as its RIGID constraints have it: its
     // frame's points, first, second, and in 3d, third; all its points, those
     // first; the circles whose radii it holds; its constraints, and the one
@@ -1476,10 +1501,15 @@ public:
     // it's broken, by so much, and the way to move its first thing to keep to
     // it more; and for a rule given a way across, its gap along that, and the
     // other way; and each of those dimensions' values, as they measure; and
-    // where each of those points is. NaN where the step can't be solved.
+    // where each of those points is. NaN where the step can't be solved. Of
+    // an obstacle's rule, of the part of everything that moves given with it,
+    // as OverlapMargin has it, exactly as far as band, if it's given; -1 for
+    // any other, or for all of an obstacle's, the worst.
     struct {
         bool                                on;
         std::vector<hConstraint>            rules, dims;
+        std::vector<int>                    parts;
+        double                              band;
         std::vector<Vector>                 across;
         std::vector<std::vector<double>>    margin, gap, gapBack, value;
         std::vector<std::vector<Vector>>    way;
@@ -1508,8 +1538,15 @@ public:
         hGroup                      group;
         std::vector<Soft>           soft;
         std::vector<Hard>           hard;
-        // The prods, and the other rules, which are kept as they were.
+        // The prods, and the other rules, which are kept as they were; of an
+        // obstacle's, one for each part of everything that moves, which is
+        // given with it, as -1 is for any other.
         std::vector<hConstraint>    prods, kept;
+        std::vector<int>            prodParts, keptParts;
+        // How big what the group sweeps through is, as found at the start;
+        // and how far the rules are measured exactly, all that's near
+        // breaking and well beyond.
+        double                      size, band;
         // A dimension's least or most, kept at each step where it only
         // measures.
         struct Limit {
@@ -1562,8 +1599,8 @@ public:
         // that are off.
         std::vector<int>            brokenMoves, brokenPoses, brokenPins;
     };
-    // With focus, only those rules must be kept, and the rest, prods too, are
-    // kept no worse; without, every prod.
+    // With focus NULL, every prod must be pushed clear; given focus, just the
+    // prods in it, and every other rule, prods too, kept no worse.
     bool StartPoseReshape(hGroup hg, PoseReshape *pr,
                           const std::vector<hConstraint> *focus = NULL);
     bool StepPoseReshape(PoseReshape *pr);
@@ -1593,7 +1630,9 @@ public:
     // Whether what's dragged, a point or a curve, is part of either side of
     // any prod of the group; and which prods it is of.
     bool DraggedIsProd(hGroup hg, const std::vector<hEntity> &dragged);
-    std::vector<hConstraint> ProdsOfDragged(hGroup hg, const std::vector<hEntity> &dragged);
+    // Of an obstacle's, those whose obstacle it's of, not what moves, which
+    // the poses move.
+    std::vector<hConstraint> ProdsWith(hGroup hg, const std::vector<hEntity> &dragged);
     void PushProdsAfterEdit(hConstraint edited);
     // A pin dragged: its target where the mouse takes it, and its pose
     // reshaped after it at each step of the drag, as a prod drags them, the
@@ -1637,12 +1676,32 @@ public:
     // How much an overlap rule keeps to, as it is now, more than it must; as
     // negative if it's broken, by so much. NaN if it can't be measured.
     // And the way to move the first of its two things to keep to it more, if
-    // that can be found.
-    double OverlapMargin(const Constraint &c, uint64_t stamp = 0, Vector *way = NULL);
+    // that can be found. Of an obstacle's, everything that moves is measured
+    // part by part, each of its bodies: so, of the part asked for, or the
+    // worst; and given a band, of keeping apart, a part that keeps to more
+    // than that, as near as its box is, said as that, the least it keeps to,
+    // as bound, with no way out.
+    double OverlapMargin(const Constraint &c, uint64_t stamp = 0, Vector *way = NULL,
+                         int part = -1, double band = VERY_POSITIVE, bool *bound = NULL);
+    // Of a rule, how many parts its first thing is measured in: of an
+    // obstacle's, the bodies of everything that moves, or none if it doesn't
+    // count (see ObstacleRuleCounts); 1 for any other.
+    int OverlapParts(const Constraint &c, uint64_t stamp = 0);
+    // Whether an obstacle's rule counts, and if not, why, in words: not if
+    // another line or curve of the obstacle's loop counts for it, or the
+    // obstacle moves with the mechanism, or nothing moves, or of a work area,
+    // it has no inside.
+    bool ObstacleRuleCounts(const Constraint &c, std::string *why = NULL);
+    // Of an obstacle's rule, each part as OverlapMargin has it, with the way
+    // out of each, if asked, and whether it's only bound; true if any's broken.
+    bool ObstaclePartsNow(const Constraint &c, uint64_t stamp, double band,
+                          std::vector<double> *margins, std::vector<Vector> *ways = NULL,
+                          std::vector<char> *bound = NULL);
     // Of keeping apart, how far all of the first is past all of the second
     // that way, as across a line between them square to it, more than it
-    // must be; as negative, if it isn't.
-    double OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp = 0);
+    // must be; as negative, if it isn't. Of an obstacle's, of the part asked
+    // for, or all of them.
+    double OverlapGapAlong(const Constraint &c, Vector way, uint64_t stamp = 0, int part = -1);
     // Whether a point or a curve is part of one side of a rule: one of what
     // it counts, or a point of one.
     bool OverlapSideHas(const Constraint &c, bool second, hEntity he);
@@ -1657,18 +1716,23 @@ public:
     // not measured if it can't be, as if the second's changed shape, or
     // nothing's moved. Nor, given how much it keeps to as it is now, if all
     // that's asked is whether it's broken, and it can't be, not having moved
-    // so far. See overlap.cpp.
+    // so far; or given a band too, if it keeps to more than that, which is
+    // then said as at least so much, bound. Of an obstacle's, of one part of
+    // everything that moves, which is kept. See overlap.cpp.
     struct OverlapKept;
-    void OverlapKeep(const Constraint &c, uint64_t stamp, std::shared_ptr<OverlapKept> *kept);
+    void OverlapKeep(const Constraint &c, uint64_t stamp, std::shared_ptr<OverlapKept> *kept,
+                     int part = -1);
     struct OverlapSince {
         bool    measured;
         bool    broken;
+        bool    bound;
         double  margin;
         Vector  way;
         double  gap, gapBack;
     };
     OverlapSince OverlapMeasureSince(const Constraint &c, const OverlapKept &was, uint64_t stamp,
-                                     Vector across, double own = NAN);
+                                     Vector across, double own = NAN, int part = -1,
+                                     double band = NAN);
     static bool OverlapSweeps(Constraint::Type type);
     bool SweepOfGroup(hGroup hg, std::vector<SweptPiece> *pieces, int *steps, bool *moved,
                       int set = -1);

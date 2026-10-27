@@ -121,6 +121,21 @@ stroke-linecap:round;
 stroke-linejoin:round;
 fill:none;
 }
+.s10 {
+stroke:#ff7219;
+stroke-width:0.100000;
+stroke-linecap:round;
+stroke-linejoin:round;
+fill:none;
+}
+.s11 {
+stroke:#3399ff;
+stroke-width:0.075000;
+stroke-linecap:round;
+stroke-linejoin:round;
+stroke-dasharray:0.750,0.750;
+fill:none;
+}
 ]]></style>
 <polygon points='5.000,6.293 5.000,6.419 5.035,6.366' stroke='#1e1e1e' fill='#1e1e1e'/>
 <polygon points='5.035,6.366 5.146,6.196 5.025,6.276' stroke='#1e1e1e' fill='#1e1e1e'/>

@@ -332,6 +332,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'r',  "Request.workplane.v",      'x',    &(SS.sv.r.workplane.v)        },
     { 'r',  "Request.group.v",          'x',    &(SS.sv.r.group.v)            },
     { 'r',  "Request.construction",     'b',    &(SS.sv.r.construction)       },
+    { 'r',  "Request.obstacle",         'd',    &(SS.sv.r.obstacle)           },
+    { 'r',  "Request.obstacleClearance", 'f',   &(SS.sv.r.obstacleClearance)  },
     { 'r',  "Request.style",            'x',    &(SS.sv.r.style)              },
     { 'r',  "Request.str",              'S',    &(SS.sv.r.str)                },
     { 'r',  "Request.font",             'S',    &(SS.sv.r.font)               },
@@ -606,6 +608,8 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
     }
 
     for(auto &c : SK.constraint) {
+        // Not what an obstacle keeps by itself, which is made again from it.
+        if(c.IsObstacleRule()) continue;
         sv.c = c;
         SaveUsingTable(filename, 'c');
         fprintf(fh, "AddConstraint\n\n");

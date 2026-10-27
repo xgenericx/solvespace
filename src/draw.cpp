@@ -1361,6 +1361,151 @@ void GraphicsWindow::DrawPosePins(Canvas *canvas) {
     }
 }
 
+// Of a closed polyline in a workplane, as far out as r, or in, for r less
+// than none: round its corners going out, and where it turns in, the lines
+// either side meeting. Of points on the plane through o across u and v.
+static std::vector<Vector> OffsetLoop(const std::vector<Vector> &loop, Vector o, Vector u,
+                                      Vector v, double r) {
+    std::vector<Vector> offset;
+    if(loop.size() < 2) return offset;
+    // Closed round, as a contour is, its first point again last.
+    SContour in = {}, out = {};
+    for(const Vector &p : loop) {
+        Vector d = p.Minus(o);
+        in.AddPoint(Vector::From(d.Dot(u), d.Dot(v), 0));
+    }
+    in.AddPoint(in.l[0].p);
+    // Whichever way it goes round, out as r is more than none: tried one
+    // way, and if that's smaller, the other.
+    const Vector z = Vector::From(0, 0, 1);
+    double area = fabs(in.SignedAreaProjdToNormal(z));
+    in.OffsetInto(&out, r);
+    if((fabs(out.SignedAreaProjdToNormal(z)) < area) == (r > 0)) {
+        out.l.Clear();
+        in.OffsetInto(&out, -r);
+    }
+    for(const SPoint &p : out.l) {
+        offset.push_back(o.Plus(u.ScaledBy(p.p.x)).Plus(v.ScaledBy(p.p.y)));
+    }
+    in.l.Clear();
+    out.l.Clear();
+    return offset;
+}
+
+void GraphicsWindow::DrawObstacles(Canvas *canvas) {
+    // Which obstacles the active group's moves break, as it is now, or
+    // along them, by the first of each one's lines and curves. Not one that's
+    // being dragged, pushing the poses, which are walked as they were before
+    // each step of the drag pushes them, so would show it broken, though it
+    // can't be: where it can't push, it's put back where it could.
+    std::vector<hEntity> broken;
+    for(const Constraint &c : SK.constraint) {
+        if(!c.IsObstacleRule() || c.group != activeGroup) continue;
+        const std::vector<hConstraint> &pushing = SS.prodDrag.pr.prods;
+        if(SS.prodDrag.active && std::find(pushing.begin(), pushing.end(), c.h) != pushing.end()) {
+            continue;
+        }
+        bool b = c.overlapBroken;
+        for(const std::vector<hConstraint> &past : SS.poseWalk.pastLimits) {
+            b = b || std::find(past.begin(), past.end(), c.h) != past.end();
+        }
+        if(b) broken.push_back(c.entityB);
+    }
+    // Shaded as a filled loop of the sketch is, under its lines.
+    Canvas::Fill fillOut = {}, fillArea = {};
+    fillOut.layer = fillArea.layer = Canvas::Layer::NORMAL;
+    fillOut.zIndex = fillArea.zIndex = 1;
+    fillOut.color = Style::Color(Style::OBSTACLE).WithAlpha(45);
+    fillArea.color = Style::Color(Style::WORK_AREA).WithAlpha(14);
+    Canvas::hFill hcfOut = canvas->GetFill(fillOut), hcfArea = canvas->GetFill(fillArea);
+    Canvas::hStroke hcsClearOut = OverlayStroke(canvas, Style::Color(Style::OBSTACLE).WithAlpha(110), 1),
+                    hcsClearArea = OverlayStroke(canvas, Style::Color(Style::WORK_AREA).WithAlpha(110), 1),
+                    hcsBroken = OverlayStroke(canvas, RgbaColor::FromFloat(1.0f, 0.15f, 0.15f), 3);
+    for(const Request &r : SK.request) {
+        if(!r.obstacle || !SS.CanBeObstacle(&r)) continue;
+        hEntity he = r.h.entity(0);
+        Entity *e = SK.entity.FindByIdNoOops(he);
+        if(!e || !e->IsVisible()) continue;
+        // Each obstacle once, by the first of its lines and curves.
+        std::vector<hEntity> shape = SS.ObstacleShapeOf(he);
+        if(shape.empty() || shape[0] != he) continue;
+        bool area = (r.obstacle == Request::WORK_AREA);
+        SEdgeList el = {};
+        for(hEntity h : shape) {
+            Entity *c = SK.entity.FindByIdNoOops(h);
+            if(!c) continue;
+            for(const SEdge &se : c->GetOrGenerateEdges()->l) el.AddEdge(se.a, se.b);
+        }
+        if(std::find(broken.begin(), broken.end(), he) != broken.end()) {
+            for(const SEdge &se : el.l) canvas->DrawLine(se.a, se.b, hcsBroken);
+        }
+        Entity *w = SK.entity.FindByIdNoOops(e->workplane);
+        if(w && w->IsWorkplane()) {
+            Vector o = w->WorkplaneGetOffset(), n = w->Normal()->NormalN(),
+                   u = w->Normal()->NormalU(), v = w->Normal()->NormalV();
+            SPolygon poly = {};
+            SEdge errorAt = {};
+            double clearance = max(0.0, r.obstacleClearance);
+            if(el.AssemblePolygon(&poly, &errorAt) && !poly.l.IsEmpty()) {
+                poly.normal = n;
+                poly.FixContourDirections();
+                canvas->DrawPolygon(poly, area ? hcfArea : hcfOut);
+                for(const SContour &sc : poly.l) {
+                    if(clearance <= LENGTH_EPS) break;
+                    std::vector<Vector> loop;
+                    for(int i = 0; i + 1 < sc.l.n; i++) loop.push_back(sc.l[i].p);
+                    std::vector<Vector> off = OffsetLoop(loop, o, u, v, area ? -clearance : clearance);
+                    for(size_t k = 1; k < off.size(); k++) {
+                        canvas->DrawLine(off[k - 1], off[k], area ? hcsClearArea : hcsClearOut);
+                    }
+                }
+            } else if(clearance > LENGTH_EPS && !area) {
+                // A wall: round each of its lines and curves, both sides,
+                // there and back.
+                for(hEntity h : shape) {
+                    Entity *c = SK.entity.FindByIdNoOops(h);
+                    if(!c) continue;
+                    std::vector<Vector> loop;
+                    for(const SEdge &se : c->GetOrGenerateEdges()->l) {
+                        if(loop.empty()) loop.push_back(se.a);
+                        loop.push_back(se.b);
+                    }
+                    for(int i = (int)loop.size() - 2; i > 0; i--) loop.push_back(loop[i]);
+                    std::vector<Vector> off = OffsetLoop(loop, o, u, v, clearance);
+                    for(size_t k = 1; k < off.size(); k++) {
+                        canvas->DrawLine(off[k - 1], off[k], hcsClearOut);
+                    }
+                }
+            }
+            poly.Clear();
+        }
+        el.Clear();
+    }
+
+    // And the push brush, waiting to push, round the mouse.
+    if(pending.operation == Pending::COMMAND && pending.command == Command::PUSH_BRUSH &&
+       pushBrush.radius > 0) {
+        Vector at = PushBrushAt(currentMousePosition), u, v;
+        Entity *w = SK.entity.FindByIdNoOops(ActiveWorkplane());
+        if(LockedInWorkplane() && w && w->IsWorkplane()) {
+            u = w->Normal()->NormalU();
+            v = w->Normal()->NormalV();
+        } else {
+            u = projRight;
+            v = projUp;
+        }
+        Canvas::hStroke hcs = OverlayStroke(canvas, Style::Color(Style::OBSTACLE), 2);
+        const int n = 48;
+        for(int i = 0; i < n; i++) {
+            double a = 2 * PI * i / n, b = 2 * PI * (i + 1) / n;
+            canvas->DrawLine(at.Plus(u.ScaledBy(pushBrush.radius * cos(a)))
+                               .Plus(v.ScaledBy(pushBrush.radius * sin(a))),
+                             at.Plus(u.ScaledBy(pushBrush.radius * cos(b)))
+                               .Plus(v.ScaledBy(pushBrush.radius * sin(b))), hcs);
+        }
+    }
+}
+
 // How the steady entities look, as one number: which groups they're of, what
 // those were made from, and how they're shown; and what else they're drawn
 // by, as the active group, how lines out of sight and curves are drawn, and
@@ -1512,6 +1657,8 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // between two sweeps at the mouse, with how much it is.
     DrawOverlays(canvas, /*cached=*/false);
     DrawPosePins(canvas);
+    // And the obstacles, as obstacles, and the push brush.
+    DrawObstacles(canvas);
     if(SS.sweepGap.hovering) {
         const auto &gap = SS.sweepGap;
         Canvas::Stroke stroke = {};

@@ -72,6 +72,8 @@ void SolveSpaceUI::Init() {
     // Spinner steps
     nudgeAngle = settings->ThawFloat("NudgeAngle", 1.0);
     nudgeLength = settings->ThawFloat("NudgeLength", 1.0);
+    // The clearance new obstacles keep
+    obstacleClearance = settings->ThawFloat("ObstacleClearance", 0.0);
     // Export scale factor
     exportScale = settings->ThawFloat("ExportScale", 1.0);
     // Export offset (cutter radius comp)
@@ -279,6 +281,8 @@ void SolveSpaceUI::Exit() {
     // Spinner steps
     settings->FreezeFloat("NudgeAngle", nudgeAngle);
     settings->FreezeFloat("NudgeLength", nudgeLength);
+    // The clearance new obstacles keep
+    settings->FreezeFloat("ObstacleClearance", obstacleClearance);
     // Export scale
     settings->FreezeFloat("ExportScale", exportScale);
     // Export offset (cutter radius comp)

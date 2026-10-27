@@ -392,6 +392,10 @@ void TextWindow::ShowConfiguration() {
     Printf(false, "%Ba   %d %Fl%Ll%f[change]%E",
         SS.animationSpeed, &ScreenChangeAnimationSpeed);
     Printf(false, "");
+    Printf(false, "%Ft clearance new obstacles and work areas keep%E");
+    Printf(false, "%Ba   %s %Fl%Ll%f[change]%E",
+        SS.MmToString(SS.obstacleClearance, true).c_str(), &ScreenChangeDefaultClearance);
+    Printf(false, "");
     Printf(false, "%Ft dimensions with aliases, streamed as JSON lines%E");
     Printf(false, "  %Fd%f%Ll%s  to tools on this computer%E",
         &ScreenChangeStreamDimensions, SS.stream.enabled ? CHECK_TRUE : CHECK_FALSE);
