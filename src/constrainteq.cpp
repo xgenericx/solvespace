@@ -531,8 +531,9 @@ bool ConstraintBase::CanBeSoftAtPose(int index) const {
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || index < 0 || index >= g->PoseCount() || !HasAllPoses()) return false;
     if(designVar || IsOverlapRule() || !HasLabel() || type == Type::COMMENT) return false;
-    int n = g->PoseCount();
-    for(int q : g->PoseLinked(index)) {
+    int n = g->PoseCount(), root = g->PoseRoot(index);
+    for(int q = 0; q < n; q++) {
+        if(g->PoseRoot(q) != root) continue;
         bool into = q >= 1, from = q + 1 < n;
         int in = into ? PoseStateIn(q) : -1, out = from ? PoseStateIn(q + 1) : -1;
         bool inUses = in == POSE_DRIVES,
