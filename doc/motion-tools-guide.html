@@ -1047,6 +1047,20 @@ means nothing.</p>
       through any blend where two moves are joined. A move that breaks it is
       drawn red, and listed with what goes past its limits, as for a
       dimension's limits. Sweeps count it the same way.</li>
+  <li><b>Keep Apart</b> and <b>Keep Inside</b> are also checked <b>between</b>
+      the steps: what the first thing sweeps through on its way from one step to
+      the next, the same area the swept outline of the moves fills, must stay
+      clear of the second, or inside it. So a small post that falls between two
+      steps, which neither step touches, still breaks the rule, and the step
+      after it is drawn red. Prods push the poses clear of it the same way.</li>
+  <li>If the second thing moves too, the sweep is taken as seen from it, so two
+      parts that pass the same place at different times don't count as hitting.
+      If the second changes shape as it moves, as a link that gets longer,
+      only the steps are checked.</li>
+  <li><b>Keep Overlapping</b> and <b>Keep Not Inside</b> are checked at the
+      steps only. They say something about the two at each moment, which the
+      area swept between two steps can't tell; with enough steps, holding at
+      every step is close enough.</li>
 </ul>
 
 <p class="note">In a workplane, everything is measured in the workplane, and
@@ -1061,6 +1075,14 @@ too. Checking a rule between shapes of hundreds of sides takes well under a
 millisecond, and what each side counts as is only worked out again when the
 sketch changes. One gap: a shape kept inside one with a hole is kept from
 crossing into the hole, but could still cover it whole.</p>
+
+<p class="note">Between the steps, each point is taken to go straight from where
+it is at one step to where it is at the next, as the swept outline draws it. A
+point that turns round a joint really goes along a slight curve, which can
+bulge past that straight line by a little: for a turn of a few degrees a step,
+well under a thousandth of the distance from the joint. In 3D, only the curves
+of the sweep are measured, not the surface between them, so a thin wire
+passing through the middle of what a link sweeps isn't caught.</p>
 
 <!-- ===================================================================== -->
 <h2 id="prods">16. Prods: pushing the poses clear</h2>
@@ -1077,7 +1099,11 @@ never adds a pose, nor bends a move between two.</p>
       something of the mechanism, as its tip or a link, and the thing to keep
       it from, or in. On the rule's page, tick <b>a prod</b>. Any of the four
       rules can be one: keep apart pushes the moves away from a post; keep
-      inside pulls them back into a work area.</li>
+      inside pulls them back into a work area. To keep a whole moving body
+      clear, pick it from the per-body envelope, or tick <b>the whole body it
+      moves with</b> for that side on the rule's page.</li>
+  <li>A prod keeps apart, or inside, between the steps of the moves too, as
+      the envelope fills them in, not only at them.</li>
   <li>Choose what may change. In pose mode the dimensions table has a
       <b>soft</b> column, for the pose the move you're in goes to (or the one
       you're editing). A tick means a prod may change that dimension's value at

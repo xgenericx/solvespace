@@ -315,13 +315,19 @@ struct Prodded {
     hConstraint prod;
 };
 
-// So far from A to B, u, the shoulder going from 30 to 60 and the elbow from
-// 45 to 30; a post of radius r, a little off the way, kept apart by so much.
+// Where the tip is, so far from A to B, u: the shoulder going from 30 to 60
+// and the elbow from 45 to 30.
+static Vector TipAt(double u) {
+    double a1 = (30 + 30 * u) * PI / 180, a2 = a1 + (45 - 15 * u) * PI / 180;
+    return Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
+}
+
+// So far from A to B, u, a post of radius r, a little off the way, kept apart
+// by so much.
 static Prodded ProddedArm(double u = 0.5, double r = 1, double margin = 0.5) {
     Prodded p;
     p.arm = ThreePoses();
-    double a1 = (30 + 30 * u) * PI / 180, a2 = a1 + (45 - 15 * u) * PI / 180;
-    Vector at = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
+    Vector at = TipAt(u);
     hRequest post = Post(at.Plus(Vector::From(0.3 * r, 0, 0)), r);
     p.prod = Rule(Constraint::Type::OVERLAP_APART, p.arm.tip, post.entity(0), margin, true);
     return p;
@@ -646,9 +652,13 @@ TEST_CASE(prod_broken_in_a_blend_is_found) {
     CHECK_LOAD("../poses/workplane.slvs");
     Arm arm = ThreePoses();
     hGroup hg = SS.GW.activeGroup;
+    // From B, back the way it came, the elbow bending on: a sharp corner at B,
+    // which the blend cuts.
+    Get(arm.shoulderAngle)->poseValue[2] = 35;
+    Get(arm.elbowAngle)->poseValue[2] = 60;
     G()->poseTime[1] = 2;
-    G()->poseTime[2] = 3;
-    G()->poseBlend[1] = 1;
+    G()->poseTime[2] = 2;
+    G()->poseBlend[1] = 1.5;
     SS.MarkGroupDirty(hg);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     SS.GW.ClearSelection();
@@ -658,9 +668,27 @@ TEST_CASE(prod_broken_in_a_blend_is_found) {
     CHECK_TRUE(SS.posePreview.blendPaths.size() == 1);
     const std::vector<Vector> &blend = SS.posePreview.blendPaths[0];
     CHECK_TRUE(blend.size() > 4);
-    Vector mid = blend[blend.size() / 2];
-    double d = VERY_POSITIVE;
-    for(Vector p : SS.posePreview.paths[0]) d = min(d, p.Minus(mid).Magnitude());
+    // Where the blend goes furthest from the moves, as they go between their
+    // steps too; and how far.
+    const std::vector<Vector> &path = SS.posePreview.paths[0];
+    auto apart = [&](Vector p) {
+        double d = VERY_POSITIVE;
+        for(size_t i = 1; i < path.size(); i++) {
+            Vector a = path[i - 1], ab = path[i].Minus(a);
+            double t = (ab.MagSquared() > 0) ? p.Minus(a).Dot(ab) / ab.MagSquared() : 0;
+            t = max(0.0, min(1.0, t));
+            d = min(d, p.Minus(a.Plus(ab.ScaledBy(t))).Magnitude());
+        }
+        return d;
+    };
+    Vector mid = blend[0];
+    double d = 0;
+    for(Vector p : blend) {
+        if(apart(p) > d) {
+            d = apart(p);
+            mid = p;
+        }
+    }
     CHECK_TRUE(d > 0.05);
     hRequest post = Post(mid, d / 3);
     hConstraint rule = Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0, false);
@@ -864,6 +892,233 @@ TEST_CASE(prod_moved_by_a_value_typed_pushes) {
     SS.PushProdsAfterEdit(x);
     CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
     CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
+}
+
+static bool Has(const std::vector<hConstraint> &list, hConstraint hc) {
+    return std::find(list.begin(), list.end(), hc) != list.end();
+}
+
+// A loop of lines, each fixed where it is, round the corners given; its first.
+static hEntity FixedLoop(const std::vector<Vector> &corners) {
+    hEntity first;
+    for(size_t i = 0; i < corners.size(); i++) {
+        hRequest hr = AddLine(corners[i], corners[(i + 1) % corners.size()]);
+        for(int e : { 1, 2 }) Fix(hr.entity(e));
+        if(i == 0) first = hr.entity(0);
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return first;
+}
+
+// At each step from the first pose to the last, as the walk shows it, with
+// the tip's path previewed: past a limit, or a rule broken, as x; else a dot.
+static std::string FlagsAlong(const Arm &arm) {
+    hGroup hg = SS.GW.activeGroup;
+    if(SS.posePreview.group != hg) {
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(arm.tip);
+        SS.TogglePosePreview(hg);
+    }
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    std::string s;
+    int last = (G()->PoseCount() - 1) * G()->PoseSteps();
+    for(int k = 0; k <= last; k++) {
+        int j = k - SS.posePreview.firstStep;
+        bool past = j >= 0 && j < (int)SS.posePreview.flags.size() &&
+                    SS.posePreview.flags[j] == SolveSpaceUI::POSE_SAMPLE_PAST_LIMIT;
+        s += past ? 'x' : '.';
+    }
+    return s;
+}
+
+// Half way from A to B, and the next step: where the tip is at each, the
+// middle between them, how far apart they are, and the way across, square to
+// that, away from the shoulder.
+struct StepsBetween {
+    int    k;
+    Vector p, q, mid, along, across;
+    double apart;
+};
+static StepsBetween HalfWay() {
+    StepsBetween b;
+    int steps = G()->PoseSteps();
+    b.k = steps / 2;
+    b.p = TipAt((double)b.k / steps);
+    b.q = TipAt((double)(b.k + 1) / steps);
+    b.mid = b.p.Plus(b.q).ScaledBy(0.5);
+    b.apart = b.q.Minus(b.p).Magnitude();
+    b.along = b.q.Minus(b.p).WithMagnitude(1);
+    b.across = Vector::From(b.along.y, -b.along.x, 0);
+    if(b.across.Dot(b.mid) < 0) b.across = b.across.ScaledBy(-1);
+    return b;
+}
+
+// Kept apart all along, between the steps too: a post that the tip goes
+// through between two steps of the moves, too small to come near it at
+// either. Each step on its own keeps apart from it, by a third of the way
+// between them; but the step after, as the walk comes to it, is shown
+// broken, in that move, and keeps to it no more than the tip goes into it.
+TEST_CASE(between_steps_post_gone_through) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    int last = 2 * G()->PoseSteps();
+    StepsBetween b = HalfWay();
+    double r = b.apart / 6;
+    hRequest post = Post(b.mid.Plus(b.across.ScaledBy(0.3 * r)), r);
+    hConstraint rule = Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0, false);
+    for(int k : { b.k, b.k + 1 }) {
+        CHECK_TRUE(SS.MovePoseTo(hg, (double)k / G()->PoseSteps()));
+        CHECK_TRUE(SS.OverlapMargin(*Get(rule)) > b.apart / 4);
+    }
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    std::vector<double> m = MarginsAlong(rule);
+    CHECK_TRUE((int)m.size() == last + 1);
+    for(int k = 0; k <= last; k++) {
+        if(k == b.k + 1) {
+            CHECK_TRUE(m[k] < -0.6 * r && m[k] > -0.8 * r);
+        } else {
+            CHECK_TRUE(m[k] > b.apart / 4);
+        }
+    }
+    std::string flags(last + 1, '.');
+    flags[b.k + 1] = 'x';
+    CHECK_EQ_STR(FlagsAlong(arm), flags);
+    CHECK_TRUE(Has(SS.poseWalk.pastLimits[0], rule) && !Has(SS.poseWalk.pastLimits[1], rule));
+}
+
+// And a post as small, as far along, but well clear of where the tip goes:
+// kept to all along, nothing shown broken.
+TEST_CASE(between_steps_post_well_clear) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    int last = 2 * G()->PoseSteps();
+    StepsBetween b = HalfWay();
+    double r = b.apart / 6;
+    hRequest post = Post(b.mid.Plus(b.across.ScaledBy(2 * b.apart)), r);
+    hConstraint rule = Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0, false);
+    std::vector<double> m = MarginsAlong(rule);
+    CHECK_TRUE(Least(m) > b.apart);
+    CHECK_EQ_STR(FlagsAlong(arm), std::string(last + 1, '.'));
+    CHECK_TRUE(!Has(SS.poseWalk.pastLimits[0], rule) && !Has(SS.poseWalk.pastLimits[1], rule));
+}
+
+// Kept inside all along: a region whose edge comes in, as a notch, a little
+// across where the tip goes between two steps, but near neither; the tip at
+// every step inside it, by more than a tenth of the way between them, but
+// between those two, out of it, into the notch, which the step after shows.
+TEST_CASE(between_steps_inside_gone_out_of) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    int last = 2 * G()->PoseSteps();
+    StepsBetween b = HalfWay();
+    auto at = [&](double along, double across) {
+        return b.mid.Plus(b.along.ScaledBy(along)).Plus(b.across.ScaledBy(across));
+    };
+    // A square much bigger than the arm's reach, but for its side away from
+    // the shoulder, which comes in, either side, to a point just past half way
+    // between the steps.
+    hEntity region = FixedLoop({ at(-1.5, 1.5), at(0, -0.05), at(1.5, 1.5), at(40, 1.5),
+                                 at(40, -40), at(-40, -40), at(-40, 1.5) });
+    hConstraint rule = Rule(Constraint::Type::OVERLAP_INSIDE, arm.tip, region, 0, false);
+    std::vector<double> m = MarginsAlong(rule);
+    for(int k = 0; k <= last; k++) {
+        if(k == b.k + 1) {
+            CHECK_TRUE(m[k] < -0.02);
+        } else {
+            CHECK_TRUE(m[k] > b.apart / 10);
+        }
+    }
+    std::string flags(last + 1, '.');
+    flags[b.k + 1] = 'x';
+    CHECK_EQ_STR(FlagsAlong(arm), flags);
+}
+
+// A prod that the moves break only between two steps, as a post the tip goes
+// through between them: pushed clear, by the soft values at B, all the way,
+// between the steps too.
+TEST_CASE(prod_pushed_clear_between_steps) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    StepsBetween b = HalfWay();
+    double r = b.apart / 6;
+    hRequest post = Post(b.mid.Plus(b.across.ScaledBy(0.3 * r)), r);
+    hConstraint prod = Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0, true);
+    CHECK_TRUE(Least(MarginsAlong(prod)) < -0.5 * r);
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(prod)) >= 0);
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder || PoseValues(arm.elbowAngle) != elbow);
+}
+
+// How long a whole walk of the moves takes, the least of many, with rules
+// along it, run only with WALK_TIMING set: the arm, with the tip kept apart
+// from a post, kept inside the region with a notch, and its lower link kept
+// apart from a polygon of many sides near where it goes; and a file's, if
+// POSE_PLAY_FILE names one.
+TEST_CASE(walk_timing) {
+    if(!getenv("WALK_TIMING")) return;
+    auto leastOf = [](int times) {
+        double least = VERY_POSITIVE;
+        for(int i = 0; i < times; i++) {
+            auto t0 = std::chrono::steady_clock::now();
+            SolveSpaceUI::PoseWalkResult r;
+            SS.WalkPoseWith(SS.GW.activeGroup, {}, &r);
+            least = min(least, std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - t0).count());
+        }
+        return least;
+    };
+    for(int c = 0; c < 4; c++) {
+        CHECK_LOAD("../poses/workplane.slvs");
+        Arm arm = ThreePoses();
+        StepsBetween b = HalfWay();
+        const char *what = "the arm, no rules";
+        if(c == 1) {
+            hRequest post = Post(b.mid.Plus(b.across.ScaledBy(1)), 0.5);
+            Rule(Constraint::Type::OVERLAP_APART, arm.tip, post.entity(0), 0.2, false);
+            what = "the tip apart from a post";
+        } else if(c == 2) {
+            auto at = [&](double along, double across) {
+                return b.mid.Plus(b.along.ScaledBy(along)).Plus(b.across.ScaledBy(across));
+            };
+            hEntity region = FixedLoop({ at(-1.5, 1.5), at(0, 0.5), at(1.5, 1.5), at(40, 1.5),
+                                         at(40, -40), at(-40, -40), at(-40, 1.5) });
+            Rule(Constraint::Type::OVERLAP_INSIDE, arm.tip, region, 0, false);
+            what = "the tip inside a region with a notch";
+        } else if(c == 3) {
+            std::vector<Vector> corners;
+            for(int i = 0; i < 100; i++) {
+                double t = 2 * PI * i / 100;
+                corners.push_back(b.mid.Plus(b.across.ScaledBy(5)).Plus(
+                    Vector::From(4 * cos(t), 4 * sin(t), 0)));
+            }
+            hEntity polygon = FixedLoop(corners);
+            hEntity lower = {};
+            for(const Entity &e : SK.entity) {
+                if(e.type == Entity::Type::LINE_SEGMENT && e.point[1] == arm.tip) lower = e.h;
+            }
+            Rule(Constraint::Type::OVERLAP_APART, lower, polygon, 0.2, false);
+            what = "the lower link apart from a 100-gon";
+        }
+        leastOf(3);
+        fprintf(stderr, "%s: a walk %.3f ms\n", what, leastOf(40));
+    }
+    if(const char *file = getenv("POSE_PLAY_FILE")) {
+        StubUndoMenus();
+        CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+        SS.AfterNewFile();
+        for(Group &g : SK.group) {
+            if(g.poseMode) SS.GW.activeGroup = g.h;
+        }
+        leastOf(3);
+        fprintf(stderr, "%s: a walk %.3f ms\n", file, leastOf(40));
+    }
 }
 
 // How long pushing a prod clear takes, and how many walks of the moves, run
