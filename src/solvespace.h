@@ -1615,9 +1615,12 @@ public:
     // drag's last, the least from where they were when it began, so that
     // dragged back, they go back; and where they can't be, the prod held
     // where they last could, as against a stop. Taught when it's let go.
+    // How long each step may take, in milliseconds, or 0 for as long as it
+    // needs; and whether the last step taken kept the prods.
     struct {
-        bool                        active, stepping;
-        PoseReshape                 pr;
+        bool                        active, stepping, cleared;
+        int64_t                     budget;
+        PoseReshape                 pr, goodPr;
         // Where everything was when the poses last kept the prods.
         std::vector<double>         good;
         // Which poses were changed, and of the prods, by how much, as said.

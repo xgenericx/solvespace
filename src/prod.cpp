@@ -1061,6 +1061,9 @@ void SolveSpaceUI::StartProdDrag(const std::vector<hEntity> &dragged) {
     prodBlocked = {};
     if(!StartPoseReshape(g->h, &prodDrag.pr, &prods)) return;
     prodDrag.active = true;
+    prodDrag.cleared = true;
+    prodDrag.budget = 30;
+    prodDrag.goodPr = prodDrag.pr;
     for(const Param &p : SK.param) prodDrag.good.push_back(p.val);
 }
 
@@ -1076,19 +1079,20 @@ void SolveSpaceUI::StepProdDrag() {
        op != GraphicsWindow::Pending::DRAGGING_RADIUS) return;
     Group *g = SK.group.FindByIdNoOops(d.pr.group);
     if(!g || !g->PosesMove()) return;
-    const int64_t BUDGET_MS = 30;
     d.stepping = true;
     PoseReshape trial = d.pr;
-    trial.budget = BUDGET_MS;
+    trial.budget = d.budget;
     bool cleared = StepPoseReshape(&trial);
     if(cleared || trial.late) {
         trial.budget = 0;
         d.pr = trial;
+        d.cleared = cleared;
         ApplyPoseReshape(d.pr, /*teach=*/false);
         GenerateAll(Generate::DIRTY);
         if(cleared) {
             d.good.clear();
             for(const Param &p : SK.param) d.good.push_back(p.val);
+            d.goodPr = d.pr;
             prodBlocked = {};
         }
     } else {
@@ -1114,11 +1118,28 @@ static void TeachFromStart(const PoseReshape &pr) {
 }
 
 // Let go: the poses as found taught again, which the drag's undo, remembered
-// as it began, takes back with it.
+// as it began, takes back with it. Left part way, out of time, found all the
+// way where it's left; or if the prods can't be kept there, everything back
+// where they last were, as a pin's drag is.
 void SolveSpaceUI::EndProdDrag() {
     auto &d = prodDrag;
     if(!d.active) return;
     PoseReshape pr = d.pr;
+    if(!d.cleared) {
+        pr.budget = 0;
+        if(StepPoseReshape(&pr)) {
+            ApplyPoseReshape(pr, /*teach=*/false);
+        } else {
+            ProdBlockedBy(pr);
+            if(d.good.size() == (size_t)SK.param.n) {
+                size_t i = 0;
+                for(Param &p : SK.param) p.val = d.good[i++];
+            }
+            pr = d.goodPr;
+            ApplyPoseReshape(pr, /*teach=*/false);
+        }
+        MarkGroupDirty(pr.group);
+    }
     d = {};
     if(pr.now != pr.from) {
         prodPushed = DescribePoseReshape(pr);

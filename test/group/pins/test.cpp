@@ -762,6 +762,125 @@ TEST_CASE(pin_drag_undone) {
     CHECK_TRUE(G()->posePins.size() == 1 && PinOf(0).at.EqualsExactly(from));
 }
 
+namespace {
+// A graphics window that shows nothing, 800 by 600, so that the mouse can be
+// moved over it, pressed and let go, as it is over the real one.
+class NullWindow : public Platform::Window {
+public:
+    double GetPixelDensity() override { return 96; }
+    double GetDevicePixelRatio() override { return 1; }
+    bool IsVisible() override { return true; }
+    void SetVisible(bool visible) override {}
+    void Focus() override {}
+    bool IsFullScreen() override { return false; }
+    void SetFullScreen(bool fullScreen) override {}
+    void SetTitle(const std::string &title) override {}
+    void SetMenuBar(Platform::MenuBarRef menuBar) override {}
+    void GetContentSize(double *width, double *height) override {
+        *width = 800;
+        *height = 600;
+    }
+    void SetMinContentSize(double width, double height) override {}
+    void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void SetCursor(Cursor cursor) override {}
+    void SetTooltip(const std::string &text, double x, double y, double width,
+                    double height) override {}
+    bool IsEditorVisible() override { return false; }
+    void ShowEditor(double x, double y, double fontHeight, double minWidth, bool isMonospace,
+                    const std::string &text) override {}
+    void HideEditor() override {}
+    void SetScrollbarVisible(bool visible) override {}
+    void ConfigureScrollbar(double min, double max, double pageSize) override {}
+    double GetScrollbarPosition() override { return 0; }
+    void SetScrollbarPosition(double pos) override {}
+    void Invalidate() override {}
+};
+
+// The mouse over it, for as long as this lasts: moved, each time as if the
+// window had been painted since, and then what that schedules done, as the
+// window's refresh would. With the window, the menus' items that it shows
+// ticked, those there aren't stood in for.
+class MouseOver {
+public:
+    MouseOver() {
+        SS.GW.window = std::make_shared<NullWindow>();
+        GraphicsWindow &gw = SS.GW;
+        for(Platform::MenuItemRef *item :
+            { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,
+              &gw.explodeMenuItem, &gw.showToolbarMenuItem, &gw.showTextWndMenuItem,
+              &gw.showMotionWndMenuItem, &gw.fullScreenMenuItem, &gw.unitsMmMenuItem,
+              &gw.unitsMetersMenuItem, &gw.unitsInchesMenuItem, &gw.unitsFeetInchesMenuItem,
+              &gw.inWorkplaneMenuItem, &gw.in3dMenuItem, &gw.undoMenuItem, &gw.redoMenuItem }) {
+            if(*item) continue;
+            *item = std::make_shared<NullMenuItem>();
+            stoodIn.push_back(item);
+        }
+    }
+    ~MouseOver() {
+        SS.GW.ClearPending();
+        SS.GW.window = nullptr;
+        for(Platform::MenuItemRef *item : stoodIn) *item = nullptr;
+    }
+    std::vector<Platform::MenuItemRef *> stoodIn;
+    void Move(Point2d p, bool leftDown) {
+        SS.GW.havePainted = true;
+        SS.GW.MouseMoved(p.x, p.y, leftDown, false, false, false, false);
+        SS.Refresh();
+    }
+};
+}
+
+// Dragged with the mouse, as over the window: its head hovered, pressed,
+// moved and let go; the pin where the mouse took it, its pose after it, the
+// others as they were; and one undo takes it all back.
+TEST_CASE(pin_dragged_with_the_mouse) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    SS.GW.scale = 20;
+    CHECK_TRUE(PinAt(arm.tip, 1));
+    StubUndoMenus();
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    int undoable = SS.undo.cnt;
+    Vector from = PinOf(0).at;
+    MouseOver mouse;
+    Point2d head = SS.GW.ProjectPoint(from).Plus(Point2d::From(8, 16));
+    mouse.Move(head, false);
+    CHECK_TRUE(SS.GW.hoveredPin == 1);
+    SS.GW.MouseLeftDown(head.x, head.y, false, false);
+    // Not selected by it, as the pin's taken it.
+    CHECK_TRUE(SS.GW.selection.IsEmpty());
+    // 20 pixels left and 10 down, in toward the shoulder, so within reach;
+    // in steps, begun once it's gone 3.
+    bool began = false;
+    for(int i = 1; i <= 10; i++) {
+        mouse.Move(head.Plus(Point2d::From(-2 * i, -i)), true);
+        if(!began && SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_PIN) {
+            began = true;
+            CHECK_TRUE(i == 2 && SS.pinDrag.active);
+            // As long as each step takes, so that it's the same however fast.
+            SS.pinDrag.budget = 0;
+        }
+    }
+    CHECK_TRUE(began);
+    Point2d last = head.Plus(Point2d::From(-20, -10));
+    SS.GW.MouseLeftUp(last.x, last.y, false, false);
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    CHECK_FALSE(SS.pinDrag.active);
+    Point2d moved = SS.GW.ProjectPoint(PinOf(0).at).Minus(SS.GW.ProjectPoint(from));
+    CHECK_TRUE(moved.Minus(Point2d::From(-20, -10)).Magnitude() < 1e-6);
+    CHECK_TRUE(At(arm.tip, 1).Equals(PinOf(0).at, 1e-3));
+    std::vector<double> now = PoseValues(arm.shoulderAngle), elbowNow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(now[1] != shoulder[1] || elbowNow[1] != elbow[1]);
+    CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2] &&
+                     elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
+    CHECK_TRUE(SS.undo.cnt == undoable + 1);
+    SS.UndoUndo();
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder && PoseValues(arm.elbowAngle) == elbow);
+    CHECK_TRUE(PinOf(0).at.EqualsExactly(from));
+}
+
 static bool SamePins(const std::vector<Group::PosePin> &a, const std::vector<Group::PosePin> &b) {
     if(a.size() != b.size()) return false;
     for(size_t i = 0; i < a.size(); i++) {

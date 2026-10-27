@@ -2171,7 +2171,7 @@ void GraphicsWindow::SizePushBrush(double steps) {
     // couldn't push may have put back; and then it that size.
     bool pushing = pushBrush.circle.v && SK.request.FindByIdNoOops(pushBrush.circle);
     if(pushing) pushBrush.radius = SK.GetEntity(pushBrush.circle.entity(0))->CircleGetRadiusNum();
-    pushBrush.radius *= exp(0.1823216 * steps);
+    pushBrush.radius *= pow(1.2, steps);
     pushBrush.radius = max(pushBrush.radius, 2 / scale);
     if(pushing) {
         SK.GetEntity(pushBrush.circle.entity(64))->DistanceForceTo(pushBrush.radius);

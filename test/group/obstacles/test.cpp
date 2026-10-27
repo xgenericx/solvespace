@@ -776,6 +776,43 @@ TEST_CASE(obstacle_dragged_stops_where_it_cant_push) {
     CHECK_TRUE(PoseValues(d.arm.shoulderAngle) == shoulder);
 }
 
+// Let go with the push part way, as when the last step of the drag ran out
+// of time: pushed all the way where it's left. And where it can't be, B
+// locked, everything back where the moves last kept clear of it.
+TEST_CASE(obstacle_let_go_part_way_is_pushed_all_the_way) {
+    for(bool locked : { false, true }) {
+        CHECK_LOAD("../poses/workplane.slvs");
+        DraggedObstacle d = ObstacleToDrag();
+        if(locked) SS.SetPoseLocked(SS.GW.activeGroup, 1, true);
+        std::vector<double> shoulder = PoseValues(d.arm.shoulderAngle),
+                            elbow = PoseValues(d.arm.elbowAngle);
+        StartDrag(d.centre);
+        CHECK_TRUE(SS.prodDrag.active);
+        // Onto the way, solved there, but not yet pushed, as a step out of
+        // time leaves it.
+        SK.GetEntity(d.centre)->PointForceTo(d.on);
+        SS.MarkGroupDirty(SS.GW.activeGroup);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+        SS.prodDrag.cleared = false;
+        CHECK_TRUE(Least(MarginsAlong(d.rule)) < 0);
+        SS.GW.ClearPending();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_FALSE(SS.prodDrag.active);
+        CHECK_TRUE(Least(MarginsAlong(d.rule)) >= 0);
+        std::vector<double> now = PoseValues(d.arm.shoulderAngle),
+                            elbowNow = PoseValues(d.arm.elbowAngle);
+        if(!locked) {
+            CHECK_TRUE(At(d.centre).Equals(d.on, 1e-6));
+            CHECK_TRUE(now[1] != shoulder[1] || elbowNow[1] != elbow[1]);
+        } else {
+            CHECK_TRUE(At(d.centre).Equals(d.clear, 1e-6));
+            CHECK_TRUE(now == shoulder && elbowNow == elbow);
+            CHECK_FALSE(SS.prodBlocked.said.empty());
+        }
+        CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2]));
+    }
+}
+
 // Another obstacle that the moves already break, where nothing soft can
 // mend it, doesn't stop the one dragged pushing; it's kept no worse.
 TEST_CASE(obstacle_dragged_keeps_others_no_worse) {
@@ -1019,6 +1056,154 @@ TEST_CASE(push_brush_sized) {
     CHECK_EQ_EPS(SK.GetEntity(SS.GW.pushBrush.circle.entity(0))->CircleGetRadiusNum(), 1.44);
     SS.GW.ClearPending();
     SS.GW.ClearPending();
+}
+
+namespace {
+// A graphics window that shows nothing, 800 by 600, so that the mouse can be
+// moved over it, pressed, scrolled and let go, as it is over the real one.
+class NullWindow : public Platform::Window {
+public:
+    double GetPixelDensity() override { return 96; }
+    double GetDevicePixelRatio() override { return 1; }
+    bool IsVisible() override { return true; }
+    void SetVisible(bool visible) override {}
+    void Focus() override {}
+    bool IsFullScreen() override { return false; }
+    void SetFullScreen(bool fullScreen) override {}
+    void SetTitle(const std::string &title) override {}
+    void SetMenuBar(Platform::MenuBarRef menuBar) override {}
+    void GetContentSize(double *width, double *height) override {
+        *width = 800;
+        *height = 600;
+    }
+    void SetMinContentSize(double width, double height) override {}
+    void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void SetCursor(Cursor cursor) override {}
+    void SetTooltip(const std::string &text, double x, double y, double width,
+                    double height) override {}
+    bool IsEditorVisible() override { return false; }
+    void ShowEditor(double x, double y, double fontHeight, double minWidth, bool isMonospace,
+                    const std::string &text) override {}
+    void HideEditor() override {}
+    void SetScrollbarVisible(bool visible) override {}
+    void ConfigureScrollbar(double min, double max, double pageSize) override {}
+    double GetScrollbarPosition() override { return 0; }
+    void SetScrollbarPosition(double pos) override {}
+    void Invalidate() override {}
+};
+
+// The mouse over it, for as long as this lasts: moved, each time as if the
+// window had been painted since, and then what that schedules done, as the
+// window's refresh would; and its wheel turned, there. With the window, the
+// menus' items that it shows ticked, those there aren't stood in for.
+class MouseOver {
+public:
+    MouseOver() {
+        SS.GW.window = std::make_shared<NullWindow>();
+        GraphicsWindow &gw = SS.GW;
+        for(Platform::MenuItemRef *item :
+            { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,
+              &gw.explodeMenuItem, &gw.showToolbarMenuItem, &gw.showTextWndMenuItem,
+              &gw.showMotionWndMenuItem, &gw.fullScreenMenuItem, &gw.unitsMmMenuItem,
+              &gw.unitsMetersMenuItem, &gw.unitsInchesMenuItem, &gw.unitsFeetInchesMenuItem,
+              &gw.inWorkplaneMenuItem, &gw.in3dMenuItem, &gw.undoMenuItem, &gw.redoMenuItem }) {
+            if(*item) continue;
+            *item = std::make_shared<NullMenuItem>();
+            stoodIn.push_back(item);
+        }
+    }
+    ~MouseOver() {
+        SS.GW.ClearPending();
+        SS.GW.window = nullptr;
+        for(Platform::MenuItemRef *item : stoodIn) *item = nullptr;
+    }
+    std::vector<Platform::MenuItemRef *> stoodIn;
+    void Move(Point2d p, bool leftDown) {
+        SS.GW.havePainted = true;
+        SS.GW.MouseMoved(p.x, p.y, leftDown, false, false, false, false);
+        SS.Refresh();
+    }
+    void Scroll(Point2d p, double by, bool controlDown) {
+        Platform::MouseEvent event = {};
+        event.type = Platform::MouseEvent::Type::SCROLL_VERT;
+        // As the window has it, from its top left, down.
+        event.x = p.x + 400;
+        event.y = 300 - p.y;
+        event.scrollDelta = by;
+        event.controlDown = controlDown;
+        SS.GW.MouseEvent(event);
+        SS.Refresh();
+    }
+};
+}
+
+// The push brush, with the mouse, as over the window: chosen, its size turned
+// up a step by the wheel; pressed beside the tip's way, dragged onto it and,
+// on the way, turned up another step, pushing B; let go with Shift, a post
+// left there of the size it was turned to. Then, waiting to push again, the
+// wheel with Ctrl zooms, and leaves its size; and Esc puts it away.
+TEST_CASE(push_brush_with_the_mouse) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    SS.GW.scale = 20;
+    StubUndoMenus();
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    Vector on = TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
+    MouseOver mouse;
+    SS.GW.pushBrush.radius = 0.5;
+    SS.GW.StartPushBrush();
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::COMMAND &&
+               SS.GW.pending.command == Command::PUSH_BRUSH);
+    Point2d at = SS.GW.ProjectPoint(clear), to = SS.GW.ProjectPoint(on);
+    mouse.Scroll(at, 1, false);
+    CHECK_EQ_EPS(SS.GW.pushBrush.radius, 0.6);
+    mouse.Move(at, false);
+    SS.GW.MouseLeftDown(at.x, at.y, false, false);
+    CHECK_TRUE(SS.prodDrag.active);
+    // As long as each step takes, so that it's the same however fast.
+    SS.prodDrag.budget = 0;
+    hRequest brush = SS.GW.pushBrush.circle;
+    CHECK_TRUE(brush.v != 0);
+    CHECK_TRUE(At(brush.entity(1)).Equals(clear, 1e-9));
+    CHECK_EQ_EPS(SK.GetEntity(brush.entity(0))->CircleGetRadiusNum(), 0.6);
+    for(int i = 1; i <= 12; i++) {
+        mouse.Move(at.Plus(to.Minus(at).ScaledBy(i / 12.0)), true);
+        if(i == 4) mouse.Scroll(at.Plus(to.Minus(at).ScaledBy(i / 12.0)), 1, false);
+    }
+    CHECK_TRUE(At(brush.entity(1)).Equals(on, 1e-6));
+    CHECK_EQ_EPS(SK.GetEntity(brush.entity(0))->CircleGetRadiusNum(), 0.72);
+    hConstraint rule = RuleOf(brush.entity(0));
+    CHECK_TRUE(Least(MarginsAlong(rule)) >= 0);
+    // Let go with Shift.
+    SS.GW.MouseLeftUp(to.x, to.y, /*shiftDown=*/true, false);
+    SS.Refresh();
+    CHECK_FALSE(SS.prodDrag.active);
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::COMMAND &&
+               SS.GW.pending.command == Command::PUSH_BRUSH);
+    CHECK_TRUE(SK.request.FindByIdNoOops(brush) != NULL);
+    bool fixed = false, sized = false;
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::WHERE_DRAGGED && c.ptA == brush.entity(1)) fixed = true;
+        if(c.type == Constraint::Type::DIAMETER && c.entityA == brush.entity(0)) {
+            sized = fabs(c.valA - 1.44) < 1e-9;
+        }
+    }
+    CHECK_TRUE(fixed && sized);
+    CHECK_TRUE(Least(MarginsAlong(RuleOf(brush.entity(0)))) >= 0);
+    std::vector<double> now = PoseValues(arm.shoulderAngle), elbowNow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(now[1] != shoulder[1] || elbowNow[1] != elbow[1]);
+    CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2] &&
+                     elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
+    // With Ctrl, the wheel zooms, and doesn't size it.
+    double scale = SS.GW.scale;
+    mouse.Scroll(to, 1, /*controlDown=*/true);
+    CHECK_TRUE(SS.GW.scale != scale);
+    CHECK_EQ_EPS(SS.GW.pushBrush.radius, 0.72);
+    // Esc.
+    SS.GW.MenuEdit(Command::UNSELECT_ALL);
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
 }
 
 // The text window lays out its rows only with a canvas, which the headless
