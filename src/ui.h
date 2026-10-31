@@ -222,6 +222,8 @@ enum class Command : uint32_t {
     MOTION_SET_COPY,
     MOTION_SET_NEXT,
     MOTION_SET_OTHERS,
+    MOTION_DRIVE_SET_NEW,
+    MOTION_DRIVE_SET_NEXT,
     MOTION_MAKE_SIGNED,
     MOTION_MAKE_CHAIN,
     MOTION_LOCK,
@@ -484,6 +486,7 @@ public:
         MOTION_SET_NAME       = 924,
         OBSTACLE_CLEARANCE    = 925,
         OBSTACLE_DEFAULT      = 926,
+        DRIVE_SET_NAME        = 927,
         // In the motion tools.
         DESIGN_VALUE          = 950,
         SWEEP_FROM            = 951,
@@ -667,6 +670,8 @@ public:
     static void ScreenHideUnaliased(int link, uint32_t v);
     static void ScreenMotionSet(int link, uint32_t v);
     void ShowMotionSets(hGroup hg);
+    static void ScreenDriveSet(int link, uint32_t v);
+    void ShowDriveSets(hGroup hg, bool onHome);
 
     // These ones do stuff with the edit control
     static void ScreenChangeExprA(int link, uint32_t v);

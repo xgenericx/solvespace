@@ -58,6 +58,7 @@ where this says, and get a line here.
 | Overlays (drawn over the sketch) | Bottom of every motion window tab | — |
 | Motion sets: new, copy, switch, rename, delete, show the others | Property Browser, motion set row above the poses | Motion menu (new, copy, next, show/hide others) |
 | Sweep / clearance between sweeps over every motion set | Design tab / checks tab checkbox | — |
+| Drive sets: new from selected, switch (free, or a set), members, rename, delete; complete or not, singular here | Property Browser, drive sets rows above the dimensions | Motion menu (new from selected, next) |
 | Rail position: distance made signed along its line; signed checkbox | Dimension page | Right-click the distance; Motion menu |
 | Rigid drawing: a DXF/DWG linked as one rigid body, just before the active group, held in its plane, to constrain both ways | File > Import, "Rigid drawing" | — |
 | Overlap rules: keep inside / overlapping / apart / not inside, held as stops in solves and drags, checked along the moves | Constrain menu | Right-click two things, Overlap Rule; the rule's page |
@@ -439,6 +440,26 @@ Per move, a choice of time law:
 - **What:** one group, the same mechanism, with several named motions (as a cell robot's several accesses), each its own poses, moves, timing, laws, blends, aliases and followed points; the mechanism's own dimension values, design variables and limits shared. One set at a time is the group's own; the others can be drawn over the sketch. Chosen over group duplicates and template/instance groups: several arms stay separate groups, not linked.
 - **Status (3.2.eric4):** done. `Group::motionSets` / `activeMotionSet` in `sketch.h`; the group's own set lives in the usual fields (`posesTaught`, `pose*[]`, `pointMotion[]`, and each constraint's `poseValue` / `poseTaught` / `poseFree` / `poseHeld`), the others as `MotionSet`s, swapped by `KeepMotionSet` / `UseMotionSet` (`motionsets.cpp`). Switching goes into the new set as turning pose mode on does (`GoIntoPoseMode`, stepping joints), and puts a dimension that moved in the old set but is held in the new at the new set's value. `WalkMotionSet` walks another set, approaching its moves from the sketch as it is (`WalkPoseWith(..., approach)`), for the others' overlays (`ShowOtherMotionSets`, paths bold, every step faint, re-walked after the group's own walk), design sweeps over every set (`designSweep.everySet`) and the clearance between sweeps over every set (`sweepGap.everySet`, `SweepOfEverySet`, `SweptPiece::set`). Saved as `MotionSet.*` lines after the styles, plus `Group.activeMotionSet`; older versions warn and keep the group's own set. Undoable as one step each. Tests: `motion_sets_*`, `other_motion_sets_shown`.
 
+### E7. Drive sets: several complete ways of driving one mechanism (JMOVE / LMOVE) — V5 E2–3
+- **What:** a group's named sets of driving dimensions, each complete: an arm's joint angles, say, or where its tip is and the way its tool points. One set drives at a time, and the dimensions of the other sets only measure, so a switch moves nothing; the new set's dimensions take the values they measured. It's a pendant's JOINT and BASE jog modes. The main use is the moves: each move driven by a set, the joints (JMOVE) or the tip, in a straight line (LMOVE).
+- **Decided with the user (2026-10-31):**
+  - The main use is JMOVE / LMOVE per move; switching a set to type in it, as to set a pose exactly before teaching it, comes with it.
+  - Every set must be complete: with it driving, the group has no freedom left, and nothing redundant.
+  - The **free set**, where every dimension of the sets only measures, so the group can be dragged, exists only once a set is defined, and frees only the sets' dimensions. Those in no set, as link lengths, stay as they are.
+  - Per group, as poses are; nothing spans groups.
+  - Blends stay as they are today: the joints drive where two moves are blended.
+- **Part 1, the sets (done, 3.2.eric5 dev):**
+  - **Data:** `Group::driveSets` (each a name and its dimensions' handles), `activeDriveSet` (index + 1, 0 for the free set) and `lastDriveSet` (the one that drove last) in `sketch.h`; the logic in `drivesets.cpp`. A dimension drives while it's in the set that drives, and only measures otherwise: the sets set each dimension's `reference`. Those in no set are left alone.
+  - **What can be in a set:** `CanBeInDriveSet`, any dimension that can drive the moves (`CanBePosed`), but not a joint follower, a design variable, or what a rigid body holds. A set member can't be made a design variable (`CanBeDesignVariable`) or a follower (`CoupleToJointAngle`). Its own reference toggle (the dimension table's ref column, its page, Constrain > Toggle Reference) is refused with a message, by `DriveSetsDecide`.
+  - **A switch moves nothing** (`SwitchDriveSet`, `PutDriveSetFlags`). Each newly driving dimension takes the value it measured (`ModifyToSatisfy`), and a joint angle that only measured has kept counting its turns. It's one undo step. It's refused in pose mode, where each move is driven as it was taught.
+  - **Completeness** (`CheckDriveSet`): the set's dimensions are flipped for a moment, and the group's Jacobian is rank-tested where it is (`SolveRank`). Full rank and 0 dof means complete; freedom left or too many are refused. If the rank is short, it's tested again at a nearby, slightly moved point: full rank there means **singular here** (an arm straight out), which is allowed to exist but not switched to. A new joint angle parameter starts at its value (`WriteEqSystemForGroup` no longer assumes every parameter exists). `DriveSetChecks` caches the checks for the Property Browser, keyed by the sets, the dimensions and every parameter, and doesn't redo them while dragging or walking. A check costs about 130 µs for the two-link arm; a regenerate costs the same with sets as without.
+  - **Editing:** new from selected, set to selected, rename, delete. A set is called `joints` if it's all joint angles. Sets that are the same are refused, and "free" is reserved. After an edit, `SettleDriveSets` keeps the set the dimensions say drives, or the one preferred if it's complete here, or else goes to the free set. A deleted dimension is pruned from its sets (`PruneDriveSets`), and a set left empty goes.
+  - **Moves taught out of pose mode** (`RecordPose`) are driven by the set that drives: its dimensions drive the move and the rest of the sets' are free, so the joints give a JMOVE and the tip gives a straight LMOVE. In the free set, it's the set that drove last. `AddPoseDrivers` adds nothing in the free set, and the poses' freedoms row says which set drives instead.
+  - **UI:** drive sets rows on the group page (and on the home screen once there are any): the free set, then each set with complete / singular here / n freedoms left / too many / can't drive, its dimensions, [set to selected] [rename] [delete], and switching by name. A dimension's page says which sets it's in. Motion menu: New Drive Set from Selected, Next Drive Set (skips sets that can't drive here). The guide has section 18 with two pictures (`docs_drive_sets`).
+  - **File:** `DriveSet.group` / `.name` / `.dims` / `AddDriveSet` lines after the pose configs, plus `Group.activeDriveSet` / `Group.lastDriveSet`. Linked files skip them. Older versions warn and keep each dimension as the driving set had it.
+  - **Tests:** `test/group/drivesets` (12 cases: made, switch moves nothing, free set drags, must be complete, singular here, next, undone and saved, changed and deleted, decides whether it drives, drives the moves taught, listed, listed in pose mode).
+- **Part 2, deferred until it's discussed:** a "driven by" choice per move in the moves table, as a preset over the existing drives / held / free state; a speed limit along the path for a tip set, since per-dimension limits make the speed along a line depend on its direction; and flags on an LMOVE that a controller would refuse, through a singularity or past a joint limit.
+
 ---
 
 ## F. Export and integration
@@ -552,6 +573,7 @@ ROI is roughly value per effort, with enablers credited for what they unlock.
 | 51 | D9 | Units for timing | 1 | 1 | |
 | 52 | A8 | Collision-free planning | 3 | 5 | needs H3, C3 |
 | — | H5 | Overlay layers | 3 | 1 | build alongside B4, C5, C8 |
+| — | E7 | Drive sets, JMOVE / LMOVE | 5 | 2–3 | the user's main use; part 1 (the sets) first, part 2 (per move) once discussed |
 
 ### A possible order
 

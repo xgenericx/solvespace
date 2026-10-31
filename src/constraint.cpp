@@ -485,12 +485,32 @@ static void CoupleToJointAngle(bool byOffset) {
                 return;
             }
         }
+        // Nor one that a drive set drives, which drives only as its set does.
+        if(c->InDriveSet()) {
+            Error(_("“%s” is in a drive set, which drives it as the set does; take it out "
+                    "of its drive sets first."), c->Name().c_str());
+            return;
+        }
         followers.push_back(c->h);
     }
     if(byOffset && gs.lineSegments > 0) {
         Error(_("Only a joint angle can follow another at a fixed offset; "
                 "use Length / Arc Ratio for line segments."));
         return;
+    }
+    // Nor a line whose length is in a drive set, which would only measure.
+    for(hEntity he : gs.entity) {
+        hEntity start = SK.GetEntity(he)->point[0], end = SK.GetEntity(he)->point[1];
+        for(const Constraint &c : SK.constraint) {
+            if(c.type == Constraint::Type::PT_PT_DISTANCE && c.group == SS.GW.activeGroup &&
+               ((c.ptA == start && c.ptB == end) || (c.ptA == end && c.ptB == start)) &&
+               c.InDriveSet()) {
+                Error(_("The length of that line, “%s”, is in a drive set, which drives it as "
+                        "the set does; take it out of its drive sets first."),
+                      c.Name().c_str());
+                return;
+            }
+        }
     }
 
     SS.UndoRemember();
@@ -1243,6 +1263,7 @@ void Constraint::MenuConstrain(Command id) {
                     Error(_("A clearance only measures, so it's always a reference."));
                     return;
                 }
+                if(SS.DriveSetsDecide(c->h)) return;
                 if(c->HasLabel() && c->type != Type::COMMENT) {
                     SS.UndoRemember();
                     (c->reference) = !(c->reference);

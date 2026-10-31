@@ -452,6 +452,47 @@ public:
     void KeepMotionSet(MotionSet *ms) const;
     void UseMotionSet(const MotionSet &ms);
 
+    // Drive sets: ways of driving the group, each complete, as by its joint
+    // angles, or by where its tip is and the way its tool points. One drives
+    // at a time, and the other sets' dimensions only measure, so that a switch
+    // from one to another moves nothing; or none does, as the free set, which
+    // there's only once there's a set, so that the group can be dragged. A
+    // dimension in none of them is as it is. Each its name, and its
+    // dimensions, by their handles, which are declared after this.
+    struct DriveSet {
+        std::string             name;
+        std::vector<uint32_t>   dims;
+    };
+    std::vector<DriveSet> driveSets;
+    // Which drives, plus one, or 0 for the free set; and which drove last,
+    // plus one, which drives the moves taught while the free set does.
+    int         activeDriveSet;
+    int         lastDriveSet;
+    enum { MAX_DRIVE_SETS = 16 };
+    std::string DriveSetName(int i) const;
+    bool DriveSetHas(int i, uint32_t hc) const {
+        if(i < 0 || i >= (int)driveSets.size()) return false;
+        for(uint32_t v : driveSets[i].dims) {
+            if(v == hc) return true;
+        }
+        return false;
+    }
+    bool InDriveSets(uint32_t hc) const {
+        for(int i = 0; i < (int)driveSets.size(); i++) {
+            if(DriveSetHas(i, hc)) return true;
+        }
+        return false;
+    }
+    // The one that drives the moves taught now, plus one: the one that
+    // drives, or else the one that drove last, or else the first; or 0, with
+    // none.
+    int DriveSetForMoves() const;
+    // The one that its dimensions say drives, plus one, as they drive or only
+    // measure: the one whose dimensions all drive, with the rest of the sets'
+    // only measuring; or 0 if they all only measure, as the free set has
+    // them; or -1 if neither.
+    int DriveSetDriving() const;
+
     bool        clean;
     bool        dofCheckOk;
     hEntity     activeWorkplane;
@@ -1273,6 +1314,12 @@ public:
     // them, or else a fifth either way.
     int         designVar;
     bool CanBeDesignVariable() const;
+    // Whether it can be in a drive set of its group: a dimension that can
+    // drive the moves, but not one that follows a joint, nor a design
+    // variable, nor what a rigid body holds, which drive or measure as they
+    // are, whatever set drives; and whether it's in one.
+    bool CanBeInDriveSet() const;
+    bool InDriveSet() const;
     // PROTOTYPE (A1): a place on a spline whose curve parameter takes part in
     // the moves, taught at each pose, and driven by S as a dimension is.
     int         followsCurve;

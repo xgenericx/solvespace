@@ -264,8 +264,10 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // group; can check those immediately, since we know what the list
     // of groups should be.
     PruneOrphans();
-    // And what the motion sets kept of dimensions that are gone.
+    // And what the motion sets and the drive sets kept of dimensions that are
+    // gone.
     PruneMotionSets();
+    PruneDriveSets();
 
     // The entities of a linked group, before anything to be solved, and
     // made from what they were, are kept as they are, with the curves they're
@@ -691,11 +693,13 @@ void SolveSpaceUI::WriteEqSystemForGroup(hGroup hg) {
     // And for the group itself
     Group *g = SK.GetGroup(hg);
     g->Generate(&(sys.entity), &(sys.param));
-    // Set the initial guesses for all the params
+    // Set the initial guesses for all the params; but one that's new, as of
+    // a joint angle that a drive set's check has driving, which only measured,
+    // from where it's made.
     for(auto &param : sys.param) {
         Param *p = &param;
         p->known = false;
-        p->val = SK.GetParam(p->h)->val;
+        if(Param *was = SK.param.FindByIdNoOops(p->h)) p->val = was->val;
     }
 
     MarkDraggedParams();

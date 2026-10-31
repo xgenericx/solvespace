@@ -662,6 +662,47 @@ TEST_CASE(docs_motion_sets) {
     SS.HideOtherMotionSets();
 }
 
+// The arm with two drive sets, its joints and where its tip is: the sets in
+// the property browser; and a move taught by each, out of pose mode, the
+// tip's path curved where the joints drive and straight where the tip does.
+TEST_CASE(docs_drive_sets) {
+    if(!Dir()) return;
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    WindowsShown shown;
+    Arm arm = MakeArm(30, 45, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    Get(arm.shoulderAngle)->alias = "J1";
+    Get(arm.elbowAngle)->alias = "J2";
+    Get(arm.tipX)->alias = "tip_x";
+    Get(arm.tipY)->alias = "tip_y";
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+    CHECK_TRUE(SS.RenameDriveSet(hg, 1, "tip"));
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 90);
+    SetValue(arm.elbowAngle, 40);
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    SetValue(arm.tipX, 9);
+    SetValue(arm.tipY, 4);
+    SS.TeachPose(hg, 2);
+    Regenerate();
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+    ShootRows(&SS.TW, "drive_sets_list.png", " drive sets", "dimensions in", 900);
+
+    SS.SetPoseMode(hg, true);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    SS.MovePoseTo(hg, 1);
+    Regenerate();
+    View(0, 6, 14);
+    ShootGraphics("drive_sets_moves.png", 640, 560);
+}
+
 // An arm reaching out straight, as its tip drives it: near singular there,
 // orange; and the moves by cam laws.
 TEST_CASE(docs_near_singular_and_laws) {

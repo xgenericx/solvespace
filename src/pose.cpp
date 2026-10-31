@@ -290,11 +290,14 @@ void SolveSpaceUI::UnlinkPose(hGroup hg, int index) {
 // moves now, and so makes a move that can be solved; or else, of those that
 // aren't references, by the joint angles and whatever has changed since the
 // pose before, while the rest are held on the way, and references are free.
+// But of the drive sets' dimensions, by the set that drives, or that drove
+// last, while the free set does: its own drive, and the rest are free.
 // Returns whether that changed anything.
 bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
     Group *g = SK.GetGroup(hg);
     int bit = 1 << index;
     bool changed = !(g->posesTaught & bit);
+    const int moves = g->DriveSetForMoves();
     for(Constraint &c : SK.constraint) {
         if(c.group != hg || (!c.HasLabel() && !c.FollowsCurve()) ||
            c.type == Constraint::Type::COMMENT) continue;
@@ -303,6 +306,9 @@ bool SolveSpaceUI::RecordPose(hGroup hg, int index, int driversOf) {
             int state;
             if(driversOf > 0 && (c.poseTaught & (1 << driversOf))) {
                 state = c.PoseStateIn(driversOf);
+            } else if(moves > 0 && g->InDriveSets(c.h.v)) {
+                state = g->DriveSetHas(moves - 1, c.h.v) ? Constraint::POSE_DRIVES
+                                                         : Constraint::POSE_FREE;
             } else {
                 int before = index - 1;
                 bool differs = before >= 0 && (c.poseTaught & (1 << before)) &&

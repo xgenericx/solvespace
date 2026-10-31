@@ -96,6 +96,7 @@ set(testsuite_SOURCES
     group/poses/test.cpp
     group/chain/test.cpp
     group/poselock/test.cpp
+    group/drivesets/test.cpp
     group/prod/test.cpp
     group/pins/test.cpp
     group/obstacles/test.cpp

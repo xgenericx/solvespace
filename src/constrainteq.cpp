@@ -665,6 +665,8 @@ bool ConstraintBase::CanBeDesignVariable() const {
     if(!HasLabel() || type == Type::COMMENT || type == Type::CLEARANCE) return false;
     if(IsOverlapRule()) return false;
     if(reference || JointLeader()) return false;
+    // Nor one of a drive set, which drives the mechanism only as its set does.
+    if(InDriveSet()) return false;
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || !HasAllPoses()) return true;
     int n = g->PoseCount();
@@ -672,6 +674,16 @@ bool ConstraintBase::CanBeDesignVariable() const {
         if(fabs(poseValue[i] - poseValue[0]) > 1e-9 * (1 + fabs(poseValue[0]))) return false;
     }
     return true;
+}
+
+bool ConstraintBase::CanBeInDriveSet() const {
+    if(!CanBePosed() || FollowsCurve()) return false;
+    return jointLeader.v == 0 && !designVar && !heldByRigid;
+}
+
+bool ConstraintBase::InDriveSet() const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    return g && g->InDriveSets(h.v);
 }
 
 void ConstraintBase::DesignRange(double now, double *lo, double *hi) const {

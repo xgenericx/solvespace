@@ -56,6 +56,7 @@ void TextWindow::ScreenSetTtfFont(int link, uint32_t v) {
 void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.GetConstraint(hc);
+    if(SS.DriveSetsDecide(hc)) return;
 
     SS.UndoRemember();
     c->reference = !c->reference;
@@ -889,6 +890,18 @@ void TextWindow::DescribeSelection() {
             Printf(true, "  %Fd%f%D%Ll%s  reference",
                    &ScreenConstraintToggleReference, gs.constraint[0].v,
                    c->reference ? CHECK_TRUE : CHECK_FALSE);
+            // Which drive sets it's in, which say whether it drives.
+            if(c->InDriveSet()) {
+                Group *g = SK.GetGroup(c->group);
+                std::string sets;
+                for(int i = 0; i < (int)g->driveSets.size(); i++) {
+                    if(!g->DriveSetHas(i, c->h.v)) continue;
+                    if(!sets.empty()) sets += ", ";
+                    sets += g->DriveSetName(i);
+                }
+                Printf(false, "  %Fgin the drive sets %s: it drives while one of them does%E",
+                       sets.c_str());
+            }
             if(c->type == Constraint::Type::DIAMETER) {
                 Printf(false, "  %Fd%f%D%Ll%s  use radius",
                        &ScreenConstraintShowAsRadius, gs.constraint[0].v,

@@ -314,6 +314,8 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'g',  "Group.pointMotionH.speed", 'f',    &(SS.sv.g.pointMotion[7].maxSpeed) },
     { 'g',  "Group.pointMotionH.accel", 'f',    &(SS.sv.g.pointMotion[7].maxAccel) },
     { 'g',  "Group.activeMotionSet",    'd',    &(SS.sv.g.activeMotionSet)         },
+    { 'g',  "Group.activeDriveSet",     'd',    &(SS.sv.g.activeDriveSet)          },
+    { 'g',  "Group.lastDriveSet",       'd',    &(SS.sv.g.lastDriveSet)            },
     { 'g',  "Group.fixedDrawing",       'd',    &(SS.sv.g.fixedDrawing)            },
     { 'g',  "Group.showPoints",         'd',    &(SS.sv.g.showPoints)              },
     { 'g',  "Group.showNormals",        'd',    &(SS.sv.g.showNormals)             },
@@ -625,6 +627,7 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
 
     SaveMotionSets(fh);
     SavePoseConfigs(fh);
+    SaveDriveSets(fh);
 
     // A group will have either a mesh or a shell, but not both; but the code
     // to print either of those just does nothing if the mesh/shell is empty.
@@ -843,11 +846,14 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
         fileIsEmpty = false;
 
         // The groups' motion sets, after everything they're of; and where
-        // everything is at their poses.
+        // everything is at their poses; and their drive sets.
         bool poseConfig = StrStartsWith(line, "PoseConfig.");
-        if(poseConfig || StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) {
+        bool driveSet = StrStartsWith(line, "DriveSet.") || strcmp(line, "AddDriveSet") == 0;
+        if(poseConfig || driveSet || StrStartsWith(line, "MotionSet.") ||
+           strcmp(line, "AddMotionSet") == 0) {
             bool unknown = false;
-            if(!(poseConfig ? LoadPoseConfigLine(line, &unknown)
+            if(!(poseConfig ? LoadPoseConfigLine(line, &unknown) :
+                 driveSet   ? LoadDriveSetLine(line, &unknown)
                             : LoadMotionSetLine(line, &unknown))) {
                 if(unknown) {
                     fileLoadUnknown++;
@@ -955,6 +961,9 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
     for(Group &g : SK.group) {
         int sets = (int)g.motionSets.size();
         if(g.activeMotionSet < 0 || g.activeMotionSet >= max(1, sets)) g.activeMotionSet = 0;
+        int drives = (int)g.driveSets.size();
+        if(g.activeDriveSet < 0 || g.activeDriveSet > drives) g.activeDriveSet = 0;
+        if(g.lastDriveSet < 0 || g.lastDriveSet > drives) g.lastDriveSet = 0;
     }
 
     if(fileIsEmpty) {
@@ -1188,8 +1197,10 @@ bool SolveSpaceUI::LoadEntitiesFromSlvs(const Platform::Path &filename, EntityLi
 
         if(*line == '\0') continue;
 
-        // A linked sketch's motion sets aren't anything to this one.
+        // A linked sketch's motion sets and drive sets aren't anything to
+        // this one.
         if(StrStartsWith(line, "MotionSet.") || strcmp(line, "AddMotionSet") == 0) continue;
+        if(StrStartsWith(line, "DriveSet.") || strcmp(line, "AddDriveSet") == 0) continue;
 
         char *e = strchr(line, '=');
         if(e) {

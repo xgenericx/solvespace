@@ -1483,6 +1483,51 @@ public:
     void SavePoseConfigs(FILE *f);
     bool LoadPoseConfigLine(const char *line, bool *unknown);
     void PruneMotionSets();
+
+    // Drive sets; see drivesets.cpp. Whether a set, of these dimensions,
+    // could drive the group where it is now, as a switch to it would have it:
+    // completely, leaving it no freedom, and with nothing redundant; or with
+    // freedom left; or with too many; or not here, where they don't each
+    // take a freedom, as with an arm straight out, though they would near
+    // here; or not at all, as a dimension that can't be in a set.
+    enum class DriveSetFit : int {
+        COMPLETE, FREEDOM_LEFT, TOO_MANY, SINGULAR_HERE, CANT_DRIVE
+    };
+    struct DriveSetCheck {
+        DriveSetFit fit;
+        int         dof;
+        hConstraint cant;
+    };
+    // Of set i, with these dimensions, or of a new one, as -1, with the rest
+    // of the sets as they are.
+    DriveSetCheck CheckDriveSet(hGroup hg, const std::vector<uint32_t> &dims, int i);
+    // Of each of the group's sets, as last found while the group and where
+    // it is were the same; not found again while it's dragged, nor in pose
+    // mode, where each move is driven as it was taught.
+    struct {
+        uint64_t                    key;
+        hGroup                      group;
+        std::vector<DriveSetCheck>  checks;
+    } driveSetChecks;
+    const std::vector<DriveSetCheck> &DriveSetChecks(hGroup hg);
+    std::string DriveSetCheckSays(hGroup hg, const DriveSetCheck &check);
+    // A new one, of the dimensions selected; one made to drive, as 1 plus its
+    // index, or none, as 0, the free set; its dimensions made those selected;
+    // and so on. Each undoable, moving nothing; false, saying why, if it
+    // can't be.
+    bool NewDriveSet(hGroup hg, const std::vector<hConstraint> &dims);
+    bool SwitchDriveSet(hGroup hg, int to);
+    bool NextDriveSet(hGroup hg);
+    bool SetDriveSetDimensions(hGroup hg, int i, const std::vector<hConstraint> &dims);
+    bool RenameDriveSet(hGroup hg, int i, const std::string &name);
+    bool DeleteDriveSet(hGroup hg, int i);
+    // Whether which set drives says whether this dimension drives; if so,
+    // it says so, for what would make it drive or only measure by itself.
+    bool DriveSetsDecide(hConstraint hc);
+    void SaveDriveSets(FILE *f);
+    bool LoadDriveSetLine(const char *line, bool *unknown);
+    // What's kept of the dimensions that have been deleted since.
+    void PruneDriveSets();
     // The space a group sweeps through, all of its moves: its lines and curves,
     // as short lines, at each step of the walk, for one in pose mode; or as
     // they are, for one that isn't. Each with the step it's at, or -1 for one

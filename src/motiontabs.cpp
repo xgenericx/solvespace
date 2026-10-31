@@ -951,6 +951,14 @@ void MotionWindow::MenuMotion(Command id) {
             SS.ScheduleShowTW();
             SS.ScheduleShowMW();
             break;
+        case Command::MOTION_DRIVE_SET_NEW:
+            if(!g) break;
+            SS.GW.GroupSelection();
+            if(SS.NewDriveSet(g->h, SS.GW.gs.constraint)) SS.GW.ClearSelection();
+            break;
+        case Command::MOTION_DRIVE_SET_NEXT:
+            if(g) SS.NextDriveSet(g->h);
+            break;
         default: ssassert(false, "Unexpected menu ID");
     }
 }

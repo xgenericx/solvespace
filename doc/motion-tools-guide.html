@@ -61,6 +61,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#overlap">Overlap rules: inside, overlapping, apart, not inside</a></li>
   <li><a href="#prods">Prods: pushing the poses clear</a></li>
   <li><a href="#obstacles">Obstacles, work areas and the push brush</a></li>
+  <li><a href="#drivesets">Drive sets: by the joints, or by the tip</a></li>
   <li><a href="#trouble">If something doesn't show</a></li>
 </ol>
 </div>
@@ -118,6 +119,9 @@ as before.</p>
           <span class="menu">Next Motion Set</span>,
           <span class="menu">Show / Hide Other Motion Sets</span></td><td>&ndash;</td>
       <td>see <a href="#sets">section 14</a></td></tr>
+  <tr><td><span class="menu">New Drive Set from Selected</span>,
+          <span class="menu">Next Drive Set</span></td><td>&ndash;</td>
+      <td>see <a href="#drivesets">section 18</a></td></tr>
   <tr><td><span class="menu">Timing...</span>, <span class="menu">Design...</span>,
           <span class="menu">Checks...</span>, <span class="menu">Output...</span></td><td>&ndash;</td>
       <td>open the motion window at that tab</td></tr>
@@ -156,7 +160,9 @@ as before.</p>
 and the <b>path preview</b> checkbox.</figcaption></figure>
 
 <p>Just above the poses is the <b>motion set</b> row, for giving the same
-mechanism several motions (<a href="#sets">section 14</a>).</p>
+mechanism several motions (<a href="#sets">section 14</a>). Below them, on the
+group's page, are its <b>drive sets</b>, for driving it by its joints or by
+its tip (<a href="#drivesets">section 18</a>).</p>
 
 <p>In all of these, <b>blue text is a link</b>: click it to do what it says, or
 to type a new value. White is worked out, gray doesn't apply, and red is past a
@@ -1334,7 +1340,85 @@ poses moving, puts a circle round the mouse: an obstacle you hold.</p>
 </ul>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">18. If something doesn't show</h2>
+<h2 id="drivesets">18. Drive sets: by the joints, or by the tip</h2>
+
+<p>A robot is jogged by its joints, or along its base, by where its tool is.
+A <b>drive set</b> is one such way of driving the same mechanism: a set of its
+dimensions that, driving, drive it completely, such as its joint angles, or
+the tip's x and y (and, with three joints, the way the tool points). A group
+can have several. One drives at a time, and the dimensions of the others only
+measure, so a switch moves nothing: the set switched to starts from the
+values its dimensions measured.</p>
+
+<p>Once a group has a set, it also has the <b>free set</b>: every dimension
+of its sets only measures, so the mechanism drags freely. Dimensions in no
+set, such as the link lengths, drive or measure as they always do, in every
+set and in the free set.</p>
+
+<figure><img src="docs/drive_sets_list.png" alt="The drive sets in the Property Browser">
+<figcaption>The free set, and two sets; <b>&gt;</b> marks the one that drives.
+Click another's name to switch.</figcaption></figure>
+
+<ol class="steps">
+  <li>Dimension the mechanism so it's driven the first way, such as by its
+      joint angles, with the dimensions of the other way as references: the
+      tip's x and y, say.</li>
+  <li>Select the joint angles, then <span class="link">[new from selected]</span>
+      under <b>drive sets</b> on the group's page, or <span class="menu">Motion
+      &gt; New Drive Set from Selected</span>. A set of joint angles is called
+      <i>joints</i>; rename it with <span class="link">[rename]</span>.</li>
+  <li>Select the tip's dimensions and make a second set. Make the sets in that
+      order: what drives now and isn't in a set still would, so a set of the
+      tip made first would be too many.</li>
+  <li>Switch by clicking a set's name, or <span class="menu">Motion &gt; Next
+      Drive Set</span>, which goes on through the sets that can drive where
+      the mechanism is, and the free set. <kbd>Ctrl</kbd>+<kbd>Z</kbd> switches
+      back. With the tip's set driving, type the tip's x and y, and the joints
+      follow.</li>
+  <li><span class="link">[set to selected]</span> makes a set's dimensions those
+      selected; <span class="link">[delete]</span> removes it, its dimensions
+      that are in no other set staying as they were.</li>
+</ol>
+
+<p>Each set says whether it can drive where the mechanism is now:</p>
+<table>
+  <tr><th>It says</th><th>Meaning</th></tr>
+  <tr><td><span style="color:#4c4">complete</span></td>
+      <td>it drives the mechanism completely; it can be switched to</td></tr>
+  <tr><td><span style="color:#c4c">singular here</span></td>
+      <td>its dimensions don't each take a freedom where the mechanism is now,
+          as with an arm straight out, though they would a little way off;
+          move the mechanism off it first</td></tr>
+  <tr><td><span style="color:#c44">1 freedom left</span></td>
+      <td>it doesn't drive the mechanism completely; add what's missing</td></tr>
+  <tr><td><span style="color:#c44">too many</span></td>
+      <td>with it driving, more would drive the mechanism than it has
+          freedoms; often what drives now but is in no set</td></tr>
+</table>
+
+<h3>The moves: by the joints, or straight</h3>
+<p>A pose taught out of pose mode is moved to as the set that drives has it:
+its dimensions drive the move, and the rest of the sets' are free. Taught with
+the joints driving, each joint turns evenly to the pose, as a robot's JMOVE;
+with the tip driving, the tip goes in a straight line, as an LMOVE. Taught in
+the free set, the move is driven by the set that drove last, which the free
+set's row says.</p>
+
+<figure><img src="docs/drive_sets_moves.png" alt="A move by the joints, then one by the tip">
+<figcaption>From A to B taught with the joints driving: the tip's path is
+curved. From B to C taught with the tip driving: it's straight.</figcaption></figure>
+
+<p class="note">In pose mode each move is driven as it was taught, so the sets
+are listed but can't be switched, made or changed; turn pose mode off first.
+Which set drives a dimension decides whether it drives, so its own reference
+checkbox, and <span class="menu">Toggle Reference Dim</span>, are refused for
+it; nor can it be a design variable, or follow a joint angle. Sets are saved
+with the file. A version from before drive sets opens such a file with a
+warning, keeping each dimension driving or measuring as the set that drove had
+it.</p>
+
+<!-- ===================================================================== -->
+<h2 id="trouble">19. If something doesn't show</h2>
 
 <table>
   <tr><th>You see</th><th>Do this</th></tr>

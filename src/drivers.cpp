@@ -284,6 +284,14 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
         *said = _("Nothing's left free, so there's nothing to add.");
         return 0;
     }
+    // Free only as the free set has it, the moves are driven by a drive set,
+    // which takes every freedom the free set leaves.
+    if(!g->driveSets.empty() && g->activeDriveSet == 0) {
+        *said = ssprintf(_("What's free is free only as the free set has it: the moves "
+                           "taught are driven by the drive set “%s”, so nothing's added."),
+                         g->DriveSetName(g->DriveSetForMoves() - 1).c_str());
+        return 0;
+    }
     if(n < 2) {
         *said = _("Teach two poses first, dragging the group from one to the other.");
         return -1;

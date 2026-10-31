@@ -175,8 +175,10 @@ void TextWindow::ShowListOfGroups() {
         &(TextWindow::ScreenShowEditView),
         &(TextWindow::ScreenShowConfiguration));
 
-    // The active group's poses, and its dimensions, from which they're taught.
+    // The active group's poses, its drive sets, if it has any, and its
+    // dimensions, from which they're taught.
     ShowPoses(SS.GW.activeGroup, /*onHome=*/true);
+    ShowDriveSets(SS.GW.activeGroup, /*onHome=*/true);
     ShowGroupDimensions(SS.GW.activeGroup);
 }
 
@@ -486,6 +488,7 @@ void TextWindow::ScreenPoseState(int link, uint32_t v) {
     if(c->CanChoosePoseDriver()) {
         SS.SetPoseState(hc, state);
     } else if(state != Constraint::POSE_DRIVES && c->reference != (state == Constraint::POSE_FREE)) {
+        if(SS.DriveSetsDecide(hc)) return;
         SS.UndoRemember();
         c->reference = (state == Constraint::POSE_FREE);
         SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
@@ -631,6 +634,138 @@ void TextWindow::ShowMotionSets(hGroup hg) {
     }
 }
 
+// A group's drive sets, plus one, or the free set, as 0: s to make one drive;
+// n for a new one of the dimensions selected; m to make one's dimensions those
+// selected; r to rename one; x to delete one.
+void TextWindow::ScreenDriveSet(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    int i = PoseLinkIndex(v);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    switch(link) {
+        case 's': SS.SwitchDriveSet(hg, i); break;
+        case 'n':
+        case 'm': {
+            SS.GW.GroupSelection();
+            std::vector<hConstraint> chosen = SS.GW.gs.constraint;
+            bool done = (link == 'n') ? SS.NewDriveSet(hg, chosen)
+                                      : SS.SetDriveSetDimensions(hg, i - 1, chosen);
+            if(done) SS.GW.ClearSelection();
+            break;
+        }
+        case 'r':
+            SS.TW.edit.meaning = Edit::DRIVE_SET_NAME;
+            SS.TW.edit.i = (int)v;
+            SS.TW.ShowEditControl(5, g->DriveSetName(i - 1));
+            break;
+        case 'x': SS.DeleteDriveSet(hg, i - 1); break;
+    }
+}
+
+// The free set, and each of the others, with whether it can drive the group
+// where it is, and its dimensions; or, with none, a line to make one from.
+void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || hg == Group::HGROUP_REFERENCES) return;
+    int count = (int)g->driveSets.size();
+    if(count == 0) {
+        if(onHome) return;
+        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(ways of driving it, "
+                     "each complete: its joints, say, or where its tip is)%E",
+               PoseLink(hg, 0), &ScreenDriveSet);
+        return;
+    }
+    bool posing = g->PoseModeActive();
+    int driving = g->DriveSetDriving();
+    Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(one drives, and the "
+                 "rest only measure; a switch moves nothing)%E",
+           PoseLink(hg, 0), &ScreenDriveSet);
+    if(posing) {
+        Printf(false, "   %Fgin pose mode, each move is driven as it was taught; turn pose "
+                      "mode off to switch%E");
+    } else if(driving < 0) {
+        Printf(false, "   %Fxthe sets' dimensions drive as none of them has it; choose one%E");
+    }
+    const std::vector<SolveSpaceUI::DriveSetCheck> &checks = SS.DriveSetChecks(hg);
+
+    // Each name marked if it drives; else a link to make it drive, but not in
+    // pose mode, where it can't be.
+    size_t width = strlen("free");
+    for(int i = 0; i < count; i++) width = std::max(width, g->DriveSetName(i).size());
+    std::string moves = g->DriveSetName(g->DriveSetForMoves() - 1);
+    std::string pad(width - strlen("free"), ' ');
+    std::string freeSays = "dragged freely, the sets' dimensions only measuring; a move "
+                           "taught now is driven by " + moves;
+    if(driving == 0) {
+        Printf(false, "%Ba  >%Fdfree%E%s  %Fg%s%E", pad.c_str(), freeSays.c_str());
+    } else if(posing) {
+        Printf(false, "%Ba   %Fgfree%E%s  %Fg%s%E", pad.c_str(), freeSays.c_str());
+    } else {
+        Printf(false, "%Ba   %Fl%Ls%D%ffree%E%s  %Fg%s%E", PoseLink(hg, 0), &ScreenDriveSet,
+               pad.c_str(), freeSays.c_str());
+    }
+    for(int i = 0; i < count; i++) {
+        const Group::DriveSet &ds = g->driveSets[i];
+        std::string s = g->DriveSetName(i), namePad(width - s.size(), ' ');
+        char bg = (i & 1) ? 'a' : 'd';
+        // Whether it can drive the group here, and if not, why not, briefly.
+        std::string fit;
+        char color = 'g';
+        if(!posing && i < (int)checks.size()) {
+            const SolveSpaceUI::DriveSetCheck &check = checks[i];
+            switch(check.fit) {
+                case SolveSpaceUI::DriveSetFit::COMPLETE:
+                    fit = "complete";
+                    color = 's';
+                    break;
+                case SolveSpaceUI::DriveSetFit::SINGULAR_HERE:
+                    fit = "singular here";
+                    color = 'm';
+                    break;
+                case SolveSpaceUI::DriveSetFit::FREEDOM_LEFT:
+                    fit = ssprintf("%d %s left", check.dof,
+                                   check.dof == 1 ? "freedom" : "freedoms");
+                    color = 'x';
+                    break;
+                case SolveSpaceUI::DriveSetFit::TOO_MANY:
+                    fit = "too many";
+                    color = 'x';
+                    break;
+                case SolveSpaceUI::DriveSetFit::CANT_DRIVE:
+                    fit = "can't drive";
+                    color = 'x';
+                    break;
+            }
+        }
+        std::string fitPad = PadToColumns(fit, 16).substr(fit.size());
+        uint32_t link = PoseLink(hg, i + 1);
+        if(driving == i + 1) {
+            Printf(false, "%Bp  >%Fd%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
+                          "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
+                   bg, s.c_str(), namePad.c_str(), color, fit.c_str(), fitPad.c_str(),
+                   link, &ScreenDriveSet, link, &ScreenDriveSet, link, &ScreenDriveSet);
+        } else if(posing) {
+            Printf(false, "%Bp   %Fg%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
+                          "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
+                   bg, s.c_str(), namePad.c_str(), color, fit.c_str(), fitPad.c_str(),
+                   link, &ScreenDriveSet, link, &ScreenDriveSet, link, &ScreenDriveSet);
+        } else {
+            Printf(false, "%Bp   %Fl%Ls%D%f%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
+                          "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
+                   bg, link, &ScreenDriveSet, s.c_str(), namePad.c_str(), color, fit.c_str(),
+                   fitPad.c_str(), link, &ScreenDriveSet, link, &ScreenDriveSet, link,
+                   &ScreenDriveSet);
+        }
+        // Its dimensions, by name.
+        std::string dims;
+        for(uint32_t v : ds.dims) {
+            if(!dims.empty()) dims += ", ";
+            dims += Constraint::NameOf(hConstraint{ v });
+        }
+        Printf(false, "%Bp      %Fg%s%E", bg, dims.c_str());
+    }
+}
+
 // Where S is among the poses, in words.
 static std::string PosePlace(Group *g) {
     int n = g->PoseCount();
@@ -687,8 +822,14 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                Group::PoseName(n), hg.v, &ScreenPoseNext, hg.v, &ScreenPoseNext);
     }
     // With freedom left, posed by dragging: what the drags move gets the
-    // dimensions that drive the moves, as the poses are taught.
-    if((g->poseMode || n >= 1) && g->IsSolvedOkay() && g->solved.dof > 0 &&
+    // dimensions that drive the moves, as the poses are taught. But free as
+    // the free set has it, they're driven by a drive set.
+    bool freeSet = !g->driveSets.empty() && g->activeDriveSet == 0;
+    if(freeSet && (g->poseMode || n >= 1) && !g->PoseModeActive()) {
+        Printf(false, "   %Fdthe free set: drag it into each pose; the moves taught are driven "
+                      "by the drive set %s%E",
+               g->DriveSetName(g->DriveSetForMoves() - 1).c_str());
+    } else if((g->poseMode || n >= 1) && g->IsSolvedOkay() && g->solved.dof > 0 &&
        SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D && hg == SS.GW.activeGroup) {
         Printf(false, "   %Fd%d %s left: drag it into each pose; what moves gets dimensions "
                       "to drive the moves%E",
@@ -897,7 +1038,7 @@ void TextWindow::ScreenEditConstraintValue(int link, uint32_t v) {
 void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c) return;
+    if(!c || SS.DriveSetsDecide(hc)) return;
 
     SS.UndoRemember();
     c->reference = !c->reference;
@@ -1693,8 +1834,10 @@ void TextWindow::ShowGroupInfo() {
         Printf(false, "'force NURBS surfaces to triangle mesh'.");
     }
 
-    // Its poses, and its dimensions, from which they're taught.
+    // Its poses, its drive sets, and its dimensions, from which they're
+    // taught and of which the sets are.
     ShowPoses(g->h, /*onHome=*/false);
+    ShowDriveSets(g->h, /*onHome=*/false);
     ShowGroupDimensions(g->h);
 
 list_items:
@@ -2165,6 +2308,11 @@ void TextWindow::EditControlDone(std::string s) {
         case Edit::MOTION_SET_NAME:
             SS.RenameMotionSet(PoseLinkGroup((uint32_t)edit.i), PoseLinkIndex((uint32_t)edit.i),
                                s);
+            break;
+
+        case Edit::DRIVE_SET_NAME:
+            SS.RenameDriveSet(PoseLinkGroup((uint32_t)edit.i),
+                              PoseLinkIndex((uint32_t)edit.i) - 1, s);
             break;
 
         case Edit::POSE_LINK: {

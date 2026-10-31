@@ -166,6 +166,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         drivers.cpp
         motiontabs.cpp
         motionsets.cpp
+        drivesets.cpp
         overlap.cpp
         leastchange.cpp
         overlapgeom.cpp

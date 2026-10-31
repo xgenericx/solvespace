@@ -223,6 +223,8 @@ const MenuEntry Menu[] = {
 { 1, N_("Cop&y Motion Set"),            Command::MOTION_SET_COPY,  0,       KN, mMot   },
 { 1, N_("Ne&xt Motion Set"),            Command::MOTION_SET_NEXT,  0,       KN, mMot   },
 { 1, N_("Show / Hide Other Motion Sets"), Command::MOTION_SET_OTHERS, 0,    KN, mMot   },
+{ 1, N_("New Drive Set fro&m Selected"), Command::MOTION_DRIVE_SET_NEW, 0,  KN, mMot   },
+{ 1, N_("Next Dri&ve Set"),             Command::MOTION_DRIVE_SET_NEXT, 0,  KN, mMot   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Timing..."),                  Command::MOTION_TIMING,    0,       KN, mMot   },
 { 1, N_("Desi&gn..."),                  Command::MOTION_DESIGN,    0,       KN, mMot   },
