@@ -663,7 +663,8 @@ void TextWindow::ScreenDriveSet(int link, uint32_t v) {
 }
 
 // The free set, and each of the others, with whether it can drive the group
-// where it is, and its dimensions; or, with none, a line to make one from.
+// where it is, and its dimensions; or, with none, a line to make one from. In
+// pose mode, as they'd drive the move whose drivers are chosen.
 void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg == Group::HGROUP_REFERENCES) return;
@@ -675,31 +676,47 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
                PoseLink(hg, 0), &ScreenDriveSet);
         return;
     }
+    // In pose mode, which drives the move whose drivers are chosen, and so
+    // the path it takes.
     bool posing = g->PoseModeActive();
-    int driving = g->DriveSetDriving();
-    Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(one drives, and the "
-                 "rest only measure; a switch moves nothing)%E",
-           PoseLink(hg, 0), &ScreenDriveSet);
+    int to = posing ? g->PoseDriversTo(g->poseS) : 0;
+    int driving = posing ? g->MoveDriveSet(to) : g->DriveSetDriving();
+    std::string move = posing ? g->PoseMoveName(to - 1) : std::string();
     if(posing) {
-        Printf(false, "   %Fgin pose mode, each move is driven as it was taught; turn pose "
-                      "mode off to switch%E");
-    } else if(driving < 0) {
-        Printf(false, "   %Fxthe sets' dimensions drive as none of them has it; choose one%E");
+        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(one drives each "
+                     "move, and so the path it takes)%E",
+               PoseLink(hg, 0), &ScreenDriveSet);
+        if(driving > 0) {
+            Printf(false, "   %Fgthe move%E %Fi%s%E%Fg, by the one marked; choose another for "
+                          "another path%E", move.c_str());
+        } else {
+            Printf(false, "   %Fxthe move %s is driven as none of the sets has it; choose "
+                          "one%E", move.c_str());
+        }
+    } else {
+        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(one drives, and "
+                     "the rest only measure; a switch moves nothing)%E",
+               PoseLink(hg, 0), &ScreenDriveSet);
+        if(driving < 0) {
+            Printf(false, "   %Fxthe sets' dimensions drive as none of them has it; choose "
+                          "one%E");
+        }
     }
     const std::vector<SolveSpaceUI::DriveSetCheck> &checks = SS.DriveSetChecks(hg);
 
-    // Each name marked if it drives; else a link to make it drive, but not in
-    // pose mode, where it can't be.
+    // Each name marked if it drives; else a link to make it drive. But in
+    // pose mode, not the free set, which drives no move.
     size_t width = strlen("free");
     for(int i = 0; i < count; i++) width = std::max(width, g->DriveSetName(i).size());
     std::string moves = g->DriveSetName(g->DriveSetForMoves() - 1);
     std::string pad(width - strlen("free"), ' ');
     std::string freeSays = "dragged freely, the sets' dimensions only measuring; a move "
                            "taught now is driven by " + moves;
-    if(driving == 0) {
+    if(posing) {
+        Printf(false, "%Ba   %Fgfree%E%s  %Fgdrives no move; for dragging, out of pose mode%E",
+               pad.c_str());
+    } else if(driving == 0) {
         Printf(false, "%Ba  >%Fdfree%E%s  %Fg%s%E", pad.c_str(), freeSays.c_str());
-    } else if(posing) {
-        Printf(false, "%Ba   %Fgfree%E%s  %Fg%s%E", pad.c_str(), freeSays.c_str());
     } else {
         Printf(false, "%Ba   %Fl%Ls%D%ffree%E%s  %Fg%s%E", PoseLink(hg, 0), &ScreenDriveSet,
                pad.c_str(), freeSays.c_str());
@@ -708,10 +725,11 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
         const Group::DriveSet &ds = g->driveSets[i];
         std::string s = g->DriveSetName(i), namePad(width - s.size(), ' ');
         char bg = (i & 1) ? 'a' : 'd';
-        // Whether it can drive the group here, and if not, why not, briefly.
+        // Whether it can drive the group here, or in pose mode the move, and
+        // if not, why not, briefly.
         std::string fit;
         char color = 'g';
-        if(!posing && i < (int)checks.size()) {
+        if(i < (int)checks.size()) {
             const SolveSpaceUI::DriveSetCheck &check = checks[i];
             switch(check.fit) {
                 case SolveSpaceUI::DriveSetFit::COMPLETE:
@@ -741,11 +759,6 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
         uint32_t link = PoseLink(hg, i + 1);
         if(driving == i + 1) {
             Printf(false, "%Bp  >%Fd%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
-                          "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
-                   bg, s.c_str(), namePad.c_str(), color, fit.c_str(), fitPad.c_str(),
-                   link, &ScreenDriveSet, link, &ScreenDriveSet, link, &ScreenDriveSet);
-        } else if(posing) {
-            Printf(false, "%Bp   %Fg%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
                           "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
                    bg, s.c_str(), namePad.c_str(), color, fit.c_str(), fitPad.c_str(),
                    link, &ScreenDriveSet, link, &ScreenDriveSet, link, &ScreenDriveSet);
@@ -894,8 +907,11 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         }
         if(i == 0) info = defining;
         if(i > 0) {
-            info = ssprintf("from %s, %d driving, ", g->PoseTitle(i - 1).c_str(),
-                            SS.PoseDrivers(hg, i)) + defining;
+            // And by which drive set, if one drives it.
+            int set = g->MoveDriveSet(i);
+            std::string by = (set > 0) ? " (" + g->DriveSetName(set - 1) + ")" : std::string();
+            info = ssprintf("from %s, %d driving%s, ", g->PoseTitle(i - 1).c_str(),
+                            SS.PoseDrivers(hg, i), by.c_str()) + defining;
             if(walked) {
                 if(!walk.segmentSolved[i - 1]) {
                     warn += "  can't be solved";

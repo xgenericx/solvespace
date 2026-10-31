@@ -1499,11 +1499,12 @@ public:
         hConstraint cant;
     };
     // Of set i, with these dimensions, or of a new one, as -1, with the rest
-    // of the sets as they are.
+    // of the sets as they are. In pose mode, as it would drive the move whose
+    // drivers are chosen, where the group is in it.
     DriveSetCheck CheckDriveSet(hGroup hg, const std::vector<uint32_t> &dims, int i);
     // Of each of the group's sets, as last found while the group and where
-    // it is were the same; not found again while it's dragged, nor in pose
-    // mode, where each move is driven as it was taught.
+    // it is were the same; not found again while it's dragged, walked, or
+    // played.
     struct {
         uint64_t                    key;
         hGroup                      group;
@@ -1514,7 +1515,8 @@ public:
     // A new one, of the dimensions selected; one made to drive, as 1 plus its
     // index, or none, as 0, the free set; its dimensions made those selected;
     // and so on. Each undoable, moving nothing; false, saying why, if it
-    // can't be.
+    // can't be. In pose mode, one made to drive drives the move whose drivers
+    // are chosen, which changes the path it takes, but not its poses.
     bool NewDriveSet(hGroup hg, const std::vector<hConstraint> &dims);
     bool SwitchDriveSet(hGroup hg, int to);
     bool NextDriveSet(hGroup hg);
@@ -1528,6 +1530,10 @@ public:
     bool LoadDriveSetLine(const char *line, bool *unknown);
     // What's kept of the dimensions that have been deleted since.
     void PruneDriveSets();
+    // Out of pose mode again, the set that its dimensions say drives, or if
+    // none, the one that drove, if it can here, or else the free set; as sets
+    // made or changed in pose mode, which drove only moves, leave them.
+    void SettleDriveSetsOutOfPoseMode(hGroup hg);
     // The space a group sweeps through, all of its moves: its lines and curves,
     // as short lines, at each step of the walk, for one in pose mode; or as
     // they are, for one that isn't. Each with the step it's at, or -1 for one

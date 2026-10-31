@@ -4,7 +4,8 @@
 
 // Drive sets: an arm driven by its joint angles, or by where its tip is, one
 // set at a time, the other's dimensions only measuring; or by neither, as the
-// free set, to drag it. A switch moves nothing.
+// free set, to drag it. A switch moves nothing. In pose mode, one drives each
+// move, which says the path it takes between its poses.
 
 // The headless build has no menus, but the menu commands record undo state,
 // which updates the Undo and Redo menu items.
@@ -187,12 +188,12 @@ static std::map<uint32_t, Vector> Points() {
     return at;
 }
 
-static bool Unmoved(const std::map<uint32_t, Vector> &was) {
+static bool Unmoved(const std::map<uint32_t, Vector> &was, double within = 1e-9) {
     std::map<uint32_t, Vector> now = Points();
     if(now.size() != was.size()) return false;
     for(const auto &p : was) {
         auto it = now.find(p.first);
-        if(it == now.end() || it->second.Minus(p.second).Magnitude() > 1e-9) return false;
+        if(it == now.end() || it->second.Minus(p.second).Magnitude() > within) return false;
     }
     return true;
 }
@@ -634,13 +635,255 @@ TEST_CASE(drive_set_drives_the_moves_taught) {
     CHECK_TRUE(CloseTo(PointAt(arm.tip), b.Plus(c).ScaledBy(0.5)));
     CHECK_TRUE(SS.MovePoseTo(hg, 2.25));
     CHECK_TRUE(CloseTo(PointAt(arm.tip), c.Plus(d.Minus(c).ScaledBy(0.25))));
+    // Each move by the set that drives it, as it says.
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1);
+    CHECK_TRUE(G()->MoveDriveSet(2) == 2 && G()->MoveDriveSet(3) == 2);
+    CHECK_TRUE(G()->activeDriveSet == 0);
+}
 
-    // And in pose mode, which drives each move is as taught: no switching,
-    // nor making sets.
+// Two poses taught by the joints, the move between them by the joints too;
+// in pose mode, at S.
+static Arm ArmPosed(double s) {
+    Arm arm = ArmWithSets();
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 50);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, s);
+    return arm;
+}
+
+// The tip, at each step of the move, as far from the straight line between
+// where it is at each end as it's most.
+static double FarthestOffStraight(const Arm &arm) {
+    hGroup hg = SS.GW.activeGroup;
+    SS.MovePoseTo(hg, 0);
+    Vector a = PointAt(arm.tip);
+    SS.MovePoseTo(hg, 1);
+    Vector b = PointAt(arm.tip);
+    double most = 0;
+    for(int i = 1; i < 10; i++) {
+        SS.MovePoseTo(hg, i / 10.0);
+        most = max(most, PointAt(arm.tip).DistanceToLine(a, b.Minus(a)));
+    }
+    return most;
+}
+
+// In pose mode, a set switched to drives the move whose drivers are chosen,
+// which then takes its path: by the tip, straight; by the joints, each
+// turning evenly. At either end of it, where it goes from and to, nothing
+// moves; part way along, the group goes to where the new path has it. Which
+// drives out of pose mode is as it was. Undoable, as any change of a move's
+// drivers is.
+TEST_CASE(drive_set_switches_a_move_in_pose_mode) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmPosed(1);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(G()->PoseModeActive() && Solved());
+    CHECK_TRUE(G()->PoseDriversTo(G()->poseS) == 1);
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1);
+    // By the joints, the tip's way is curved.
+    double curved = FarthestOffStraight(arm);
+    CHECK_TRUE(curved > 0.1);
+
+    SS.MovePoseTo(hg, 1);
+    auto was = Points();
     int undos = SS.undo.cnt;
-    CHECK_FALSE(SS.SwitchDriveSet(hg, 1));
-    CHECK_FALSE(SS.NewDriveSet(hg, { arm.upperLength }));
-    CHECK_TRUE(SS.undo.cnt == undos && G()->activeDriveSet == 0);
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    CHECK_TRUE(SS.undo.cnt == undos + 1);
+    // As near as the solver gets, since the tip's values at B are as it was
+    // taught there, where it was solved by the joints.
+    CHECK_TRUE(Unmoved(was, LENGTH_EPS) && Solved());
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    CHECK_TRUE(Get(arm.tipX)->PoseStateIn(1) == Constraint::POSE_DRIVES);
+    CHECK_TRUE(Get(arm.tipY)->PoseStateIn(1) == Constraint::POSE_DRIVES);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseStateIn(1) == Constraint::POSE_FREE);
+    CHECK_TRUE(Get(arm.elbowAngle)->PoseStateIn(1) == Constraint::POSE_FREE);
+    // The lengths, in no set, as they were.
+    CHECK_TRUE(Get(arm.upperLength)->PoseStateIn(1) == Constraint::POSE_HELD);
+    // And out of pose mode, the joints drive still.
+    CHECK_TRUE(G()->activeDriveSet == 1 && Drives(arm.shoulderAngle) && !Drives(arm.tipX));
+
+    // Straight now, between the same ends.
+    CHECK_TRUE(FarthestOffStraight(arm) < 1e-6);
+    SS.MovePoseTo(hg, 0);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), Reach(30, 45, 10, 8)));
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->valA, 30) && Close(Get(arm.elbowAngle)->valA, 45));
+    SS.MovePoseTo(hg, 1);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), Reach(50, 60, 10, 8)));
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->valA, 50) && Close(Get(arm.elbowAngle)->valA, 60));
+    // Half way, the tip half way along the line, and the joints not half way.
+    SS.MovePoseTo(hg, 0.5);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), Reach(30, 45, 10, 8).Plus(Reach(50, 60, 10, 8))
+                                             .ScaledBy(0.5)));
+    CHECK_FALSE(Close(Get(arm.shoulderAngle)->valA, 40));
+
+    // Back to the joints, there: the group goes to where they have it.
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 1));
+    CHECK_TRUE(Solved() && G()->MoveDriveSet(1) == 1);
+    CHECK_TRUE(Close(Get(arm.shoulderAngle)->valA, 40));
+    CHECK_TRUE(Close(Get(arm.elbowAngle)->valA, 52.5));
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), Reach(40, 52.5, 10, 8)));
+    // Undone, by the tip again; and done again.
+    SS.UndoUndo();
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    SS.UndoRedo();
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1);
+    // Switching to the one that drives it does nothing.
+    undos = SS.undo.cnt;
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 1));
+    CHECK_TRUE(SS.undo.cnt == undos);
+
+    // Not the free set, which drives no move.
+    CHECK_FALSE(SS.SwitchDriveSet(hg, 0));
+    CHECK_TRUE(SS.undo.cnt == undos && G()->MoveDriveSet(1) == 1);
+    // Next: the tip, and the joints again, with no free set between.
+    CHECK_TRUE(SS.NextDriveSet(hg));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    MotionWindow::MenuMotion(Command::MOTION_DRIVE_SET_NEXT);
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1);
+
+    // Driven by one of the sets' dimensions, and one of another's, chosen
+    // so: then it's driven as none of the sets has it; or held through it.
+    SS.SetPoseState(arm.elbowAngle, Constraint::POSE_FREE);
+    SS.SetPoseState(arm.tipY, Constraint::POSE_DRIVES);
+    CHECK_TRUE(Solved() && G()->MoveDriveSet(1) == -1);
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    SS.SetPoseState(arm.shoulderAngle, Constraint::POSE_HELD);
+    CHECK_TRUE(G()->MoveDriveSet(1) == -1);
+}
+
+// Taught in pose mode, each pose a snapshot and then the next shaped: the
+// move to the one just taught switched to the tip, while the next is shaped,
+// which the tip's own dimensions then move; and that next, taught, is moved
+// to as the move before it is, by the tip. And turned out of pose mode, part
+// way along a move driven by the tip, nothing moves, and the joints drive as
+// they did.
+TEST_CASE(drive_set_of_a_move_taught_on) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmWithSets();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 50);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    CHECK_TRUE(G()->PoseModeActive() && G()->PoseNext());
+    CHECK_TRUE(G()->PoseDriversTo(G()->poseS) == 1 && G()->MoveDriveSet(1) == 1);
+    auto was = Points();
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2 && Unmoved(was) && G()->PoseNext());
+    Vector b = PointAt(arm.tip), c = b.Plus(Vector::From(3, -2, 0));
+    SetTipTo(arm, c);
+    CHECK_TRUE(Solved() && CloseTo(PointAt(arm.tip), c));
+    SS.TeachPose(hg, 2);
+    CHECK_TRUE(G()->PoseCount() == 3 && G()->MoveDriveSet(2) == 2);
+    // Nothing more shaped, done.
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseCount() == 3 && G()->PosesMove());
+    SS.MovePoseTo(hg, 1.5);
+    CHECK_TRUE(CloseTo(PointAt(arm.tip), b.Plus(c).ScaledBy(0.5)));
+
+    was = Points();
+    SS.SetPoseMode(hg, false);
+    CHECK_TRUE(Unmoved(was) && Solved() && G()->solved.dof == 0);
+    CHECK_TRUE(G()->activeDriveSet == 1 && Drives(arm.shoulderAngle) && !Drives(arm.tipX));
+}
+
+// In pose mode, a set made, or changed, is checked as it would drive the
+// move whose drivers are chosen. Made, it drives that move only if no set
+// did; changed, the moves it drove, it drives as it is now. Out of pose mode
+// again, which drives is settled, as it would be had it been done there.
+TEST_CASE(drive_sets_made_in_pose_mode) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 50);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0.5);
+    CHECK_TRUE(G()->PoseModeActive());
+    // The tip first is too many, with the joints, in no set, driving the
+    // move; the joints first, then the tip.
+    CHECK_FALSE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+    CHECK_TRUE(G()->driveSets.empty());
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1);
+    auto was = Points();
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1 && Unmoved(was));
+    const auto &checks = SS.DriveSetChecks(hg);
+    CHECK_TRUE(checks.size() == 2);
+    CHECK_TRUE(checks[0].fit == SolveSpaceUI::DriveSetFit::COMPLETE);
+    CHECK_TRUE(checks[1].fit == SolveSpaceUI::DriveSetFit::COMPLETE);
+    // Nor is a set that would leave the move a freedom; nor one that leaves
+    // out one of its dimensions that drives the move, which, in no set then,
+    // would drive it still, as it did, and so be too many.
+    CHECK_FALSE(SS.SetDriveSetDimensions(hg, 1, { arm.tipX }));
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    CHECK_FALSE(SS.SetDriveSetDimensions(hg, 1, { arm.tipX, arm.elbowAngle }));
+
+    // But with the tip's y in another set too, of it and the elbow, the
+    // tip's set made of its x and the elbow drives the move it drove, as it's
+    // made now.
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipY, arm.elbowAngle }));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    CHECK_TRUE(SS.SetDriveSetDimensions(hg, 1, { arm.tipX, arm.elbowAngle }));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    CHECK_TRUE(Get(arm.tipX)->PoseStateIn(1) == Constraint::POSE_DRIVES);
+    CHECK_TRUE(Get(arm.elbowAngle)->PoseStateIn(1) == Constraint::POSE_DRIVES);
+    CHECK_TRUE(Get(arm.tipY)->PoseStateIn(1) == Constraint::POSE_FREE);
+    CHECK_TRUE(Get(arm.shoulderAngle)->PoseStateIn(1) == Constraint::POSE_FREE);
+    CHECK_TRUE(Solved());
+
+    // The joints' set, while the joints drive the move, made of the
+    // shoulder and the tip's y: it drives the move as that. Out of pose mode,
+    // the joints drive, of which there's no set now; so out of pose mode
+    // again, that set drives, from where everything is.
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 1));
+    CHECK_TRUE(SS.SetDriveSetDimensions(hg, 0, { arm.shoulderAngle, arm.tipY }));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 1);
+    CHECK_TRUE(Get(arm.tipY)->PoseStateIn(1) == Constraint::POSE_DRIVES);
+    CHECK_TRUE(Get(arm.elbowAngle)->PoseStateIn(1) == Constraint::POSE_FREE);
+    CHECK_TRUE(G()->DriveSetDriving() == -1);
+    SS.MovePoseTo(hg, 1);
+    was = Points();
+    SS.SetPoseMode(hg, false);
+    CHECK_TRUE(Unmoved(was, LENGTH_EPS) && Solved() && G()->solved.dof == 0);
+    CHECK_TRUE(G()->DriveSetDriving() == 1 && G()->activeDriveSet == 1);
+    CHECK_TRUE(Drives(arm.shoulderAngle) && Drives(arm.tipY));
+    CHECK_FALSE(Drives(arm.elbowAngle) || Drives(arm.tipX));
+}
+
+// In pose mode, where the group is singular, the tip's set can't drive the
+// move, as out of pose mode it couldn't drive the group: straight out at A,
+// the move from it isn't driven by the tip there; part way, it is.
+TEST_CASE(drive_set_singular_in_a_move) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = MakeArm(30, 0, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+    SS.TeachPose(hg, 0);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    CHECK_TRUE(G()->PoseDriversTo(G()->poseS) == 1);
+    CHECK_TRUE(SS.DriveSetChecks(hg)[1].fit == SolveSpaceUI::DriveSetFit::SINGULAR_HERE);
+    int undos = SS.undo.cnt;
+    CHECK_FALSE(SS.SwitchDriveSet(hg, 2));
+    CHECK_FALSE(SS.NextDriveSet(hg));
+    CHECK_TRUE(SS.undo.cnt == undos && G()->MoveDriveSet(1) == 1);
+    SS.MovePoseTo(hg, 0.5);
+    CHECK_TRUE(SS.DriveSetChecks(hg)[1].fit == SolveSpaceUI::DriveSetFit::COMPLETE);
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2 && Solved());
 }
 
 // The property browser and the motion window lay out their rows only with a
@@ -783,26 +1026,49 @@ TEST_CASE(drive_sets_listed) {
     CHECK_TRUE(G()->driveSets.size() == 1);
 }
 
-// In pose mode, the sets are listed, but not to switch: each move is driven
-// as it was taught.
+// In pose mode, the sets are listed as they'd drive the move whose drivers
+// are chosen, which drives it marked; another clicked drives it instead, but
+// not the free set, which drives no move. And each pose's move says which
+// drives it.
 TEST_CASE(drive_sets_listed_in_pose_mode) {
     CHECK_LOAD("workplane.slvs");
     WindowsShown shownWindows;
-    Arm arm = ArmWithSets();
+    Arm arm = ArmPosed(1);
     hGroup hg = SS.GW.activeGroup;
-    SS.TeachPose(hg, 0);
-    SetValue(arm.shoulderAngle, 80);
-    SS.TeachPose(hg, 1);
-    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.RenameDriveSet(hg, 1, "tip"));
     TextWindow *tw = &SS.TW;
     tw->shown.group = hg;
     tw->GoToScreen(TextWindow::Screen::GROUP_INFO);
     tw->Show();
     int r = FindRow(tw, " drive sets ");
     CHECK_TRUE(r >= 0);
-    CHECK_TRUE(RowText(tw, r + 1).find("in pose mode") != std::string::npos);
-    int row = FindRow(tw, "set 2", r);
-    CHECK_TRUE(row > r);
-    CHECK_FALSE(Click(tw, row, "set 2"));
-    CHECK_TRUE(G()->activeDriveSet == 1);
+    CHECK_TRUE(RowText(tw, r).find("one drives each move") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 1).find("the move A to B") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 2).find("drives no move") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 3).find(">joints") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 3).find("complete") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 5).find("tip") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 5).find("complete") != std::string::npos);
+    CHECK_TRUE(FindRow(tw, "2 driving (joints)") > 0);
+
+    // The tip clicked, it drives the move.
+    CHECK_TRUE(Click(tw, r + 5, "tip"));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2 && G()->activeDriveSet == 1);
+    r = FindRow(tw, " drive sets ");
+    CHECK_TRUE(RowText(tw, r + 5).find(">tip") != std::string::npos);
+    CHECK_TRUE(FindRow(tw, "2 driving (tip)") > 0);
+    // The free set isn't a link.
+    CHECK_FALSE(Click(tw, r + 2, "free"));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+    // Nor is the one that drives it.
+    CHECK_FALSE(Click(tw, r + 5, "tip"));
+
+    // Driven as none of them has it, it says so.
+    SS.SetPoseState(arm.tipX, Constraint::POSE_FREE);
+    SS.SetPoseState(arm.elbowAngle, Constraint::POSE_DRIVES);
+    CHECK_TRUE(Solved() && G()->MoveDriveSet(1) == -1);
+    tw->Show();
+    r = FindRow(tw, " drive sets ");
+    CHECK_TRUE(RowText(tw, r + 1).find("driven as none of the sets has it") != std::string::npos);
+    CHECK_TRUE(FindRow(tw, "2 driving,") > 0);
 }

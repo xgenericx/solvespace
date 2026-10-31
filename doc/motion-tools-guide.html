@@ -162,7 +162,8 @@ and the <b>path preview</b> checkbox.</figcaption></figure>
 <p>Just above the poses is the <b>motion set</b> row, for giving the same
 mechanism several motions (<a href="#sets">section 14</a>). Below them, on the
 group's page, are its <b>drive sets</b>, for driving it by its joints or by
-its tip (<a href="#drivesets">section 18</a>).</p>
+its tip, and in pose mode each move by one, which says the path it takes
+(<a href="#drivesets">section 18</a>).</p>
 
 <p>In all of these, <b>blue text is a link</b>: click it to do what it says, or
 to type a new value. White is worked out, gray doesn't apply, and red is past a
@@ -1408,9 +1409,48 @@ set's row says.</p>
 <figcaption>From A to B taught with the joints driving: the tip's path is
 curved. From B to C taught with the tip driving: it's straight.</figcaption></figure>
 
-<p class="note">In pose mode each move is driven as it was taught, so the sets
-are listed but can't be switched, made or changed; turn pose mode off first.
-Which set drives a dimension decides whether it drives, so its own reference
+<h3>Switching a move's set, in pose mode</h3>
+<p>In pose mode the sets drive the <b>moves</b>: one drives each move, and so
+says the path it takes between its two poses. The drive sets rows are for the
+move whose drivers are chosen, the one S is in, or at a pose the move that
+arrives there, as the dimensions table's are. <b>&gt;</b> marks the set that
+drives it; click another's name, or use <span class="menu">Motion &gt; Next
+Drive Set</span>, and that set drives it instead. Switch the move from A to B
+to the tip, and the tip goes straight from A to B; back to the joints, and
+each joint turns evenly again. The poses don't change, only the path between
+them: at A and at B the mechanism is where it was taught. Part way along, it
+goes to where the new path has it.</p>
+
+<figure><img src="docs/drive_sets_switched.png" alt="Both moves driven by the tip">
+<figcaption>The move from A to B switched to the tip, at B: its path is
+straight now too, between the same poses.</figcaption></figure>
+
+<figure><img src="docs/drive_sets_pose_mode.png" alt="The drive sets in pose mode">
+<figcaption>In pose mode, the sets for the move from A to B, and which drives
+it.</figcaption></figure>
+
+<ul>
+  <li>Each set says whether it can drive the move where the mechanism is in
+      it, as it says out of pose mode whether it can drive the mechanism. A
+      set that's <i>singular here</i>, as the tip's with the arm straight out
+      at a pose, can't be switched to there; move S into the move first.</li>
+  <li>The free set drives no move; it's for dragging, out of pose mode.</li>
+  <li>Each pose's row says which set drives the move to it, as
+      <i>2 driving (tip)</i>. A move whose drivers are chosen otherwise, one
+      at a time in the dimensions table, is driven as none of the sets has it,
+      which the drive sets rows say; click a set to drive it as that set.</li>
+  <li>A pose taught in pose mode is moved to as the move it's taught from, as
+      always; so after switching that move to the tip, the next is taught as
+      an LMOVE too.</li>
+  <li>Sets can be made and changed in pose mode too, checked as they'd drive
+      the move. A set changed drives the moves it drove, as it's made now.
+      Which set drives out of pose mode is as it was; when pose mode is turned
+      off, if the sets' dimensions then drive as none of them has it, the one
+      that drove does if it can, or else the free set.</li>
+  <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes a switch.</li>
+</ul>
+
+<p class="note">Which set drives a dimension decides whether it drives, so its own reference
 checkbox, and <span class="menu">Toggle Reference Dim</span>, are refused for
 it; nor can it be a design variable, or follow a joint angle. Sets are saved
 with the file. A version from before drive sets opens such a file with a

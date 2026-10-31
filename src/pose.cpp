@@ -604,6 +604,9 @@ void SolveSpaceUI::SetPoseMode(hGroup hg, bool on) {
         g->poseMode = 0;
         MarkGroupDirty(hg);
         GenerateAll();
+        // And which drive set drives, as sets made or changed in pose mode
+        // may leave it.
+        SettleDriveSetsOutOfPoseMode(hg);
         return;
     }
     GoIntoPoseMode(hg);

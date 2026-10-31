@@ -701,6 +701,13 @@ TEST_CASE(docs_drive_sets) {
     Regenerate();
     View(0, 6, 14);
     ShootGraphics("drive_sets_moves.png", 640, 560);
+
+    // At B, the move from A to it switched to the tip: straight too, and the
+    // sets as they drive it.
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+    Regenerate();
+    ShootGraphics("drive_sets_switched.png", 640, 560);
+    ShootRows(&SS.TW, "drive_sets_pose_mode.png", " drive sets", "dimensions in", 900);
 }
 
 // An arm reaching out straight, as its tip drives it: near singular there,

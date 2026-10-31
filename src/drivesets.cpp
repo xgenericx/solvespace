@@ -5,7 +5,9 @@
 // drives at a time, and the dimensions of the others only measure, so that a
 // switch moves nothing: those of the set switched to start from what they
 // measured. Or none does, as the free set, so that the group can be dragged.
-// A dimension in none of them drives, or only measures, as it does.
+// A dimension in none of them drives, or only measures, as it does. In pose
+// mode, one drives each move, which says the path it takes: by the joints, an
+// even move of each, or by the tip, a straight line, between the same poses.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
 
@@ -26,23 +28,42 @@ int Group::DriveSetForMoves() const {
     return 1;
 }
 
-int Group::DriveSetDriving() const {
-    if(driveSets.empty()) return -1;
-    std::vector<uint32_t> driving;
-    for(const Constraint &c : SK.constraint) {
-        if(c.group == h && !c.reference && InDriveSets(c.h.v)) driving.push_back(c.h.v);
-    }
+// The set whose dimensions, of those there still are, are just those that
+// drive, plus one; or 0 with none driving, or -1 if no set's are.
+static int SetDrivenBy(const Group *g, std::vector<uint32_t> driving) {
     if(driving.empty()) return 0;
     std::sort(driving.begin(), driving.end());
-    for(int i = 0; i < (int)driveSets.size(); i++) {
+    for(int i = 0; i < (int)g->driveSets.size(); i++) {
         std::vector<uint32_t> dims;
-        for(uint32_t v : driveSets[i].dims) {
+        for(uint32_t v : g->driveSets[i].dims) {
             if(SK.constraint.FindByIdNoOops(hConstraint{ v })) dims.push_back(v);
         }
         std::sort(dims.begin(), dims.end());
         if(dims == driving) return i + 1;
     }
     return -1;
+}
+
+int Group::DriveSetDriving() const {
+    if(driveSets.empty()) return -1;
+    std::vector<uint32_t> driving;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == h && !c.reference && InDriveSets(c.h.v)) driving.push_back(c.h.v);
+    }
+    return SetDrivenBy(this, driving);
+}
+
+int Group::MoveDriveSet(int to) const {
+    if(driveSets.empty() || to < 1 || to >= PoseCount()) return -1;
+    std::vector<uint32_t> driving;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != h || !InDriveSets(c.h.v) || !c.HasAllPoses()) continue;
+        // One held through it is neither.
+        int state = c.PoseStateIn(to);
+        if(state == Constraint::POSE_HELD) return -1;
+        if(state == Constraint::POSE_DRIVES) driving.push_back(c.h.v);
+    }
+    return SetDrivenBy(this, driving);
 }
 
 // The dimensions of all of the sets, each once, with set i's as dims, or with
@@ -74,20 +95,44 @@ SolveSpaceUI::DriveSetCheck SolveSpaceUI::CheckDriveSet(hGroup hg,
     }
 
     // Its dimensions driving, and the rest of the sets' only measuring, for
-    // as long as it takes to tell, and then as they were.
+    // as long as it takes to tell, and then as they were. In pose mode, so in
+    // the move whose drivers are chosen, as it is, not as blended into the
+    // next; where those with a value at every pose drive or are free as the
+    // move has them.
     Group *g = SK.GetGroup(hg);
-    std::vector<std::pair<hConstraint, bool>> was;
+    const bool posing = g->PoseModeActive();
+    const int bit = posing ? 1 << g->PoseDriversTo(g->poseS) : 0;
+    struct Was {
+        hConstraint h;
+        bool        reference;
+        int         poseFree, poseHeld;
+    };
+    std::vector<Was> was;
     for(uint32_t v : DimensionsOfSets(g, dims, i)) {
         Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
         if(!c) continue;
-        was.push_back({ c->h, c->reference });
-        c->reference = std::find(dims.begin(), dims.end(), v) == dims.end();
+        was.push_back({ c->h, c->reference, c->poseFree, c->poseHeld });
+        bool drives = std::find(dims.begin(), dims.end(), v) != dims.end();
+        if(posing && c->HasAllPoses()) {
+            c->poseFree &= ~bit;
+            c->poseHeld &= ~bit;
+            if(!drives) c->poseFree |= bit;
+        } else {
+            c->reference = !drives;
+        }
     }
-    const bool allowRedundant = g->allowRedundant, suppressDof = g->suppressDofCalculation;
+    const bool allowRedundant = g->allowRedundant, suppressDof = g->suppressDofCalculation,
+               editDrag = g->poseEditDrag, sFree = g->poseSFree;
+    const int blendAt = g->poseBlendAt;
     g->allowRedundant = false;
     g->suppressDofCalculation = false;
+    g->poseBlendAt = 0;
     WriteEqSystemForGroup(hg);
     int rank = 0, dof = 0;
+    // The Jacobian found as the equations are evaluated, as the walk does,
+    // rather than each derivative written out, which is most of the time.
+    const bool byAD = sys.jacobianByAD;
+    sys.jacobianByAD = true;
     SolveResult how = sys.SolveRank(g, &rank, &dof);
     if(how == SolveResult::TOO_MANY_UNKNOWNS) {
         // Too large to tell; which can only be found by switching.
@@ -109,11 +154,20 @@ SolveSpaceUI::DriveSetCheck SolveSpaceUI::CheckDriveSet(hGroup hg,
     } else if(dof > 0) {
         check.fit = DriveSetFit::FREEDOM_LEFT;
     }
+    sys.jacobianByAD = byAD;
     check.dof = dof;
     g = SK.GetGroup(hg);
     g->allowRedundant = allowRedundant;
     g->suppressDofCalculation = suppressDof;
-    for(const auto &w : was) SK.GetConstraint(w.first)->reference = w.second;
+    g->poseEditDrag = editDrag;
+    g->poseSFree = sFree;
+    g->poseBlendAt = blendAt;
+    for(const Was &w : was) {
+        Constraint *c = SK.GetConstraint(w.h);
+        c->reference = w.reference;
+        c->poseFree = w.poseFree;
+        c->poseHeld = w.poseHeld;
+    }
     // And what a rigid body holds, as it is again.
     ConstraintBase::MarkHeldByRigid(hg);
     Platform::FreeAllTemporary();
@@ -121,7 +175,8 @@ SolveSpaceUI::DriveSetCheck SolveSpaceUI::CheckDriveSet(hGroup hg,
 }
 
 // What the checks depend on: the group's sets, its dimensions, as they drive
-// or measure, and where everything is.
+// or measure, and in pose mode, as they do in each move, and which move's
+// drivers are chosen; and where everything is.
 static uint64_t DriveSetKey(hGroup hg) {
     uint64_t key = 1469598103934665603ULL;
     auto mix = [&](uint64_t x) {
@@ -139,6 +194,13 @@ static uint64_t DriveSetKey(hGroup hg) {
         mix(ds.dims.size());
         for(uint32_t v : ds.dims) mix(v);
     }
+    const bool posing = g->PoseModeActive();
+    mix(posing);
+    if(posing) {
+        mix((uint64_t)g->PoseCount());
+        mix((uint64_t)g->PoseDriversTo(g->poseS));
+        mix((uint64_t)g->poseEditing);
+    }
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
         mix(c.h.v);
@@ -147,6 +209,11 @@ static uint64_t DriveSetKey(hGroup hg) {
         mix(c.jointLeader.v);
         mix(c.designVar);
         mix(c.jointAngle);
+        if(posing) {
+            mix((uint32_t)c.poseTaught);
+            mix((uint32_t)c.poseFree);
+            mix((uint32_t)c.poseHeld);
+        }
     }
     for(const Request &r : SK.request) {
         if(r.group == hg) mix(r.h.v);
@@ -161,15 +228,17 @@ static uint64_t DriveSetKey(hGroup hg) {
 const std::vector<SolveSpaceUI::DriveSetCheck> &SolveSpaceUI::DriveSetChecks(hGroup hg) {
     auto &cache = driveSetChecks;
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || g->driveSets.empty() || g->PoseModeActive()) {
+    if(!g || g->driveSets.empty()) {
         cache.group = {};
         cache.checks.clear();
         return cache.checks;
     }
     bool known = cache.group == hg && cache.checks.size() == g->driveSets.size();
-    // As last found, while it's dragged or walked, so as not to slow either.
+    // As last found, while it's dragged, walked or played, so as not to slow
+    // any of them.
     if(known && (GW.pending.operation != GraphicsWindow::Pending::NONE ||
-                 poseWalk.walking || poseWalk.inProgress)) {
+                 poseWalk.walking || poseWalk.inProgress ||
+                 (posePlay.playing && posePlay.group == hg))) {
         return cache.checks;
     }
     uint64_t key = DriveSetKey(hg);
@@ -196,10 +265,15 @@ std::string SolveSpaceUI::DriveSetCheckSays(hGroup hg, const DriveSetCheck &chec
             return _("there'd be more driving the group than it has freedoms; what drives "
                      "it now and isn't in a set still would, so make a set of that first, "
                      "as of its joints, for it to only measure while this drives");
-        case DriveSetFit::SINGULAR_HERE:
-            return _("it's singular where the group is now, as an arm is straight out, so "
-                     "its dimensions don't each take a freedom here, though they would a "
-                     "little way off; move the group off it first");
+        case DriveSetFit::SINGULAR_HERE: {
+            Group *g = SK.group.FindByIdNoOops(hg);
+            bool posing = g && g->PoseModeActive();
+            return ssprintf(_("it's singular where the group is now, as an arm is straight "
+                              "out, so its dimensions don't each take a freedom here, though "
+                              "they would a little way off; %s"),
+                            posing ? _("move S into the move, off it, first")
+                                   : _("move the group off it first"));
+        }
         case DriveSetFit::CANT_DRIVE: {
             Constraint *c = SK.constraint.FindByIdNoOops(check.cant);
             if(!c || c->group != hg) return _("one of its dimensions is gone");
@@ -237,9 +311,54 @@ static void PutDriveSetFlags(hGroup hg, int to) {
     if(to > 0) g->lastDriveSet = to;
 }
 
+// In pose mode, the move to the pose at index driven by the set, plus one:
+// its dimensions drive it, each from its value at the pose it's from to that
+// at the pose it goes to, and the rest of the sets' are free in it. So the
+// path it takes changes, but not where it goes from, or to.
+static void PutMoveDriveSet(hGroup hg, int to, int set) {
+    Group *g = SK.GetGroup(hg);
+    int bit = 1 << to;
+    for(Constraint &c : SK.constraint) {
+        if(c.group != hg || !g->InDriveSets(c.h.v) || !c.HasAllPoses()) continue;
+        c.poseFree &= ~bit;
+        c.poseHeld &= ~bit;
+        if(!g->DriveSetHas(set - 1, c.h.v)) c.poseFree |= bit;
+        c.poseFree |= 1;
+    }
+    g->dofCheckOk = false;
+}
+
+// Whether set i can drive the move whose drivers are chosen, where the group
+// is in it: each of its dimensions has a value at every pose, to go between,
+// and it's complete there. If not, saying why, if it's to.
+static bool CanDriveMove(hGroup hg, int i, bool say) {
+    Group *g = SK.GetGroup(hg);
+    std::string name = g->DriveSetName(i),
+                move = g->PoseMoveName(g->PoseDriversTo(g->poseS) - 1);
+    for(uint32_t v : g->driveSets[i].dims) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+        if(c && !c->HasAllPoses()) {
+            if(say) {
+                Error(_("“%s”, of the drive set “%s”, hasn't a value at every pose, so the "
+                        "set can't drive a move."), c->Name().c_str(), name.c_str());
+            }
+            return false;
+        }
+    }
+    SolveSpaceUI::DriveSetCheck check = SS.CheckDriveSet(hg, g->driveSets[i].dims, i);
+    if(check.fit == SolveSpaceUI::DriveSetFit::COMPLETE) return true;
+    if(say) {
+        Error(_("The drive set “%s” can't drive the move %s where the group is in it: %s."),
+              name.c_str(), move.c_str(), SS.DriveSetCheckSays(hg, check).c_str());
+    }
+    return false;
+}
+
 // Once the sets have changed: the one that their dimensions say drives, if
 // any; or else the one preferred, plus one, if it can drive here; or else the
-// free set.
+// free set. In pose mode, the move whose drivers are chosen likewise, but for
+// the free set, which drives no move: driven as it is, if a set has it, or
+// else by the one preferred, if it can; the rest are settled out of pose mode.
 static void SettleDriveSets(hGroup hg, int preferred) {
     Group *g = SK.GetGroup(hg);
     int n = (int)g->driveSets.size();
@@ -247,6 +366,19 @@ static void SettleDriveSets(hGroup hg, int preferred) {
     if(n == 0) {
         g->activeDriveSet = 0;
         g->lastDriveSet = 0;
+        return;
+    }
+    if(g->PoseModeActive()) {
+        int to = g->PoseDriversTo(g->poseS);
+        if(g->MoveDriveSet(to) < 0 && preferred > 0 && preferred <= n &&
+           CanDriveMove(hg, preferred - 1, /*say=*/false)) {
+            PutMoveDriveSet(hg, to, preferred);
+        }
+        g = SK.GetGroup(hg);
+        int driving = g->DriveSetDriving();
+        if(g->activeDriveSet < 0 || g->activeDriveSet > n) g->activeDriveSet = 0;
+        if(driving >= 0) g->activeDriveSet = driving;
+        if(driving > 0) g->lastDriveSet = driving;
         return;
     }
     int driving = g->DriveSetDriving();
@@ -328,16 +460,9 @@ static bool CanBeDriveSet(hGroup hg, const std::vector<uint32_t> &dims, int i) {
     return true;
 }
 
-static bool InPoseModeSaysSo(Group *g) {
-    if(!g->PoseModeActive()) return false;
-    Error(_("In pose mode, each move is driven as it was taught. Turn pose mode off to "
-            "make, change or switch drive sets."));
-    return true;
-}
-
 bool SolveSpaceUI::NewDriveSet(hGroup hg, const std::vector<hConstraint> &chosen) {
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || hg == Group::HGROUP_REFERENCES || InPoseModeSaysSo(g)) return false;
+    if(!g || hg == Group::HGROUP_REFERENCES) return false;
     if((int)g->driveSets.size() >= Group::MAX_DRIVE_SETS) {
         Error(_("A group can have at most %d drive sets."), (int)Group::MAX_DRIVE_SETS);
         return false;
@@ -368,10 +493,30 @@ bool SolveSpaceUI::NewDriveSet(hGroup hg, const std::vector<hConstraint> &chosen
     return true;
 }
 
+// In pose mode, the move whose drivers are chosen driven by the set, plus
+// one: by the joints, say, each turning evenly, or by the tip, straight; but
+// not by the free set, which drives nothing.
+static bool SwitchMoveDriveSet(hGroup hg, int set) {
+    Group *g = SK.GetGroup(hg);
+    int to = g->PoseDriversTo(g->poseS);
+    if(set == 0) {
+        Error(_("In pose mode, a drive set drives each move, and so says the path it takes; "
+                "the free set drives nothing, and is for dragging the group out of pose "
+                "mode."));
+        return false;
+    }
+    if(g->MoveDriveSet(to) == set) return true;
+    if(!CanDriveMove(hg, set - 1, /*say=*/true)) return false;
+    SS.UndoRemember();
+    PutMoveDriveSet(hg, to, set);
+    DriveSetsChanged(hg);
+    return true;
+}
+
 bool SolveSpaceUI::SwitchDriveSet(hGroup hg, int to) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || g->driveSets.empty() || to < 0 || to > (int)g->driveSets.size()) return false;
-    if(InPoseModeSaysSo(g)) return false;
+    if(g->PoseModeActive()) return SwitchMoveDriveSet(hg, to);
     if(to == g->activeDriveSet && g->DriveSetDriving() == to) return true;
     if(to > 0) {
         DriveSetCheck check = CheckDriveSet(hg, g->driveSets[to - 1].dims, to - 1);
@@ -388,7 +533,8 @@ bool SolveSpaceUI::SwitchDriveSet(hGroup hg, int to) {
 }
 
 // The one after it, of those that can drive here; after the last, the free
-// set, and after that the first again.
+// set, and after that the first again. In pose mode, of the move whose
+// drivers are chosen, with no free set.
 bool SolveSpaceUI::NextDriveSet(hGroup hg) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g) return false;
@@ -398,7 +544,19 @@ bool SolveSpaceUI::NextDriveSet(hGroup hg) {
                 "its joint angles, and make one with Motion > New Drive Set from Selected."));
         return false;
     }
-    if(InPoseModeSaysSo(g)) return false;
+    if(g->PoseModeActive()) {
+        int to = g->PoseDriversTo(g->poseS), from = max(0, g->MoveDriveSet(to));
+        for(int k = 1; k <= n; k++) {
+            int set = (from + k - 1) % n + 1;
+            if(set == from) break;
+            if(CanDriveMove(hg, set - 1, /*say=*/false)) return SwitchDriveSet(hg, set);
+        }
+        g = SK.GetGroup(hg);
+        Error(_("None of the other drive sets can drive the move %s where the group is in "
+                "it; see why on its page, under drive sets."),
+              g->PoseMoveName(to - 1).c_str());
+        return false;
+    }
     int from = max(0, g->activeDriveSet);
     for(int k = 1; k <= n; k++) {
         int to = (from + k) % (n + 1);
@@ -415,15 +573,23 @@ bool SolveSpaceUI::NextDriveSet(hGroup hg) {
 
 bool SolveSpaceUI::SetDriveSetDimensions(hGroup hg, int i, const std::vector<hConstraint> &chosen) {
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || i < 0 || i >= (int)g->driveSets.size() || InPoseModeSaysSo(g)) return false;
+    if(!g || i < 0 || i >= (int)g->driveSets.size()) return false;
     std::vector<uint32_t> dims;
     if(!ChosenForDriveSet(hg, chosen, &dims) || !CanBeDriveSet(hg, dims, i)) return false;
     if(SameDimensions(g->driveSets[i].dims, dims)) return true;
     UndoRemember();
     g = SK.GetGroup(hg);
     int active = g->activeDriveSet;
+    // In pose mode, the moves it drove, it drives still, as it is now.
+    std::vector<int> drove;
+    if(g->PoseModeActive()) {
+        for(int to = 1; to < g->PoseCount(); to++) {
+            if(g->MoveDriveSet(to) == i + 1) drove.push_back(to);
+        }
+    }
     // What's no longer in any set drives, or only measures, as it did.
     g->driveSets[i].dims = dims;
+    for(int to : drove) PutMoveDriveSet(hg, to, i + 1);
     SettleDriveSets(hg, active);
     DriveSetsChanged(hg);
     return true;
@@ -517,6 +683,14 @@ void SolveSpaceUI::PruneDriveSets() {
             if(driving > 0) g.lastDriveSet = driving;
         }
     }
+}
+
+void SolveSpaceUI::SettleDriveSetsOutOfPoseMode(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || g->driveSets.empty() || g->PoseModeActive() || g->DriveSetDriving() >= 0) return;
+    SettleDriveSets(hg, g->activeDriveSet);
+    MarkGroupDirty(hg);
+    GenerateAll();
 }
 
 //-----------------------------------------------------------------------------

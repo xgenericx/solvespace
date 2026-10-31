@@ -456,9 +456,11 @@ public:
     // angles, or by where its tip is and the way its tool points. One drives
     // at a time, and the other sets' dimensions only measure, so that a switch
     // from one to another moves nothing; or none does, as the free set, which
-    // there's only once there's a set, so that the group can be dragged. A
-    // dimension in none of them is as it is. Each its name, and its
-    // dimensions, by their handles, which are declared after this.
+    // there's only once there's a set, so that the group can be dragged. In
+    // pose mode, one drives each move, and so the path it takes, as the move
+    // has the sets' dimensions drive or be free. A dimension in none of them
+    // is as it is. Each its name, and its dimensions, by their handles, which
+    // are declared after this.
     struct DriveSet {
         std::string             name;
         std::vector<uint32_t>   dims;
@@ -492,6 +494,11 @@ public:
     // only measuring; or 0 if they all only measure, as the free set has
     // them; or -1 if neither.
     int DriveSetDriving() const;
+    // And in pose mode, the one that drives the move to the pose at index,
+    // and so the path it takes, plus one, as the move has the sets'
+    // dimensions: the one whose dimensions all drive it, with the rest of
+    // the sets' free in it; or 0 with all of them free, or -1 if neither.
+    int MoveDriveSet(int to) const;
 
     bool        clean;
     bool        dofCheckOk;
