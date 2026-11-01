@@ -379,7 +379,7 @@ bool SolveSpaceUI::MakeRigid(const std::vector<hEntity> &entities) {
     g->allowRedundant = allowRedundant;
     g->suppressDofCalculation = suppressDof;
     if(after == SolveResult::REDUNDANT_OKAY && before == SolveResult::OKAY) {
-        for(hConstraint hc : added) SK.constraint.RemoveById(hc);
+        for(hConstraint hc : added) Constraint::RemoveJustAdded(hc);
         for(Constraint &c : removed) SK.constraint.Add(&c);
         MarkGroupDirty(hg);
         GenerateAll();
@@ -723,7 +723,7 @@ int SolveSpaceUI::FullyDimension(const std::vector<hEntity> &entities) {
             if((now == SolveResult::OKAY && after == SolveResult::REDUNDANT_OKAY) ||
                (now == SolveResult::REDUNDANT_OKAY && after == SolveResult::REDUNDANT_OKAY &&
                 rankAfter == rankNow)) {
-                SK.constraint.RemoveById(hc);
+                Constraint::RemoveJustAdded(hc);
             } else {
                 added++;
                 now = after;

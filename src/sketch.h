@@ -1566,6 +1566,10 @@ public:
     bool ShouldDrawExploded() const;
 
     static hConstraint AddConstraint(Constraint *c, bool rememberForUndo = true);
+    // Taken back just after it was added, with what it made of its own, as a
+    // joint angle's parameter, whose handle the next added would have, and so
+    // add again, which can't be.
+    static void RemoveJustAdded(hConstraint hc);
     static void MenuConstrain(Command id);
     static void ToggleFollowing(hConstraint hc);
     static void DeleteAllConstraintsFor(Constraint::Type type, hEntity entityA, hEntity ptA);

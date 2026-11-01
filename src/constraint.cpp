@@ -257,6 +257,16 @@ hConstraint Constraint::AddConstraint(Constraint *c, bool rememberForUndo) {
     return c->h;
 }
 
+void Constraint::RemoveJustAdded(hConstraint hc) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+    int n = max(8, c->ParamCount());
+    SK.constraint.RemoveById(hc);
+    for(int k = 0; k <= n; k++) {
+        if(SK.param.FindByIdNoOops(hc.param(k))) SK.param.RemoveById(hc.param(k));
+    }
+}
+
 hConstraint Constraint::Constrain(Constraint::Type type, hEntity ptA, hEntity ptB,
                                   hEntity entityA, hEntity entityB,
                                   bool other, bool other2)
@@ -287,7 +297,7 @@ hConstraint Constraint::TryConstrain(Constraint::Type type, hEntity ptA, hEntity
     if((howBefore == SolveResult::OKAY && howAfter == SolveResult::REDUNDANT_OKAY) ||
        (howBefore == SolveResult::REDUNDANT_OKAY && howAfter == SolveResult::REDUNDANT_OKAY &&
             rankBefore == rankAfter)) {
-        SK.constraint.RemoveById(hc);
+        RemoveJustAdded(hc);
         hc = {};
     }
     return hc;
@@ -1595,7 +1605,7 @@ void Constraint::MenuConstrain(Command id) {
         for(const Constraint &cc : SK.constraint) {
             if(nc.h != cc.h && nc.Equals(cc)) {
                 // Oops, we already have this exact constraint. Remove the one we just added.
-                SK.constraint.RemoveById(nc.h);
+                RemoveJustAdded(nc.h);
                 SS.GW.ClearSelection();
                 // And now select the old one, to give feedback.
                 SS.GW.MakeSelected(cc.h);

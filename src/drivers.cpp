@@ -635,12 +635,7 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
                           (was == SolveResult::OKAY || after == rank));
         if(redundant || result == SolveResult::DIDNT_CONVERGE ||
            result == SolveResult::REDUNDANT_DIDNT_CONVERGE) {
-            // With what it made of its own, as a joint angle's parameter,
-            // whose handle the next would have.
-            SK.constraint.RemoveById(hc);
-            for(int k = 0; k <= 8; k++) {
-                if(SK.param.FindByIdNoOops(hc.param(k))) SK.param.RemoveById(hc.param(k));
-            }
+            Constraint::RemoveJustAdded(hc);
             continue;
         }
         was = result;

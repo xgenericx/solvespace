@@ -580,7 +580,7 @@ bool SolveSpaceUI::DimensionAsChain(hEntity base, hEntity reference) {
         if((before == SolveResult::OKAY && after == SolveResult::REDUNDANT_OKAY) ||
            (before == SolveResult::REDUNDANT_OKAY && after == SolveResult::REDUNDANT_OKAY &&
             rankBefore == rankAfter)) {
-            SK.constraint.RemoveById(hc);
+            Constraint::RemoveJustAdded(hc);
             skipped++;
         } else {
             added++;

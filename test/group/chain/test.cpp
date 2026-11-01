@@ -191,6 +191,46 @@ TEST_CASE(dimensioned_as_chain_keeps_what_is_there) {
     CHECK_TRUE(fabs(Get(plain)->valA + 90) < 1e-6);
 }
 
+// Three links made equal in length, one of them dimensioned, and the first
+// horizontal, as the line tool makes one drawn so: dimensioned as a chain
+// from either end, the other lengths, and the first joint angle, aren't
+// added, being redundant; so that one left out after another, the one after
+// has the same handle, and its joint angle's parameter must be new. Fully
+// determined, and posed by its joints.
+TEST_CASE(dimensioned_as_chain_of_equal_links) {
+    for(bool fromTip : { true, false }) {
+        CHECK_LOAD("workplane.slvs");
+        StubUndoMenus();
+        std::vector<hRequest> l = DrawArm(Vector::From(0, 0, 0), { 10, 10, 10 },
+                                          { 0, 40, 30 }, { false, false, false });
+        Constraint::Constrain(Constraint::Type::HORIZONTAL, {}, {}, l[0].entity(0));
+        Constraint::Constrain(Constraint::Type::EQUAL_LENGTH_LINES, {}, {},
+                              l[0].entity(0), l[1].entity(0));
+        Constraint::Constrain(Constraint::Type::EQUAL_LENGTH_LINES, {}, {},
+                              l[1].entity(0), l[2].entity(0));
+        AddConstraint(Constraint::Type::PT_PT_DISTANCE, l[0].entity(1), l[0].entity(2), {}, {},
+                      10);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_TRUE(SS.DimensionAsChain(fromTip ? l[2].entity(2) : l[0].entity(1)));
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(G()->solved.dof == 0);
+        CHECK_TRUE(OfType(Constraint::Type::PT_PT_DISTANCE).size() == 1);
+        CHECK_TRUE(OfType(Constraint::Type::ANGLE).size() == 2);
+        // Each joint angle's parameter its own, and none left of those left out.
+        for(const Param &p : SK.param) {
+            if((p.h.v & 0xC0000000) != 0x40000000) continue;
+            bool owned = false;
+            for(Constraint *c : OfType(Constraint::Type::ANGLE)) owned = owned || c->valP == p.h;
+            CHECK_TRUE(owned);
+        }
+        hConstraint joint = OfType(Constraint::Type::ANGLE)[1]->h;
+        Vector tip = PointAt(l[fromTip ? 0 : 2].entity(fromTip ? 1 : 2));
+        SetValue(joint, Get(joint)->valA + 10);
+        CHECK_TRUE(Solved());
+        CHECK_FALSE(Near(PointAt(l[fromTip ? 0 : 2].entity(fromTip ? 1 : 2)), tip));
+    }
+}
+
 // A base that slides on a fixed line is placed along it, measured from its
 // second point, and its first joint is measured from it too.
 TEST_CASE(dimensioned_as_chain_on_a_rail) {
