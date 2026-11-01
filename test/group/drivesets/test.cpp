@@ -231,8 +231,8 @@ TEST_CASE(drive_sets_made) {
 
     CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
     CHECK_TRUE(G()->driveSets.size() == 1);
-    // All joint angles, so called.
-    CHECK_TRUE(G()->DriveSetName(0) == "joints");
+    // Numbered, as each is.
+    CHECK_TRUE(G()->DriveSetName(0) == "set 1");
     CHECK_TRUE(G()->activeDriveSet == 1 && G()->DriveSetDriving() == 1);
     CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
     CHECK_TRUE(G()->driveSets.size() == 2 && G()->DriveSetName(1) == "set 2");
@@ -258,7 +258,7 @@ TEST_CASE(drive_sets_made) {
     CHECK_FALSE(SS.NewDriveSet(hg, { arm.elbowAngle, arm.shoulderAngle }));
     CHECK_TRUE(G()->driveSets.size() == 2);
     CHECK_FALSE(SS.RenameDriveSet(hg, 1, "free"));
-    CHECK_FALSE(SS.RenameDriveSet(hg, 1, "joints"));
+    CHECK_FALSE(SS.RenameDriveSet(hg, 1, "set 1"));
     CHECK_TRUE(SS.RenameDriveSet(hg, 1, "  tip "));
     CHECK_TRUE(G()->DriveSetName(1) == "tip");
 }
@@ -492,7 +492,7 @@ TEST_CASE(drive_sets_undone_and_saved) {
     StubUndoMenus();
     Group *g = SK.GetGroup(hg);
     CHECK_TRUE(g->driveSets.size() == 2);
-    CHECK_TRUE(g->DriveSetName(0) == "joints" && g->DriveSetName(1) == "tip");
+    CHECK_TRUE(g->DriveSetName(0) == "set 1" && g->DriveSetName(1) == "tip");
     CHECK_TRUE(g->DriveSetHas(0, arm.shoulderAngle.v) && g->DriveSetHas(0, arm.elbowAngle.v));
     CHECK_TRUE(g->DriveSetHas(1, arm.tipX.v) && g->DriveSetHas(1, arm.tipY.v));
     CHECK_TRUE(g->activeDriveSet == 0 && g->lastDriveSet == 1);
@@ -886,6 +886,69 @@ TEST_CASE(drive_set_singular_in_a_move) {
     CHECK_TRUE(G()->MoveDriveSet(1) == 2 && Solved());
 }
 
+// For the menu of dimensions selected, right-clicked: whether a set can be
+// made of them, and if not why, in a few words; and the sets they're in, to
+// switch to, each that can't drive here saying why. In pose mode, of the
+// move whose drivers are chosen, without the free set.
+TEST_CASE(drive_sets_from_the_menu) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = MakeArm(30, 0, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewDriveSetWhyNot(hg, { arm.shoulderAngle, arm.elbowAngle }).empty());
+    CHECK_TRUE(SS.NewDriveSetWhyNot(hg, { arm.tipX, arm.tipY }) == "too many would drive");
+    // In no set yet, so nothing to switch to.
+    CHECK_TRUE(SS.DriveSetChoices(hg, { arm.shoulderAngle }).empty());
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
+    CHECK_TRUE(SS.NewDriveSetWhyNot(hg, { arm.elbowAngle, arm.shoulderAngle }) ==
+               "\xe2\x80\x9cset 1\xe2\x80\x9d already");
+    CHECK_TRUE(SS.NewDriveSetWhyNot(hg, { arm.shoulderAngle }) == "1 freedom left");
+    Get(arm.lowerLength)->designVar = 1;
+    std::string name = Get(arm.lowerLength)->Name();
+    CHECK_TRUE(SS.NewDriveSetWhyNot(hg, { arm.lowerLength }) ==
+               "\xe2\x80\x9c" + name + "\xe2\x80\x9d can't drive");
+    Get(arm.lowerLength)->designVar = 0;
+    // Singular here, straight out, but made, to drive elsewhere.
+    CHECK_TRUE(SS.NewDriveSetWhyNot(hg, { arm.tipX, arm.tipY }).empty());
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+    CHECK_TRUE(G()->DriveSetName(1) == "set 2");
+
+    // The tip's x is in the second; with a joint, both; and the free set.
+    auto choices = SS.DriveSetChoices(hg, { arm.tipX });
+    CHECK_TRUE(choices.size() == 2);
+    CHECK_TRUE(choices[0].set == 2 && !choices[0].driving && choices[0].whyNot == "singular here");
+    CHECK_TRUE(choices[1].set == 0 && !choices[1].driving && choices[1].whyNot.empty());
+    choices = SS.DriveSetChoices(hg, { arm.tipX, arm.elbowAngle });
+    CHECK_TRUE(choices.size() == 3);
+    CHECK_TRUE(choices[0].set == 1 && choices[0].driving && choices[0].whyNot.empty());
+    CHECK_TRUE(choices[1].set == 2 && choices[2].set == 0);
+    // Bent, the tip can drive.
+    SetValue(arm.elbowAngle, 40);
+    choices = SS.DriveSetChoices(hg, { arm.tipX });
+    CHECK_TRUE(choices[0].set == 2 && choices[0].whyNot.empty());
+    CHECK_TRUE(SS.SwitchDriveSet(hg, choices[0].set));
+    choices = SS.DriveSetChoices(hg, { arm.tipY });
+    CHECK_TRUE(choices[0].driving && !choices[1].driving);
+
+    // In pose mode, of the move A to B, and no free set; at A, straight out,
+    // the tip can't drive it, but part way along it can.
+    CHECK_TRUE(SS.SwitchDriveSet(hg, 1));
+    SetValue(arm.elbowAngle, 0);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.elbowAngle, 60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    choices = SS.DriveSetChoices(hg, { arm.tipX, arm.shoulderAngle });
+    CHECK_TRUE(choices.size() == 2);
+    CHECK_TRUE(choices[0].set == 1 && choices[0].driving);
+    CHECK_TRUE(choices[1].set == 2 && choices[1].whyNot == "singular here");
+    SS.MovePoseTo(hg, 0.5);
+    choices = SS.DriveSetChoices(hg, { arm.tipX });
+    CHECK_TRUE(choices.size() == 1 && choices[0].whyNot.empty());
+    CHECK_TRUE(SS.SwitchDriveSet(hg, choices[0].set));
+    CHECK_TRUE(G()->MoveDriveSet(1) == 2);
+}
+
 // The property browser and the motion window lay out their rows only with a
 // canvas, which the headless build doesn't make; given one, they can be read,
 // and clicked. Afterwards, what showing and clicking them changed is put back.
@@ -974,8 +1037,8 @@ TEST_CASE(drive_sets_listed) {
 
     r = FindRow(tw, " drive sets ");
     CHECK_TRUE(RowText(tw, r + 1).find(" free ") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 1).find("driven by joints") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 2).find(">joints") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 1).find("driven by set 1") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 2).find(">set 1") != std::string::npos);
     CHECK_TRUE(RowText(tw, r + 2).find("complete") != std::string::npos);
     CHECK_TRUE(RowText(tw, r + 3).find(Get(arm.shoulderAngle)->Name()) != std::string::npos);
     CHECK_TRUE(RowText(tw, r + 4).find("set 2") != std::string::npos);
@@ -1014,7 +1077,7 @@ TEST_CASE(drive_sets_listed) {
     SS.GW.ClearSelection();
     SS.GW.MakeSelected(arm.shoulderAngle);
     tw->Show();
-    CHECK_TRUE(FindRow(tw, "in the drive sets joints, tip") >= 0);
+    CHECK_TRUE(FindRow(tw, "in the drive sets set 1, tip") >= 0);
     SS.GW.ClearSelection();
 
     // Deleted.
@@ -1035,6 +1098,7 @@ TEST_CASE(drive_sets_listed_in_pose_mode) {
     WindowsShown shownWindows;
     Arm arm = ArmPosed(1);
     hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.RenameDriveSet(hg, 0, "joints"));
     CHECK_TRUE(SS.RenameDriveSet(hg, 1, "tip"));
     TextWindow *tw = &SS.TW;
     tw->shown.group = hg;

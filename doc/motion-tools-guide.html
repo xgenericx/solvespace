@@ -1364,16 +1364,22 @@ Click another's name to switch.</figcaption></figure>
   <li>Dimension the mechanism so it's driven the first way, such as by its
       joint angles, with the dimensions of the other way as references: the
       tip's x and y, say.</li>
-  <li>Select the joint angles, then <span class="link">[new from selected]</span>
-      under <b>drive sets</b> on the group's page, or <span class="menu">Motion
-      &gt; New Drive Set from Selected</span>. A set of joint angles is called
-      <i>joints</i>; rename it with <span class="link">[rename]</span>.</li>
+  <li>Select the joint angles, then right-click one of them and choose
+      <span class="menu">New Drive Set</span>; or <span class="link">[new from
+      selected]</span> under <b>drive sets</b> on the group's page, or
+      <span class="menu">Motion &gt; New Drive Set from Selected</span>. Sets
+      are numbered, <i>set 1</i>, <i>set 2</i>; rename one with
+      <span class="link">[rename]</span>. If the dimensions selected can't be a
+      set, the menu item is greyed, saying why, as <i>1 freedom left</i>.</li>
   <li>Select the tip's dimensions and make a second set. Make the sets in that
       order: what drives now and isn't in a set still would, so a set of the
       tip made first would be too many.</li>
   <li>Switch by clicking a set's name, or <span class="menu">Motion &gt; Next
       Drive Set</span>, which goes on through the sets that can drive where
-      the mechanism is, and the free set. <kbd>Ctrl</kbd>+<kbd>Z</kbd> switches
+      the mechanism is, and the free set. Or right-click any dimension in a
+      set, in the drawing: <span class="menu">Drive By</span> lists the sets
+      it's in, and the free set, the one that drives marked, and those that
+      can't drive here greyed, saying why, as <i>singular here</i>. <kbd>Ctrl</kbd>+<kbd>Z</kbd> switches
       back. With the tip's set driving, type the tip's x and y, and the joints
       follow.</li>
   <li><span class="link">[set to selected]</span> makes a set's dimensions those
@@ -1415,7 +1421,9 @@ says the path it takes between its two poses. The drive sets rows are for the
 move whose drivers are chosen, the one S is in, or at a pose the move that
 arrives there, as the dimensions table's are. <b>&gt;</b> marks the set that
 drives it; click another's name, or use <span class="menu">Motion &gt; Next
-Drive Set</span>, and that set drives it instead. Switch the move from A to B
+Drive Set</span>, or right-click a dimension in a set and choose from
+<span class="menu">Drive the Move A to B By</span>, and that set drives it
+instead. Switch the move from A to B
 to the tip, and the tip goes straight from A to B; back to the joints, and
 each joint turns evenly again. The poses don't change, only the path between
 them: at A and at B the mechanism is where it was taught. Part way along, it

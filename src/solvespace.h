@@ -1512,6 +1512,21 @@ public:
     } driveSetChecks;
     const std::vector<DriveSetCheck> &DriveSetChecks(hGroup hg);
     std::string DriveSetCheckSays(hGroup hg, const DriveSetCheck &check);
+    // The same in a few words, for a menu, as "singular here"; or none if
+    // it's complete.
+    std::string DriveSetCheckBrief(const DriveSetCheck &check);
+    // For the menu of what's selected: why, in a few words, a drive set can't
+    // be made of these dimensions, or none if it can; and the sets any of
+    // them is in, each plus one, and the free set, as 0, out of pose mode,
+    // with which drives the group, or in pose mode the move whose drivers are
+    // chosen, and why, in a few words, each other can't, or none if it can.
+    std::string NewDriveSetWhyNot(hGroup hg, const std::vector<hConstraint> &dims);
+    struct DriveSetChoice {
+        int         set;
+        bool        driving;
+        std::string whyNot;
+    };
+    std::vector<DriveSetChoice> DriveSetChoices(hGroup hg, const std::vector<hConstraint> &dims);
     // A new one, of the dimensions selected; one made to drive, as 1 plus its
     // index, or none, as 0, the free set; its dimensions made those selected;
     // and so on. Each undoable, moving nothing; false, saying why, if it

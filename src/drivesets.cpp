@@ -296,6 +296,26 @@ std::string SolveSpaceUI::DriveSetCheckSays(hGroup hg, const DriveSetCheck &chec
     return "";
 }
 
+std::string SolveSpaceUI::DriveSetCheckBrief(const DriveSetCheck &check) {
+    switch(check.fit) {
+        case DriveSetFit::COMPLETE:
+            return "";
+        case DriveSetFit::FREEDOM_LEFT:
+            return ssprintf(_("%d %s left"), check.dof,
+                            check.dof == 1 ? _("freedom") : _("freedoms"));
+        case DriveSetFit::TOO_MANY:
+            return _("too many would drive");
+        case DriveSetFit::SINGULAR_HERE:
+            return _("singular here");
+        case DriveSetFit::CANT_DRIVE: {
+            Constraint *c = SK.constraint.FindByIdNoOops(check.cant);
+            if(!c) return _("a dimension is gone");
+            return ssprintf(_("“%s” can't drive"), c->Name().c_str());
+        }
+    }
+    return "";
+}
+
 // The sets' dimensions as set to says, plus one, or the free set, as 0: those
 // of it driving, from what they measure, so that nothing moves, and the rest
 // only measuring.
@@ -328,6 +348,16 @@ static void PutMoveDriveSet(hGroup hg, int to, int set) {
     g->dofCheckOk = false;
 }
 
+// Of set i's dimensions, one without a value at every pose, so that it can't
+// drive a move; or none.
+static Constraint *DriveSetUnposed(hGroup hg, int i) {
+    for(uint32_t v : SK.GetGroup(hg)->driveSets[i].dims) {
+        Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+        if(c && !c->HasAllPoses()) return c;
+    }
+    return NULL;
+}
+
 // Whether set i can drive the move whose drivers are chosen, where the group
 // is in it: each of its dimensions has a value at every pose, to go between,
 // and it's complete there. If not, saying why, if it's to.
@@ -335,15 +365,12 @@ static bool CanDriveMove(hGroup hg, int i, bool say) {
     Group *g = SK.GetGroup(hg);
     std::string name = g->DriveSetName(i),
                 move = g->PoseMoveName(g->PoseDriversTo(g->poseS) - 1);
-    for(uint32_t v : g->driveSets[i].dims) {
-        Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
-        if(c && !c->HasAllPoses()) {
-            if(say) {
-                Error(_("“%s”, of the drive set “%s”, hasn't a value at every pose, so the "
-                        "set can't drive a move."), c->Name().c_str(), name.c_str());
-            }
-            return false;
+    if(Constraint *c = DriveSetUnposed(hg, i)) {
+        if(say) {
+            Error(_("“%s”, of the drive set “%s”, hasn't a value at every pose, so the "
+                    "set can't drive a move."), c->Name().c_str(), name.c_str());
         }
+        return false;
     }
     SolveSpaceUI::DriveSetCheck check = SS.CheckDriveSet(hg, g->driveSets[i].dims, i);
     if(check.fit == SolveSpaceUI::DriveSetFit::COMPLETE) return true;
@@ -404,30 +431,42 @@ static void DriveSetsChanged(hGroup hg) {
 
 // The dimensions chosen, each once, as a set of the group has them; or false,
 // saying why, if there are none, or any is of another group, or can't be in
-// a set.
+// a set. Said in a few words as brief, if it's given, instead.
 static bool ChosenForDriveSet(hGroup hg, const std::vector<hConstraint> &chosen,
-                              std::vector<uint32_t> *dims) {
+                              std::vector<uint32_t> *dims, std::string *brief = NULL) {
     dims->clear();
     for(hConstraint hc : chosen) {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
         if(!c || !c->HasLabel() || c->type == Constraint::Type::COMMENT) continue;
         if(c->group != hg) {
-            Error(_("The dimensions of a drive set are all of its group; “%s” is of "
-                    "another."), c->Name().c_str());
+            if(brief) {
+                *brief = ssprintf(_("“%s” is of another group"), c->Name().c_str());
+            } else {
+                Error(_("The dimensions of a drive set are all of its group; “%s” is of "
+                        "another."), c->Name().c_str());
+            }
             return false;
         }
         if(!c->CanBeInDriveSet()) {
             SolveSpaceUI::DriveSetCheck check = {};
             check.fit = SolveSpaceUI::DriveSetFit::CANT_DRIVE;
             check.cant = hc;
-            Error("%s.", SS.DriveSetCheckSays(hg, check).c_str());
+            if(brief) {
+                *brief = SS.DriveSetCheckBrief(check);
+            } else {
+                Error("%s.", SS.DriveSetCheckSays(hg, check).c_str());
+            }
             return false;
         }
         if(std::find(dims->begin(), dims->end(), hc.v) == dims->end()) dims->push_back(hc.v);
     }
     if(dims->empty()) {
-        Error(_("Select the dimensions that are to drive the group, as a set: its joint "
-                "angles, say, or where its tip is and the way its tool points."));
+        if(brief) {
+            *brief = _("no dimensions");
+        } else {
+            Error(_("Select the dimensions that are to drive the group, as a set: its joint "
+                    "angles, say, or where its tip is and the way its tool points."));
+        }
         return false;
     }
     return true;
@@ -440,24 +479,83 @@ static bool SameDimensions(std::vector<uint32_t> a, std::vector<uint32_t> b) {
 }
 
 // Whether a set can be made of them, besides set i, or as a new one, -1: if
-// not, saying why. One that's singular here can be, to drive elsewhere.
-static bool CanBeDriveSet(hGroup hg, const std::vector<uint32_t> &dims, int i) {
+// not, saying why, or in a few words as brief. One that's singular here can
+// be, to drive elsewhere.
+static bool CanBeDriveSet(hGroup hg, const std::vector<uint32_t> &dims, int i,
+                          std::string *brief = NULL) {
     Group *g = SK.GetGroup(hg);
     for(int j = 0; j < (int)g->driveSets.size(); j++) {
         if(j != i && SameDimensions(g->driveSets[j].dims, dims)) {
-            Error(_("Those are the dimensions of the drive set “%s” already."),
-                  g->DriveSetName(j).c_str());
+            if(brief) {
+                *brief = ssprintf(_("“%s” already"), g->DriveSetName(j).c_str());
+            } else {
+                Error(_("Those are the dimensions of the drive set “%s” already."),
+                      g->DriveSetName(j).c_str());
+            }
             return false;
         }
     }
     SolveSpaceUI::DriveSetCheck check = SS.CheckDriveSet(hg, dims, i);
     if(check.fit != SolveSpaceUI::DriveSetFit::COMPLETE &&
        check.fit != SolveSpaceUI::DriveSetFit::SINGULAR_HERE) {
-        Error(_("A drive set drives the group completely, but with these driving, %s."),
-              SS.DriveSetCheckSays(hg, check).c_str());
+        if(brief) {
+            *brief = SS.DriveSetCheckBrief(check);
+        } else {
+            Error(_("A drive set drives the group completely, but with these driving, %s."),
+                  SS.DriveSetCheckSays(hg, check).c_str());
+        }
         return false;
     }
     return true;
+}
+
+std::string SolveSpaceUI::NewDriveSetWhyNot(hGroup hg, const std::vector<hConstraint> &chosen) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || hg == Group::HGROUP_REFERENCES) return _("no group");
+    if((int)g->driveSets.size() >= Group::MAX_DRIVE_SETS) {
+        return ssprintf(_("%d sets at most"), (int)Group::MAX_DRIVE_SETS);
+    }
+    std::vector<uint32_t> dims;
+    std::string brief;
+    if(!ChosenForDriveSet(hg, chosen, &dims, &brief) || !CanBeDriveSet(hg, dims, -1, &brief)) {
+        return brief;
+    }
+    return "";
+}
+
+std::vector<SolveSpaceUI::DriveSetChoice> SolveSpaceUI::DriveSetChoices(
+                                        hGroup hg, const std::vector<hConstraint> &chosen) {
+    std::vector<DriveSetChoice> choices;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return choices;
+    const std::vector<DriveSetCheck> &checks = DriveSetChecks(hg);
+    g = SK.GetGroup(hg);
+    const bool posing = g->PoseModeActive();
+    const int driving = posing ? g->MoveDriveSet(g->PoseDriversTo(g->poseS))
+                               : g->DriveSetDriving();
+    for(int i = 0; i < (int)g->driveSets.size() && i < (int)checks.size(); i++) {
+        bool has = false;
+        for(hConstraint hc : chosen) has = has || g->DriveSetHas(i, hc.v);
+        if(!has) continue;
+        DriveSetChoice choice = {};
+        choice.set = i + 1;
+        choice.driving = (driving == i + 1);
+        Constraint *unposed = posing ? DriveSetUnposed(hg, i) : NULL;
+        if(unposed) {
+            choice.whyNot = ssprintf(_("“%s” isn't posed"), unposed->Name().c_str());
+        } else if(!choice.driving) {
+            choice.whyNot = DriveSetCheckBrief(checks[i]);
+        }
+        choices.push_back(choice);
+    }
+    // And the free set, to drag the group; but it drives no move.
+    if(!choices.empty() && !posing) {
+        DriveSetChoice free = {};
+        free.set = 0;
+        free.driving = (driving == 0);
+        choices.push_back(free);
+    }
+    return choices;
 }
 
 bool SolveSpaceUI::NewDriveSet(hGroup hg, const std::vector<hConstraint> &chosen) {
@@ -470,13 +568,11 @@ bool SolveSpaceUI::NewDriveSet(hGroup hg, const std::vector<hConstraint> &chosen
     std::vector<uint32_t> dims;
     if(!ChosenForDriveSet(hg, chosen, &dims) || !CanBeDriveSet(hg, dims, -1)) return false;
 
-    // Its joints, if that's all it is, or else numbered; as no other is.
-    bool joints = true;
-    for(uint32_t v : dims) joints = joints && SK.GetConstraint(hConstraint{ v })->IsJointAngle();
+    // Numbered, as no other is.
     UndoRemember();
     g = SK.GetGroup(hg);
     Group::DriveSet made = {};
-    made.name = joints ? "joints" : ssprintf("set %d", (int)g->driveSets.size() + 1);
+    made.name = ssprintf("set %d", (int)g->driveSets.size() + 1);
     std::string base = made.name;
     for(int k = 2; ; k++) {
         bool taken = false;

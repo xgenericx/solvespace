@@ -679,6 +679,7 @@ TEST_CASE(docs_drive_sets) {
     Get(arm.tipY)->alias = "tip_y";
     CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
     CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+    CHECK_TRUE(SS.RenameDriveSet(hg, 0, "joints"));
     CHECK_TRUE(SS.RenameDriveSet(hg, 1, "tip"));
     SS.TeachPose(hg, 0);
     SetValue(arm.shoulderAngle, 90);

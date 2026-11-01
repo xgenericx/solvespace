@@ -906,9 +906,63 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
         }
         // And points and curves, to find the other arrangements they could be in.
         bool flippable = gs.constraints == 0 && gs.faces == 0 && gs.points + gs.entities > 0;
+        // And dimensions of the active group, as a way of driving it: to make
+        // a drive set of them, greyed if one can't be, saying why; and of the
+        // sets they're in, which drives, greyed likewise.
+        bool dimensions = active && active->h != Group::HGROUP_REFERENCES &&
+                          gs.n == 0 && gs.constraints > 0;
+        for(hConstraint hc : gs.constraint) {
+            Constraint *c = SK.constraint.FindByIdNoOops(hc);
+            dimensions = dimensions && c && c->group == activeGroup && c->HasLabel() &&
+                         c->type != Constraint::Type::COMMENT;
+        }
+        std::string newSetWhyNot;
+        std::vector<SolveSpaceUI::DriveSetChoice> driveChoices;
+        if(dimensions) {
+            newSetWhyNot = SS.NewDriveSetWhyNot(activeGroup, gs.constraint);
+            driveChoices = SS.DriveSetChoices(activeGroup, gs.constraint);
+        }
         if(watchable || designable || signable || clearance || paths || chain ||
-           lockable || unlockable || bodyable || unrigidable || flippable) {
+           lockable || unlockable || bodyable || unrigidable || flippable || dimensions) {
             menu->AddSeparator();
+        }
+        if(dimensions) {
+            hGroup hg = activeGroup;
+            std::string label = _("New Drive Set");
+            if(!newSetWhyNot.empty()) label += "  (" + newSetWhyNot + ")";
+            std::vector<hConstraint> chosen = gs.constraint;
+            Platform::MenuItemRef item = menu->AddItem(label, [this, hg, chosen]() {
+                if(!SS.NewDriveSet(hg, chosen)) return;
+                ClearSelection();
+                // Where it's listed, to switch, rename, and so on.
+                SS.TW.GoToScreen(TextWindow::Screen::GROUP_INFO);
+                SS.TW.shown.group = hg;
+                SS.ScheduleShowTW();
+                ForceTextWindowShown();
+            }, /*mnemonics=*/false);
+            item->SetEnabled(newSetWhyNot.empty());
+        }
+        if(!driveChoices.empty()) {
+            hGroup hg = activeGroup;
+            std::string title = _("Drive By");
+            if(active->PoseModeActive()) {
+                title = ssprintf(_("Drive the Move %s By"),
+                                 active->PoseMoveName(active->PoseDriversTo(active->poseS) - 1)
+                                     .c_str());
+            }
+            Platform::MenuRef sets = menu->AddSubMenu(title);
+            for(const SolveSpaceUI::DriveSetChoice &choice : driveChoices) {
+                std::string label = choice.set > 0 ? active->DriveSetName(choice.set - 1)
+                                                   : std::string(_("free, to drag"));
+                if(!choice.whyNot.empty()) label += "  (" + choice.whyNot + ")";
+                int set = choice.set;
+                Platform::MenuItemRef item = sets->AddItem(label, [hg, set]() {
+                    SS.SwitchDriveSet(hg, set);
+                }, /*mnemonics=*/false);
+                item->SetIndicator(Platform::MenuItem::Indicator::RADIO_MARK);
+                item->SetActive(choice.driving);
+                item->SetEnabled(choice.whyNot.empty());
+            }
         }
         if(lockable) {
             menu->AddItem(_("Lock Against Pose Drags"),
