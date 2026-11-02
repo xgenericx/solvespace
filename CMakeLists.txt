@@ -46,7 +46,7 @@ project(solvespace
     LANGUAGES C CXX ASM)
 # This fork's own releases, after the version it's from; shown as the version
 # everywhere but where a version must be only numbers.
-set(solvespace_VERSION_LABEL "eric5")
+set(solvespace_VERSION_LABEL "eric6")
 set(solvespace_DISPLAY_VERSION "${PROJECT_VERSION}.${solvespace_VERSION_LABEL}")
 
 if(EMSCRIPTEN)
