@@ -188,6 +188,178 @@ TEST_CASE(rigid_drawing) {
     RemoveFile(path);
 }
 
+// A drawing of more lines than a sketch can have requests for, imported as a
+// rigid drawing: put by as it's read, with each point made once, however many
+// lines meet there; and of more entities than one group's handles hold, so
+// linked into a group with two groups' worth of them, a group made after it
+// given a handle past both. What's far into it is named, constrained to, and
+// kept through undo and redo, and saved and loaded. It aborted on a handle
+// that wasn't unique, past 32,767 lines.
+TEST_CASE(rigid_drawing_past_a_group_of_handles) {
+    const int N = 148;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "large.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(N)));
+    const int lines = 2 * N * (N + 1), points = (N + 1) * (N + 1);
+
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    int requests = RequestsIn(sketch);
+    ImportDxf(path, /*rigid=*/true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hGroup hg = SS.GW.activeGroup;
+    Group *g = SK.GetGroup(hg);
+    CHECK_TRUE(hg != sketch && g->type == Group::Type::LINKED && g->fixedDrawing);
+    CHECK_TRUE(RequestsIn(sketch) == requests && SK.request.MaximumId() < 0x4000);
+    CHECK_TRUE(g->IsSolvedOkay() && g->solved.dof == 3);
+    int segments = 0, pts = 0, all = 0;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg) continue;
+        all++;
+        segments += (e.type == Entity::Type::LINE_SEGMENT);
+        pts += e.IsPoint();
+    }
+    CHECK_TRUE(segments == lines && pts == points + 3);
+    CHECK_TRUE(all > 0xffff && g->EntityBlocks() == 2);
+    // Listed together, and gone through as the group's, all of them.
+    int start, end, through = 0;
+    SS.GW.ListedAt(hg, &start, &end);
+    CHECK_TRUE(end - start == all);
+    SK.ForEachEntityOf(hg, [&](Entity &e) { through++; });
+    CHECK_TRUE(through == all);
+    // The last point drawn, in the second group's worth of handles.
+    hEntity far = DrawnAt(hg, Vector::From(N, N, 0));
+    CHECK_TRUE(far.v >= hg.entity(0x10000).v);
+    CHECK_TRUE(SK.GetEntity(far)->DescriptionString() == g->DescriptionString());
+
+    // A group after it, past its handles; and a point of the sketch
+    // constrained onto that far one.
+    Group ng = {};
+    ng.type = Group::Type::DRAWING_3D;
+    ng.visible = true;
+    ng.order = SK.GetGroup(sketch)->order + 1;
+    SK.AddGroupAndAssignId(&ng);
+    CHECK_TRUE(ng.h.v == hg.v + 2);
+    SS.GW.activeGroup = sketch;
+    hEntity free = Entity::NO_ENTITY;
+    for(const Request &rq : SK.request) {
+        if(rq.group == sketch && rq.type == Request::Type::LINE_SEGMENT) free = rq.h.entity(1);
+    }
+    CHECK_TRUE(free.v != 0);
+    Constraint c = {};
+    c.group = sketch;
+    c.workplane = SK.GetGroup(sketch)->activeWorkplane;
+    c.type = Constraint::Type::POINTS_COINCIDENT;
+    c.ptA = free;
+    c.ptB = far;
+    Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
+    SS.MarkGroupDirty(sketch);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay());
+    CHECK_TRUE(At(free).Equals(Vector::From(N, N, 0)));
+
+    // Undone, the drawing's gone; redone, it's back as it was.
+    SS.UndoUndo();
+    CHECK_TRUE(SK.group.FindByIdNoOops(hg) == nullptr);
+    SS.UndoRedo();
+    CHECK_TRUE(SK.GetGroup(hg)->EntityBlocks() == 2);
+    CHECK_TRUE(At(far).Equals(Vector::From(N, N, 0)) && At(free).Equals(At(far)));
+
+    // Saved, and loaded.
+    Platform::Path linked = SK.GetGroup(hg)->linkFile;
+    Platform::Path saved = helper->GetAssetPath(__FILE__, "large.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(saved));
+    SS.ForgetLinkedLoads();
+    CHECK_TRUE(SS.LoadFromFile(saved));
+    SS.AfterNewFile();
+    g = SK.GetGroup(hg);
+    CHECK_TRUE(g->IsSolvedOkay() && g->EntityBlocks() == 2);
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay() && At(free).Equals(At(far)));
+    CHECK_TRUE(At(far).Equals(Vector::From(N, N, 0)));
+    RemoveFile(saved);
+    RemoveFile(linked);
+    RemoveFile(path);
+}
+
+// Imported to edit, a drawing of more than a sketch can have requests for is
+// refused, and the sketch left as it was; it aborted on a handle that wasn't
+// unique, past 32,767 lines.
+TEST_CASE(too_large_to_edit) {
+    const int N = 91;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "too-large.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(N)));
+
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    hGroup sketch = SketchGroup();
+    int groups = SK.group.n, requests = SK.request.n, constraints = SK.constraint.n;
+    ImportDxf(path, /*rigid=*/false);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SK.group.n == groups && SK.request.n == requests);
+    CHECK_TRUE(SK.constraint.n == constraints);
+    CHECK_TRUE(SK.GetGroup(sketch)->IsSolvedOkay());
+    RemoveFile(path);
+}
+
+// A cubic spline of fewer than four control points, and an insert of a block
+// the file doesn't have, as some DWGs have, passed over, and the rest
+// imported, to edit or as a rigid drawing; the first was read past its end,
+// the second aborted.
+TEST_CASE(dxf_with_what_cant_be_read) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "unreadable.dxf", "out");
+    CHECK_TRUE(WriteFile(path, "0\nSECTION\n2\nENTITIES\n"
+                               "0\nSPLINE\n8\n0\n71\n3\n73\n2\n"
+                               "10\n0\n20\n0\n30\n0\n10\n1\n20\n1\n30\n0\n"
+                               "0\nINSERT\n8\n0\n2\nNOT-THERE\n10\n0\n20\n0\n30\n0\n"
+                               "0\nLINE\n8\n0\n10\n0\n20\n0\n30\n0\n11\n5\n21\n0\n31\n0\n"
+                               "0\nENDSEC\n0\nEOF\n"));
+    for(bool rigid : { false, true }) {
+        CHECK_LOAD("workplane.slvs");
+        StubUndoMenus();
+        hGroup sketch = SketchGroup();
+        auto count = [](hGroup hg, Entity::Type type) {
+            int n = 0;
+            for(const Entity &e : SK.entity) n += (e.group == hg && e.type == type);
+            return n;
+        };
+        int before = count(sketch, Entity::Type::LINE_SEGMENT);
+        ImportDxf(path, rigid);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        hGroup hg = rigid ? SS.GW.activeGroup : sketch;
+        CHECK_TRUE(count(hg, Entity::Type::LINE_SEGMENT) == (rigid ? 1 : before + 1));
+        CHECK_TRUE(count(hg, Entity::Type::CUBIC) == 0);
+        if(rigid) RemoveFile(SK.GetGroup(hg)->linkFile);
+    }
+    RemoveFile(path);
+}
+
+// A rigid drawing's lines in the styles of their layers, as imported to edit;
+// they were all in the default style.
+TEST_CASE(rigid_drawing_styled) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "styled.dxf", "out");
+    CHECK_TRUE(WriteFile(path, "0\nSECTION\n2\nENTITIES\n"
+                               "0\nLINE\n8\n0\n62\n1\n10\n0\n20\n0\n30\n0\n11\n5\n21\n0\n31\n0\n"
+                               "0\nLINE\n8\n0\n10\n0\n20\n1\n30\n0\n11\n5\n21\n1\n31\n0\n"
+                               "0\nENDSEC\n0\nEOF\n"));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    ImportDxf(path, /*rigid=*/true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hGroup hg = SS.GW.activeGroup;
+    int red = 0, plain = 0;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || e.type != Entity::Type::LINE_SEGMENT) continue;
+        if(e.style.v >= Style::FIRST_CUSTOM && Style::Color(e.style).Equals(RGBi(255, 0, 0))) {
+            red++;
+        } else {
+            plain++;
+        }
+    }
+    CHECK_TRUE(red == 1 && plain == 1);
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
+}
+
 // As the sketch after it is solved again, at each frame of a drag or a move,
 // the drawing's entities are kept as they are, with the curves they're drawn
 // with, and the box round them, rather than made again; and are the same as
@@ -803,14 +975,20 @@ TEST_CASE(overlap_with_drawing_given) {
     RemoveFile(SK.GetGroup(hg)->linkFile);
 }
 
-// The user's own drawing, if given, as a rigid drawing, timed.
+// The user's own drawing, if given, a DXF or a DWG, as a rigid drawing, timed;
+// and saved, and opened again.
 TEST_CASE(rigid_drawing_given) {
     const char *file = getenv("IMPORT_DXF");
     if(!file) return;
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
     auto started = std::chrono::steady_clock::now();
-    ImportDxf(Platform::Path::From(file), /*rigid=*/true);
+    Platform::Path given = Platform::Path::From(file);
+    if(given.HasExtension("dwg")) {
+        ImportDwg(given, /*rigid=*/true);
+    } else {
+        ImportDxf(given, /*rigid=*/true);
+    }
     double imported = MsSince(started);
     started = std::chrono::steady_clock::now();
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
@@ -822,7 +1000,9 @@ TEST_CASE(rigid_drawing_given) {
     fprintf(stderr, "%d entities, %d constraints, %d dof; imported in %.0f ms, generated in "
                     "%.0f ms; solved %d\n", entities, ConstraintsIn(hg), g->solved.dof, imported,
             generated, (int)g->IsSolvedOkay());
-    CHECK_TRUE(g->type == Group::Type::LINKED && g->IsSolvedOkay() && g->solved.dof == 3);
+    // Held in the plane, or, a drawing in 3d, free in it.
+    CHECK_TRUE(g->type == Group::Type::LINKED && g->IsSolvedOkay() &&
+               (g->solved.dof == 3 || (ConstraintsIn(hg) == 0 && g->solved.dof == 6)));
     // What a change costs, with it there: in the sketch after it, with that
     // active; and in it, with it active.
     for(hGroup active : { SketchGroup(), hg }) {
@@ -839,5 +1019,24 @@ TEST_CASE(rigid_drawing_given) {
         fprintf(stderr, "a change in %s: %.0f ms on average, %.0f at most\n",
                 (active == hg) ? "it" : "the sketch after", total / 5, worst);
     }
-    RemoveFile(SK.GetGroup(hg)->linkFile);
+    // Saved, and opened again, the drawing's file read afresh.
+    Platform::Path drawing = SK.GetGroup(hg)->linkFile;
+    Platform::Path saved = helper->GetAssetPath(__FILE__, "given.slvs", "out");
+    started = std::chrono::steady_clock::now();
+    CHECK_TRUE(SS.SaveToFile(saved));
+    double saving = MsSince(started);
+    SS.ForgetLinkedLoads();
+    started = std::chrono::steady_clock::now();
+    CHECK_TRUE(SS.LoadFromFile(saved));
+    SS.AfterNewFile();
+    double opening = MsSince(started);
+    std::string sketchData, drawingData;
+    ReadFile(saved, &sketchData);
+    ReadFile(drawing, &drawingData);
+    fprintf(stderr, "saved in %.0f ms, %.1f MB, with the drawing's file %.1f MB; opened again in "
+                    "%.0f ms\n", saving, sketchData.size() / 1e6, drawingData.size() / 1e6,
+            opening);
+    CHECK_TRUE(SK.GetGroup(hg)->IsSolvedOkay());
+    RemoveFile(saved);
+    RemoveFile(drawing);
 }

@@ -402,7 +402,11 @@ std::string SolveSpaceUI::PosePointName(hEntity he, const std::vector<hConstrain
         if(he.isFromRequest()) {
             return ssprintf("point %d of r%03x", (int)(he.v & 0xffff), he.request().v);
         }
-        return ssprintf("point %d of g%03x", (int)(he.v & 0xffff), he.group().v);
+        // Of its own group, which a handle past the first 0xffff of a group's
+        // doesn't say.
+        Entity *e = SK.entity.FindByIdNoOops(he);
+        hGroup hg = e ? e->group : he.group();
+        return ssprintf("point %d of g%03x", (int)(he.v - hg.entity(0).v), hg.v);
     }
     std::string name = "point ";
     for(size_t i = 0; i < placedBy.size(); i++) {

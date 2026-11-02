@@ -50,7 +50,7 @@ hGroup SolveSpaceUI::CreateDefaultDrawingGroup() {
     g.predef.q = Quaternion::From(1, 0, 0, 0);
     hRequest hr = Request::HREQUEST_REFERENCE_XY;
     g.predef.origin = hr.entity(1);
-    SK.group.AddAndAssignId(&g);
+    SK.AddGroupAndAssignId(&g);
     SK.GetGroup(g.h)->activeWorkplane = g.h.entity(0);
     return g.h;
 }
@@ -1462,6 +1462,23 @@ bool SolveSpaceUI::ReloadAllLinked(const Platform::Path &saveFile, bool canCance
 
 try_again:
         if(LoadLinkedFile(&g)) {
+            // Its entities' handles are the group's, numbered on, so no more
+            // than there's room for before the next group's; a file that's
+            // grown since, past that, is left out.
+            size_t room = (size_t)g.EntityBlocksRoom() * 0x10000 - 1;
+            if(g.remap.size() + g.impEntity.n > room) {
+                size_t mapped = g.remap.size();
+                for(Entity &e : g.impEntity) mapped += (g.remap.find({ e.h, 0 }) == g.remap.end());
+                if(mapped > room) {
+                    Error(_("The linked file '%s' has %d entities, more than its group has "
+                            "room for, %d, before the group after it; it's left out."),
+                          g.linkFile.raw.c_str(), g.impEntity.n, (int)room);
+                    g.impEntity.Clear();
+                    g.impMesh.Clear();
+                    g.impShell.Clear();
+                    continue;
+                }
+            }
             // We loaded the data, good. Now import its dependencies as well.
             for(Entity &e : g.impEntity) {
                 if(e.type != Entity::Type::IMAGE) continue;

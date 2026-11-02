@@ -2211,7 +2211,7 @@ hGroup SolveSpaceUI::AddSketchGroupAfter(hGroup after, const std::string &name,
             past = true;
         }
     }
-    SK.group.AddAndAssignId(&ng);
+    SK.AddGroupAndAssignId(&ng);
     SK.GetGroup(ng.h)->clean = false;
     GW.activeGroup = ng.h;
     GenerateAll();

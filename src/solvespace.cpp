@@ -1300,6 +1300,13 @@ void Sketch::Clear() {
     keptGroups.clear();
 }
 
+void Sketch::AddGroupAndAssignId(Group *g) {
+    uint32_t after = 0;
+    for(const Group &gi : group) after = max(after, gi.h.v + (uint32_t)gi.EntityBlocks() - 1);
+    g->h.v = after + 1;
+    group.Add(g);
+}
+
 BBox Sketch::CalculateEntityBBox(bool includingInvisible,
                                  const std::function<bool(const Entity &)> &skip, bool *found) {
     BBox box = {};

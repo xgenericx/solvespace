@@ -1,8 +1,21 @@
+#include <array>
 #include "solvespace.h"
 #include "libdxfrw.h"
 #include "libdwgr.h"
 
 namespace SolveSpace {
+
+static void TakeAwayImportedSince(uint32_t lastRequest, uint32_t lastConstraint);
+
+// A cubic spline is read as its first four control points, so one with fewer,
+// as some DWGs have, is passed over.
+static bool HasFourControlPoints(const DRW_Spline *data) {
+    if(data->controllist.size() < 4) return false;
+    for(int i = 0; i < 4; i++) {
+        if(!data->controllist[i]) return false;
+    }
+    return true;
+}
 
 static std::string ToUpper(std::string str) {
     std::transform(str.begin(), str.end(), str.begin(), ::toupper);
@@ -157,6 +170,7 @@ public:
     // one.
     bool fixed = false;
     unsigned unknownEntities = 0;
+    unsigned missingBlocks = 0;
     std::map<std::string, hStyle> styles;
     std::map<std::string, Block> blocks;
     std::map<std::string, DRW_Layer> layers;
@@ -469,7 +483,106 @@ public:
 
     std::unordered_map<Vector, hEntity, VectorHash, VectorPred> points;
 
+    // The requests and constraints there were before: what's made after them
+    // is the drawing's.
+    uint32_t lastRequest = 0, lastConstraint = 0;
+
+    // A request's entities and parameters have its handle shifted up, so from
+    // this one on they'd have the handles of constraints' parameters, and then
+    // of groups' entities; and as many as one element of a drawing makes.
+    static const uint32_t REQUESTS_FIT     = 0x4000;
+    static const uint32_t ELEMENT_REQUESTS = 8;
+
+    // As a rigid drawing, what's made, as numbers, for its file: put by every
+    // so many requests, and taken out of the sketch, so that however much
+    // there is, the requests made for it are never so many. Since nothing in
+    // it is constrained, the points in one place are made one, as are the
+    // normals that are the same.
+    std::vector<Entity> made;
+    uint32_t lastMade = 0;
+    std::unordered_map<Vector, uint32_t, VectorHash, VectorPred> madePoints;
+    std::map<std::array<double, 4>, uint32_t> madeNormals;
+    BBox madeBox = {};
+    bool madeAny = false;
+    // The elements of the drawing read, and those there wasn't room for.
+    unsigned elements = 0, notMade = 0;
+
+    // Whether there's room in the sketch for the requests of an element of the
+    // drawing: as a rigid drawing, made by putting by what's made so far, if
+    // there isn't already; to edit, there's none once the sketch is full.
+    bool roomFor() {
+        elements++;
+        if(SK.request.MaximumId() + ELEMENT_REQUESTS < REQUESTS_FIT) return true;
+        if(fixed && SK.request.MaximumId() > lastRequest) {
+            putByMade();
+            if(SK.request.MaximumId() + ELEMENT_REQUESTS < REQUESTS_FIT) return true;
+        }
+        notMade++;
+        return false;
+    }
+
+    // What's been made since the last time, put by, as numbers, under handles
+    // of their own, numbered on from those put by before; and taken out of the
+    // sketch.
+    void putByMade() {
+        std::unordered_map<uint32_t, uint32_t> as;
+        auto ofDrawing = [&](const Entity &e) {
+            return e.h.isFromRequest() && e.h.request().v > lastRequest;
+        };
+        // What each is made as: a point where one's been made already, or a
+        // normal the same as one, as that one; tagged, to leave out.
+        for(Entity &e : SK.entity) {
+            if(!ofDrawing(e)) continue;
+            e.CalculateNumerical(/*forExport=*/false);
+            e.tag = 0;
+            if(e.IsPoint()) {
+                if(!madeAny) madeBox = BBox::From(e.actPoint, e.actPoint);
+                madeBox.Include(e.actPoint);
+                madeAny = true;
+                auto it = madePoints.find(e.actPoint);
+                if(it != madePoints.end()) {
+                    as[e.h.v] = it->second;
+                    e.tag = 1;
+                    continue;
+                }
+                madePoints.emplace(e.actPoint, lastMade + 1);
+            } else if(e.IsNormal()) {
+                Quaternion q = e.actNormal;
+                std::array<double, 4> k = { q.w, q.vx, q.vy, q.vz };
+                auto it = madeNormals.find(k);
+                if(it != madeNormals.end()) {
+                    as[e.h.v] = it->second;
+                    e.tag = 1;
+                    continue;
+                }
+                madeNormals.emplace(k, lastMade + 1);
+            }
+            as[e.h.v] = ++lastMade;
+        }
+        // And the rest, as they refer to those, in the style of what they're
+        // of, which was given it after it was made.
+        auto mapped = [&](hEntity he) {
+            auto it = as.find(he.v);
+            return (it == as.end()) ? he : hEntity{ it->second };
+        };
+        for(Entity &e : SK.entity) {
+            if(!ofDrawing(e) || e.tag) continue;
+            Entity m = e;
+            m.h = mapped(e.h);
+            for(hEntity &p : m.point) p = mapped(p);
+            m.normal    = mapped(m.normal);
+            m.distance  = mapped(m.distance);
+            m.workplane = mapped(m.workplane);
+            if(Request *r = SK.request.FindByIdNoOops(e.h.request())) m.style = r->style;
+            made.push_back(m);
+        }
+        TakeAwayImportedSince(lastRequest, lastConstraint);
+    }
+
     void processPoint(hEntity he, bool constrain = true) {
+        // Points are only found again to constrain them to meet, or for
+        // dimensions, which a rigid drawing has neither of.
+        if(fixed) return;
         Entity *e = SK.GetEntity(he);
         Vector pos = e->PointGetNum();
         hEntity p = findPoint(pos);
@@ -589,6 +702,7 @@ public:
     void addPoint(const DRW_Point &data) override {
         if(data.space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_Point>(data)) return;
+        if(!roomFor()) return;
 
         hRequest hr = SS.GW.AddRequest(Request::Type::DATUM_POINT, /*rememberForUndo=*/false);
         SK.GetEntity(hr.entity(0))->PointForceTo(toVector(data.basePoint));
@@ -598,6 +712,7 @@ public:
     void addLine(const DRW_Line &data) override {
         if(data.space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_Line>(data)) return;
+        if(!roomFor()) return;
 
         createLine(toVector(data.basePoint), toVector(data.secPoint), styleFor(&data),
                    /*constrainHV=*/true);
@@ -606,6 +721,7 @@ public:
     void addArc(const DRW_Arc &data) override {
         if(data.space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_Arc>(data)) return;
+        if(!roomFor()) return;
 
         double r = data.radious;
         double sa = data.staangle;
@@ -649,6 +765,7 @@ public:
     void addCircle(const DRW_Circle &data) override {
         if(data.space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_Circle>(data)) return;
+        if(!roomFor()) return;
 
         Vector nz = toVector(data.extPoint);
         Quaternion normal = NormalFromExtPoint(nz);
@@ -669,6 +786,7 @@ public:
         bool needSwapX = data.extPoint.z == -1.0;
 
         for(size_t i = 0; i < vNum; i++) {
+            if(!roomFor()) continue;
             DRW_Vertex2D c0 = *data.vertlist[i];
             DRW_Vertex2D c1 = *data.vertlist[(i + 1) % data.vertlist.size()];
 
@@ -705,6 +823,7 @@ public:
         bool needSwapX = (data.extPoint.z == -1.0);
 
         for(size_t i = 0; i < vNum; i++) {
+            if(!roomFor()) continue;
             DRW_Coord c0 = data.vertlist[i]->basePoint;
             DRW_Coord c1 = data.vertlist[(i + 1) % data.vertlist.size()]->basePoint;
 
@@ -730,8 +849,9 @@ public:
 
     void addSpline(const DRW_Spline *data) override {
         if(data->space != DRW::ModelSpace) return;
-        if(data->degree != 3) return;
+        if(data->degree != 3 || !HasFourControlPoints(data)) return;
         if(addPendingBlockEntity<DRW_Spline>(*data)) return;
+        if(!roomFor()) return;
 
         hRequest hr = SS.GW.AddRequest(Request::Type::CUBIC, /*rememberForUndo=*/false);
         for(int i = 0; i < 4; i++) {
@@ -745,8 +865,12 @@ public:
         if(data.space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_Insert>(data)) return;
 
+        // A block the file doesn't have, as some DWGs insert, is passed over.
         auto bi = blocks.find(data.name);
-        ssassert(bi != blocks.end(), "Inserted block does not exist");
+        if(bi == blocks.end()) {
+            missingBlocks++;
+            return;
+        }
         Block *block = &bi->second;
 
         // Push transform.
@@ -784,6 +908,8 @@ public:
     void addText(const DRW_Text &data) override {
         if(data.space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_Text>(data)) return;
+        // Text is a comment, a constraint; a rigid drawing has none.
+        if(fixed) return;
 
         Constraint c = {};
         c.group         = SS.GW.activeGroup;
@@ -802,6 +928,8 @@ public:
     void addDimAlign(const DRW_DimAligned *data) override {
         if(data->space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_DimAligned>(*data)) return;
+        // Dimensions are constraints too.
+        if(fixed || !roomFor()) return;
 
         Vector p0 = toVector(data->getDef1Point());
         Vector p1 = toVector(data->getDef2Point());
@@ -825,6 +953,7 @@ public:
     void addDimLinear(const DRW_DimLinear *data) override {
         if(data->space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_DimLinear>(*data)) return;
+        if(fixed || !roomFor()) return;
 
         Vector p0 = toVector(data->getDef1Point(), /*transform=*/false);
         Vector p1 = toVector(data->getDef2Point(), /*transform=*/false);
@@ -864,6 +993,7 @@ public:
     void addDimAngular(const DRW_DimAngular *data) override {
         if(data->space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_DimAngular>(*data)) return;
+        if(fixed || !roomFor()) return;
 
         Vector l0p0 = toVector(data->getFirstLine1());
         Vector l0p1 = toVector(data->getFirstLine2());
@@ -922,6 +1052,7 @@ public:
     void addDimRadial(const DRW_DimRadial *data) override {
         if(data->space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_DimRadial>(*data)) return;
+        if(fixed || !roomFor()) return;
 
         Vector cp = toVector(data->getCenterPoint());
         Vector dp = toVector(data->getDiameterPoint());
@@ -939,6 +1070,7 @@ public:
     void addDimDiametric(const DRW_DimDiametric *data) override {
         if(data->space != DRW::ModelSpace) return;
         if(addPendingBlockEntity<DRW_DimRadial>(*data)) return;
+        if(fixed || !roomFor()) return;
 
         Vector dp1 = toVector(data->getDiameter1Point());
         Vector dp2 = toVector(data->getDiameter2Point());
@@ -1056,7 +1188,7 @@ public:
 
     void addSpline(const DRW_Spline *data) override {
         if(data->space != DRW::ModelSpace) return;
-        if(data->degree != 3) return;
+        if(data->degree != 3 || !HasFourControlPoints(data)) return;
         for(int i = 0; i < 4; i++) {
             checkCoord(*data->controllist[i]);
         }
@@ -1221,33 +1353,21 @@ static hEntity CoplanarWorkplaneBefore(hEntity wrkpl, int order) {
     return found;
 }
 
-// What was just imported into the active group, made a rigid body: written,
-// as numbers, to a file of its own beside the sketch, as a part is, and taken
-// out of the group; and that file linked into a group of its own just before
-// the active group. All of it is then placed by that group's position and
-// rotation alone, from where it was drawn, however much of it there is; and it
-// can be dragged, and constrained to what's in groups before it, as what's
-// after can be to it. Drawn in a workplane, it's held in that plane, as one
-// before it has it, by three points of its own, its origin and a way along
-// each of its axes, so that it only slides and turns in it.
-static void LinkAsRigidDrawing(const Platform::Path &filename, uint32_t lastRequest,
-                               uint32_t lastConstraint, hEntity wrkpl) {
+// What was just imported, as a rigid body: what the import made, as numbers,
+// written to a file of its own beside the sketch, as a part is; and that file
+// linked into a group of its own just before the active group. All of it is
+// then placed by that group's position and rotation alone, from where it was
+// drawn, however much of it there is; and it can be dragged, and constrained
+// to what's in groups before it, as what's after can be to it. Drawn in a
+// workplane, it's held in that plane, as one before it has it, by three points
+// of its own, its origin and a way along each of its axes, so that it only
+// slides and turns in it.
+static void LinkAsRigidDrawing(const Platform::Path &filename, DxfImport *importer,
+                               hEntity wrkpl) {
     hGroup active = SS.GW.activeGroup;
-    std::vector<Entity> entities;
-    uint32_t lastInFile = lastRequest;
-    BBox box = {};
-    bool any = false;
-    for(Entity &e : SK.entity) {
-        if(!e.h.isFromRequest() || e.h.request().v <= lastRequest) continue;
-        e.CalculateNumerical(/*forExport=*/false);
-        entities.push_back(e);
-        lastInFile = max(lastInFile, e.h.request().v);
-        if(!e.IsPoint()) continue;
-        if(!any) box = BBox::From(e.actPoint, e.actPoint);
-        box.Include(e.actPoint);
-        any = true;
-    }
-    TakeAwayImportedSince(lastRequest, lastConstraint);
+    importer->putByMade();
+    std::vector<Entity> &entities = importer->made;
+    BBox box = importer->madeBox;
     if(entities.empty()) {
         Message(_("There was nothing in the file to import."));
         return;
@@ -1262,12 +1382,12 @@ static void LinkAsRigidDrawing(const Platform::Path &filename, uint32_t lastRequ
     }
     Vector size = box.maxp.Minus(box.minp);
     double along = max(1.0, max(size.x, max(size.y, size.z)) / 4);
-    hRequest datum = { lastInFile + 1 };
     Vector at[3] = { o, o.Plus(u.ScaledBy(along)), o.Plus(v.ScaledBy(along)) };
+    // Last, so that they're the last as the file's loaded.
     for(int i = 0; i < 3; i++) {
         Entity e = {};
         e.type = Entity::Type::POINT_IN_3D;
-        e.h = datum.entity(i);
+        e.h = hEntity{ importer->lastMade + 1 + (uint32_t)i };
         e.actPoint = at[i];
         e.actVisible = true;
         entities.push_back(e);
@@ -1299,14 +1419,13 @@ static void LinkAsRigidDrawing(const Platform::Path &filename, uint32_t lastRequ
         if(gi->order >= order) gi->order += 1;
     }
     g.order = order;
-    SK.group.AddAndAssignId(&g);
+    SK.AddGroupAndAssignId(&g);
     hGroup hg = g.h;
     SS.ReloadAllLinked(SS.saveFile);
-    int linked = 0;
-    for(const Entity &e : SK.GetGroup(hg)->impEntity) linked += !e.IsWorkplane();
-    if(linked >= (1 << 16) - 1) {
-        Error(_("The drawing has %d entities, more than a group can have, %d; import it in "
-                "parts."), linked, (1 << 16) - 2);
+    // As many as there's room for the handles of, after the last group's,
+    // which is far more than would ever be drawn; if not, it was said why as
+    // it was loaded.
+    if(SK.GetGroup(hg)->impEntity.IsEmpty()) {
         SK.group.RemoveById(hg);
         RemoveFile(path);
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
@@ -1363,10 +1482,13 @@ ImportDwgDxf(const Platform::Path &filename,
     DxfImport importer = {};
     importer.asConstruction = !inWorkplane;
     importer.fixed = rigid;
+    importer.lastRequest = lastRequest;
+    importer.lastConstraint = lastConstraint;
     importer.clearBlockTransform();
     DxfCheck3D checker = {};
     DxfCheckAndImport both(&checker, &importer);
     if(!read(data, inWorkplane ? (DRW_Interface *)&both : &importer)) {
+        if(rigid) TakeAwayImportedSince(lastRequest, lastConstraint);
         Error("Corrupted %s file.", fileType.c_str());
         return;
     }
@@ -1381,17 +1503,39 @@ ImportDwgDxf(const Platform::Path &filename,
         importer = {};
         importer.asConstruction = true;
         importer.fixed = rigid;
+        importer.lastRequest = lastRequest;
+        importer.lastConstraint = lastConstraint;
         importer.clearBlockTransform();
         if(!read(data, &importer)) {
+            if(rigid) TakeAwayImportedSince(lastRequest, lastConstraint);
             Error("Corrupted %s file.", fileType.c_str());
             return;
         }
+    }
+    // What there wasn't room for: to edit, more than a sketch can hold; as a
+    // rigid drawing, only when the sketch is that full already.
+    if(importer.notMade > 0) {
+        TakeAwayImportedSince(lastRequest, lastConstraint);
+        if(rigid) {
+            Error(_("This sketch has so many lines and curves already that there's no room "
+                    "to import a drawing into it."));
+        } else {
+            Error(_("The drawing has %u lines, curves and points; to edit, there's room "
+                    "for %u in this sketch. Import it as a rigid drawing, which can hold "
+                    "many times more."),
+                  importer.elements, importer.elements - importer.notMade);
+        }
+        return;
     }
     if(importer.unknownEntities > 0) {
         Message("%u %s entities of unknown type were ignored.",
                 importer.unknownEntities, fileType.c_str());
     }
-    if(rigid) LinkAsRigidDrawing(filename, lastRequest, lastConstraint, wrkpl);
+    if(importer.missingBlocks > 0) {
+        Message(_("%u inserts of blocks the %s file doesn't have were ignored."),
+                importer.missingBlocks, fileType.c_str());
+    }
+    if(rigid) LinkAsRigidDrawing(filename, &importer, wrkpl);
 }
 
 void ImportDxf(const Platform::Path &filename, bool rigid) {

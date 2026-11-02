@@ -14,7 +14,9 @@ std::string Entity::DescriptionString() const {
         Request *r = SK.GetRequest(h.request());
         return r->DescriptionString();
     } else {
-        Group *g = SK.GetGroup(h.group());
+        // Its own group, which a handle past the first 0xffff of a group's
+        // doesn't say.
+        Group *g = SK.GetGroup(group);
         return g->DescriptionString();
     }
 }

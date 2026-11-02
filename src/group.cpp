@@ -378,7 +378,7 @@ void Group::MenuGroup(Command id, Platform::Path linkFile) {
         }
     }
 
-    SK.group.AddAndAssignId(&g);
+    SK.AddGroupAndAssignId(&g);
     Group *gg = SK.GetGroup(g.h);
 
     if(gg->type == Type::LINKED) {
@@ -907,15 +907,28 @@ void Group::GenerateEquations(IdList<Equation,hEquation> *l) {
 hEntity Group::Remap(hEntity in, int copyNumber) {
     auto it = remap.find({ in, copyNumber });
     if(it == remap.end()) {
-        // Due to the way the remap value is combined with the group handle into a 32-bit
-        // handle value to generate an entity handle, the mapped value must fit in a 16-bit
-        // variable.
-        // This limit can be lifted once the handle values are extended to 64-bit.
-        ssassert(remap.size() < (1 << 16) - 1, "Too many entities in group");
-        std::tie(it, std::ignore) =
-            remap.insert({ { in, copyNumber }, { (uint32_t)remap.size() + 1 } });
+        // The remap value is added to the group handle shifted up, so past
+        // 0xffff it's in the handles of the groups after it: as many as there's
+        // room for before another group's. A linked file with more than that
+        // is left out as it's loaded.
+        uint32_t next = (uint32_t)remap.size() + 1;
+        if((next & 0xffff) == 0) {
+            ssassert((int)(next >> 16) < EntityBlocksRoom(), "Too many entities in group");
+        }
+        std::tie(it, std::ignore) = remap.insert({ { in, copyNumber }, { next } });
     }
     return h.entity(it->second.v);
+}
+
+int Group::EntityBlocksRoom() const {
+    // Groups are given handles after every group's entities' (see
+    // Sketch::AddGroupAndAssignId), and an entity's handle has the group's in
+    // its 14 bits.
+    uint32_t end = 0x4000;
+    for(const Group &g : SK.group) {
+        if(g.h.v > h.v) end = min(end, g.h.v);
+    }
+    return (int)(end - h.v);
 }
 
 void Group::MakeExtrusionLines(EntityList *el, hEntity in) {

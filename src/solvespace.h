@@ -484,6 +484,9 @@ public:
     inline Param   *GetParam  (hParam   h) { return param.  FindById(h); }
     inline Request *GetRequest(hRequest h) { return request.FindById(h); }
     inline Group   *GetGroup  (hGroup   h) { return group.  FindById(h); }
+    // A group added with a handle after every group's, and after the handles
+    // that the entities of one with more than a group's worth of them take.
+    void AddGroupAndAssignId(Group *g);
     // Styles are handled a bit differently.
 
     void Clear();
@@ -517,7 +520,8 @@ public:
             if(r.group == hg) entity.ForEachIn(r.h.v << 16, (r.h.v + 1) << 16, of);
         }
         uint32_t first = hg.entity(0).v;
-        entity.ForEachIn(first, first + 0x10000, of);
+        const Group *g = group.FindByIdNoOops(hg);
+        entity.ForEachIn(first, first + 0x10000 * (g ? g->EntityBlocks() : 1), of);
     }
 };
 #undef ENTITY

@@ -460,7 +460,8 @@ GraphicsWindow::Selection GraphicsWindow::ChooseFromHoverToDrag() {
 }
 
 // Where a group's own entities are listed, from start to before end: all
-// together, since their handles are the group's.
+// together, since their handles are the group's, in as many groups' worth of
+// them as it has.
 void GraphicsWindow::ListedAt(hGroup hg, int *start, int *end) {
     auto at = [](uint64_t v) {
         int lo = 0, hi = SK.entity.n;
@@ -471,8 +472,9 @@ void GraphicsWindow::ListedAt(hGroup hg, int *start, int *end) {
         return lo;
     };
     uint64_t first = hg.entity(0).v;
+    Group *g = SK.group.FindByIdNoOops(hg);
     *start = at(first);
-    *end   = at(first + 0x10000);
+    *end   = at(first + (uint64_t)0x10000 * (g ? g->EntityBlocks() : 1));
 }
 
 // Did the view projection change? If so, the boxes round entities on the

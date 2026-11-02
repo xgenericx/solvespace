@@ -576,6 +576,13 @@ public:
     bool forceToMesh;
 
     EntityRemap remap;
+    // Its entities' handles are its own shifted up, and what they're mapped to
+    // added; so they take as many groups' worth of handles, from its own on,
+    // as they need, and no other group may have those. One, unless it has
+    // more than 65,535, as a large drawing linked in can; and room for as many
+    // as there are before the next group's.
+    int EntityBlocks() const { return (int)(remap.size() >> 16) + 1; }
+    int EntityBlocksRoom() const;
 
     Platform::Path linkFile;
     SMesh       impMesh;
@@ -1708,8 +1715,10 @@ public:
 };
 
 
+// Added, so that past 0xffff a group's entities go on into the handles of the
+// groups after it, which it has, as Group::EntityBlocks says.
 inline hEntity hGroup::entity(int i) const
-    { hEntity r; r.v = 0x80000000 | (v << 16) | (uint32_t)i; return r; }
+    { hEntity r; r.v = 0x80000000 | ((v << 16) + (uint32_t)i); return r; }
 inline hParam hGroup::param(int i) const
     { hParam r; r.v = 0x80000000 | (v << 16) | (uint32_t)i; return r; }
 inline hEquation hGroup::equation(int i) const
