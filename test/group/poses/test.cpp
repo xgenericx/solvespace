@@ -527,6 +527,37 @@ TEST_CASE(path_preview_of_everything) {
     CHECK_TRUE(SS.posePreview.frames.empty());
 }
 
+// A line that moves, from the elbow to the tip, is in the preview at each
+// step; made construction, it isn't, as it's only there to construct the rest.
+// It was, though the sweeps and the other motion sets left it out.
+TEST_CASE(path_preview_without_construction) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    hRequest across = AddLine(PointAt(arm.elbow), PointAt(arm.tip));
+    Constraint::ConstrainCoincident(across.entity(1), arm.elbow);
+    Constraint::ConstrainCoincident(across.entity(2), arm.tip);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.SetPoseMode(hg, true);
+    SS.GW.ClearSelection();
+    SS.TogglePosePreview(hg);
+    int steps = G()->PoseSteps();
+    CHECK_TRUE((int)SS.posePreview.frames.size() == steps + 1);
+    for(const auto &frame : SS.posePreview.frames) CHECK_TRUE(frame.size() == 3);
+    CHECK_TRUE(std::find(SS.posePreview.curves.begin(), SS.posePreview.curves.end(),
+                         across.entity(0)) != SS.posePreview.curves.end());
+
+    SK.GetRequest(across)->construction = true;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.TogglePosePreview(hg);
+    SS.TogglePosePreview(hg);
+    CHECK_TRUE((int)SS.posePreview.frames.size() == steps + 1);
+    for(const auto &frame : SS.posePreview.frames) CHECK_TRUE(frame.size() == 2);
+    CHECK_TRUE(std::find(SS.posePreview.curves.begin(), SS.posePreview.curves.end(),
+                         across.entity(0)) == SS.posePreview.curves.end());
+}
+
 // The previewed path, ticked at each step, and in pose mode a note of S.
 TEST_CASE(render) {
     CHECK_LOAD("workplane.slvs");

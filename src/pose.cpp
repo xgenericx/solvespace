@@ -1799,8 +1799,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     if(previewing) {
         SK.ForEachEntityOf(hg, [&](const Entity &e) {
             if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) return;
-            // Not an obstacle, which isn't of the mechanism.
-            if(e.obstacle) return;
+            // Not an obstacle, which isn't of the mechanism; nor what's only
+            // there to construct the rest, as the sweeps and the other motion
+            // sets leave it out too.
+            if(e.obstacle || e.construction) return;
             curves.push_back(e.h);
         });
     }
