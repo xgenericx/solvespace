@@ -1276,8 +1276,10 @@ void Straighten(const std::vector<Point2d> &p, size_t from, size_t to, double to
 
 // Filled into a grid of square cells, as what sweeps between one sample and
 // the next, by each short line, is the four-sided shape between where its ends
-// were and are; then the edges between filled and empty, traced round, with
-// the stairs that a grid leaves straightened out.
+// were and are; then the edges between filled and empty, traced round, which
+// says which loops there are. Each point of them is then where those shapes'
+// own edge is, exactly, as are the points between where it bends away: the
+// grid's stairs never show, nor are its corners cut by a cell.
 void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, Vector>>> &frames,
                                 const std::vector<int> &flags, Vector origin, Vector u,
                                 Vector v, int cellsAcross, std::vector<std::vector<Vector>> *loops,
@@ -1400,11 +1402,173 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
             }
         }
     }
+    // The grid says which loops there are; where each point of them is, the
+    // triangles say exactly. The triangles near the outline, filed by the
+    // squares of a few cells each that they might cover.
+    const int per = 2;
+    int bx = nx / per + 1, by = ny / per + 1;
+    std::vector<int> bucketOf((size_t)bx * by, -1);
+    std::vector<std::vector<int>> buckets;
+    for(const auto &n : next) {
+        int64_t cell = n.first / 2;
+        int i = (int)(cell % nx), j = (int)(cell / nx);
+        for(int dj = -2; dj <= 2; dj++) {
+            for(int di = -2; di <= 2; di++) {
+                int a = (i + di) / per, b = (j + dj) / per;
+                if(i + di < 0 || j + dj < 0 || a >= bx || b >= by) continue;
+                int &k = bucketOf[(size_t)b * bx + a];
+                if(k < 0) {
+                    k = (int)buckets.size();
+                    buckets.emplace_back();
+                }
+            }
+        }
+    }
+    for(size_t t = 0; t < triangles.size(); t++) {
+        const auto &tr = triangles[t];
+        int i0, j0, i1, j1;
+        cellOf(Point2d::From(min(tr[0].x, min(tr[1].x, tr[2].x)),
+                             min(tr[0].y, min(tr[1].y, tr[2].y))), &i0, &j0);
+        cellOf(Point2d::From(max(tr[0].x, max(tr[1].x, tr[2].x)),
+                             max(tr[0].y, max(tr[1].y, tr[2].y))), &i1, &j1);
+        for(int b = max(j0, 0) / per; b <= min(j1, ny - 1) / per; b++) {
+            for(int a = max(i0, 0) / per; a <= min(i1, nx - 1) / per; a++) {
+                int k = bucketOf[(size_t)b * bx + a];
+                if(k >= 0) buckets[k].push_back((int)t);
+            }
+        }
+    }
+    // The triangles that might be within reach of a point, once each.
+    std::vector<int> seen(triangles.size(), -1), near;
+    int asked = 0;
+    auto nearTo = [&](Point2d c, double reach) {
+        asked++;
+        near.clear();
+        int i0, j0, i1, j1;
+        cellOf(c.Minus(Point2d::From(reach, reach)), &i0, &j0);
+        cellOf(c.Plus(Point2d::From(reach, reach)), &i1, &j1);
+        for(int b = max(j0, 0) / per; b <= min(j1, ny - 1) / per; b++) {
+            for(int a = max(i0, 0) / per; a <= min(i1, nx - 1) / per; a++) {
+                int k = bucketOf[(size_t)b * bx + a];
+                if(k < 0) continue;
+                for(int t : buckets[k]) {
+                    if(seen[t] == asked) continue;
+                    seen[t] = asked;
+                    const auto &tr = triangles[t];
+                    double area = (tr[1].x - tr[0].x) * (tr[2].y - tr[0].y) -
+                                  (tr[1].y - tr[0].y) * (tr[2].x - tr[0].x);
+                    if(fabs(area) > 1e-12 * h * h) near.push_back(t);
+                }
+            }
+        }
+    };
+    auto inside = [&](const std::array<Point2d, 3> &tr, Point2d p) {
+        auto side = [](Point2d a, Point2d b, Point2d c) {
+            return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        };
+        double s0 = side(tr[0], tr[1], p), s1 = side(tr[1], tr[2], p), s2 = side(tr[2], tr[0], p);
+        return (s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0);
+    };
+    // From c, covered, the way d goes, where the triangles near stop covering
+    // it, within reach; false if they don't.
+    std::vector<std::pair<double, double>> covered;
+    auto leaving = [&](Point2d c, Point2d d, double reach, Point2d *edge) {
+        covered.clear();
+        for(int t : near) {
+            const auto &tr = triangles[t];
+            double area = (tr[1].x - tr[0].x) * (tr[2].y - tr[0].y) -
+                          (tr[1].y - tr[0].y) * (tr[2].x - tr[0].x);
+            double sign = (area > 0) ? 1 : -1, lo = 0, hi = reach;
+            bool none = false;
+            for(int q = 0; q < 3 && !none; q++) {
+                Point2d a = tr[q], b = tr[(q + 1) % 3], ab = b.Minus(a), ac = c.Minus(a);
+                double c0 = sign * (ab.x * ac.y - ab.y * ac.x),
+                       c1 = sign * (ab.x * d.y - ab.y * d.x);
+                if(fabs(c1) < 1e-300) {
+                    if(c0 < 0) none = true;
+                } else if(c1 > 0) {
+                    lo = max(lo, -c0 / c1);
+                } else {
+                    hi = min(hi, -c0 / c1);
+                }
+            }
+            if(!none && lo <= hi) covered.push_back({ lo, hi });
+        }
+        std::sort(covered.begin(), covered.end());
+        double end = 0, eps = 1e-9 * h;
+        for(const auto &span : covered) {
+            if(span.first > end + eps) break;
+            end = max(end, span.second);
+        }
+        if(end >= reach - eps) return false;
+        *edge = c.Plus(d.ScaledBy(end));
+        return true;
+    };
+    // The nearest to c that the triangles near cover, which, as c isn't
+    // covered, is on the edge of what they do; false if none is.
+    auto nearestCovered = [&](Point2d c, Point2d *edge) {
+        double best = VERY_POSITIVE;
+        for(int t : near) {
+            const auto &tr = triangles[t];
+            for(int q = 0; q < 3; q++) {
+                Point2d a = tr[q], ab = tr[(q + 1) % 3].Minus(a);
+                double s = ab.Dot(c.Minus(a)) / ab.MagSquared();
+                Point2d p = a.Plus(ab.ScaledBy(max(0.0, min(1.0, s))));
+                double d = p.DistanceTo(c);
+                if(d < best) {
+                    best = d;
+                    *edge = p;
+                }
+            }
+        }
+        return best < VERY_POSITIVE;
+    };
+    // Where the edge of what's covered is, near c: if c is covered, going
+    // out the way d does; or else the nearest covered, the way the edge goes,
+    // whatever that is.
+    auto edgeNear = [&](Point2d c, Point2d d, double reach, Point2d *edge) {
+        nearTo(c, reach);
+        bool covers = false;
+        for(int t : near) {
+            if(inside(triangles[t], c)) {
+                covers = true;
+                break;
+            }
+        }
+        if(covers) return leaving(c, d, reach, edge);
+        return nearestCovered(c, edge) && edge->DistanceTo(c) <= reach;
+    };
+    // Where an edge between two centres crosses the outline: on the edge of
+    // what's covered, near its middle; or else, where only a line fills the
+    // cell, its middle.
     auto pointOf = [&](int64_t e) {
         int64_t cell = e / 2;
         int i = (int)(cell % nx), j = (int)(cell / nx);
         double x = ox + (i + 0.5) * h, y = oy + (j + 0.5) * h;
-        return (e % 2 == 0) ? Point2d::From(x + h / 2, y) : Point2d::From(x, y + h / 2);
+        bool across = (e % 2 == 0);
+        Point2d m = across ? Point2d::From(x + h / 2, y) : Point2d::From(x, y + h / 2);
+        bool here = at(i, j);
+        Point2d d = across ? Point2d::From(here ? 1 : -1, 0) : Point2d::From(0, here ? 1 : -1);
+        Point2d edge;
+        if(edgeNear(m, d, 2 * h, &edge)) return edge;
+        return m;
+    };
+    // And between two points of it, where the edge bends away from the line
+    // between them, the point of it nearest the middle, and so on between
+    // those, till it's within so little of that line; what's covered being on
+    // the left.
+    const double within = h / 50;
+    std::function<void(Point2d, Point2d, int, std::vector<Point2d> *)> between =
+        [&](Point2d p, Point2d q, int depth, std::vector<Point2d> *out) {
+        Point2d pq = q.Minus(p);
+        double length = pq.Magnitude();
+        if(depth <= 0 || length < within) return;
+        Point2d n = Point2d::From(pq.y / length, -pq.x / length), m = p.Plus(pq.ScaledBy(0.5));
+        Point2d b;
+        if(!edgeNear(m, n, max(length, h), &b) || b.DistanceToLine(p, pq, true) <= within) return;
+        between(p, b, depth - 1, out);
+        out->push_back(b);
+        between(b, q, depth - 1, out);
     };
     // In order, so that the same grid always gives the same loops.
     std::vector<int64_t> starts;
@@ -1413,16 +1577,21 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
     std::unordered_set<int64_t> done;
     for(int64_t start : starts) {
         if(done.count(start)) continue;
-        std::vector<Point2d> loop;
+        std::vector<Point2d> crossings;
         int64_t e = start;
         while(!done.count(e)) {
             done.insert(e);
-            loop.push_back(pointOf(e));
+            crossings.push_back(pointOf(e));
             auto it = next.find(e);
             if(it == next.end()) break;
             e = it->second;
         }
-        if(e != start || loop.size() < 3) continue;
+        if(e != start || crossings.size() < 3) continue;
+        std::vector<Point2d> loop;
+        for(size_t k = 0; k < crossings.size(); k++) {
+            loop.push_back(crossings[k]);
+            between(crossings[k], crossings[(k + 1) % crossings.size()], 6, &loop);
+        }
         double area = 0;
         for(size_t k = 0; k < loop.size(); k++) {
             const Point2d &p = loop[k], &q = loop[(k + 1) % loop.size()];
@@ -1431,7 +1600,8 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
         area /= 2;
         // Not a hole of a cell or two, as left between samples by rounding.
         if(area < 0 && -area < 4 * h * h) continue;
-        // Straightened, from the point furthest from the first, both ways.
+        // Straightened where it's straight, from the point furthest from the
+        // first, both ways.
         size_t far = 0;
         for(size_t k = 1; k < loop.size(); k++) {
             if(loop[k].DistanceTo(loop[0]) > loop[far].DistanceTo(loop[0])) far = k;
@@ -1440,8 +1610,8 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
         closed.push_back(loop[0]);
         std::vector<char> keep(closed.size(), 0);
         keep[0] = keep[far] = keep[closed.size() - 1] = 1;
-        Straighten(closed, 0, far, 0.75 * h, &keep);
-        Straighten(closed, far, closed.size() - 1, 0.75 * h, &keep);
+        Straighten(closed, 0, far, within, &keep);
+        Straighten(closed, far, closed.size() - 1, within, &keep);
         std::vector<Vector> out;
         for(size_t k = 0; k < closed.size(); k++) {
             if(!keep[k]) continue;

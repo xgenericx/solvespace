@@ -1,3 +1,4 @@
+#include <chrono>
 #include "solvespace.h"
 
 #include "harness.h"
@@ -67,6 +68,41 @@ TEST_CASE(quarter_disc) {
     CHECK_TRUE(Radius(ORIGIN, /*most=*/true, loops[0]) > 10 - 2 * h);
     // Straightened: far fewer corners than cells round it.
     CHECK_TRUE(loops[0].size() < 200);
+}
+
+// The outline exactly on the edge of what's swept, not as a grid has it: every
+// corner of it on that edge, and every corner of that edge on it, within a
+// twentieth of a cell; and so with the grid half as fine. They were off by as
+// much as a cell, and the tip's arc faceted.
+TEST_CASE(outline_on_the_edge) {
+    Frames frames = Turning(0, 10, 0, 90, 30);
+    std::vector<int> flags(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    std::vector<Vector> edge = { ORIGIN };
+    for(const auto &frame : frames) edge.push_back(frame[0].second);
+    edge.push_back(ORIGIN);
+    auto between = [](const Vector &p, const std::vector<Vector> &loop) {
+        double d = VERY_POSITIVE;
+        for(size_t k = 1; k < loop.size(); k++) {
+            Vector ab = loop[k].Minus(loop[k - 1]);
+            double t = max(0.0, min(1.0, p.Minus(loop[k - 1]).Dot(ab) /
+                                            max(ab.MagSquared(), 1e-30)));
+            d = min(d, p.Minus(loop[k - 1].Plus(ab.ScaledBy(t))).Magnitude());
+        }
+        return d;
+    };
+    for(int cells : { 600, 300 }) {
+        std::vector<std::vector<Vector>> loops;
+        std::vector<char> hole;
+        SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, cells, &loops, &hole);
+        CHECK_TRUE(loops.size() == 1);
+        double off = 0, missed = 0;
+        for(const Vector &p : loops[0]) off = max(off, between(p, edge));
+        for(const Vector &c : edge) missed = max(missed, between(c, loops[0]));
+        CHECK_TRUE(off < 1e-9);
+        CHECK_TRUE(missed < 10.0 / cells / 20);
+        // And not many more corners than the edge has.
+        CHECK_TRUE(loops[0].size() < 2 * edge.size());
+    }
 }
 
 // Out from a radius, turned all the way round, it sweeps a ring: the outside,
@@ -419,4 +455,93 @@ TEST_CASE(envelope_per_body) {
     CHECK_TRUE(env.bodies == 1);
     for(int b : env.body) CHECK_TRUE(b == 0);
     SS.poseEnvelope.shown = false;
+}
+
+// Given ENVELOPE_TIMING, how long finding the outline takes: an arm of three
+// links, each a curve of 20 pieces, through many steps; and how far from the
+// edge of what's swept, exactly known, a link turned a quarter turn is
+// outlined: the most any corner of it is off that edge, and the most any of
+// that edge's corners is off it.
+TEST_CASE(envelope_timing) {
+    if(!getenv("ENVELOPE_TIMING")) return;
+    for(int steps : { 120, 480 }) {
+        Frames frames;
+        for(int j = 0; j <= steps; j++) {
+            double s = (double)j / steps;
+            double a[3] = { (20 + 70 * s) * PI / 180, (-40 + 90 * s) * PI / 180,
+                            (30 - 120 * s) * PI / 180 };
+            Vector at = ORIGIN;
+            double turned = 0;
+            std::vector<std::pair<Vector, Vector>> frame;
+            for(int l = 0; l < 3; l++) {
+                turned += a[l];
+                double length = 10 - 2 * l;
+                Vector d = Vector::From(cos(turned), sin(turned), 0),
+                       n = Vector::From(-sin(turned), cos(turned), 0);
+                Vector prev = at;
+                for(int k = 1; k <= 20; k++) {
+                    double t = (double)k / 20;
+                    Vector p = at.Plus(d.ScaledBy(length * t))
+                                 .Plus(n.ScaledBy(0.8 * sin(PI * t)));
+                    frame.push_back({ prev, p });
+                    prev = p;
+                }
+                at = at.Plus(d.ScaledBy(length));
+            }
+            frames.push_back(frame);
+        }
+        std::vector<int> flags(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+        for(int cells : { 600, 300 }) {
+            std::vector<std::vector<Vector>> loops;
+            std::vector<char> hole;
+            double best = VERY_POSITIVE;
+            for(int run = 0; run < 3; run++) {
+                auto started = std::chrono::steady_clock::now();
+                SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, cells, &loops, &hole);
+                best = min(best, std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - started).count());
+            }
+            size_t corners = 0;
+            for(const auto &loop : loops) corners += loop.size();
+            fprintf(stderr, "%d steps, %d pieces a step, %d cells: %.1f ms, %d loops, %d corners\n",
+                    steps, (int)frames[0].size(), cells, best, (int)loops.size(), (int)corners);
+        }
+    }
+    // A link of 10 turned a quarter turn in 30 steps sweeps the polygon of
+    // the origin and its tip at each step.
+    Frames frames = Turning(0, 10, 0, 90, 30);
+    std::vector<int> flags(frames.size(), SolveSpaceUI::POSE_SAMPLE_OK);
+    std::vector<Vector> edge = { ORIGIN };
+    for(const auto &frame : frames) edge.push_back(frame[0].second);
+    edge.push_back(ORIGIN);
+    auto offEdge = [&](const Vector &p) {
+        double d = VERY_POSITIVE;
+        for(size_t k = 1; k < edge.size(); k++) {
+            Vector ab = edge[k].Minus(edge[k - 1]);
+            double t = p.Minus(edge[k - 1]).Dot(ab) / ab.MagSquared();
+            t = max(0.0, min(1.0, t));
+            d = min(d, p.Minus(edge[k - 1].Plus(ab.ScaledBy(t))).Magnitude());
+        }
+        return d;
+    };
+    for(int cells : { 600, 300 }) {
+        std::vector<std::vector<Vector>> loops;
+        std::vector<char> hole;
+        SolveSpaceUI::SweptOutline(frames, flags, ORIGIN, X, Y, cells, &loops, &hole);
+        double worst = 0, corner = 0;
+        for(const Vector &p : loops[0]) worst = max(worst, offEdge(p));
+        for(const Vector &c : edge) {
+            double d = VERY_POSITIVE;
+            for(size_t k = 1; k < loops[0].size(); k++) {
+                Vector a = loops[0][k - 1], ab = loops[0][k].Minus(a);
+                double t = c.Minus(a).Dot(ab) / max(ab.MagSquared(), 1e-30);
+                t = max(0.0, min(1.0, t));
+                d = min(d, c.Minus(a.Plus(ab.ScaledBy(t))).Magnitude());
+            }
+            corner = max(corner, d);
+        }
+        fprintf(stderr, "quarter turn, %d cells: corners off the edge by at most %.5f, the "
+                        "edge's corners off it by at most %.5f, of a cell %.5f; %d corners\n",
+                cells, worst, corner, 10.0 / cells, (int)loops[0].size());
+    }
 }
