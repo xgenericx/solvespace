@@ -1620,3 +1620,60 @@ TEST_CASE(obstacle_clearance_typed_pushes) {
     CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2] &&
                      elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
 }
+
+// With drive sets, a move to B by the tip and the move from it by the joints:
+// what drives either only measures in the other, so nothing at B can change,
+// and A and C are locked. An obstacle dragged onto the way stops, and what
+// stopped it says so of B, by the sets; it said only that A and C were
+// locked. With both moves by the joints, the same drag pushes B. And what was
+// last pushed is forgotten with the sketch.
+TEST_CASE(obstacle_between_moves_by_other_drive_sets) {
+    for(bool mixed : { true, false }) {
+        CHECK_LOAD("../poses/workplane.slvs");
+        Arm arm = MakeArm(30, 45, 10, 8);
+        hGroup hg = SS.GW.activeGroup;
+        CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
+        CHECK_TRUE(SS.NewDriveSet(hg, { arm.tipX, arm.tipY }));
+        SS.TeachPose(hg, 0);
+        SetValue(arm.shoulderAngle, 60);
+        SetValue(arm.elbowAngle, 30);
+        SS.TeachPose(hg, 1);
+        SetValue(arm.shoulderAngle, 90);
+        SetValue(arm.elbowAngle, 10);
+        SS.TeachPose(hg, 2);
+        SS.SetPoseMode(hg, true);
+        if(mixed) {
+            CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+            CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
+        }
+        CHECK_TRUE(SS.MovePoseTo(hg, 0));
+        CHECK_TRUE(G()->MoveDriveSet(1) == (mixed ? 2 : 1) && G()->MoveDriveSet(2) == 1);
+        // Onto the tip's way, halfway from A to B, whichever way it goes.
+        CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+        Vector on = At(arm.tip).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
+        CHECK_TRUE(SS.MovePoseTo(hg, 0));
+        hRequest post = ObstaclePost(clear, 0.5);
+        hEntity centre = post.entity(1);
+        std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+        StartDrag(centre);
+        CHECK_TRUE(SS.prodDrag.active);
+        DragTo(centre, on, 12);
+        SS.GW.ClearPending();
+        std::vector<double> now = PoseValues(arm.shoulderAngle);
+        if(mixed) {
+            CHECK_TRUE(EXACT(now == shoulder));
+            CHECK_FALSE(At(centre).Equals(on, 1e-3));
+            CHECK_TRUE(SS.prodBlocked.said.find("B (the move to it by set 2 and from it by set 1, "
+                                                "so neither's values can change there)") !=
+                       std::string::npos);
+            CHECK_TRUE(SS.prodPushed.empty());
+        } else {
+            CHECK_TRUE(fabs(now[1] - shoulder[1]) > 0.1);
+            CHECK_TRUE(At(centre).Equals(on, 1e-6));
+            CHECK_TRUE(Least(MarginsAlong(RuleOf(post.entity(0)))) >= 0);
+            CHECK_FALSE(SS.prodPushed.empty());
+            CHECK_LOAD("../poses/workplane.slvs");
+            CHECK_TRUE(SS.prodPushed.empty());
+        }
+    }
+}

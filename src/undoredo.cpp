@@ -146,8 +146,9 @@ void SolveSpaceUI::PopOntoCurrentFrom(UndoStack *uk) {
     // still those from before; so the moves of a pose group, which it may
     // show, are walked only after, and nothing gone is walked for.
     SS.ForgetStalePoseTiming();
-    // What last stopped a push, which was of the sketch as it's no longer.
+    // What last stopped a push, or was pushed, of the sketch as it's no longer.
     SS.prodBlocked = {};
+    SS.prodPushed.clear();
     bool held = SS.poseWalk.hold;
     SS.poseWalk.hold = true;
     SS.GW.ClearSuper();

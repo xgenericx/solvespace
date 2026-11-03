@@ -587,8 +587,9 @@ void SolveSpaceUI::AfterNewFile() {
     // and any pose being played, or path previewed
     StopPosePlay();
     ClearPosePreview();
-    // and what last stopped a push, which was of the sketch before
+    // and what last stopped a push, or was pushed, which was of the sketch before
     prodBlocked = {};
+    prodPushed.clear();
     // and the naked edges
     nakedEdges.Clear();
     // and any sweep of a design variable, or gap between sweeps

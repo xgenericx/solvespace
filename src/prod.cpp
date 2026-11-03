@@ -982,6 +982,7 @@ std::string SolveSpaceUI::DescribePoseReshape(const PoseReshape &pr) {
 
 bool SolveSpaceUI::PushProdsClear(hGroup hg, const std::vector<hConstraint> *focus) {
     prodBlocked = {};
+    prodPushed.clear();
     PoseReshape pr;
     if(!StartPoseReshape(hg, &pr, focus)) return false;
     if(!StepPoseReshape(&pr)) {
@@ -1059,6 +1060,7 @@ void SolveSpaceUI::StartProdDrag(const std::vector<hEntity> &dragged) {
     std::vector<hConstraint> prods = ProdsWith(g->h, dragged);
     if(prods.empty()) return;
     prodBlocked = {};
+    prodPushed.clear();
     if(!StartPoseReshape(g->h, &prodDrag.pr, &prods)) return;
     prodDrag.active = true;
     prodDrag.cleared = true;
@@ -1157,6 +1159,7 @@ bool SolveSpaceUI::StartPinDrag(int pin) {
     if(!g || !g->PosesMove() || pin < 0 || pin >= (int)g->posePins.size()) return false;
     if(g->PoseIndexOfId(g->posePins[pin].poseId) < 0) return false;
     prodBlocked = {};
+    prodPushed.clear();
     std::vector<hConstraint> none;
     PoseReshape pr;
     if(!StartPoseReshape(g->h, &pr, &none)) return false;
@@ -1238,6 +1241,7 @@ void SolveSpaceUI::EndPinDrag() {
 // with nothing soft, or pins; and the pins; as said, each pose with why.
 void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
     prodBlocked = {};
+    prodPushed.clear();
     Group *g = SK.group.FindByIdNoOops(pr.group);
     if(!g) return;
     prodBlocked.group = pr.group;
@@ -1265,9 +1269,22 @@ void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
             }
             pins.push_back(row.pin);
         }
-        if(!locked && soft && pins.empty()) continue;
+        // Between two moves driven by sets of their own, as one by the tip and
+        // the next by the joints, what drives either only measures in the
+        // other, and so can't change there without the two moves arriving at
+        // it otherwise.
+        std::string mixed;
+        if(!locked && pose > 0 && pose < n - 1) {
+            int in = g->MoveDriveSet(pose), out = g->MoveDriveSet(pose + 1);
+            if(in > 0 && out > 0 && in != out) {
+                mixed = ssprintf("the move to it by %s and from it by %s, so neither's "
+                                 "values can change there", g->DriveSetName(in - 1).c_str(),
+                                 g->DriveSetName(out - 1).c_str());
+            }
+        }
+        if(!locked && soft && pins.empty() && mixed.empty()) continue;
         prodBlocked.poses.push_back(pose);
-        std::string why = locked ? "locked" : !soft ? "nothing soft" : "";
+        std::string why = locked ? "locked" : !mixed.empty() ? mixed : !soft ? "nothing soft" : "";
         std::string names;
         for(int i : pins) {
             prodBlocked.pins.push_back(i);
