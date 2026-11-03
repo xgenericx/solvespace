@@ -164,6 +164,9 @@ bool SolveSpaceUI::PruneRequestsAndConstraints(hGroup hg) {
 }
 
 void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox) {
+    // Whatever a freedom shaken has moved put back first, so it isn't solved
+    // from there.
+    SettleFreedomShake();
     int first = 0, last = 0, i;
 
     uint64_t startMillis = GetMilliseconds(),

@@ -537,6 +537,8 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
 }
 
 bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
+    // Not with a freedom being shaken, where it's been moved to.
+    SettleFreedomShake();
     // An autosave is only loaded as the sketch, not linked, and what's made
     // on loading isn't read but made again: the entities, and the mesh or
     // shell. So it's saved without them; and isn't made again first, unless

@@ -87,6 +87,12 @@ void TextWindow::ScreenHowGroupSolved(int link, uint32_t v) {
     }
     SS.TW.GoToScreen(Screen::GROUP_SOLVE_INFO);
     SS.TW.shown.group.v = v;
+    // Solved, with freedoms left: those shaken, one at a time.
+    Group *g = SK.group.FindByIdNoOops(hGroup{ v });
+    if(g && g->IsSolvedOkay() && g->solved.dof > 0) SS.ShakeFreedoms(g->h);
+}
+void TextWindow::ScreenShakeFreedoms(int link, uint32_t v) {
+    SS.ShakeFreedoms(hGroup{ v });
 }
 void TextWindow::ScreenShowConfiguration(int link, uint32_t v) {
     SS.TW.GoToScreen(Screen::CONFIGURATION);
@@ -659,6 +665,8 @@ void TextWindow::ScreenDriveSet(int link, uint32_t v) {
             SS.TW.ShowEditControl(5, g->DriveSetName(i - 1));
             break;
         case 'x': SS.DeleteDriveSet(hg, i - 1); break;
+        // What it would leave free, shaken one at a time, to see what moves.
+        case 'f': SS.ShakeFreedoms(hg, i - 1); break;
     }
 }
 
@@ -757,17 +765,21 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
         }
         std::string fitPad = PadToColumns(fit, 16).substr(fit.size());
         uint32_t link = PoseLink(hg, i + 1);
+        // Freedoms left, a link that shakes them, one at a time; or else not.
+        int fitLink = (i < (int)checks.size() &&
+                        checks[i].fit == SolveSpaceUI::DriveSetFit::FREEDOM_LEFT) ? 'f' : 0;
         if(driving == i + 1) {
-            Printf(false, "%Bp  >%Fd%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
+            Printf(false, "%Bp  >%Fd%s%E%s  %Fp%Lp%D%f%s%E%s%Fl%Lm%D%f[set to selected]%E "
                           "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
-                   bg, s.c_str(), namePad.c_str(), color, fit.c_str(), fitPad.c_str(),
+                   bg, s.c_str(), namePad.c_str(), color, fitLink, link, &ScreenDriveSet,
+                   fit.c_str(), fitPad.c_str(),
                    link, &ScreenDriveSet, link, &ScreenDriveSet, link, &ScreenDriveSet);
         } else {
-            Printf(false, "%Bp   %Fl%Ls%D%f%s%E%s  %Fp%s%E%s%Fl%Lm%D%f[set to selected]%E "
+            Printf(false, "%Bp   %Fl%Ls%D%f%s%E%s  %Fp%Lp%D%f%s%E%s%Fl%Lm%D%f[set to selected]%E "
                           "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
-                   bg, link, &ScreenDriveSet, s.c_str(), namePad.c_str(), color, fit.c_str(),
-                   fitPad.c_str(), link, &ScreenDriveSet, link, &ScreenDriveSet, link,
-                   &ScreenDriveSet);
+                   bg, link, &ScreenDriveSet, s.c_str(), namePad.c_str(), color, fitLink, link,
+                   &ScreenDriveSet, fit.c_str(), fitPad.c_str(), link, &ScreenDriveSet, link,
+                   &ScreenDriveSet, link, &ScreenDriveSet);
         }
         // Its dimensions, by name.
         std::string dims;
@@ -1160,7 +1172,9 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             if(!walk.segmentSolved[to - 1]) {
                 Printf(false, "   %Fxthe move can't be solved with these driving%E");
             } else if(dof > 0) {
-                Printf(false, "   %Fm%d degree%s of freedom left%E", dof, dof == 1 ? "" : "s");
+                // A link that shakes them, one at a time, to see what moves.
+                Printf(false, "   %Fm%Ll%D%f%d degree%s of freedom left%E%Fg (click to shake "
+                              "each)%E", hg.v, &ScreenShakeFreedoms, dof, dof == 1 ? "" : "s");
             } else {
                 Printf(false, "   %Fsthe move is fully driven%E");
             }
@@ -1878,7 +1892,13 @@ list_items:
 
     a = 0;
     Printf(false, "");
-    Printf(false, "%Ft constraints in group (%d DOF)", g->solved.dof);
+    if(g->IsSolvedOkay() && g->solved.dof > 0) {
+        // A link that shakes the freedoms, one at a time, to see what moves.
+        Printf(false, "%Ft constraints in group (%E%Fl%Ll%D%f%d DOF%E%Ft)%E",
+               g->h.v, &ScreenShakeFreedoms, g->solved.dof);
+    } else {
+        Printf(false, "%Ft constraints in group (%d DOF)", g->solved.dof);
+    }
     for(auto &c : SK.constraint) {
 
         if(c.group == shown.group) {

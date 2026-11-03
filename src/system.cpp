@@ -440,6 +440,51 @@ bool System::RedundantOnlyByLocks(Group *g) {
     return independent;
 }
 
+// The ways the group's unknowns, mat.param, can move while every equation
+// holds, to first order: as many as the degrees of freedom the rank test finds,
+// from its factoring, A P = Q R, one for each column of R past its rank, that
+// unknown moved by one, and those before it as that takes. What no equation
+// links to it is left still, so a line drawn by itself has freedoms of its
+// own, not mixed with an arm's.
+bool System::FindFreedoms(Group *g, std::vector<std::vector<double>> *ways) {
+    using namespace Eigen;
+    ways->clear();
+    WriteEquationsExceptFor(Constraint::NO_CONSTRAINT, g);
+    param.ClearTags();
+    eq.ClearTags();
+    if(!WriteJacobian(0)) return false;
+    int n = mat.n;
+    if(n == 0) return true;
+    EvalJacobian();
+    int rank = CalculateRank();
+    if(rank >= n) return true;
+    if(mat.m == 0) {
+        for(int c = 0; c < n; c++) {
+            std::vector<double> way(n, 0.0);
+            way[c] = 1;
+            ways->push_back(way);
+        }
+        return true;
+    }
+    const SparseMatrix<double> &R = rankQR->solver.matrixR();
+    SparseMatrix<double> R11;
+    if(rank > 0) {
+        R11 = R.topLeftCorner(rank, rank);
+        R11.makeCompressed();
+    }
+    for(int c = rank; c < n; c++) {
+        VectorXd moved = VectorXd::Zero(n);
+        moved[c] = 1;
+        if(rank > 0) {
+            VectorXd takes = -VectorXd(R.block(0, c, rank, 1));
+            moved.head(rank) = R11.triangularView<Upper>().solve(takes);
+        }
+        VectorXd way = rankQR->solver.colsPermutation() * moved;
+        ways->push_back(std::vector<double>(way.data(), way.data() + n));
+    }
+    return true;
+}
+
 bool System::SolveLinearSystem(const Eigen::SparseMatrix <double> &A,
                                const Eigen::VectorXd &B, Eigen::VectorXd *X)
 {

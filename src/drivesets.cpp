@@ -94,11 +94,47 @@ SolveSpaceUI::DriveSetCheck SolveSpaceUI::CheckDriveSet(hGroup hg,
         }
     }
 
+    TryDriveSet(hg, dims, i, [&]() {
+        Group *g = SK.GetGroup(hg);
+        WriteEqSystemForGroup(hg);
+        int rank = 0, dof = 0;
+        // The Jacobian found as the equations are evaluated, as the walk does,
+        // rather than each derivative written out, which is most of the time.
+        const bool byAD = sys.jacobianByAD;
+        sys.jacobianByAD = true;
+        SolveResult how = sys.SolveRank(g, &rank, &dof);
+        if(how == SolveResult::TOO_MANY_UNKNOWNS) {
+            // Too large to tell; which can only be found by switching.
+            check.fit = DriveSetFit::COMPLETE;
+        } else if(how == SolveResult::REDUNDANT_OKAY) {
+            // Not each taking a freedom here; and if that's so near here too,
+            // where everything is a little otherwise, too many anywhere.
+            uint32_t seed = 12345;
+            for(Param &p : sys.param) {
+                seed = seed * 1664525u + 1013904223u;
+                double r = (double)(seed >> 8) / 16777216.0 * 2 - 1;
+                p.val += 1e-3 * (1 + fabs(p.val)) * r;
+            }
+            if(sys.TestRank(&dof, &rank)) {
+                check.fit = (dof > 0) ? DriveSetFit::FREEDOM_LEFT : DriveSetFit::SINGULAR_HERE;
+            } else {
+                check.fit = DriveSetFit::TOO_MANY;
+            }
+        } else if(dof > 0) {
+            check.fit = DriveSetFit::FREEDOM_LEFT;
+        }
+        sys.jacobianByAD = byAD;
+        check.dof = dof;
+    });
+    return check;
+}
+
+void SolveSpaceUI::TryDriveSet(hGroup hg, const std::vector<uint32_t> &dims, int i,
+                               const std::function<void()> &f) {
     // Its dimensions driving, and the rest of the sets' only measuring, for
-    // as long as it takes to tell, and then as they were. In pose mode, so in
-    // the move whose drivers are chosen, as it is, not as blended into the
-    // next; where those with a value at every pose drive or are free as the
-    // move has them.
+    // as long as it takes, and then as they were. In pose mode, so in the move
+    // whose drivers are chosen, as it is, not as blended into the next; where
+    // those with a value at every pose drive or are free as the move has them.
     Group *g = SK.GetGroup(hg);
     const bool posing = g->PoseModeActive();
     const int bit = posing ? 1 << g->PoseDriversTo(g->poseS) : 0;
@@ -127,35 +163,7 @@ SolveSpaceUI::DriveSetCheck SolveSpaceUI::CheckDriveSet(hGroup hg,
     g->allowRedundant = false;
     g->suppressDofCalculation = false;
     g->poseBlendAt = 0;
-    WriteEqSystemForGroup(hg);
-    int rank = 0, dof = 0;
-    // The Jacobian found as the equations are evaluated, as the walk does,
-    // rather than each derivative written out, which is most of the time.
-    const bool byAD = sys.jacobianByAD;
-    sys.jacobianByAD = true;
-    SolveResult how = sys.SolveRank(g, &rank, &dof);
-    if(how == SolveResult::TOO_MANY_UNKNOWNS) {
-        // Too large to tell; which can only be found by switching.
-        check.fit = DriveSetFit::COMPLETE;
-    } else if(how == SolveResult::REDUNDANT_OKAY) {
-        // Not each taking a freedom here; and if that's so near here too,
-        // where everything is a little otherwise, too many anywhere.
-        uint32_t seed = 12345;
-        for(Param &p : sys.param) {
-            seed = seed * 1664525u + 1013904223u;
-            double r = (double)(seed >> 8) / 16777216.0 * 2 - 1;
-            p.val += 1e-3 * (1 + fabs(p.val)) * r;
-        }
-        if(sys.TestRank(&dof, &rank)) {
-            check.fit = (dof > 0) ? DriveSetFit::FREEDOM_LEFT : DriveSetFit::SINGULAR_HERE;
-        } else {
-            check.fit = DriveSetFit::TOO_MANY;
-        }
-    } else if(dof > 0) {
-        check.fit = DriveSetFit::FREEDOM_LEFT;
-    }
-    sys.jacobianByAD = byAD;
-    check.dof = dof;
+    f();
     g = SK.GetGroup(hg);
     g->allowRedundant = allowRedundant;
     g->suppressDofCalculation = suppressDof;
@@ -171,7 +179,6 @@ SolveSpaceUI::DriveSetCheck SolveSpaceUI::CheckDriveSet(hGroup hg,
     // And what a rigid body holds, as it is again.
     ConstraintBase::MarkHeldByRigid(hg);
     Platform::FreeAllTemporary();
-    return check;
 }
 
 // What the checks depend on: the group's sets, its dimensions, as they drive

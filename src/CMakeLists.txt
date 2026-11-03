@@ -148,6 +148,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         polygon.cpp
         imagefit.cpp
         imagefitui.cpp
+        freedoms.cpp
         pose.cpp
         trajectory.cpp
         resource.cpp

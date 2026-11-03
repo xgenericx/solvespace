@@ -1120,6 +1120,10 @@ void SolveSpaceUI::MenuAnalyze(Command id) {
             SS.GenerateAll(SolveSpaceUI::Generate::ALL, /*andFindFree=*/true);
             break;
 
+        case Command::SHAKE_DOF:
+            SS.ShakeFreedoms(SS.GW.activeGroup);
+            break;
+
         case Command::TRACE_PT:
             if(gs.points == 1 && gs.n == 1) {
                 SS.traced.point = gs.point[0];

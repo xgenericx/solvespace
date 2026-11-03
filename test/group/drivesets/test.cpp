@@ -1136,3 +1136,88 @@ TEST_CASE(drive_sets_listed_in_pose_mode) {
     CHECK_TRUE(RowText(tw, r + 1).find("driven as none of the sets has it") != std::string::npos);
     CHECK_TRUE(FindRow(tw, "2 driving,") > 0);
 }
+
+// The group's freedoms, shaken one at a time: a line drawn by itself, held
+// upright, with its foot on the line the base is on, free to slide along it
+// and to change its length, beside an arm that's fully driven. Each freedom
+// wiggles the line alone, as far on the screen as any other, the arm still;
+// between them, and once they've all been shown, everything is as it was.
+// Anything else done, as a solve, or remembering for undo, puts it all back
+// first. As a drive set would leave the group, the same; the sets as they were.
+TEST_CASE(freedoms_shaken_one_at_a_time) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = ArmWithSets();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(Solved() && G()->solved.dof == 0);
+    // Fully driven, there's nothing to shake.
+    CHECK_FALSE(SS.ShakeFreedoms(hg));
+    CHECK_FALSE(SS.freedomShake.shaking);
+
+    hRequest line = AddLine(Vector::From(30, 0, 0), Vector::From(30, 10, 0));
+    AddConstraint(Constraint::Type::PT_ON_LINE, line.entity(1), {}, arm.baseLine, {}, 0);
+    AddConstraint(Constraint::Type::VERTICAL, {}, {}, line.entity(0), {}, 0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved() && G()->solved.dof == 2);
+    SS.GW.scale = 2;
+    auto was = Points();
+    auto onlyTheLineMoved = [&](double *most) {
+        *most = 0;
+        for(const auto &p : Points()) {
+            double d = p.second.Minus(was[p.first]).Magnitude();
+            bool ofLine = hEntity{ p.first }.isFromRequest() &&
+                          hEntity{ p.first }.request() == line;
+            if(!ofLine && d > 1e-9) return false;
+            *most = max(*most, d);
+        }
+        return true;
+    };
+
+    CHECK_TRUE(SS.ShakeFreedoms(hg));
+    CHECK_TRUE(SS.freedomShake.shaking && SS.freedomShake.freedoms.size() == 2);
+    const double each = SolveSpaceUI::SHAKE_FOR + SolveSpaceUI::SHAKE_GAP;
+    std::string name = SK.GetRequest(line)->DescriptionString();
+    for(int k = 0; k < 2; k++) {
+        // At the most it goes one way.
+        CHECK_TRUE(SS.ShakeFreedomsAt(k * each + SolveSpaceUI::SHAKE_PERIOD / 4));
+        CHECK_TRUE(SS.freedomShake.shown == k);
+        double most;
+        CHECK_TRUE(onlyTheLineMoved(&most));
+        CHECK_TRUE(fabs(most - SolveSpaceUI::SHAKE_PIXELS / SS.GW.scale) < 1e-3);
+        CHECK_TRUE(SS.freedomShake.freedoms[k].moves == name);
+        // Still between one and the next.
+        CHECK_TRUE(SS.ShakeFreedomsAt(k * each + SolveSpaceUI::SHAKE_FOR + 0.1));
+        CHECK_TRUE(SS.freedomShake.shown == -1 && Unmoved(was, 1e-12));
+    }
+    // And once they've all been shown, as it was, exactly.
+    CHECK_FALSE(SS.ShakeFreedomsAt(2 * each + 0.1));
+    CHECK_FALSE(SS.freedomShake.shaking);
+    CHECK_TRUE(Unmoved(was, 0));
+
+    // A solve, mid-wiggle, from where everything was.
+    CHECK_TRUE(SS.ShakeFreedoms(hg));
+    CHECK_TRUE(SS.ShakeFreedomsAt(SolveSpaceUI::SHAKE_PERIOD / 4));
+    CHECK_FALSE(Unmoved(was, 1e-6));
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_FALSE(SS.freedomShake.shaking);
+    CHECK_TRUE(Solved() && Unmoved(was, 1e-9));
+    was = Points();
+    // Or an undo remembered.
+    CHECK_TRUE(SS.ShakeFreedoms(hg));
+    CHECK_TRUE(SS.ShakeFreedomsAt(each + SolveSpaceUI::SHAKE_PERIOD / 4));
+    SS.UndoRemember();
+    CHECK_FALSE(SS.freedomShake.shaking);
+    CHECK_TRUE(Unmoved(was, 0));
+
+    // As the tip's set would leave it: the line's again, and the sets as they
+    // were after.
+    CHECK_TRUE(SS.ShakeFreedoms(hg, 1));
+    CHECK_TRUE(SS.freedomShake.freedoms.size() == 2 && SS.freedomShake.driveSet == 1);
+    CHECK_TRUE(Drives(arm.shoulderAngle) && !Drives(arm.tipX));
+    CHECK_TRUE(SS.ShakeFreedomsAt(SolveSpaceUI::SHAKE_PERIOD / 4));
+    double most;
+    CHECK_TRUE(onlyTheLineMoved(&most));
+    SS.StopShakingFreedoms();
+    CHECK_TRUE(Unmoved(was, 0));
+}

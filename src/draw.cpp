@@ -1771,6 +1771,26 @@ void GraphicsWindow::Draw(Canvas *canvas) {
             .Plus(v.ScaledBy(camera.height / 2 / camera.scale - h - 15 / camera.scale));
         canvas->DrawVectorText(text, h, corner, u, v, hcsDatum);
     }
+    // A freedom being shaken, which of them, and what it moves; beneath that.
+    if(SS.freedomShake.shaking && SS.freedomShake.group == activeGroup && active) {
+        const auto &shake = SS.freedomShake;
+        int n = (int)shake.freedoms.size();
+        std::string text = (shake.shown >= 0)
+            ? ssprintf("FREEDOM  %d of %d  moves %s", shake.shown + 1, n,
+                       shake.freedoms[shake.shown].moves.c_str())
+            : ssprintf("FREEDOMS  %d", n);
+        if(shake.driveSet >= 0) {
+            text += "  as " + active->DriveSetName(shake.driveSet) + " would leave it";
+        }
+        double h = Style::DefaultTextHeight() / camera.scale;
+        double w = VectorFont::Builtin()->GetWidth(h, text);
+        double below = active->poseMode ? 2.2 * h : 0;
+        Vector u = camera.projRight, v = camera.projUp;
+        Vector corner = camera.offset.ScaledBy(-1)
+            .Plus(u.ScaledBy(camera.width / 2 / camera.scale - w - 15 / camera.scale))
+            .Plus(v.ScaledBy(camera.height / 2 / camera.scale - h - below - 15 / camera.scale));
+        canvas->DrawVectorText(text, h, corner, u, v, hcsDatum);
+    }
 
     if(SS.centerOfMass.draw && !SS.centerOfMass.dirty) {
         Vector p = SS.centerOfMass.position;

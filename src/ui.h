@@ -199,6 +199,7 @@ enum class Command : uint32_t {
     INTERFERENCE,
     NAKED_EDGES,
     SHOW_DOF,
+    SHAKE_DOF,
     CENTER_OF_MASS,
     TRACE_PT,
     STOP_TRACING,
@@ -563,6 +564,7 @@ public:
     static void ScreenActivateGroup(int link, uint32_t v);
     static void ScreenToggleGroupShown(int link, uint32_t v);
     static void ScreenHowGroupSolved(int link, uint32_t v);
+    static void ScreenShakeFreedoms(int link, uint32_t v);
     static void ScreenShowGroupsSpecial(int link, uint32_t v);
     static void ScreenDeleteGroup(int link, uint32_t v);
 

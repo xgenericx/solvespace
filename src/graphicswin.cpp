@@ -191,6 +191,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Show &Center of Mass"),        Command::CENTER_OF_MASS,   C|S|'c', KN, mAna   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("Show &Underconstrained Points"), Command::SHOW_DOF,       C|S|'f', KN, mAna   },
+{ 1, N_("Shake Degrees of Freedom"),    Command::SHAKE_DOF,      0,       KN, mAna   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&Trace Point"),                Command::TRACE_PT,         C|S|'t', KN, mAna   },
 { 1, N_("&Stop Tracing..."),            Command::STOP_TRACING,     C|S|'s', KN, mAna   },
