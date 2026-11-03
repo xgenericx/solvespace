@@ -870,7 +870,7 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
             if(c->CanBeWatched() && !c->watched) watchable = true;
             if(c->CanBeDesignVariable() && !c->designVar) designable = true;
             if(gs.constraints == 1 && SS.RailOfDistance(hc, line).v) signable = true;
-            if(active && active->poseMode && c->group == active->h && c->CanBePosed()) {
+            if(active && active->poseMode && c->group == active->h && c->CanBeLockedWhileShaping()) {
                 if(c->poseLocked) {
                     unlockable = true;
                 } else {

@@ -859,8 +859,9 @@ void MotionWindow::MenuMotion(Command id) {
                 break;
             }
             if(!SS.LockAgainstShaping(SS.GW.gs.constraint, lock)) {
-                Error(lock ? _("Those dimensions are locked already, or can't take part in "
-                               "the moves between poses.")
+                Error(lock ? _("Those dimensions are locked already, or a lock can't hold "
+                               "them: a clearance only measures, and a dimension that "
+                               "follows a joint angle is held by it.")
                            : _("None of those dimensions is locked."));
             }
             break;

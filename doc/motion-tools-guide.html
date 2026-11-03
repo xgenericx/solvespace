@@ -540,10 +540,15 @@ stops driving. <b>Lock</b> it instead:</p>
       keeps it where it is during the drag. Lock the tip's y and drag it, and it
       slides across. Lock both and drag the elbow of an arm with three or more
       joints, and the arm changes how it bends while the tip stays put.</li>
-  <li>If everything a drag could change is locked, it can't reshape the pose, and
-      the dimensions table says so. Locking things that contradict each other (the
-      tip's x and y and both joints of a two-link arm) leaves the drag nothing to
-      move.</li>
+  <li>Lock as many as you like, even more than the drag could change: the tip's
+      x and y and its reach from the shoulder, which they already set, or the
+      tip's x and y, the way the tool points and a joint, on an arm of three
+      joints. Everything locked is kept as it was, and the drag moves what's still
+      free, if anything is: with the first, the elbow; with the second, nothing.
+      If everything a drag could change is locked, the dimensions table says
+      so.</li>
+  <li>A plain angle, as the way a tool points can be measured, can be locked
+      too, though it can't drive the moves; only a joint angle can.</li>
   <li>A lock belongs to the dimension, not to a pose or a motion set. It's saved
       with the file, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.</li>
   <li>A prod is a drag too: a locked dimension is hard for prods, at every pose

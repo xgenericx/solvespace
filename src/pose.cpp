@@ -1333,7 +1333,7 @@ bool SolveSpaceUI::LockAgainstShaping(const std::vector<hConstraint> &hcs, bool 
     std::vector<hConstraint> which;
     for(hConstraint hc : hcs) {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
-        if(c && c->CanBePosed() && (c->poseLocked != 0) != locked) which.push_back(hc);
+        if(c && c->CanBeLockedWhileShaping() && (c->poseLocked != 0) != locked) which.push_back(hc);
     }
     if(which.empty()) return false;
     UndoRemember();

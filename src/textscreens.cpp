@@ -1180,7 +1180,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     if(lockable && g->PoseShaping()) {
         int locked = 0, editable = 0;
         for(const Constraint &c : SK.constraint) {
-            if(c.group != hg || !c.CanBePosed()) continue;
+            if(c.group != hg || !c.CanBeLockedWhileShaping()) continue;
             if(c.poseLocked) locked++;
             if(c.IsPoseEditable() && !c.poseLocked) editable++;
         }
@@ -1265,7 +1265,7 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             return shown ? PadToColumns(s, cols).substr(strlen(s)) : std::string();
         };
         // And whether it's locked against a drag that shapes a pose.
-        const char *lockBox = (lockable && c.CanBePosed()) ?
+        const char *lockBox = (lockable && c.CanBeLockedWhileShaping()) ?
                               (c.poseLocked ? CHECK_TRUE : CHECK_FALSE) : "";
         std::string lockPad = pad(lockBox, LOCK_COLS, lockable);
         // Spinners, where its value can be stepped now.

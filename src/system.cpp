@@ -412,6 +412,34 @@ bool System::TestRank(int *dof, int *rank) {
     return jacobianRank == mat.m;
 }
 
+// While a drag shapes a pose, what's locked is held where it was, so that what
+// it locks can be more than the drag could change: redundant, but never
+// inconsistent, since all of it is as it was. Whether that's all the
+// redundancy there is: the rest of the equations independent, without those
+// that hold what's locked, and would otherwise only measure, or be left free.
+// A joint angle's own parameter still follows the geometry.
+bool System::RedundantOnlyByLocks(Group *g) {
+    if(!g->poseEditDrag) return false;
+    std::vector<Equation *> aside;
+    for(Equation &e : eq) {
+        if(e.tag != 0 || !e.h.isFromConstraint()) continue;
+        ConstraintBase *c = SK.constraint.FindByIdNoOops(e.h.constraint());
+        if(!c || !c->LockedWhileShaping()) continue;
+        if(!c->IsPoseEditable() && !c->ActsAsReferenceApartFromDrag()) continue;
+        if(c->JointAngleHasParam() && (e.h.v & 0xffff) == 1) continue;
+        aside.push_back(&e);
+    }
+    if(aside.empty()) return false;
+    double conditioningWas = conditioning;
+    for(Equation *e : aside) e->tag = -1;
+    bool independent = WriteJacobian(0) && TestRank();
+    for(Equation *e : aside) e->tag = 0;
+    WriteJacobian(0);
+    EvalJacobian();
+    conditioning = conditioningWas;
+    return independent;
+}
+
 bool System::SolveLinearSystem(const Eigen::SparseMatrix <double> &A,
                                const Eigen::VectorXd &B, Eigen::VectorXd *X)
 {
@@ -817,6 +845,9 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
 
     // Here we are want to calculate dof even when redundant is allowed, so just handle suppressing
     rankOk = (!g->suppressDofCalculation) ? TestRank(dof) : true;
+    // Redundant only by what's locked against a drag that shapes a pose, it's
+    // solved, and what's locked kept: the drag just can't change as much.
+    if(!rankOk && RedundantOnlyByLocks(g)) rankOk = true;
     if(!rankOk) {
         if(andFindBad) FindWhichToRemoveToFixJacobian(g, bad, forceDofCheck);
     } else {

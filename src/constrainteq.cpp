@@ -453,6 +453,16 @@ bool ConstraintBase::CanBePosed() const {
     return true;
 }
 
+// Whether it can be locked against a drag that shapes a pose, which only holds
+// it as it is, and needs no value at each pose: what can be posed, and a plain
+// angle, as the way a tool points can be measured, though it can't be posed.
+bool ConstraintBase::CanBeLockedWhileShaping() const {
+    if(CanBePosed()) return true;
+    if(type != Type::ANGLE || JointLeader()) return false;
+    Group *g = SK.group.FindByIdNoOops(group);
+    return g && !g->allDimsReference;
+}
+
 // Whether it has been taught a value in every pose of its group, and can move
 // between them.
 bool ConstraintBase::HasAllPoses() const {
@@ -726,7 +736,7 @@ bool ConstraintBase::FreeWhileShaping() const {
 // locked against that, though it would otherwise be left free, or measure.
 bool ConstraintBase::LockedWhileShaping() const {
     Group *g = SK.group.FindByIdNoOops(group);
-    return poseLocked && g && g->poseEditDrag && CanBePosed();
+    return poseLocked && g && g->poseEditDrag && CanBeLockedWhileShaping();
 }
 
 // Of one rigid body: those with the same frame, from the same first point

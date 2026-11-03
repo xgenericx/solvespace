@@ -54,7 +54,7 @@ std::string Constraint::Label(bool marked) const {
         result += " REF";
     }
     // And while a pose is shaped, what a drag can't change.
-    if(poseLocked && CanBePosed()) {
+    if(poseLocked && CanBeLockedWhileShaping()) {
         Group *g = SK.group.FindByIdNoOops(group);
         if(g && g->PoseShaping()) result += " LOCKED";
     }

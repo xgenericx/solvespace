@@ -139,6 +139,7 @@ public:
     static const double CONVERGE_TOLERANCE;
     int CalculateRank();
     bool TestRank(int *dof = NULL, int *rank = NULL);
+    bool RedundantOnlyByLocks(Group *g);
     // How near the Jacobian was to losing rank, as the last rank test found
     // it, if asked to: from 1 down to 0, if it had lost some; or not a
     // number, if it wasn't tested.

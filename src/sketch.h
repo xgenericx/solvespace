@@ -1445,6 +1445,7 @@ public:
     double FollowedValue() const;
     Expr *ValueExpr() const;
     bool CanBePosed() const;
+    bool CanBeLockedWhileShaping() const;
     bool IsPosed() const;
     bool DrivesAtPose(double s) const;
     bool IsPoseDriver() const;
