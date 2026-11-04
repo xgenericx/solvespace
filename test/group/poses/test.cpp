@@ -556,6 +556,37 @@ TEST_CASE(path_preview_without_construction) {
     for(const auto &frame : SS.posePreview.frames) CHECK_TRUE(frame.size() == 2);
     CHECK_TRUE(std::find(SS.posePreview.curves.begin(), SS.posePreview.curves.end(),
                          across.entity(0)) == SS.posePreview.curves.end());
+
+    // And so a circle round the tip, which moves with it: made construction
+    // as the menu does, with the preview shown, and shown again as it is
+    // after the sketch is drawn, it's gone from it.
+    hRequest ring = SS.GW.AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
+    SK.GetEntity(ring.entity(1))->PointForceTo(PointAt(arm.tip));
+    SK.GetEntity(ring.entity(64))->DistanceForceTo(1);
+    AddConstraint(Constraint::Type::DIAMETER, {}, {}, ring.entity(0), {}, 2);
+    Constraint::ConstrainCoincident(ring.entity(1), arm.tip);
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    auto drawn = [&]() {
+        for(int i = 0; i < 1000 && SS.poseWalk.dirty; i++) SS.UpdatePoseWalkAfterDrawing();
+        return !SS.poseWalk.dirty;
+    };
+    CHECK_TRUE(drawn());
+    CHECK_TRUE((int)SS.posePreview.frames.size() == steps + 1);
+    for(const auto &frame : SS.posePreview.frames) CHECK_TRUE(frame.size() > 2);
+    CHECK_TRUE(std::find(SS.posePreview.curves.begin(), SS.posePreview.curves.end(),
+                         ring.entity(0)) != SS.posePreview.curves.end());
+    StubUndoMenus();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(ring.entity(0));
+    SS.GW.MenuRequest(Command::CONSTRUCTION);
+    CHECK_TRUE(SK.GetRequest(ring)->construction);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(drawn());
+    CHECK_TRUE((int)SS.posePreview.frames.size() == steps + 1);
+    for(const auto &frame : SS.posePreview.frames) CHECK_TRUE(frame.size() == 2);
+    CHECK_TRUE(std::find(SS.posePreview.curves.begin(), SS.posePreview.curves.end(),
+                         ring.entity(0)) == SS.posePreview.curves.end());
 }
 
 // The previewed path, ticked at each step, and in pose mode a note of S.
