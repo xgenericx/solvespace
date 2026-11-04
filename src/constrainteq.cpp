@@ -533,24 +533,29 @@ bool ConstraintBase::DefinesPose(int index) const {
 
 // Any dimension with a value at every pose; not a design variable, which is
 // the mechanism's, the same at every pose, nor an overlap rule, which is what
-// a prod keeps.
-// Nor one that a move to or from the pose goes from or to its value there,
-// while the other only measures it there; changed, the two moves would come
-// to the pose otherwise. Of a pose linked to others, at any of them.
+// a prod keeps. At a pose between two moves driven otherwise, as one by the
+// tip arriving and one by the joints leaving, the pose is changed as one, by
+// what the move from it goes from, the joints; and what only the move to it
+// goes to, the tip, follows, as the pose then is (SolveSpaceUI::PoseAsLeft),
+// soft to follow, or hard to keep where it is.
 bool ConstraintBase::CanBeSoftAtPose(int index) const {
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || index < 0 || index >= g->PoseCount() || !HasAllPoses()) return false;
     if(designVar || IsOverlapRule() || !HasLabel() || type == Type::COMMENT) return false;
-    int n = g->PoseCount(), root = g->PoseRoot(index);
-    for(int q = 0; q < n; q++) {
-        if(g->PoseRoot(q) != root) continue;
-        bool into = q >= 1, from = q + 1 < n;
-        int in = into ? PoseStateIn(q) : -1, out = from ? PoseStateIn(q + 1) : -1;
-        bool inUses = in == POSE_DRIVES,
-             outUses = out == POSE_DRIVES || (out == POSE_HELD && reference);
-        if((inUses && out == POSE_FREE) || (outUses && in == POSE_FREE)) return false;
-    }
     return true;
+}
+
+// Whether, at a pose between two moves, it drives the move to it but only
+// measures in the move from it, and so follows what that goes from.
+bool ConstraintBase::ArrivesOnlyAt(int index) const {
+    Group *g = SK.group.FindByIdNoOops(group);
+    if(!g || !HasAllPoses()) return false;
+    int n = g->PoseCount(), root = g->PoseRoot(index);
+    for(int q = 1; q + 1 < n; q++) {
+        if(g->PoseRoot(q) != root) continue;
+        if(PoseStateIn(q) == POSE_DRIVES && PoseStateIn(q + 1) == POSE_FREE) return true;
+    }
+    return false;
 }
 
 // By default, whatever the pose's lock: where it only measures, free in the

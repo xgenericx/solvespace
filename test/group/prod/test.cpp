@@ -177,16 +177,17 @@ TEST_CASE(soft_and_hard_by_default_and_as_chosen) {
     SS.SetPoseSoft(arm.shoulderAngle, 1, true);
     CHECK_TRUE(Get(arm.shoulderAngle)->poseSoftOn == 0 && Get(arm.shoulderAngle)->poseSoftOff == 0);
 
-    // The tip's x made to drive the move to B: at B never either, since the
-    // move from B only measures it; and at A, unlocked, soft, as it moves,
-    // not the same at every pose. And the upper link's length made to drive
-    // it: hard at both still, as it's the same at every pose.
+    // The tip's x made to drive the move to B: at B soft, as it moves, though
+    // the move from B only measures it, and so it follows B as the joints have
+    // it there; and at A, unlocked, soft too. And the upper link's length made
+    // to drive it: hard at both still, as it's the same at every pose.
     Get(arm.tipX)->poseFree &= ~(1 << 1);
     Get(arm.upperLength)->poseFree &= ~(1 << 1);
-    CHECK_EQ_STR(SoftAt(arm), "hsh hsh hhh hhh hhh hsh ");
-    CHECK_TRUE(!Get(arm.tipX)->CanBeSoftAtPose(1));
+    CHECK_EQ_STR(SoftAt(arm), "hsh hsh hhh hhh hsh hsh ");
+    CHECK_TRUE(Get(arm.tipX)->CanBeSoftAtPose(1) && Get(arm.tipX)->ArrivesOnlyAt(1));
+    CHECK_TRUE(!Get(arm.tipX)->ArrivesOnlyAt(0) && !Get(arm.tipX)->ArrivesOnlyAt(2));
     SS.SetPoseLocked(hg, 0, false);
-    CHECK_EQ_STR(SoftAt(arm), "ssh ssh hhh hhh shh ssh ");
+    CHECK_EQ_STR(SoftAt(arm), "ssh ssh hhh hhh ssh ssh ");
     Get(arm.tipX)->poseFree |= (1 << 1);
     Get(arm.upperLength)->poseFree |= (1 << 1);
     SS.SetPoseLocked(hg, 0, true);

@@ -1464,6 +1464,7 @@ public:
     // whether that can be chosen. By default, as the pose's lock has it, or
     // with no lock.
     bool CanBeSoftAtPose(int index) const;
+    bool ArrivesOnlyAt(int index) const;
     bool SoftAtPose(int index) const;
     bool SoftAtPoseUnchosen(int index) const;
     bool SoftAtPoseByDefault(int index) const;

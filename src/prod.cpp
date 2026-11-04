@@ -182,6 +182,22 @@ bool WalkWith(const PoseReshape &pr, const std::vector<double> &x, hConstraint m
             overrides.push_back({ more, q, v + by });
         }
     }
+    // At a pose between moves driven otherwise, what only the move to it goes
+    // to, as the pose then is in the move from it, so that both meet it there.
+    for(int k = 1; k + 1 < n; k++) {
+        if(g->PoseRoot(k) != k) continue;
+        bool touched = false;
+        for(const SolveSpaceUI::PoseOverride &o : overrides) {
+            touched = touched || (o.pose >= 0 && g->PoseRoot(o.pose) == k);
+        }
+        if(!touched) continue;
+        std::vector<SolveSpaceUI::PoseOverride> arriving;
+        if(!SS.PoseAsLeft(pr.group, k, overrides, &arriving)) return false;
+        g = SK.GetGroup(pr.group);
+        for(const SolveSpaceUI::PoseOverride &a : arriving) {
+            for(int q : g->PoseLinked(k)) overrides.push_back({ a.c, q, a.value });
+        }
+    }
     auto &collect = SS.prodCollect;
     collect.on = true;
     collect.rules = pr.prods;
@@ -307,6 +323,9 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
         for(int k = 0; k < n; k++) {
             if(g->PoseRoot(k) != k || !c.CanBeSoftAtPose(k)) continue;
             if(c.SoftAtPose(k)) {
+                // Not what only the move to a pose between two goes to, which
+                // follows the pose as what the move from it goes from has it.
+                if(c.ArrivesOnlyAt(k)) continue;
                 // Only one that the moves take from it, there, or at a pose
                 // the same as it: driving a move to or from it, or a reference
                 // held from it.
@@ -524,8 +543,23 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
         const std::vector<int> &held = pr->held[r];
         return std::find(held.begin(), held.end(), k) != held.end();
     };
+    // The poses between two moves driven otherwise, where what only the move
+    // to the pose goes to follows the pose as the move from it has it.
+    std::vector<char> follows(n, 0);
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != pr->group || !c.HasAllPoses()) continue;
+        for(int q = 1; q + 1 < n; q++) {
+            if(c.PoseStateIn(q) == Constraint::POSE_DRIVES &&
+               c.PoseStateIn(q + 1) == Constraint::POSE_FREE) {
+                follows[q] = 1;
+            }
+        }
+    }
     // Of each soft value, at the step: what share of it the step has, as
-    // from every pose the same as its own.
+    // from every pose the same as its own. And in a move that it doesn't
+    // drive, to such a pose, where it drives the move from it, all of what
+    // changes there, as where the move arrives follows from it, as the tip
+    // does from the joints.
     auto share = [&](size_t v, int k) {
         const Constraint *c = SK.GetConstraint(pr->soft[v].c);
         int move;
@@ -533,6 +567,11 @@ bool SolveSpaceUI::StepPoseReshape(PoseReshape *pr) {
         StepAt(g, k, &move, &u);
         double sum = 0;
         for(int q : g->PoseLinked(pr->soft[v].pose)) sum += ShareOf(g, *c, move, u, q);
+        if(sum == 0 && c->PoseStateIn(move + 1) == Constraint::POSE_FREE) {
+            for(int q : g->PoseLinked(pr->soft[v].pose)) {
+                if(q == move + 1 && follows[q] && ShareOf(g, *c, q, 0, q) != 0) sum = 1;
+            }
+        }
         return sum;
     };
 
@@ -873,6 +912,17 @@ void SolveSpaceUI::ApplyPoseReshape(const PoseReshape &pr, bool teach) {
             if(std::find(changed.begin(), changed.end(), pr.soft[v].pose) == changed.end()) {
                 changed.push_back(pr.soft[v].pose);
             }
+        }
+    }
+    // And at a pose between moves driven otherwise, what only the move to it
+    // goes to, as the pose now is in the move from it.
+    for(int k : changed) {
+        std::vector<PoseOverride> arriving;
+        if(!PoseAsLeft(pr.group, k, {}, &arriving)) continue;
+        g = SK.GetGroup(pr.group);
+        for(const PoseOverride &a : arriving) {
+            Constraint *c = SK.GetConstraint(a.c);
+            for(int q : g->PoseLinked(k)) c->poseValue[q] = a.value;
         }
     }
     poseWalk.dirty = true;
@@ -1269,22 +1319,9 @@ void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
             }
             pins.push_back(row.pin);
         }
-        // Between two moves driven by sets of their own, as one by the tip and
-        // the next by the joints, what drives either only measures in the
-        // other, and so can't change there without the two moves arriving at
-        // it otherwise.
-        std::string mixed;
-        if(!locked && pose > 0 && pose < n - 1) {
-            int in = g->MoveDriveSet(pose), out = g->MoveDriveSet(pose + 1);
-            if(in > 0 && out > 0 && in != out) {
-                mixed = ssprintf("the move to it by %s and from it by %s, so neither's "
-                                 "values can change there", g->DriveSetName(in - 1).c_str(),
-                                 g->DriveSetName(out - 1).c_str());
-            }
-        }
-        if(!locked && soft && pins.empty() && mixed.empty()) continue;
+        if(!locked && soft && pins.empty()) continue;
         prodBlocked.poses.push_back(pose);
-        std::string why = locked ? "locked" : !mixed.empty() ? mixed : !soft ? "nothing soft" : "";
+        std::string why = locked ? "locked" : !soft ? "nothing soft" : "";
         std::string names;
         for(int i : pins) {
             prodBlocked.pins.push_back(i);

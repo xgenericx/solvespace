@@ -1621,14 +1621,19 @@ TEST_CASE(obstacle_clearance_typed_pushes) {
                      elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
 }
 
-// With drive sets, a move to B by the tip and the move from it by the joints:
-// what drives either only measures in the other, so nothing at B can change,
-// and A and C are locked. An obstacle dragged onto the way stops, and what
-// stopped it says so of B, by the sets; it said only that A and C were
-// locked. With both moves by the joints, the same drag pushes B. And what was
-// last pushed is forgotten with the sketch.
+
+// With drive sets, the move to B by the tip, a straight line, and the move from
+// it by the joints. B is changed as one: by the joints, which the move from it
+// goes from, and the tip's x and y, which the move to it goes to, following,
+// as B then is; so the two moves still meet at B. An obstacle dragged onto the
+// straight way pushes B, as with both moves by the joints; A and C as they
+// were. Neither the joints nor the tip could be soft at B, so nothing could
+// change there, and only A and C were said to hold it. The tip's y ticked hard
+// at B stays where it is, the joints still pushed. And what was last pushed is
+// forgotten with the sketch.
 TEST_CASE(obstacle_between_moves_by_other_drive_sets) {
-    for(bool mixed : { true, false }) {
+    for(int way : { 0, 1, 2, 3 }) {
+        bool mixed = way < 2, keepY = way == 1, outByTip = way == 3;
         CHECK_LOAD("../poses/workplane.slvs");
         Arm arm = MakeArm(30, 45, 10, 8);
         hGroup hg = SS.GW.activeGroup;
@@ -1642,38 +1647,56 @@ TEST_CASE(obstacle_between_moves_by_other_drive_sets) {
         SetValue(arm.elbowAngle, 10);
         SS.TeachPose(hg, 2);
         SS.SetPoseMode(hg, true);
-        if(mixed) {
-            CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+        if(mixed || outByTip) {
+            CHECK_TRUE(SS.MovePoseTo(hg, mixed ? 0.5 : 1.5));
             CHECK_TRUE(SS.SwitchDriveSet(hg, 2));
         }
-        CHECK_TRUE(SS.MovePoseTo(hg, 0));
-        CHECK_TRUE(G()->MoveDriveSet(1) == (mixed ? 2 : 1) && G()->MoveDriveSet(2) == 1);
+        CHECK_TRUE(G()->MoveDriveSet(1) == (mixed ? 2 : 1) && G()->MoveDriveSet(2) == (outByTip ? 2 : 1));
+        // The joints soft at B, and in the move by the tip, the tip following;
+        // or the other way round, the tip soft and the joints following.
+        CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1) && Get(arm.elbowAngle)->SoftAtPose(1));
+        CHECK_TRUE(Get(arm.tipX)->SoftAtPose(1));
+        CHECK_TRUE(Get(arm.tipX)->ArrivesOnlyAt(1) == mixed);
+        CHECK_TRUE(Get(arm.shoulderAngle)->ArrivesOnlyAt(1) == outByTip);
+        // Or the tip's y ticked hard there, to keep it where it is.
+        if(keepY) SS.SetPoseSoft(arm.tipY, 1, false);
+        CHECK_TRUE(Get(arm.tipY)->SoftAtPose(1) == !keepY);
         // Onto the tip's way, halfway from A to B, whichever way it goes.
         CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
         Vector on = At(arm.tip).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
         CHECK_TRUE(SS.MovePoseTo(hg, 0));
         hRequest post = ObstaclePost(clear, 0.5);
         hEntity centre = post.entity(1);
-        std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+        hConstraint rule = RuleOf(post.entity(0));
+        std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                            elbow = PoseValues(arm.elbowAngle), tipY = PoseValues(arm.tipY);
         StartDrag(centre);
         CHECK_TRUE(SS.prodDrag.active);
         DragTo(centre, on, 12);
         SS.GW.ClearPending();
-        std::vector<double> now = PoseValues(arm.shoulderAngle);
-        if(mixed) {
-            CHECK_TRUE(EXACT(now == shoulder));
-            CHECK_FALSE(At(centre).Equals(on, 1e-3));
-            CHECK_TRUE(SS.prodBlocked.said.find("B (the move to it by set 2 and from it by set 1, "
-                                                "so neither's values can change there)") !=
-                       std::string::npos);
-            CHECK_TRUE(SS.prodPushed.empty());
-        } else {
-            CHECK_TRUE(fabs(now[1] - shoulder[1]) > 0.1);
-            CHECK_TRUE(At(centre).Equals(on, 1e-6));
-            CHECK_TRUE(Least(MarginsAlong(RuleOf(post.entity(0)))) >= 0);
-            CHECK_FALSE(SS.prodPushed.empty());
-            CHECK_LOAD("../poses/workplane.slvs");
-            CHECK_TRUE(SS.prodPushed.empty());
+        std::vector<double> now = PoseValues(arm.shoulderAngle), elbowNow = PoseValues(arm.elbowAngle);
+        CHECK_TRUE(At(centre).Equals(on, 1e-6));
+        CHECK_TRUE(Least(MarginsAlong(rule)) >= 0);
+        CHECK_TRUE(fabs(now[1] - shoulder[1]) + fabs(elbowNow[1] - elbow[1]) > 0.1);
+        CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2] &&
+                         elbowNow[0] == elbow[0] && elbowNow[2] == elbow[2]));
+        CHECK_TRUE(SS.prodBlocked.said.empty() && !SS.prodPushed.empty());
+        // The tip at B where the joints there put it, so the moves meet.
+        if(mixed || outByTip) {
+            CHECK_TRUE(SS.MovePoseTo(hg, 1));
+            Vector arrived = At(arm.tip);
+            CHECK_TRUE(SS.MovePoseTo(hg, 1.0001));
+            CHECK_TRUE(At(arm.tip).Equals(arrived, 0.01));
+            CHECK_TRUE(SS.MovePoseTo(hg, 1));
+            double a1 = now[1] * PI / 180, a2 = a1 + elbowNow[1] * PI / 180;
+            Vector byJoints = Vector::From(10 * cos(a1) + 8 * cos(a2), 10 * sin(a1) + 8 * sin(a2), 0);
+            CHECK_TRUE(arrived.Equals(byJoints, 1e-6));
+            SS.UpdatePoseWalk();
+            CHECK_TRUE(SS.poseWalk.group == hg);
+            for(int m : SS.poseWalk.mismatch) CHECK_FALSE(m);
+            if(keepY) CHECK_TRUE(fabs(PoseValues(arm.tipY)[1] - tipY[1]) < 1e-6);
         }
+        CHECK_LOAD("../poses/workplane.slvs");
+        CHECK_TRUE(SS.prodPushed.empty());
     }
 }

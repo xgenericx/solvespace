@@ -1266,6 +1266,14 @@ public:
     // their values there too.
     bool WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &overrides,
                       PoseWalkResult *result, const std::vector<hConstraint> *approach = NULL);
+    // At a pose between two moves driven otherwise, as one by the tip arriving
+    // and one by the joints leaving: what drives the move to it but only
+    // measures in the move from it, as the pose is with those values given,
+    // solved in the move from it, from where it was taught; so that both moves
+    // can be made to meet it at the one place. Without changing the sketch;
+    // false if it can't be solved there.
+    bool PoseAsLeft(hGroup hg, int pose, const std::vector<PoseOverride> &overrides,
+                    std::vector<PoseOverride> *arriving);
     void GoIntoPoseMode(hGroup hg, const std::vector<hConstraint> &held = {});
 
     // The motion tools; see motiontools.cpp. A design variable given a value,

@@ -3177,6 +3177,118 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     return r.walked;
 }
 
+// The dimensions that, at a pose between two moves, drive the move to it but
+// only measure in the move from it, as the tip's x and y where a move by the
+// tip arrives and one by the joints leaves.
+static std::vector<hConstraint> ArrivingOnly(const Group *g, int pose) {
+    std::vector<hConstraint> them;
+    int n = g->PoseCount();
+    if(pose <= 0 || pose >= n - 1) return them;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != g->h || !c.HasAllPoses()) continue;
+        if(c.PoseStateIn(pose) == Constraint::POSE_DRIVES &&
+           c.PoseStateIn(pose + 1) == Constraint::POSE_FREE) {
+            them.push_back(c.h);
+        }
+    }
+    return them;
+}
+
+bool SolveSpaceUI::PoseAsLeft(hGroup hg, int pose, const std::vector<PoseOverride> &overrides,
+                              std::vector<PoseOverride> *arriving) {
+    arriving->clear();
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PoseModeActive()) return false;
+    std::vector<hConstraint> them = ArrivingOnly(g, pose);
+    if(them.empty()) return true;
+    // Everything as it is, to be put back.
+    std::vector<double> val;
+    std::vector<char> known, free;
+    for(const Param &p : SK.param) {
+        val.push_back(p.val);
+        known.push_back(p.known);
+        free.push_back(p.free);
+    }
+    struct Was {
+        hConstraint h;
+        double      valA;
+        int         limitHeld;
+        double      poseValue[Group::MAX_POSES];
+    };
+    std::vector<Was> was;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg) continue;
+        Was w = { c.h, c.valA, c.limitHeld, {} };
+        for(int i = 0; i < Group::MAX_POSES; i++) w.poseValue[i] = c.poseValue[i];
+        was.push_back(w);
+    }
+    double s = g->poseS;
+    int segment = g->poseSegmentOverride;
+    SolveResult how = g->solved.how;
+    int dof = g->solved.dof;
+    bool dofCheckOk = g->dofCheckOk;
+    std::vector<hConstraint> remove;
+    for(const hConstraint &hc : g->solved.remove) remove.push_back(hc);
+    bool walking = poseWalk.walking;
+
+    // The values given, at the pose and those linked to it; solved from where
+    // everything was as it was taught there, in the move from it.
+    for(const PoseOverride &o : overrides) {
+        Constraint *c = SK.constraint.FindByIdNoOops(o.c);
+        if(!c) continue;
+        if(o.pose < 0) {
+            for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = o.value;
+        } else {
+            c->poseValue[o.pose] = o.value;
+        }
+    }
+    const Group::Config &taught = g->poseConfig[g->PoseRoot(pose)];
+    if(!taught.empty()) Group::PutConfig(taught);
+    g->poseS = pose;
+    g->poseSegmentOverride = pose + 1;
+    if(Param *p = SK.param.FindByIdNoOops(g->PoseSParam())) p->val = pose;
+    poseWalk.walking = true;
+    SolveGroup(hg, /*andFindFree=*/false);
+    poseWalk.walking = walking;
+    sys.canSolveAgain = false;
+    g = SK.GetGroup(hg);
+    bool solved = g->IsSolvedOkay();
+    if(solved) {
+        for(hConstraint hc : them) {
+            Constraint *c = SK.GetConstraint(hc);
+            double v = c->MeasuredValue(), at = c->poseValue[pose];
+            // A joint angle with as many turns as it had there.
+            if(c->IsJointAngle()) v += 360 * floor((at - v) / 360 + 0.5);
+            arriving->push_back({ hc, pose, v });
+        }
+    }
+
+    size_t i = 0;
+    for(Param &p : SK.param) {
+        if(i < val.size()) {
+            p.val = val[i];
+            p.known = known[i];
+            p.free = free[i];
+        }
+        i++;
+    }
+    for(const Was &w : was) {
+        Constraint *c = SK.constraint.FindByIdNoOops(w.h);
+        if(!c) continue;
+        c->valA = w.valA;
+        c->limitHeld = w.limitHeld;
+        for(int k = 0; k < Group::MAX_POSES; k++) c->poseValue[k] = w.poseValue[k];
+    }
+    g->poseS = s;
+    g->poseSegmentOverride = segment;
+    g->solved.how = how;
+    g->solved.dof = dof;
+    g->dofCheckOk = dofCheckOk;
+    g->solved.remove.Clear();
+    for(hConstraint hc : remove) g->solved.remove.Add(&hc);
+    return solved;
+}
+
 static bool Finite(Vector v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
