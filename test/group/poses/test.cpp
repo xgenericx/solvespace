@@ -5870,6 +5870,43 @@ TEST_CASE(walked_in_slices) {
     CHECK_TRUE(WalksDiffer(FoundByWalk(), all) < 1e3 * LENGTH_EPS);
 }
 
+// And so with a value that isn't a number, as a plain angle that only
+// measures was taught at a pose where its lines were parallel, before that
+// was measured as it should be: each slice goes on from the last, as nothing
+// else has changed, and the walk is done. It started again at every slice,
+// never done, the group walked over and over while nothing was touched.
+TEST_CASE(walked_in_slices_with_a_value_not_a_number) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    hRequest across = AddLine(PointAt(arm.elbow), PointAt(arm.tip));
+    Constraint::ConstrainCoincident(across.entity(1), arm.elbow);
+    Constraint::ConstrainCoincident(across.entity(2), arm.tip);
+    hConstraint fan = AddConstraint(Constraint::Type::ANGLE, {}, {}, arm.baseLine,
+                                    across.entity(0), 0);
+    Constraint *c = SK.GetConstraint(fan);
+    c->reference = true;
+    int n = G()->PoseCount(), all = (1 << n) - 1;
+    c->poseTaught = c->poseFree = all;
+    for(int i = 0; i < n; i++) c->poseValue[i] = 10 * i;
+    c->poseValue[n - 1] = NAN;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(!Get(fan)->CanBePosed() && std::isnan(Get(fan)->poseValue[n - 1]));
+
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.sliceSteps = 7;
+    SS.poseWalk.dirty = true;
+    int slices = 0;
+    do {
+        SS.UpdatePoseWalk(/*budget=*/1000000);
+        slices++;
+    } while(SS.poseWalk.inProgress && slices < 200);
+    SS.poseWalk.sliceSteps = 0;
+    CHECK_TRUE(!SS.poseWalk.inProgress && !SS.poseWalk.dirty);
+    CHECK_TRUE(slices > 3 && slices < 200);
+}
+
 // Switching motion sets while a walk is put off part way, again and again, in
 // any order with the slices and the others shown: once it's all done, what's
 // shown is just what walking the set all at once shows, ghost frames too.

@@ -1083,8 +1083,13 @@ void ConstraintBase::ModifyToSatisfy() {
             a = a.ProjectVectorInto(workplane);
             b = b.ProjectVectorInto(workplane);
         }
-        double c = (a.Dot(b))/(a.Magnitude() * b.Magnitude());
-        valA = acos(c)*180/PI;
+        // Between lines parallel, as rounded, a little past either end; and
+        // none at all along a line of no length, which leaves it as it was.
+        double ab = a.Magnitude() * b.Magnitude();
+        if(ab > 0) {
+            double c = (a.Dot(b))/ab;
+            valA = acos(std::max(-1.0, std::min(1.0, c)))*180/PI;
+        }
     } else if(type == Type::CLEARANCE) {
         valA = ClearanceBetween(entityA, entityB);
     } else if(IsOverlapRule()) {

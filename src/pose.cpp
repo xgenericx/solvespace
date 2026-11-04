@@ -1710,6 +1710,14 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     poseBlendsSolved.clear();
 }
 
+// Whether two lists of values are the same, bit for bit: so that one that
+// isn't a number, which is never equal even to itself, is the same as it
+// was, and the walk can tell that nothing's changed.
+static bool SameBits(const std::vector<double> &a, const std::vector<double> &b) {
+    return a.size() == b.size() &&
+           (a.empty() || memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
+
 void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // Whatever it finds, the preview is drawn again from; but not if it's put
     // off part way, which leaves it as it is.
@@ -2369,12 +2377,12 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // changed, as when going on with a walk put off part way. And while
     // dragging, going on with one, whatever was found, whatever has changed
     // since, but how the walk is made up: found again once it's done, after.
-    bool sameShape = walkCache.valid && walkCache.shape == shape &&
+    bool sameShape = walkCache.valid && SameBits(walkCache.shape, shape) &&
                      walkCache.printAt.size() == (size_t)count;
     auto versionOf = [](const std::vector<std::vector<double>> &kept,
                         const std::vector<double> &v) {
         for(size_t i = 0; i < kept.size(); i++) {
-            if(kept[i] == v) return (int)i;
+            if(SameBits(kept[i], v)) return (int)i;
         }
         return -1;
     };
