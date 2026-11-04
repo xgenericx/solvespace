@@ -241,6 +241,12 @@ const std::vector<SolveSpaceUI::DriveSetCheck> &SolveSpaceUI::DriveSetChecks(hGr
         return cache.checks;
     }
     bool known = cache.group == hg && cache.checks.size() == g->driveSets.size();
+    // Held, as last found, if of the group's sets as they are; or none. Found
+    // from lines and curves that aren't the sketch's, the solve would fail.
+    if(cache.hold) {
+        if(!known) cache.checks.clear();
+        return cache.checks;
+    }
     // As last found, while it's dragged, walked or played, so as not to slow
     // any of them.
     if(known && (GW.pending.operation != GraphicsWindow::Pending::NONE ||

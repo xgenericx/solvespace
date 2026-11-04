@@ -1556,11 +1556,13 @@ public:
                      const std::function<void()> &f);
     // Of each of the group's sets, as last found while the group and where
     // it is were the same; not found again while it's dragged, walked, or
-    // played.
+    // played. Nor while held, as while a sketch undone or done again isn't
+    // yet made from what's restored, its lines and curves still as they were.
     struct {
         uint64_t                    key;
         hGroup                      group;
         std::vector<DriveSetCheck>  checks;
+        bool                        hold;
     } driveSetChecks;
     const std::vector<DriveSetCheck> &DriveSetChecks(hGroup hg);
     std::string DriveSetCheckSays(hGroup hg, const DriveSetCheck &check);

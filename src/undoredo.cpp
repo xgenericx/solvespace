@@ -144,17 +144,20 @@ void SolveSpaceUI::PopOntoCurrentFrom(UndoStack *uk) {
     // sketch just changed a lot. The text window is shown again before the
     // sketch is generated from what was restored, while its entities are
     // still those from before; so the moves of a pose group, which it may
-    // show, are walked only after, and nothing gone is walked for.
+    // show, are walked only after, and nothing gone is walked for; and its
+    // drive sets checked only after, as they're solved for.
     SS.ForgetStalePoseTiming();
     // What last stopped a push, or was pushed, of the sketch as it's no longer.
     SS.prodBlocked = {};
     SS.prodPushed.clear();
-    bool held = SS.poseWalk.hold;
+    bool held = SS.poseWalk.hold, checksHeld = SS.driveSetChecks.hold;
     SS.poseWalk.hold = true;
+    SS.driveSetChecks.hold = true;
     SS.GW.ClearSuper();
     SS.TW.ClearSuper();
     SS.ReloadAllLinked(SS.saveFile);
     SS.poseWalk.hold = held;
+    SS.driveSetChecks.hold = checksHeld;
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     SS.ScheduleShowTW();
 

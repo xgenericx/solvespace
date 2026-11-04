@@ -1221,3 +1221,61 @@ TEST_CASE(freedoms_shaken_one_at_a_time) {
     SS.StopShakingFreedoms();
     CHECK_TRUE(Unmoved(was, 0));
 }
+
+// Undone, a line that was deleted with what held it to the arm comes back,
+// and undone again, it's gone; each time with the property browser, which
+// shows the sets, shown again before the sketch is made from what's undone,
+// its lines and curves still as they were. The sets checked as they then
+// are, once it's made, not before, from lines and curves that aren't there.
+// Out of pose mode, and in it.
+TEST_CASE(drive_sets_undone_with_lines_back_or_gone) {
+    for(bool posing : { false, true }) {
+        CHECK_LOAD("workplane.slvs");
+        Arm arm = ArmWithSets();
+        hGroup hg = SS.GW.activeGroup;
+        if(posing) {
+            SS.TeachPose(hg, 0);
+            SetValue(arm.shoulderAngle, 60);
+            SS.TeachPose(hg, 1);
+            SS.SetPoseMode(hg, true);
+            CHECK_TRUE(G()->PoseModeActive());
+        }
+        SS.TW.Show();
+        std::vector<SolveSpaceUI::DriveSetCheck> was = SS.DriveSetChecks(hg);
+        CHECK_TRUE(was.size() == 2);
+        SS.UndoRemember();
+        hRequest across = AddLine(PointAt(arm.elbow), PointAt(arm.tip));
+        Constraint::ConstrainCoincident(across.entity(1), arm.elbow);
+        Constraint::ConstrainCoincident(across.entity(2), arm.tip);
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        SS.TW.Show();
+        CHECK_TRUE(SS.DriveSetChecks(hg).size() == 2);
+        SS.UndoRemember();
+        SK.request.RemoveById(across);
+        SS.MarkGroupDirty(hg);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        CHECK_TRUE(SK.entity.FindByIdNoOops(across.entity(0)) == NULL);
+        SS.TW.Show();
+
+        // Back, the line and what holds it.
+        SS.UndoUndo();
+        CHECK_TRUE(SK.entity.FindByIdNoOops(across.entity(0)) != NULL);
+        SS.TW.Show();
+        std::vector<SolveSpaceUI::DriveSetCheck> back = SS.DriveSetChecks(hg);
+        CHECK_TRUE(back.size() == 2);
+        for(size_t i = 0; i < back.size() && i < was.size(); i++) {
+            CHECK_TRUE(back[i].fit == was[i].fit && back[i].dof == was[i].dof);
+        }
+        // And gone, as before it was drawn.
+        SS.UndoUndo();
+        CHECK_TRUE(SK.entity.FindByIdNoOops(across.entity(0)) == NULL);
+        SS.TW.Show();
+        CHECK_TRUE(SS.DriveSetChecks(hg).size() == 2);
+        SS.UndoRedo();
+        SS.UndoRedo();
+        CHECK_TRUE(SK.entity.FindByIdNoOops(across.entity(0)) == NULL);
+        SS.TW.Show();
+        CHECK_TRUE(SS.DriveSetChecks(hg).size() == 2);
+    }
+}
