@@ -3374,6 +3374,82 @@ TEST_CASE(blends_kept_while_unchanged) {
     CHECK_TRUE(SameBlends(BlendsFound(), edited, 1e-9));
 }
 
+// And so with a value that isn't a number among all that they're found from,
+// as a plain angle that only measures was taught at a pose where its lines
+// were parallel: walked again with nothing changed, no blend is solved through
+// again, where each was, every time, a second or two of a big sketch. While
+// the group's dragged, they're kept as they were if that's all as it was; but
+// if not, put off, the moves shown without them, the walk left to be done
+// again; and once the drag's done, found, as walking from nothing finds them.
+TEST_CASE(blends_kept_with_a_value_not_a_number_and_put_off_while_dragged) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(SS.poseTiming.points[0]);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    std::vector<hEntity> lines;
+    for(const Entity &e : SK.entity) {
+        if(e.group == hg && e.type == Entity::Type::LINE_SEGMENT) lines.push_back(e.h);
+    }
+    CHECK_TRUE(lines.size() >= 2);
+    hConstraint fan = AddConstraint(Constraint::Type::ANGLE, {}, {}, lines[0], lines[1], 0);
+    int n = G()->PoseCount(), all = (1 << n) - 1;
+    Constraint *c = SK.GetConstraint(fan);
+    c->reference = true;
+    c->poseTaught = c->poseFree = all;
+    for(int i = 0; i < n; i++) c->poseValue[i] = 10 * i;
+    c->poseValue[n - 1] = NAN;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    auto walk = [&](bool fromNothing) {
+        if(fromNothing) SS.ForgetPoseWalkCache();
+        SS.poseWalk.dirty = true;
+        SS.poseWalk.posesChanged = true;
+        SS.poseWalk.nextWalk = 0;
+        SS.UpdatePoseWalk();
+    };
+    walk(/*fromNothing=*/true);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 2);
+    std::vector<double> found = BlendsFound();
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    CHECK_TRUE(SameBlends(BlendsFound(), found, 0));
+
+    // Dragged, nothing they're found from changed: as they were.
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0 && !SS.poseWalk.dirty);
+    CHECK_TRUE(SS.poseTiming.blendWindows[1].solved && SS.poseTiming.blendWindows[2].solved);
+    CHECK_TRUE(SameBlends(BlendsFound(), found, 0));
+    // A value of the pose between the two blends changed: put off.
+    Constraint *driver = NULL;
+    for(Constraint &dc : SK.constraint) {
+        if(dc.group == hg && dc.HasAllPoses() && dc.TimedStateIn(3) == Constraint::POSE_DRIVES &&
+           dc.IsJointAngle()) {
+            driver = &dc;
+        }
+    }
+    CHECK_TRUE(driver != NULL);
+    driver->poseValue[2] += 5;
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0 && SS.poseWalk.dirty);
+    CHECK_FALSE(SS.poseTiming.blendWindows[1].solved || SS.poseTiming.blendWindows[2].solved);
+    CHECK_TRUE(SS.posePreview.blendPaths.empty());
+    // The drag done: found.
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    walk(/*fromNothing=*/false);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 2 && !SS.poseWalk.dirty);
+    CHECK_TRUE(SS.poseTiming.blendWindows[1].solved && SS.poseTiming.blendWindows[2].solved);
+    CHECK_TRUE(!SS.posePreview.blendPaths.empty());
+    std::vector<double> after = BlendsFound();
+    CHECK_TRUE(!SameBlends(after, found, 1e-9));
+    walk(/*fromNothing=*/true);
+    CHECK_TRUE(SameBlends(BlendsFound(), after, 0));
+}
+
 // A blend goes faster, and speeds up and slows down harder, than either move
 // does alone: so it's held to the limits too, and shown over them, in red.
 // The longer it overlaps, the gentler; more than all that either move speeds

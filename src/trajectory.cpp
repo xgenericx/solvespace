@@ -1254,9 +1254,10 @@ static void PointRatesOf(const std::vector<Vector> &y, int i, double h, Vector *
 // and the paths of those previewed through it. Each from where the walk found
 // everything at the pose, if that's given; and as it was found before, if all
 // that it's found from is as it was then, rather than solved for again.
-void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
-                                   const std::vector<PoseBlendFrom> &walked) {
+bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
+                                   const std::vector<PoseBlendFrom> &walked, bool putOff) {
     auto &tm = poseTiming;
+    bool putOffAny = false;
     Group *g = SK.GetGroup(hg);
     int n = g->PoseCount(), steps = tm.steps;
     // Steps along each move through the overlap, and through the blend.
@@ -1315,7 +1316,11 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
             }
         }
         PoseBlendSolved once, *kept = from ? &poseBlendsSolved[at] : &once;
-        if(!from || kept->key.empty() || kept->key != key) {
+        if(!from || kept->key.empty() || !SameBits(kept->key, key)) {
+            if(putOff) {
+                putOffAny = true;
+                continue;
+            }
             PoseBlendSolved solved = {};
             solved.key = key;
             poseWalk.blendsSolved++;
@@ -1497,6 +1502,7 @@ void SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
     }
     restore();
     SK.GetGroup(hg)->poseBlendAt = 0;
+    return putOffAny;
 }
 
 // The joints where two moves are blended: each from where the one move would

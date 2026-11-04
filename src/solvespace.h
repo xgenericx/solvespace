@@ -983,8 +983,10 @@ public:
         std::vector<hConstraint>            broken;
     };
     std::vector<PoseBlendSolved> poseBlendsSolved;
-    void SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
-                         const std::vector<PoseBlendFrom> &from = {});
+    // Or, put off, as while dragging, any that would have to be solved again,
+    // which isn't there till it is; returns whether any was.
+    bool SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
+                         const std::vector<PoseBlendFrom> &from = {}, bool putOff = false);
     PoseWhen PoseWhenAt(hGroup hg, double t);
     bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                            std::vector<std::pair<hConstraint, double>> *joints);
@@ -2098,6 +2100,14 @@ void ImportDxf(const Platform::Path &file, bool rigid = false);
 void ImportDwg(const Platform::Path &file, bool rigid = false);
 bool LinkIDF(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
 bool LinkStl(const Platform::Path &filename, EntityList *le, SMesh *m, SShell *sh);
+
+// Whether two lists of values are the same, bit for bit: so that one that
+// isn't a number, which is never equal even to itself, is the same as it
+// was, and what was found from them can be told to be as it was.
+inline bool SameBits(const std::vector<double> &a, const std::vector<double> &b) {
+    return a.size() == b.size() &&
+           (a.empty() || memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
 
 extern SolveSpaceUI SS;
 extern Sketch SK;

@@ -1710,14 +1710,6 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     poseBlendsSolved.clear();
 }
 
-// Whether two lists of values are the same, bit for bit: so that one that
-// isn't a number, which is never equal even to itself, is the same as it
-// was, and the walk can tell that nothing's changed.
-static bool SameBits(const std::vector<double> &a, const std::vector<double> &b) {
-    return a.size() == b.size() &&
-           (a.empty() || memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
-}
-
 void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // Whatever it finds, the preview is drawn again from; but not if it's put
     // off part way, which leaves it as it is.
@@ -2804,7 +2796,14 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             for(const Param &p : SK.param) from.key.push_back(p.val);
         }
     }
-    SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>(), blendFrom);
+    // But while the group's dragged, not one that would have to be solved
+    // again: through a sketch as big as a drawing's, that takes a second or
+    // two, all at once, which held the drag up as long whenever a walk was
+    // done. It's shown again once the drag's done, and the moves walked again.
+    if(SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>(), blendFrom,
+                       /*putOff=*/own && Dragging())) {
+        poseWalk.dirty = true;
+    }
 
     // And where the group is at S, as the moves have it: solved there from
     // the step before, toward the first pose; for the group's own walk to put
