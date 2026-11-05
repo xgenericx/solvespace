@@ -6025,6 +6025,105 @@ TEST_CASE(walked_in_slices_with_a_value_not_a_number) {
     CHECK_TRUE(SameValues({ 0.0, NAN }, { -0.0, NAN }) && !SameValues({ 1.0 }, { NAN }));
 }
 
+// Shaping a pose by dragging, with the paths previewed, the steps walked again
+// are only every fourth of each move, and those at the poses, at the ends,
+// and either side of S, which a drag is told from: so that the paths follow
+// the drag four times as often, the rest left out, not drawn. Those found as
+// they were are shown as they were, at every step. Let go, every step is
+// walked again, those found while dragging too, and every one is shown, just
+// as walked without the drag.
+TEST_CASE(dragged_at_every_fourth_step_then_all) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = WalkedArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.EditPose(hg, 2);
+    CHECK_TRUE(G()->PoseEditing() == 2);
+    CHECK_TRUE(SS.poseWalk.dragStride == 4);
+    const int steps = G()->PoseSteps(), kmin = SS.posePreview.firstStep,
+              count = (int)SS.posePreview.flags.size(), nearS = 2 * steps;
+    CHECK_TRUE(steps >= 8 && count > 4 * steps);
+    std::vector<uint64_t> before = SS.posePreview.frameSolve;
+    auto everyFourth = [&](int j) {
+        int k = j + kmin;
+        return j == 0 || j == count - 1 || (k >= nearS - 1 && k <= nearS + 2) ||
+               ((k % steps) + steps) % steps % 4 == 0;
+    };
+
+    // Dragged, with time enough for each walk at once.
+    SS.poseWalk.sliceMs = 1000000;
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = arm.tip;
+    SK.GetEntity(arm.tip)->PointForceTo(PointAt(arm.tip).Plus(Vector::From(0.5, -0.5, 0)));
+    SS.MarkGroupDirty(hg);
+    SS.poseWalk.nextWalk = 0;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved());
+    CHECK_FALSE(SS.poseWalk.inProgress);
+    // And to be walked again, all of it, once the drag's done.
+    CHECK_TRUE(SS.poseWalk.dirty);
+    int skipped = 0, walked = 0;
+    for(int j = 0; j < count; j++) {
+        bool skip = SS.posePreview.flags[j] == SolveSpaceUI::POSE_SAMPLE_SKIPPED,
+             asBefore = !skip && SS.posePreview.frameSolve[j] == before[j];
+        if(SS.PoseSampleEdited(j)) CHECK_FALSE(asBefore);
+        if(asBefore) continue;
+        CHECK_TRUE(skip == !everyFourth(j));
+        CHECK_TRUE(SS.posePreview.frames[j].empty() == skip);
+        if(skip) {
+            skipped++;
+        } else {
+            walked++;
+        }
+    }
+    CHECK_TRUE(walked > 0 && skipped > 2 * walked);
+    // Held there, nothing changed, not walked again till it's let go: timed
+    // as walked, the moves aren't out of date, as if they were.
+    std::vector<uint64_t> held = SS.posePreview.frameSolve;
+    SS.poseWalk.nextWalk = 0;
+    SS.UpdatePoseWalk(1000000);
+    CHECK_TRUE(SS.poseWalk.dirty);
+    CHECK_TRUE(SS.posePreview.frameSolve == held);
+
+    // Walked at every step, with nothing changed, those found while only some
+    // were are found again, from the step before, not taken as they were.
+    std::vector<uint64_t> dragged = SS.posePreview.frameSolve;
+    std::vector<int> draggedFlags = SS.posePreview.flags;
+    SS.poseWalk.dragStride = 1;
+    SS.poseWalk.dirty = SS.poseWalk.posesChanged = true;
+    SS.poseWalk.nextWalk = 0;
+    SS.UpdatePoseWalk(1000000);
+    SS.poseWalk.dragStride = 4;
+    CHECK_FALSE(SS.poseWalk.inProgress);
+    for(int j = 0; j < count; j++) {
+        CHECK_TRUE(SS.posePreview.flags[j] != SolveSpaceUI::POSE_SAMPLE_SKIPPED);
+        if(draggedFlags[j] != SolveSpaceUI::POSE_SAMPLE_SKIPPED && dragged[j] != before[j]) {
+            CHECK_TRUE(SS.posePreview.frameSolve[j] != dragged[j]);
+        }
+    }
+
+    // Let go: every step walked, and shown.
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_FALSE(SS.poseWalk.inProgress || SS.poseWalk.dirty);
+    for(int j = 0; j < count; j++) {
+        CHECK_TRUE(SS.posePreview.flags[j] != SolveSpaceUI::POSE_SAMPLE_SKIPPED);
+        CHECK_FALSE(SS.posePreview.frames[j].empty());
+    }
+    // Just as walked afresh.
+    std::vector<Vector> path = SS.posePreview.paths[0];
+    std::vector<int> flags = SS.posePreview.flags;
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.posePreview.flags == flags);
+    for(int j = 0; j < count; j++) {
+        CHECK_TRUE(SS.posePreview.paths[0][j].Minus(path[j]).Magnitude() < 1e-9);
+    }
+    SS.poseWalk.sliceMs = 0;
+}
+
 // Switching motion sets while a walk is put off part way, again and again, in
 // any order with the slices and the others shown: once it's all done, what's
 // shown is just what walking the set all at once shows, ghost frames too.

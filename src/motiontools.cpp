@@ -1292,13 +1292,20 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
     };
     auto usable = [&](size_t j) {
         return j < flags.size() && flags[j] != POSE_SAMPLE_FAILED &&
-               flags[j] != POSE_SAMPLE_EXTRAPOLATED;
+               flags[j] != POSE_SAMPLE_EXTRAPOLATED && flags[j] != POSE_SAMPLE_SKIPPED;
+    };
+    // The step before, or past those skipped, as while dragging, the last one
+    // walked.
+    auto before = [&](size_t j) {
+        size_t i = j - 1;
+        while(i > 0 && i < flags.size() && flags[i] == POSE_SAMPLE_SKIPPED) i--;
+        return i;
     };
     // Across a pose that the group arrives at otherwise than it leaves too, as
     // the paths are drawn, in red, since that's to be put right anyway; and
     // the same is flagged where it only arrives off what defines the pose.
     auto joined = [&](size_t j) {
-        return j > 0 && usable(j - 1) && frames[j].size() == frames[j - 1].size();
+        return j > 0 && usable(before(j)) && frames[j].size() == frames[before(j)].size();
     };
     std::vector<std::pair<Point2d, Point2d>> lines;
     std::vector<std::array<Point2d, 3>> triangles;
@@ -1306,8 +1313,9 @@ void SolveSpaceUI::SweptOutline(const std::vector<std::vector<std::pair<Vector, 
         if(!usable(j)) continue;
         for(const auto &piece : frames[j]) lines.push_back({ flat(piece.first), flat(piece.second) });
         if(!joined(j)) continue;
+        const auto &from = frames[before(j)];
         for(size_t k = 0; k < frames[j].size(); k++) {
-            Point2d a0 = flat(frames[j - 1][k].first), b0 = flat(frames[j - 1][k].second),
+            Point2d a0 = flat(from[k].first), b0 = flat(from[k].second),
                     a1 = flat(frames[j][k].first), b1 = flat(frames[j][k].second);
             triangles.push_back({ a0, b0, b1 });
             triangles.push_back({ a0, b1, a1 });
@@ -1650,7 +1658,8 @@ int SolveSpaceUI::PreviewBodies(const std::vector<std::vector<std::pair<Vector, 
     std::vector<size_t> steps;
     for(size_t j = 0; j < frames.size(); j++) {
         if(j < flags.size() && flags[j] != POSE_SAMPLE_FAILED &&
-           flags[j] != POSE_SAMPLE_EXTRAPOLATED && told(j) && curvePieces[j].size() == curves) {
+           flags[j] != POSE_SAMPLE_EXTRAPOLATED && flags[j] != POSE_SAMPLE_SKIPPED && told(j) &&
+           curvePieces[j].size() == curves) {
             steps.push_back(j);
         }
     }

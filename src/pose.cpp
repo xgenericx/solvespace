@@ -1678,8 +1678,11 @@ struct WalkCache {
     std::vector<int>                        printAt, editedAt;
     // Which of the lines and curves moved, and so are drawn at each step.
     std::vector<char>                       curveMoves;
-    // And which solve each step is of, a number of its own for each.
+    // And which solve each step is of, a number of its own for each; and
+    // which were solved while only some steps were, as while dragging, from
+    // further back than the step before.
     std::vector<uint64_t>                   solveAt;
+    std::vector<char>                       coarseAt;
     std::vector<int>                        flags;
     std::vector<std::vector<Vector>>        paths;
     std::vector<std::vector<WalkPieces>>    curveAt;
@@ -1715,6 +1718,26 @@ bool SolveSpaceUI::PoseSampleEdited(size_t j) {
     if(k >= lastK) return moveEdited(n - 2);
     if(k % steps == 0) return moveEdited(k / steps - 1) || moveEdited(k / steps);
     return moveEdited((k - 1) / steps);
+}
+
+// Of what's found at each step from the first pose, those at steps skipped, as
+// between the nearest either side that weren't.
+static double Between(double a, double b, double t) { return a + (b - a) * t; }
+static Vector Between(Vector a, Vector b, double t) { return a.Plus(b.Minus(a).ScaledBy(t)); }
+template<typename T>
+static void FillSkippedSteps(std::vector<T> *at, const std::vector<char> &skipped, int kmin) {
+    auto isSkipped = [&](int k) {
+        int j = k - kmin;
+        return j >= 0 && j < (int)skipped.size() && skipped[j];
+    };
+    int last = -1;
+    for(int k = 0; k < (int)at->size(); k++) {
+        if(isSkipped(k)) continue;
+        for(int m = last + 1; last >= 0 && m < k; m++) {
+            (*at)[m] = Between((*at)[last], (*at)[k], (double)(m - last) / (k - last));
+        }
+        last = k;
+    }
 }
 
 void SolveSpaceUI::ForgetPoseWalkCache() {
@@ -2404,9 +2427,19 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             *b = k / steps;
         }
     };
+    // While the group's own walk is dragged, of the steps to be solved again,
+    // only every so many of each move, and those at its poses, so that the
+    // paths follow the drag that much more often; all found again once it's
+    // done. Not for a push, which asks how much is kept to at every step.
+    const int stride = (own && budget > 0 && previewing && Dragging() && !prodCollect.on)
+                       ? max(1, poseWalk.dragStride) : 1;
     auto reusable = [&](int k) {
         int j = k - kmin;
         if(!sameShape || walkCache.printAt[j] < 0) return false;
+        // Nor, walking every step, one solved while only some were.
+        if(stride == 1 && j < (int)walkCache.coarseAt.size() && walkCache.coarseAt[j]) {
+            return false;
+        }
         if(roughly) return true;
         if(!reuse || walkCache.printAt[j] != printNow) return false;
         int a, b;
@@ -2455,13 +2488,31 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // From the first pose, back to before it, if S is, and then on from it;
     // or from where S is, either way.
     int kstart = anchored ? 0 : max(kmin, min(kmax, (int)floor(s0 * steps + 1e-9)));
+    // Which are walked, with a stride: but always the ends, where it starts,
+    // and those either side of S, which a drag is told from.
+    const int nearS = (int)floor(s0 * steps + 1e-9);
+    auto walkedAt = [&](int k) {
+        if(stride <= 1 || k == kmin || k == kmax || k == kstart) return true;
+        if(k >= nearS - 1 && k <= nearS + 2) return true;
+        return ((k % steps) + steps) % steps % stride == 0;
+    };
+    std::vector<char> skipped(count, 0);
     auto walk = [&](int k, bool forward) {
         int j = k - kmin, before = forward ? k - 1 : k + 1;
+        // Going on from the last step found, past any skipped.
+        while(before >= kmin && before <= kmax && skipped[before - kmin]) {
+            before += forward ? -1 : 1;
+        }
         if(reusable(k)) {
             reused(k);
             paramsAt[j] = walkCache.params[j];
             known[j] = wasReused[j] = 1;
             solveOf[j] = walkCache.solveAt[j];
+            return;
+        }
+        if(!walkedAt(k)) {
+            skipped[j] = 1;
+            posePreview.flags[j] = POSE_SAMPLE_SKIPPED;
             return;
         }
         // Each step goes on from the one before, so once one is put off, all
@@ -2596,9 +2647,12 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         return *here;
     };
     bool stale = false;
+    std::vector<char> coarseAt(count, 0);
     for(int k = kmin; k <= kmax; k++) {
         int j = k - kmin;
         if(!known[j]) continue;
+        coarseAt[j] = wasReused[j] ? (j < (int)walkCache.coarseAt.size() && walkCache.coarseAt[j])
+                                   : (stride > 1);
         if(!wasReused[j]) {
             printAt[j] = keepNow(&prints, &printFrom, &walkCache.prints, printNow, print,
                                  &printHere);
@@ -2621,6 +2675,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     walkCache.editeds = std::move(editeds);
     walkCache.printAt = std::move(printAt);
     walkCache.solveAt = solveOf;
+    walkCache.coarseAt = std::move(coarseAt);
     walkCache.editedAt = std::move(editedAt);
     walkCache.flags = posePreview.flags;
     walkCache.paths = posePreview.paths;
@@ -2674,7 +2729,8 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 if(walkCache.curveMoves[i]) posePreview.curves.push_back(curves[i]);
             }
             for(int j = 0; j < count; j++) {
-                if(!known[j]) continue;
+                // And those skipped as not there, rather than as they were.
+                if(!known[j] && !skipped[j]) continue;
                 posePreview.flags[j] = flagsSoFar[j];
                 for(size_t i = 0; i < points.size(); i++) posePreview.paths[i][j] = pathsSoFar[i][j];
                 Pieces &frame = posePreview.frames[j];
@@ -2699,9 +2755,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         poseWalk.dirty = true;
         return;
     }
-    // Done with some of it found as it was before, while dragging: found
-    // again, once that's done.
-    if(stale) poseWalk.dirty = true;
+    // Done with some of it found as it was before, while dragging, or only
+    // some of the steps: found again, all of it, once that's done.
+    const bool anySkipped = std::find(skipped.begin(), skipped.end(), 1) != skipped.end();
+    if(stale || anySkipped) poseWalk.dirty = true;
     // Where everything is at each pose, for one whose that isn't kept yet,
     // as from a file from before it was: as the moves have it, now.
     if(own && P < 0 && !stale && !Dragging()) {
@@ -2788,7 +2845,14 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // each from all that the walk found the steps of the moves either side
     // from, with the values of the poses edited, if either is a move into or
     // out of one; and from where it found everything at the pose, by which
-    // solve found it there, or else from where everything is.
+    // solve found it there, or else from where everything is. With steps
+    // skipped, timed by what they capture as between those either side, till
+    // they're all found: as it was, the moves would seem out of date at every
+    // step of the drag, walked again and again.
+    if(anySkipped) {
+        for(std::vector<double> &at : capturedAt) FillSkippedSteps(&at, skipped, kmin);
+        for(std::vector<Vector> &at : capturedPointsAt) FillSkippedSteps(&at, skipped, kmin);
+    }
     UpdatePoseTiming(hg, steps, capturedAt, capturedPointsAt);
     std::vector<PoseBlendFrom> blendFrom(n);
     for(int at = 1; at + 1 < n; at++) {
@@ -2910,6 +2974,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         const Pieces &first = curveAt[i][0];
         bool moves = false;
         for(int j = 1; j < count && !moves; j++) {
+            if(skipped[j]) continue;
             const Pieces &at = curveAt[i][j];
             if(at.size() != first.size()) {
                 moves = true;

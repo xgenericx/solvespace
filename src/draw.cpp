@@ -1051,7 +1051,10 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
         Canvas::hStroke hcsFrameEditedBeyond = canvas->GetStroke(strokeFrame);
         const std::vector<int> &flags = SS.posePreview.flags;
         for(size_t j = 0; j < SS.posePreview.frames.size() && j < flags.size(); j++) {
-            if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
+            if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED ||
+               flags[j] == SolveSpaceUI::POSE_SAMPLE_SKIPPED) {
+                continue;
+            }
             bool beyond = (flags[j] == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED),
                  edited = SS.PoseSampleEdited(j);
             if((part == PreviewPart::STILL && edited) || (part == PreviewPart::EDITED && !edited)) {
@@ -1113,7 +1116,10 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
                tv = camera.projUp.WithMagnitude(3 / camera.scale);
         for(const std::vector<Vector> &path : SS.posePreview.paths) {
             for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
-                if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED) continue;
+                if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED ||
+                   flags[j] == SolveSpaceUI::POSE_SAMPLE_SKIPPED) {
+                    continue;
+                }
                 Canvas::hStroke hcs = SS.PoseSampleEdited(j) ? hcsEdited : hcsPath;
                 canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcs);
                 canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcs);
@@ -1138,12 +1144,19 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     strokeSingular.color = RgbaColor::FromFloat(1.0f, 0.55f, 0.0f);
     Canvas::hStroke hcsSingular = canvas->GetStroke(strokeSingular);
     for(const std::vector<Vector> &path : SS.posePreview.paths) {
+        // Each piece from the step before, or past those skipped, as while
+        // dragging, from the last one walked.
+        size_t last = 0;
         for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
-            int a = flags[j - 1], b = flags[j];
-            bool edited = SS.PoseSampleEdited(j - 1) && SS.PoseSampleEdited(j);
+            if(flags[j] == SolveSpaceUI::POSE_SAMPLE_SKIPPED) continue;
+            size_t i = last;
+            last = j;
+            if(flags[i] == SolveSpaceUI::POSE_SAMPLE_SKIPPED) continue;
+            int a = flags[i], b = flags[j];
+            bool edited = SS.PoseSampleEdited(i) && SS.PoseSampleEdited(j);
             // A piece that goes to or from a step of the moves being edited
             // changes with them.
-            bool changes = SS.PoseSampleEdited(j - 1) || SS.PoseSampleEdited(j);
+            bool changes = SS.PoseSampleEdited(i) || SS.PoseSampleEdited(j);
             if((part == PreviewPart::STILL && changes) ||
                (part == PreviewPart::EDITED && !changes)) {
                 continue;
@@ -1161,7 +1174,7 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
                       b == SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED) {
                 hcs = edited ? hcsEditedBeyond : hcsBeyond;
             }
-            canvas->DrawLine(path[j - 1], path[j], hcs);
+            canvas->DrawLine(path[i], path[j], hcs);
         }
     }
     // And where moves are blended, the path taken through the blend, cutting

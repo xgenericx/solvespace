@@ -1092,6 +1092,10 @@ public:
         int                 sliceSteps;
         int64_t             sliceMs;
         Platform::TimerRef  slice;
+        // While dragging, of the steps to be solved again, only every so many
+        // of each move, and those at its poses, the rest found once the drag
+        // is done; or every one, if 1.
+        int                 dragStride = 4;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    pointsAt;
         // How near the solve was to losing rank at each step, from the first
@@ -1119,10 +1123,11 @@ public:
     // The paths of some points as their group goes along its moves, a sample
     // at each step, each one OK, EXTRAPOLATED beyond the poses, FAILED to
     // solve, or at a pose where the group arrives differently from how it
-    // leaves.
+    // leaves; or SKIPPED, not walked yet, as while dragging only some are.
     enum {
         POSE_SAMPLE_OK = 0, POSE_SAMPLE_EXTRAPOLATED = 1, POSE_SAMPLE_FAILED = 2,
-        POSE_SAMPLE_MISMATCH = 3, POSE_SAMPLE_PAST_LIMIT = 4, POSE_SAMPLE_NEAR_SINGULAR = 5
+        POSE_SAMPLE_MISMATCH = 3, POSE_SAMPLE_PAST_LIMIT = 4, POSE_SAMPLE_NEAR_SINGULAR = 5,
+        POSE_SAMPLE_SKIPPED = 6
     };
     // And at each sample, the lines and curves of the group that move, as
     // pairs of the ends of short lines, to show the whole sketch as it goes.
