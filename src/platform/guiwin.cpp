@@ -5,6 +5,7 @@
 //-----------------------------------------------------------------------------
 #include "config.h"
 #include "solvespace.h"
+#include <set>
 // Include after solvespace.h to avoid identifier clashes.
 #include <windows.h>
 #include <windowsx.h>
@@ -280,22 +281,72 @@ public:
         return hTimerWnd;
     }
 
+    // Those that are, and of them, those to go off as soon as a window's been
+    // drawn.
+    static std::set<TimerImplWin32 *> &Live() {
+        static std::set<TimerImplWin32 *> live;
+        return live;
+    }
+    static std::vector<TimerImplWin32 *> &AfterFrame() {
+        static std::vector<TimerImplWin32 *> afterFrame;
+        return afterFrame;
+    }
+
+    TimerImplWin32() {
+        Live().insert(this);
+    }
+
     static void CALLBACK TimerFunc(HWND hwnd, UINT msg, UINT_PTR event, DWORD time) {
         sscheck(KillTimer(WindowHandle(), event));
 
         TimerImplWin32 *timer = (TimerImplWin32*)event;
+        timer->NotAfterFrame();
         if(timer->onTimeout) {
             timer->onTimeout();
         }
     }
 
+    void NotAfterFrame() {
+        auto &afterFrame = AfterFrame();
+        afterFrame.erase(std::remove(afterFrame.begin(), afterFrame.end(), this), afterFrame.end());
+    }
+
     void RunAfter(unsigned milliseconds) override {
+        NotAfterFrame();
         // FIXME(platform/gui): use SetCoalescableTimer when it's available (8+)
         sscheck(SetTimer(WindowHandle(), (UINT_PTR)this,
                          milliseconds, &TimerImplWin32::TimerFunc));
     }
 
+    // As soon as the next frame's drawn, by any window, rather than at the next
+    // tick of the system's timer, which is a sixtieth of a second or so, at
+    // least, after it's asked; that was as long again as playing a move takes
+    // to solve each frame. Or then, if no window's drawn by then.
+    void RunAfterNextFrame() override {
+        sscheck(SetTimer(WindowHandle(), (UINT_PTR)this, 16, &TimerImplWin32::TimerFunc));
+        auto &afterFrame = AfterFrame();
+        if(std::find(afterFrame.begin(), afterFrame.end(), this) == afterFrame.end()) {
+            afterFrame.push_back(this);
+        }
+    }
+
+    // A window's been drawn: those waiting for it go off, unless gone since;
+    // and any asked for again then, after the next.
+    static void FrameDrawn() {
+        std::vector<TimerImplWin32 *> due;
+        std::swap(due, AfterFrame());
+        for(TimerImplWin32 *timer : due) {
+            if(!Live().count(timer)) continue;
+            KillTimer(WindowHandle(), (UINT_PTR)timer);
+            if(timer->onTimeout) {
+                timer->onTimeout();
+            }
+        }
+    }
+
     ~TimerImplWin32() {
+        Live().erase(this);
+        NotAfterFrame();
         // FIXME(platform/gui): there's a race condition here--WM_TIMER messages already
         // posted to the queue are not removed, so this destructor is at most "best effort".
         KillTimer(WindowHandle(), (UINT_PTR)this);
@@ -779,6 +830,7 @@ public:
 #endif
                 }
                 EndPaint(window->hWindow, &ps);
+                TimerImplWin32::FrameDrawn();
                 break;
             }
 

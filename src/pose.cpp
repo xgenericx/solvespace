@@ -1191,7 +1191,17 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
             posePlay.time = 0;
             atEnd = true;
         }
-        if(!MovePoseToTime(posePlay.group, posePlay.time)) {
+        // With the Jacobian found as the equations are evaluated, as the walk
+        // finds it, rather than each derivative written out, which is most of
+        // a solve; the same, but sooner.
+        const bool byAD = sys.jacobianByAD;
+        sys.jacobianByAD = true;
+        bool moved = MovePoseToTime(posePlay.group, posePlay.time);
+        sys.jacobianByAD = byAD;
+        // Which made everything again just now, as it was asked to; not again
+        // after, which would only draw the sketch again, as it is.
+        scheduledGenerateAll = false;
+        if(!moved) {
             StopPosePlay();
             Error(_("Stopped playing at S = %.3f, where the sketch can't be solved."),
                   SK.GetGroup(posePlay.group)->poseS);
@@ -1206,7 +1216,8 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
             }
         }
         ScheduleShowTW();
-        posePlay.timer->RunAfter(15);
+        // And the next as soon as this one's drawn, not a while after.
+        posePlay.timer->RunAfterNextFrame();
     };
     posePlay.timer->RunAfterNextFrame();
     ScheduleShowTW();

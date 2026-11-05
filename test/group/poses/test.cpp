@@ -3022,6 +3022,45 @@ TEST_CASE(blend_is_smooth) {
     CHECK_TRUE(fabs(tr.value[i][0] - 60) > 0.1);
 }
 
+// Played a frame at a time, as the timer goes off: each to where the moves
+// have it at the time played to, through the blend too, just as moving there
+// puts it; solved with the Jacobian as the equations are evaluated, which is
+// put back as it was; and the sketch made only by the frame, with nothing
+// left to make it again after, which drew it again as it was, every frame.
+TEST_CASE(played_a_frame_at_a_time) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseBlend[1] = 1;
+    Retime();
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    SS.posePlay.speed = 1;
+    SS.posePlay.loop = false;
+    SS.TogglePosePlay(hg);
+    CHECK_TRUE(SS.posePlay.playing && SS.posePlay.timer);
+    std::vector<std::pair<double, Vector>> played;
+    int frames = 0;
+    while(SS.posePlay.playing && frames < 200) {
+        // A tenth of a second on.
+        SS.posePlay.lastMillis -= 100;
+        SS.posePlay.timer->onTimeout();
+        frames++;
+        CHECK_FALSE(SS.sys.jacobianByAD);
+        CHECK_FALSE(SS.scheduledGenerateAll);
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(Near(PointAt(arm.tip), Reach(Get(arm.shoulderAngle)->valA,
+                                                Get(arm.elbowAngle)->valA, 10, 8)));
+        played.push_back({ SS.posePlay.time, PointAt(arm.tip) });
+    }
+    CHECK_TRUE(frames > 30 && frames < 200 && !SS.posePlay.playing);
+    // From where it started, as it was played.
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    for(const auto &frame : played) {
+        CHECK_TRUE(SS.MovePoseToTime(hg, frame.first));
+        CHECK_TRUE(PointAt(arm.tip).Equals(frame.second, 1e-12));
+    }
+}
+
 // Played to a time in the blend, the group is held there by the joints, at
 // what the blend says; and moving S lets go of it.
 TEST_CASE(blend_holds_by_the_joints) {
