@@ -1194,10 +1194,13 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
         // With the Jacobian found as the equations are evaluated, as the walk
         // finds it, rather than each derivative written out, which is most of
         // a solve; the same, but sooner.
-        const bool byAD = sys.jacobianByAD;
+        // And each rigid body solved for as its frame, its points placed by it.
+        const bool byAD = sys.jacobianByAD, byRigid = sys.placeByRigid;
         sys.jacobianByAD = true;
+        sys.placeByRigid = poseWalk.byRigid;
         bool moved = MovePoseToTime(posePlay.group, posePlay.time);
         sys.jacobianByAD = byAD;
+        sys.placeByRigid = byRigid;
         // Which made everything again just now, as it was asked to; not again
         // after, which would only draw the sketch again, as it is.
         scheduledGenerateAll = false;
@@ -1582,10 +1585,12 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
     bool editDrag = g && g->poseEditDrag, sFree = g && g->poseSFree;
     poseWalk.walking = true;
     sys.jacobianByAD = poseWalk.byAD;
+    sys.placeByRigid = poseWalk.byRigid;
     sys.findConditioning = (poseWalk.singularBelow > 0);
     WalkPoseMoves(budget, /*own=*/true);
     sys.findConditioning = false;
     sys.jacobianByAD = false;
+    sys.placeByRigid = false;
     poseWalk.walking = false;
     // What it solved last is freed with the rest, and not to be solved again.
     sys.canSolveAgain = false;
@@ -3206,10 +3211,12 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     poseWalk.inProgress = false;
     poseWalk.walking = true;
     sys.jacobianByAD = poseWalk.byAD;
+    sys.placeByRigid = poseWalk.byRigid;
     sys.findConditioning = (poseWalk.singularBelow > 0);
     WalkPoseMoves(/*budget=*/0);
     sys.findConditioning = false;
     sys.jacobianByAD = false;
+    sys.placeByRigid = false;
     poseWalk.walking = false;
     sys.canSolveAgain = false;
 

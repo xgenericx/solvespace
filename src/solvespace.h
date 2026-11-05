@@ -107,8 +107,10 @@ public:
         // has been assigned to; these are exceptions for variables:
         VAR_SUBSTITUTED      = 10000,
         VAR_DOF_TEST         = 10001,
+        VAR_PLACED           = 10002,
         // and for equations:
-        EQ_SUBSTITUTED       = 20000
+        EQ_SUBSTITUTED       = 20000,
+        EQ_PLACED            = 20001
     };
 
     // The system Jacobian matrix
@@ -214,6 +216,22 @@ public:
     bool                            jacobianByAD = false;
     ExprJacobian                    adJacobian;
     std::vector<ExprJacobian::Entry> adEntries;
+
+    // Whether each point that a rigid body places is taken out of the solve,
+    // written in the equations as where the body's frame puts it, from the
+    // two points that the frame is of, and found from them after: so that a
+    // body of many points is solved for as its frame alone, the same, with
+    // the same freedoms. As while the moves are walked or played; not while
+    // anything's dragged, or what's free found, as that weighs how a free
+    // body moves by its frame rather than by all its points.
+    bool                            placeByRigid = false;
+    struct Placed {
+        Param   *param;
+        Expr    *at;
+    };
+    std::vector<Placed>             placed;
+    void PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap);
+    void PutPlaced();
 
     void Clear();
 };
@@ -1072,8 +1090,10 @@ public:
         int                 blendsSolved;
         bool                quickly = true;
         // And whether the solves find the Jacobian from the equations as
-        // they're evaluated, unless that's turned off, to compare.
+        // they're evaluated, unless that's turned off, to compare; and each
+        // rigid body as its frame, its points placed by it, the same.
         bool                byAD = true;
+        bool                byRigid = true;
         bool                dirty;
         bool                hold;
         bool                posesChanged;

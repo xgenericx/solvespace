@@ -550,3 +550,358 @@ TEST_CASE(fully_dimensioned) {
     CHECK_TRUE(SS.MakeRigid({ held.entity(0) }));
     CHECK_TRUE(SS.FullyDimension({ held.entity(0) }) == -1);
 }
+
+// An arm of two links through three poses, its first link carrying a bracket,
+// two more lines and an arc, all one rigid body with it: made so before its
+// poses are taught, or after, in pose mode, when the poses have the bracket,
+// lines and arc where they were drawn, not on the link. The tip's path
+// previewed.
+struct RigidArm {
+    hRequest    base, link1, link2, arc;
+    hConstraint shoulder, elbow;
+};
+static RigidArm MakeRigidArm(bool rigidFirst) {
+    StubUndoMenus();
+    Clear();
+    RigidArm a;
+    a.base = AddLine(Vector::From(-10, 0, 0), Vector::From(0, 0, 0));
+    a.link1 = AddLine(Vector::From(0, 0, 0), Vector::From(10, 0, 0));
+    a.link2 = AddLine(Vector::From(10, 0, 0), Vector::From(18, 0, 0));
+    hRequest bracket = AddLine(Vector::From(4, 0.5, 0), Vector::From(6, 3, 0)),
+             side = AddLine(Vector::From(2, -1, 0), Vector::From(3, -3, 0)),
+             tab = AddLine(Vector::From(7, 1, 0), Vector::From(8, -1, 0));
+    a.arc = SS.GW.AddRequest(Request::Type::ARC_OF_CIRCLE, /*rememberForUndo=*/false);
+    SK.GetEntity(a.arc.entity(1))->PointForceTo(Vector::From(5, -2, 0));
+    SK.GetEntity(a.arc.entity(2))->PointForceTo(Vector::From(7, -2, 0));
+    SK.GetEntity(a.arc.entity(3))->PointForceTo(Vector::From(5, 0, 0));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, a.base.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    Constraint::ConstrainCoincident(a.base.entity(2), a.link1.entity(1));
+    Constraint::ConstrainCoincident(a.link1.entity(2), a.link2.entity(1));
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, a.link1.entity(1), a.link1.entity(2), {}, {}, 10);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, a.link2.entity(1), a.link2.entity(2), {}, {}, 8);
+    a.shoulder = AddConstraint(Constraint::Type::ANGLE, {}, {}, a.base.entity(0), a.link1.entity(0), 0);
+    a.elbow = AddConstraint(Constraint::Type::ANGLE, {}, {}, a.link1.entity(0), a.link2.entity(0), 0);
+    SK.GetConstraint(a.shoulder)->ModifyToSatisfy();
+    SK.GetConstraint(a.elbow)->ModifyToSatisfy();
+    Regenerate();
+    for(hConstraint hc : { a.shoulder, a.elbow }) {
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(hc);
+        Constraint::MenuConstrain(Command::JOINT_ANGLE);
+        Regenerate();
+    }
+    hGroup hg = SS.GW.activeGroup;
+    std::vector<hEntity> body = { a.link1.entity(0), bracket.entity(0), side.entity(0),
+                                  tab.entity(0), a.arc.entity(0) };
+    if(rigidFirst) SS.MakeRigid(body);
+    double shoulder[3] = { 10, 60, 120 }, elbow[3] = { 20, 40, 60 };
+    for(int i = 0; i < 3; i++) {
+        SetValue(a.shoulder, shoulder[i]);
+        SetValue(a.elbow, elbow[i]);
+        SS.TeachPose(hg, i);
+    }
+    SS.SetPoseMode(hg, true);
+    if(!rigidFirst) SS.MakeRigid(body);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(a.link2.entity(2));
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    return a;
+}
+
+// Where each of the group's points is at each step, as walked, and what was
+// found of the moves; walked afresh, with the body's points placed by its
+// frame or not.
+struct Walked {
+    std::vector<std::vector<Vector>>    at;
+    std::vector<int>                    flags, dof, mismatch;
+};
+static Walked WalkPlaced(bool placed) {
+    SS.poseWalk.byRigid = placed;
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    SS.poseWalk.byRigid = true;
+    return { SS.poseWalk.pointsAt, SS.posePreview.flags, SS.poseWalk.segmentDof,
+             SS.poseWalk.mismatch };
+}
+// How far apart the same point at the same step is, at most, of two walks; and
+// how many were compared.
+static double MostApart(const Walked &a, const Walked &b, int *compared) {
+    double most = 0;
+    *compared = 0;
+    for(size_t i = 0; i < a.at.size() && i < b.at.size(); i++) {
+        for(size_t k = 0; k < a.at[i].size() && k < b.at[i].size(); k++) {
+            Vector p = a.at[i][k], q = b.at[i][k];
+            if(!std::isfinite(p.x) || !std::isfinite(q.x)) continue;
+            most = std::max(most, p.Minus(q).Magnitude());
+            (*compared)++;
+        }
+    }
+    return most;
+}
+
+// Walked, each point of the body placed where its frame puts it, rather than
+// solved for: the same at every step, to the solver's tolerance, with the
+// same freedoms, flags and mismatches, and the arc an arc all along; solved
+// for with two unknowns fewer for each point placed, the arc's end too. But
+// not while anything's dragged, as that would weigh how the body moves by its
+// frame alone.
+TEST_CASE(walked_with_its_points_placed_by_its_frame) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
+    CHECK_TRUE(Solved());
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.poseWalk.byRigid && !SS.sys.placeByRigid);
+    size_t params = 0;
+    auto unknowns = [&](bool placed, int *dof) {
+        SS.sys.placeByRigid = placed;
+        SS.SolveGroup(hg, /*andFindFree=*/false);
+        SS.sys.placeByRigid = false;
+        *dof = G()->solved.dof;
+        params = SS.sys.placed.size();
+        return SS.sys.mat.n;
+    };
+    int dofFull, dofPlaced;
+    int full = unknowns(false, &dofFull), placed = unknowns(true, &dofPlaced);
+    CHECK_TRUE(Solved());
+    // Of the body's eleven points, all but the two its frame is of, each of
+    // its two coordinates; the arc's end too.
+    CHECK_TRUE(params == 2 * 9);
+    CHECK_TRUE(placed + 2 * 7 <= full);
+    CHECK_TRUE(dofPlaced == dofFull);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    SS.GW.pending.point = a.link2.entity(2);
+    int dragFull = unknowns(false, &dofFull), dragPlaced = unknowns(true, &dofPlaced);
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    SS.GW.pending.point = {};
+    CHECK_TRUE(dragPlaced == dragFull);
+    Regenerate();
+
+    Walked before = WalkPlaced(false), after = WalkPlaced(true);
+    CHECK_TRUE(after.flags == before.flags);
+    CHECK_TRUE(after.dof == before.dof);
+    CHECK_TRUE(after.mismatch == before.mismatch);
+    int compared;
+    CHECK_TRUE(MostApart(before, after, &compared) < 1e-8);
+    CHECK_TRUE(compared > 300);
+    auto indexOf = [&](hEntity he) {
+        const auto &pts = SS.poseWalk.points;
+        return (int)(std::find(pts.begin(), pts.end(), he) - pts.begin());
+    };
+    int c = indexOf(a.arc.entity(1)), s = indexOf(a.arc.entity(2)), e = indexOf(a.arc.entity(3));
+    double worst = 0;
+    int steps = 0;
+    for(size_t k = 0; k < after.at[c].size(); k++) {
+        Vector pc = after.at[c][k];
+        if(!std::isfinite(pc.x)) continue;
+        worst = std::max(worst, fabs(after.at[s][k].Minus(pc).Magnitude() -
+                                     after.at[e][k].Minus(pc).Magnitude()));
+        steps++;
+    }
+    CHECK_TRUE(steps > 30 && worst < 1e-8);
+}
+
+// Played, with the body's points placed by its frame, each frame where moving
+// to its time without that puts everything, as nearly as each is solved; and
+// solved so only for the frame.
+TEST_CASE(played_with_its_points_placed_by_its_frame) {
+    CHECK_LOAD("workplane.slvs");
+    MakeRigidArm(/*rigidFirst=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.MovePoseTo(hg, 0);
+    SS.TogglePosePlay(hg);
+    CHECK_TRUE(SS.posePlay.playing);
+    auto points = [&]() {
+        std::vector<Vector> at;
+        SK.ForEachEntityOf(hg, [&](const Entity &e) {
+            if(e.IsPoint()) at.push_back(e.PointGetNum());
+        });
+        return at;
+    };
+    int frames = 0;
+    double worst = 0;
+    while(SS.posePlay.playing && frames < 60) {
+        SS.posePlay.lastMillis -= 100;
+        SS.posePlay.timer->onTimeout();
+        CHECK_FALSE(SS.sys.placeByRigid);
+        frames++;
+        std::vector<Vector> played = points();
+        SS.MovePoseToTime(hg, SS.posePlay.time);
+        std::vector<Vector> moved = points();
+        for(size_t i = 0; i < played.size() && i < moved.size(); i++) {
+            worst = std::max(worst, played[i].Minus(moved[i]).Magnitude());
+        }
+    }
+    if(SS.posePlay.playing) SS.StopPosePlay();
+    CHECK_TRUE(frames > 5);
+    CHECK_TRUE(worst < LENGTH_EPS);
+}
+
+class NullWindow : public Platform::Window {
+public:
+    double GetPixelDensity() override { return 96; }
+    double GetDevicePixelRatio() override { return 1; }
+    bool IsVisible() override { return true; }
+    void SetVisible(bool visible) override {}
+    void Focus() override {}
+    bool IsFullScreen() override { return false; }
+    void SetFullScreen(bool fullScreen) override {}
+    void SetTitle(const std::string &title) override {}
+    void SetMenuBar(Platform::MenuBarRef menuBar) override {}
+    void GetContentSize(double *width, double *height) override {
+        *width = 800;
+        *height = 600;
+    }
+    void SetMinContentSize(double width, double height) override {}
+    void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void SetCursor(Cursor cursor) override {}
+    void SetTooltip(const std::string &text, double x, double y, double width,
+                    double height) override {}
+    bool IsEditorVisible() override { return false; }
+    void ShowEditor(double x, double y, double fontHeight, double minWidth, bool isMonospace,
+                    const std::string &text) override {}
+    void HideEditor() override {}
+    void SetScrollbarVisible(bool visible) override {}
+    void ConfigureScrollbar(double min, double max, double pageSize) override {}
+    double GetScrollbarPosition() override { return 0; }
+    void SetScrollbarPosition(double pos) override {}
+    void Invalidate() override {}
+};
+
+// The mouse over the sketch, for as long as this lasts: moved, each time as if
+// the window had been painted since, and then what that schedules done, as
+// the window's refresh would; the menus' items that it ticks stood in for.
+class MouseOver {
+public:
+    MouseOver() {
+        SS.GW.window = std::make_shared<NullWindow>();
+        GraphicsWindow &gw = SS.GW;
+        for(Platform::MenuItemRef *item :
+            { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,
+              &gw.explodeMenuItem, &gw.showToolbarMenuItem, &gw.showTextWndMenuItem,
+              &gw.showMotionWndMenuItem, &gw.fullScreenMenuItem, &gw.unitsMmMenuItem,
+              &gw.unitsMetersMenuItem, &gw.unitsInchesMenuItem, &gw.unitsFeetInchesMenuItem,
+              &gw.inWorkplaneMenuItem, &gw.in3dMenuItem, &gw.undoMenuItem, &gw.redoMenuItem }) {
+            if(*item) continue;
+            *item = std::make_shared<NullMenuItem>();
+            stoodIn.push_back(item);
+        }
+    }
+    ~MouseOver() {
+        SS.GW.ClearPending();
+        SS.GW.window = nullptr;
+        for(Platform::MenuItemRef *item : stoodIn) *item = nullptr;
+    }
+    std::vector<Platform::MenuItemRef *> stoodIn;
+    void Move(Point2d p, bool leftDown) {
+        SS.GW.havePainted = true;
+        SS.GW.MouseMoved(p.x, p.y, leftDown, false, false, false, false);
+        SS.Refresh();
+    }
+};
+
+// The middle pose shaped by dragging the tip with the mouse, the paths
+// previewed: walked as it's dragged, at every fourth step, and let go, at
+// every step, with the body's points placed by its frame; the pose where the
+// drag left it.
+static void ShapeWithTheMouse(Test::Helper *helper, const RigidArm &a) {
+    hGroup hg = SS.GW.activeGroup;
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    SS.GW.scale = 20;
+    SS.poseWalk.sliceMs = 1000000;
+    hEntity tip = a.link2.entity(2);
+    Vector from = PointAt(tip);
+    double elbowWas = SK.GetConstraint(a.elbow)->poseValue[1];
+    bool dragged = false, skipped = false;
+    {
+        MouseOver mouse;
+        Point2d head = SS.GW.ProjectPoint(from);
+        mouse.Move(head, false);
+        CHECK_TRUE(SS.GW.hover.entity.v != 0);
+        SS.GW.MouseLeftDown(head.x, head.y, false, false);
+        for(int i = 1; i <= 10; i++) {
+            mouse.Move(head.Plus(Point2d::From(-2 * i, -i)), true);
+            if(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS) dragged = true;
+            for(int f : SS.posePreview.flags) {
+                if(f == SolveSpaceUI::POSE_SAMPLE_SKIPPED) skipped = true;
+            }
+        }
+        Point2d end = head.Plus(Point2d::From(-20, -10));
+        SS.GW.MouseLeftUp(end.x, end.y, false, false);
+        SS.Refresh();
+    }
+    SS.poseWalk.sliceMs = 0;
+    CHECK_TRUE(dragged);
+    CHECK_TRUE(skipped);
+    CHECK_TRUE(Solved());
+    CHECK_FALSE(SS.poseWalk.inProgress || SS.poseWalk.dirty);
+    CHECK_TRUE(PointAt(tip).Minus(from).Magnitude() > 0.5);
+    CHECK_TRUE(fabs(SK.GetConstraint(a.elbow)->poseValue[1] - elbowWas) > 1e-3);
+}
+
+// So shaped, just as walked without the body's points placed.
+TEST_CASE(pose_shaped_with_the_mouse_walked_placed) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
+    ShapeWithTheMouse(helper, a);
+    Walked shown = { SS.poseWalk.pointsAt, SS.posePreview.flags, SS.poseWalk.segmentDof,
+                     SS.poseWalk.mismatch };
+    for(int f : shown.flags) CHECK_TRUE(f != SolveSpaceUI::POSE_SAMPLE_SKIPPED);
+    Walked without = WalkPlaced(false);
+    CHECK_TRUE(without.flags == shown.flags);
+    CHECK_TRUE(without.dof == shown.dof);
+    int compared;
+    CHECK_TRUE(MostApart(shown, without, &compared) < 1e-8);
+    CHECK_TRUE(compared > 300);
+}
+
+// Made rigid after its poses were taught, which have the bracket, the lines
+// and the arc where they were drawn, not on the link; and so shaped with the
+// mouse, then walked: the body keeps its shape at every step, each point
+// placed where its frame puts it; the arc's end too, where the body has it,
+// not across the arc's centre from there, where the arc's radius and the
+// body's hold of its end alone also meet.
+TEST_CASE(walked_in_its_shape_from_poses_taught_before) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/false);
+    CHECK_TRUE(Solved());
+    ShapeWithTheMouse(helper, a);
+    Walked w = WalkPlaced(true);
+    std::vector<hEntity> body;
+    for(const Constraint &c : SK.constraint) {
+        if(c.type != Constraint::Type::RIGID || !c.ptA.v) continue;
+        for(hEntity he : { c.ptA, c.ptB, c.entityA }) {
+            if(std::find(body.begin(), body.end(), he) == body.end()) body.push_back(he);
+        }
+    }
+    CHECK_TRUE(body.size() == 11);
+    std::vector<size_t> at;
+    for(hEntity he : body) {
+        const auto &pts = SS.poseWalk.points;
+        at.push_back((size_t)(std::find(pts.begin(), pts.end(), he) - pts.begin()));
+    }
+    std::vector<double> shape;
+    double worst = 0;
+    int steps = 0;
+    for(size_t k = 0; k < w.at[at[0]].size(); k++) {
+        std::vector<double> d;
+        for(size_t i = 0; i < at.size(); i++) {
+            for(size_t j = i + 1; j < at.size(); j++) {
+                d.push_back(w.at[at[i]][k].Minus(w.at[at[j]][k]).Magnitude());
+            }
+        }
+        if(!std::isfinite(d[0])) continue;
+        if(shape.empty()) shape = d;
+        for(size_t i = 0; i < d.size(); i++) worst = std::max(worst, fabs(d[i] - shape[i]));
+        steps++;
+    }
+    CHECK_TRUE(steps > 30);
+    // As closely as the solve holds the frame's two points apart.
+    CHECK_TRUE(worst < 1e-7);
+}
