@@ -799,6 +799,33 @@ static std::vector<JointAngleWas> JointAnglesNow(hGroup hg) {
     return measured;
 }
 
+// How far, in degrees, the way from turned to the way to, about the joint's
+// axis.
+static double TurnedAbout(const Constraint *c, Vector from, Vector to) {
+    Vector n = (c->workplane == Entity::FREE_IN_3D)
+                   ? SK.GetEntity(c->entityC)->VectorGetNum()
+                   : SK.GetEntity(c->workplane)->Normal()->NormalN();
+    n = n.WithMagnitude(1);
+    return atan2(n.Dot(from.Cross(to)), from.Dot(to) - from.Dot(n) * to.Dot(n)) * 180 / PI;
+}
+
+// Of each joint angle, by its constraint, as it's dragged: where it would be
+// but for each time a drag flipped it over, half way round, as a line held
+// upright flips from one side of its joint to the other; from where it was
+// put other than by dragging, as when a pose is to be edited, or its value is
+// typed. And where the last drag left it, to tell that from. And as the last
+// solve found it, what it was, and which ways the two lines or normals it's
+// between were; not as a drag starts the next solve, with what's dragged
+// where it's dragged to.
+struct JointUnflipped {
+    double  at;
+    double  dragLeft;
+    bool    dragged;
+    double  solved;
+    Vector  a, b;
+};
+static std::map<uint32_t, JointUnflipped> jointsUnflipped;
+
 // After a solve: true if a joint angle that others follow turned whole turns,
 // and so it's to be solved again, for them.
 static bool CountJointTurns(Group *g, const std::vector<JointAngleWas> &measured) {
@@ -810,26 +837,87 @@ static bool CountJointTurns(Group *g, const std::vector<JointAngleWas> &measured
     // from where it was taught; it can't have turned half way round in
     // one solve. That moves nothing, unless others follow it, when solve
     // again, for them.
+    // But while dragged, by how far each of the two lines that it's between
+    // turned, which neither can have turned half way round; but for one that
+    // flipped over, just half way round, as a line held upright flips from
+    // one side of the joint to the other, which way round the geometry can't
+    // tell. That's counted toward where the joint would be unflipped: over
+    // and back, again and again, through drag after drag, it never gains or
+    // loses a turn. Not for what's solved while the drag goes on, as the
+    // moves walked, which aren't where the drag is.
+    bool walking = SS.poseWalk.walking, dragging = SS.Dragging() && !walking;
+    const double FLIP_WITHIN = 1e-3, LEFT_WITHIN = 1e-4;
     bool again = false;
     for(const JointAngleWas &m : measured) {
-        // Only one that measured in this solve, with the equation that
-        // makes it the angle, which the solve wrote, but not the one that
-        // holds it to a value.
-        if(!SS.sys.eq.FindByIdNoOops(m.h.equation(1)) ||
-            SS.sys.eq.FindByIdNoOops(m.h.equation(0))) continue;
         Constraint *c = SK.constraint.FindByIdNoOops(m.h);
         Param *p = c ? SK.param.FindByIdNoOops(c->valP) : NULL;
         if(!p) continue;
-        double from = m.was;
-        if(c->IsPosed()) {
-            double s = c->PoseSValue();
-            int k = (int)floor(s + 0.5);
-            if(fabs(s - k) < 1e-9 && k >= 0 && k < g->PoseCount()) from = c->poseValue[k];
+        Vector a = SK.GetEntity(c->entityA)->VectorGetNum(),
+               b = SK.GetEntity(c->entityB)->VectorGetNum();
+        JointUnflipped *u = NULL;
+        if(dragging) {
+            u = &jointsUnflipped.emplace(m.h.v, JointUnflipped{ m.was, m.was, false, NAN, a, b })
+                     .first->second;
         }
-        double turns = round((p->val - from) / 360);
-        if(turns == 0) continue;
-        p->val -= 360 * turns;
-        if(c->IsJointLeader()) again = true;
+        // Only one that measured in this solve, with the equation that
+        // makes it the angle, which the solve wrote, but not the one that
+        // holds it to a value.
+        if(SS.sys.eq.FindByIdNoOops(m.h.equation(1)) &&
+           !SS.sys.eq.FindByIdNoOops(m.h.equation(0))) {
+            double from = m.was;
+            if(c->IsPosed()) {
+                double s = c->PoseSValue();
+                int k = (int)floor(s + 0.5);
+                if(fabs(s - k) < 1e-9 && k >= 0 && k < g->PoseCount()) from = c->poseValue[k];
+            }
+            double turns = round((p->val - from) / 360);
+            // Dragged, from where the last solve left it.
+            if(u && fabs(u->solved - m.was) < LEFT_WITHIN) {
+                double turnedA = TurnedAbout(c, u->a, a), turnedB = TurnedAbout(c, u->b, b);
+                bool flippedA = fabs(fabs(turnedA) - 180) < FLIP_WITHIN,
+                     flippedB = fabs(fabs(turnedB) - 180) < FLIP_WITHIN;
+                double besides = (flippedB ? 0 : turnedB) - (flippedA ? 0 : turnedA);
+                if(c->jointAngle < 0) besides = -besides;
+                // Of the ways it could be, half a turn either way for each
+                // that flipped, the nearest to where it would be unflipped.
+                double to = m.was + besides, unflipped = u->at + besides, best = INFINITY;
+                int flips = (flippedA ? 1 : 0) + (flippedB ? 1 : 0);
+                for(int k = -flips; k <= flips; k += 2) {
+                    double v = m.was + besides + 180 * k;
+                    if(fabs(v - unflipped) < best) {
+                        best = fabs(v - unflipped);
+                        to = v;
+                    }
+                }
+                turns = round((p->val - to) / 360);
+                u->at = unflipped;
+            } else if(u) {
+                u->at += p->val - 360 * turns - m.was;
+            }
+            if(turns != 0) {
+                p->val -= 360 * turns;
+                if(c->IsJointLeader()) again = true;
+            }
+        } else if(u) {
+            u->at += p->val - m.was;
+        }
+        if(walking) continue;
+        // And where it's left: by the drag, or put otherwise, unless just
+        // where the last drag left it, as solved again once that's let go.
+        if(u) {
+            u->dragLeft = p->val;
+            u->dragged = true;
+        } else {
+            auto it = jointsUnflipped.find(m.h.v);
+            if(it == jointsUnflipped.end() || !it->second.dragged ||
+               fabs(p->val - it->second.dragLeft) > LEFT_WITHIN) {
+                jointsUnflipped[m.h.v] = JointUnflipped{ p->val, p->val, false, p->val, a, b };
+            }
+        }
+        JointUnflipped &s = jointsUnflipped[m.h.v];
+        s.solved = p->val;
+        s.a = a;
+        s.b = b;
     }
     return again;
 }

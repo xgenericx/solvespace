@@ -1091,3 +1091,100 @@ TEST_CASE(motion_set_chosen_with_its_paths_previewed_placed) {
         }
     }
 }
+
+// A short line held upright from the end of a link, its joint with the link
+// measured; a pose shaped by dragging the line's end from above the link's end
+// to below and back, again and again, through drag after drag, with the
+// mouse, the link turning a little too, either way: the line flips over each
+// time, and its joint turns half way round, but never gains or loses a turn,
+// back where it was, but for the link's turning, whenever the line is.
+TEST_CASE(joint_flipped_over_by_dragging_keeps_its_turns) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Clear();
+    hRequest base = AddLine(Vector::From(-10, 0, 0), Vector::From(0, 0, 0)),
+             link = AddLine(Vector::From(0, 0, 0), Vector::From(10, 0, 0)),
+             tool = AddLine(Vector::From(10, 0, 0), Vector::From(10, 2, 0));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, base.entity(i),
+                              Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    Constraint::ConstrainCoincident(base.entity(2), link.entity(1));
+    Constraint::ConstrainCoincident(link.entity(2), tool.entity(1));
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link.entity(1), link.entity(2), {}, {}, 10);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, tool.entity(1), tool.entity(2), {}, {}, 2);
+    AddConstraint(Constraint::Type::VERTICAL, {}, {}, tool.entity(0), {}, 0);
+    hConstraint shoulder =
+                    AddConstraint(Constraint::Type::ANGLE, {}, {}, base.entity(0), link.entity(0), 0),
+                wrist = AddConstraint(Constraint::Type::ANGLE, {}, {}, link.entity(0), tool.entity(0), 0);
+    for(hConstraint hc : { shoulder, wrist }) {
+        SK.GetConstraint(hc)->ModifyToSatisfy();
+        Regenerate();
+        SS.GW.ClearSelection();
+        SS.GW.MakeSelected(hc);
+        Constraint::MenuConstrain(Command::JOINT_ANGLE);
+        Regenerate();
+    }
+    // Measuring, as the line's held upright.
+    SK.GetConstraint(wrist)->reference = true;
+    Regenerate();
+    CHECK_TRUE(Solved());
+    hGroup hg = SS.GW.activeGroup;
+    double shoulderAt[3] = { 10, 40, 70 };
+    for(int i = 0; i < 3; i++) {
+        SetValue(shoulder, shoulderAt[i]);
+        SS.TeachPose(hg, i);
+    }
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    CHECK_TRUE(SK.GetConstraint(wrist)->JointAngleHasParam());
+    auto valueOf = [&](hConstraint hc) { return SK.GetParam(SK.GetConstraint(hc)->valP)->val; };
+    auto upright = [&]() { return PointAt(tool.entity(2)).y > PointAt(tool.entity(1)).y; };
+    CHECK_TRUE(upright());
+    // The wrist as it would be with the line kept upright as the link turns
+    // with the shoulder; and half a turn from that, flipped over.
+    const double wristWas = valueOf(wrist), shoulderWas = valueOf(shoulder);
+    auto value = [&]() { return valueOf(wrist) + (valueOf(shoulder) - shoulderWas); };
+    SS.GW.scale = 20;
+    int flips = 0, moves = 0;
+    bool wasUp = true;
+    auto check = [&]() {
+        bool up = upright();
+        if(up != wasUp) flips++;
+        wasUp = up;
+        double d = value() - wristWas;
+        return up ? fabs(d) < 1e-5 : fabs(fabs(d) - 180) < 1e-5;
+    };
+    {
+        MouseOver mouse;
+        for(int drag = 0; drag < 4; drag++) {
+            Point2d head = SS.GW.ProjectPoint(PointAt(tool.entity(2)));
+            mouse.Move(head, false);
+            CHECK_TRUE(SS.GW.hover.entity == tool.entity(2));
+            SS.GW.MouseLeftDown(head.x, head.y, false, false);
+            // An odd number of times, so that each drag starts the other way.
+            for(int i = 1; i <= 7; i++) {
+                // Over to the other side, a little to one side of the joint
+                // or the other, so that the link turns too, as much each
+                // way, or one way flipping over and the other way back.
+                Vector joint = PointAt(tool.entity(1));
+                const double aside[4] = { 0.3, 3, 3, 1.5 };
+                const bool alternate[4] = { true, true, false, true };
+                double side = upright() ? -3 : 3, by = aside[drag];
+                if(alternate[drag] && upright()) by = -by;
+                mouse.Move(SS.GW.ProjectPoint(joint.Plus(Vector::From(by, side, 0))), true);
+                CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS);
+                CHECK_TRUE(Solved());
+                CHECK_TRUE(check());
+                moves++;
+            }
+            Point2d end = SS.GW.ProjectPoint(PointAt(tool.entity(2)));
+            SS.GW.MouseLeftUp(end.x, end.y, false, false);
+            SS.Refresh();
+            CHECK_TRUE(check());
+        }
+    }
+    CHECK_TRUE(moves == 28);
+    CHECK_TRUE(flips >= 20);
+}
