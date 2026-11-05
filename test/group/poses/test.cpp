@@ -6020,6 +6020,9 @@ TEST_CASE(walked_in_slices_with_a_value_not_a_number) {
     SS.poseWalk.sliceSteps = 0;
     CHECK_TRUE(!SS.poseWalk.inProgress && !SS.poseWalk.dirty);
     CHECK_TRUE(slices > 3 && slices < 200);
+    // Otherwise as == has them: 0 is -0, as it may be found again, so that the
+    // walk isn't started again for that.
+    CHECK_TRUE(SameValues({ 0.0, NAN }, { -0.0, NAN }) && !SameValues({ 1.0 }, { NAN }));
 }
 
 // Switching motion sets while a walk is put off part way, again and again, in

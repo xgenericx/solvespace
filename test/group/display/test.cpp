@@ -239,6 +239,97 @@ TEST_CASE(group_page) {
     CHECK_TRUE(FindRow(tw, " workplane ", " as toolbar ") < 0);
 }
 
+// A window that only counts how often it's to be drawn again.
+class CountedWindow : public Platform::Window {
+public:
+    int drawn = 0;
+    double GetPixelDensity() override { return 96; }
+    double GetDevicePixelRatio() override { return 1; }
+    bool IsVisible() override { return true; }
+    void SetVisible(bool visible) override {}
+    void Focus() override {}
+    bool IsFullScreen() override { return false; }
+    void SetFullScreen(bool fullScreen) override {}
+    void SetTitle(const std::string &title) override {}
+    void SetMenuBar(Platform::MenuBarRef menuBar) override {}
+    void GetContentSize(double *width, double *height) override {
+        *width = 800;
+        *height = 600;
+    }
+    void SetMinContentSize(double width, double height) override {}
+    void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void SetCursor(Cursor cursor) override {}
+    void SetTooltip(const std::string &text, double x, double y, double width,
+                    double height) override {}
+    bool IsEditorVisible() override { return false; }
+    void ShowEditor(double x, double y, double fontHeight, double minWidth, bool isMonospace,
+                    const std::string &text) override {}
+    void HideEditor() override {}
+    void SetScrollbarVisible(bool visible) override {}
+    void ConfigureScrollbar(double min, double max, double pageSize) override {}
+    double GetScrollbarPosition() override { return 0; }
+    void SetScrollbarPosition(double pos) override {}
+    void Invalidate() override { drawn++; }
+};
+
+// The mouse moved along the group's page, over plain text, then along a link
+// to a request, and off it: the sketch drawn again only as what's hovered in
+// it changes, and the page only as the link underlined does. Each was drawn
+// again at every character crossed, which for a large sketch, as often as
+// the mouse moved, left too little time for anything else.
+TEST_CASE(hovered_along_the_page) {
+    CHECK_LOAD("workplane.slvs");
+    PageShown page;
+    Two t = Setup();
+    ShowGroupPage(t.a);
+    TextWindow *tw = &SS.TW;
+    int r = -1, c0 = -1;
+    for(int i = 0; i < tw->rows && r < 0; i++) {
+        for(int j = 0; j < TextGridWindow::MAX_COLS; j++) {
+            if(tw->meta[i][j].h == &TextWindow::ScreenHoverRequest) {
+                r = i;
+                c0 = j;
+                break;
+            }
+        }
+    }
+    CHECK_TRUE(r >= 0 && c0 >= 3);
+    int c1 = c0;
+    while(c1 + 1 < TextGridWindow::MAX_COLS && tw->meta[r][c1 + 1].link &&
+          tw->meta[r][c1 + 1].data == tw->meta[r][c0].data) {
+        c1++;
+    }
+    CHECK_TRUE(c1 >= c0 + 2);
+    hRequest hr = { tw->meta[r][c0].data };
+
+    auto sketch = std::make_shared<CountedWindow>(), browser = std::make_shared<CountedWindow>();
+    Platform::WindowRef wasSketch = SS.GW.window, wasBrowser = tw->window;
+    SS.GW.window = sketch;
+    tw->window = browser;
+    tw->scrollPos = 0;
+    auto over = [&](int c) {
+        tw->MouseEvent(/*leftClick=*/false, /*leftDown=*/false,
+                       TextGridWindow::LEFT_MARGIN + (c + 0.5) * TextGridWindow::CHAR_WIDTH_,
+                       (tw->top[r] + 1) * (TextGridWindow::LINE_HEIGHT / 2));
+    };
+    over(0);
+    sketch->drawn = browser->drawn = 0;
+    over(1);
+    over(2);
+    CHECK_TRUE(sketch->drawn == 0 && browser->drawn == 0);
+    over(c0);
+    CHECK_TRUE(SS.GW.hover.entity.v == hr.entity(0).v);
+    CHECK_TRUE(sketch->drawn == 1 && browser->drawn == 1);
+    for(int c = c0 + 1; c <= c1; c++) over(c);
+    CHECK_TRUE(sketch->drawn == 1 && browser->drawn == 1);
+    over(1);
+    CHECK_TRUE(SS.GW.hover.IsEmpty());
+    CHECK_TRUE(sketch->drawn == 2 && browser->drawn == 2);
+    SS.GW.window = wasSketch;
+    tw->window = wasBrowser;
+}
+
 // Saved with the group, and only if set; loaded as they were.
 TEST_CASE(saved) {
     CHECK_LOAD("workplane.slvs");

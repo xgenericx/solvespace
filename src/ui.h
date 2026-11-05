@@ -309,11 +309,14 @@ public:
     std::string PadToColumns(const std::string &str, int cols);
 
     // Painting: the canvas, set up for the window; the text on it; and then
-    // done. And which row and column of the text is at a point.
+    // done. And which row and column of the text is at a point; and the link
+    // underlined, with the mouse at a row and column, as where it starts, or
+    // -1 if none is.
     bool StartPaint(UiCanvas *uiCanvas, double *width, double *height);
     void PaintText(UiCanvas *uiCanvas, double width);
     void FinishPaint();
     bool RowColAt(double x, double y, int *r, int *c);
+    int UnderlinedAt(int r, int c) const;
 
     struct {
         int     halfRow;

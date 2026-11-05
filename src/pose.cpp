@@ -1216,7 +1216,8 @@ void SolveSpaceUI::TogglePosePlay(hGroup hg) {
             }
         }
         ScheduleShowTW();
-        // And the next as soon as this one's drawn, not a while after.
+        // And the next once this one's drawn, at the timer's next tick, not
+        // 15 ms on, which may be the tick after.
         posePlay.timer->RunAfterNextFrame();
     };
     posePlay.timer->RunAfterNextFrame();
@@ -2380,12 +2381,12 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // changed, as when going on with a walk put off part way. And while
     // dragging, going on with one, whatever was found, whatever has changed
     // since, but how the walk is made up: found again once it's done, after.
-    bool sameShape = walkCache.valid && SameBits(walkCache.shape, shape) &&
+    bool sameShape = walkCache.valid && SameValues(walkCache.shape, shape) &&
                      walkCache.printAt.size() == (size_t)count;
     auto versionOf = [](const std::vector<std::vector<double>> &kept,
                         const std::vector<double> &v) {
         for(size_t i = 0; i < kept.size(); i++) {
-            if(SameBits(kept[i], v)) return (int)i;
+            if(SameValues(kept[i], v)) return (int)i;
         }
         return -1;
     };

@@ -1210,6 +1210,18 @@ void TextGridWindow::PaintText(UiCanvas *uiCanvas, double width) {
     }
 }
 
+// As PaintText finds it, from the left of its run: row and column together.
+int TextGridWindow::UnderlinedAt(int r, int c) const {
+    if(r < 0 || r >= MAX_ROWS || c < 0 || c >= MAX_COLS) return -1;
+    const auto &item = meta[r][c];
+    if(!item.link || item.link == 'n') return -1;
+    while(c > 0 && meta[r][c-1].link && meta[r][c-1].f == item.f &&
+                   meta[r][c-1].data == item.data) {
+        c--;
+    }
+    return r * MAX_COLS + c;
+}
+
 void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
     using Platform::Window;
 
@@ -1264,11 +1276,13 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
         }
     }
 
-    if((!ps.Equals(&(SS.GW.hover))) ||
-        prevHoveredRow != hoveredRow ||
-        prevHoveredCol != hoveredCol)
-    {
+    // The sketch drawn again only if what's hovered in it has changed, and
+    // this only if the link underlined has: not at each character the mouse
+    // crosses, which drew a large sketch again as often as the mouse moved.
+    if(!ps.Equals(&(SS.GW.hover))) {
         SS.GW.Invalidate();
+    }
+    if(UnderlinedAt(prevHoveredRow, prevHoveredCol) != UnderlinedAt(hoveredRow, hoveredCol)) {
         window->Invalidate();
     }
 }

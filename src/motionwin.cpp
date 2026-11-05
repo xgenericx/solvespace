@@ -1062,10 +1062,14 @@ void MotionWindow::MouseEvent(bool isClick, bool leftDown, double x, double y) {
         }
     }
 
-    if(!ps.Equals(&(SS.GW.hover)) || prevHoveredRow != hoveredRow ||
-       prevHoveredCol != hoveredCol) {
+    // As the Property Browser: the sketch drawn again only if what's hovered
+    // in it has changed, and this only if the link underlined has.
+    if(!ps.Equals(&(SS.GW.hover))) {
         SS.GW.Invalidate();
-        if(window) window->Invalidate();
+    }
+    if(window &&
+       UnderlinedAt(prevHoveredRow, prevHoveredCol) != UnderlinedAt(hoveredRow, hoveredCol)) {
+        window->Invalidate();
     }
 }
 

@@ -1316,7 +1316,7 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
             }
         }
         PoseBlendSolved once, *kept = from ? &poseBlendsSolved[at] : &once;
-        if(!from || kept->key.empty() || !SameBits(kept->key, key)) {
+        if(!from || kept->key.empty() || !SameValues(kept->key, key)) {
             if(putOff) {
                 putOffAny = true;
                 continue;
