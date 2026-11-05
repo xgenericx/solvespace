@@ -662,8 +662,10 @@ TEST_CASE(walked_with_its_points_placed_by_its_frame) {
     size_t params = 0;
     auto unknowns = [&](bool placed, int *dof) {
         SS.sys.placeByRigid = placed;
+        SS.poseWalk.byRigid = placed;
         SS.SolveGroup(hg, /*andFindFree=*/false);
         SS.sys.placeByRigid = false;
+        SS.poseWalk.byRigid = true;
         *dof = G()->solved.dof;
         params = SS.sys.placed.size();
         return SS.sys.mat.n;
@@ -771,7 +773,9 @@ TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     };
     for(hParam hp : CarriedParams(a)) SK.GetParam(hp)->val += 4;
     std::vector<double> off = values();
+    SS.poseWalk.byRigid = false;
     SS.SolveGroup(hg, /*andFindFree=*/false);
+    SS.poseWalk.byRigid = true;
     CHECK_TRUE(Solved());
     std::vector<double> without = values();
 
@@ -806,7 +810,9 @@ TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     Vector centre = PointAt(a.arc.entity(1)), was = PointAt(end);
     SK.GetEntity(end)->PointForceTo(centre.ScaledBy(2).Minus(was));
     std::vector<double> across = values();
+    SS.poseWalk.byRigid = false;
     SS.SolveGroup(hg, /*andFindFree=*/false);
+    SS.poseWalk.byRigid = true;
     CHECK_TRUE(Solved());
     CHECK_TRUE(PointAt(end).Minus(was).Magnitude() > 3);
     put(across);
@@ -1187,4 +1193,48 @@ TEST_CASE(joint_flipped_over_by_dragging_keeps_its_turns) {
     }
     CHECK_TRUE(moves == 28);
     CHECK_TRUE(flips >= 20);
+}
+
+// Taken along the moves otherwise than walked or played, as when scrubbed
+// along the plots, or stepped: solved with the body's points placed by its
+// frame all the same, each time; and just where it is without placing.
+TEST_CASE(moved_along_the_moves_placed) {
+    CHECK_LOAD("workplane.slvs");
+    MakeRigidArm(/*rigidFirst=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    bool solvedAll = true;
+    auto goAlong = [&](bool placed, size_t *fewest) {
+        SS.poseWalk.byRigid = placed;
+        std::vector<Vector> at;
+        *fewest = SIZE_MAX;
+        auto here = [&]() {
+            solvedAll = solvedAll && Solved();
+            *fewest = std::min(*fewest, SS.sys.placed.size());
+            SK.ForEachEntityOf(hg, [&](const Entity &e) {
+                if(e.IsPoint()) at.push_back(e.PointGetNum());
+            });
+        };
+        for(int i = 0; i <= 16; i++) {
+            solvedAll = SS.MovePoseTo(hg, 2.0 * i / 16) && solvedAll;
+            here();
+        }
+        for(int i = 0; i < 3; i++) {
+            SS.StepPose(hg, -1);
+            here();
+        }
+        SS.poseWalk.byRigid = true;
+        return at;
+    };
+    size_t placedAlways, placedNever;
+    std::vector<Vector> solved = goAlong(false, &placedNever),
+                        placed = goAlong(true, &placedAlways);
+    CHECK_TRUE(solvedAll);
+    CHECK_TRUE(placedNever == 0);
+    CHECK_TRUE(placedAlways == 2 * 9);
+    CHECK_TRUE(solved.size() == placed.size() && solved.size() > 100);
+    double worst = 0;
+    for(size_t i = 0; i < solved.size() && i < placed.size(); i++) {
+        worst = std::max(worst, solved[i].Minus(placed[i]).Magnitude());
+    }
+    CHECK_TRUE(worst < 1e-8);
 }
