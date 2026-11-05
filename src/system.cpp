@@ -830,9 +830,15 @@ static Expr *WithPlaced(Expr *e, const std::unordered_map<uint32_t, Expr *> &at)
 // way the arc goes there, the arc holding it from its centre: where the body
 // has it, all of it, if the body places all of the arc, and then without the
 // arc's own equation, which holds of itself. Not a point that a frame is of,
-// of this body or another, nor one dragged.
+// of this body or another, nor one dragged. And only where each body is in its
+// shape, as any solve leaves it: not from where a pose taught before the body
+// was made as it is has its points, far from where its frame puts them, which
+// the solve may not find its way from with them placed there at once. Then
+// solved as they are, and placed in the next solve, from where that leaves
+// them.
 void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
     placed.clear();
+    unshaped.clear();
     auto solvedAs = [&](hParam hp) -> Param * {
         auto it = subMap.find(hp);
         return (it != subMap.end()) ? it->second : param.FindByIdNoOops(hp);
@@ -913,6 +919,7 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
         drop(c.h.equation(1));
     }
     // And an arc's end, with its centre and its start of the same body.
+    std::set<Param *> ends;
     for(const ConstraintBase &c : SK.constraint) {
         if(c.group != g->h || !isBodyPoint(c) || notPlaced.count(c.ptB.v)) continue;
         if(c.ptA == c.entityA || c.entityC.v == 0) continue;
@@ -944,17 +951,43 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
         at[v->h.v] = y;
         u->tag = v->tag = VAR_PLACED;
         bodyOf[u] = bodyOf[v] = c.ptB.v;
+        ends.insert(u);
+        ends.insert(v);
         drop(c.h.equation(0));
         arcEq->tag = EQ_PLACED;
     }
     if(at.empty()) return;
+    // Each body in its shape by its points but its arcs' ends, which a solve
+    // without them placed may leave across the centre, and placing puts right.
+    std::vector<Placed> would, held;
+    for(Param &p : param) {
+        if(p.tag != VAR_PLACED) continue;
+        would.push_back({ &p, at[p.h.v]->DeepCopyWithParamsAsPointers(&param, &(SK.param)) });
+        if(!ends.count(&p)) held.push_back(would.back());
+    }
+    if(!PlacedInShape(held)) {
+        unshaped = std::move(held);
+        for(Param &p : param) {
+            if(p.tag == VAR_PLACED) p.tag = 0;
+        }
+        for(Equation &e : eq) {
+            if(e.tag == EQ_PLACED) e.tag = 0;
+        }
+        return;
+    }
     for(Equation &e : eq) {
         if(e.tag == 0) e.e = WithPlaced(e.e, at);
     }
-    for(Param &p : param) {
-        if(p.tag != VAR_PLACED) continue;
-        placed.push_back({ &p, at[p.h.v]->DeepCopyWithParamsAsPointers(&param, &(SK.param)) });
+    placed = std::move(would);
+}
+
+// Whether each of those points is where its body's frame puts it, as closely
+// as a solve leaves it.
+bool System::PlacedInShape(const std::vector<Placed> &points) {
+    for(const Placed &pl : points) {
+        if(!(fabs(pl.at->Eval() - pl.param->val) <= LENGTH_EPS)) return false;
     }
+    return true;
 }
 
 // Each point placed by its body, where the solve has left its frame.
@@ -996,6 +1029,8 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     }
     // And the points that rigid bodies place, written as where they're placed.
     placed.clear();
+    unshaped.clear();
+    placeAgain = false;
     if(placeByRigid && !andFindFree && !forceDofCheck && segments.empty()) {
         bool dragging = false;
         for(hParam hp : dragged) {
@@ -1066,6 +1101,10 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     // System solved correctly, so write the new values back in to the
     // main parameter table: with the points placed where they are.
     PutPlaced();
+    // Or not placed, the bodies out of their shapes, which they're now in: to
+    // be solved again with them placed, from here, as the solves after will
+    // be.
+    placeAgain = rankOk && !unshaped.empty() && PlacedInShape(unshaped);
     for(auto &p : param) {
         auto it = subMap.find(p.h);
         double val = it == subMap.end() ? p.val : it->second->val;
@@ -1243,6 +1282,8 @@ void System::Clear() {
     eq.Clear();
     dragged.clear();
     placed.clear();
+    unshaped.clear();
+    placeAgain = false;
     mat.A.num.setZero();
     mat.A.sym.setZero();
 }

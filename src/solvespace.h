@@ -230,7 +230,13 @@ public:
         Expr    *at;
     };
     std::vector<Placed>             placed;
+    // Or where they would have been, when the bodies weren't in their shapes,
+    // and so the points weren't placed; and whether, as solved, they now are,
+    // to be solved again, placed.
+    std::vector<Placed>             unshaped;
+    bool                            placeAgain = false;
     void PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap);
+    static bool PlacedInShape(const std::vector<Placed> &points);
     void PutPlaced();
 
     void Clear();

@@ -881,6 +881,10 @@ bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<dou
         }
 
         bool again = CountJointTurns(g, measured);
+        // Or its rigid bodies brought into their shapes, without their points
+        // placed, which they now are, from here; and as the solves after it,
+        // along a move, start from it.
+        again = again || sys.placeAgain;
 
         // And a place on a spline that went out of the segment it was solved
         // for as is solved for again.

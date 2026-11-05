@@ -557,7 +557,7 @@ TEST_CASE(fully_dimensioned) {
 // lines and arc where they were drawn, not on the link. The tip's path
 // previewed.
 struct RigidArm {
-    hRequest    base, link1, link2, arc;
+    hRequest    base, link1, link2, arc, bracket, side, tab;
     hConstraint shoulder, elbow;
 };
 static RigidArm MakeRigidArm(bool rigidFirst) {
@@ -570,6 +570,9 @@ static RigidArm MakeRigidArm(bool rigidFirst) {
     hRequest bracket = AddLine(Vector::From(4, 0.5, 0), Vector::From(6, 3, 0)),
              side = AddLine(Vector::From(2, -1, 0), Vector::From(3, -3, 0)),
              tab = AddLine(Vector::From(7, 1, 0), Vector::From(8, -1, 0));
+    a.bracket = bracket;
+    a.side = side;
+    a.tab = tab;
     a.arc = SS.GW.AddRequest(Request::Type::ARC_OF_CIRCLE, /*rememberForUndo=*/false);
     SK.GetEntity(a.arc.entity(1))->PointForceTo(Vector::From(5, -2, 0));
     SK.GetEntity(a.arc.entity(2))->PointForceTo(Vector::From(7, -2, 0));
@@ -703,6 +706,133 @@ TEST_CASE(walked_with_its_points_placed_by_its_frame) {
         steps++;
     }
     CHECK_TRUE(steps > 30 && worst < 1e-8);
+}
+
+// The parameters of the points that the arm's first link carries: of the
+// bracket, the two lines and the arc.
+static std::vector<hParam> CarriedParams(const RigidArm &a) {
+    std::vector<hParam> params;
+    for(hRequest hr : { a.bracket, a.side, a.tab, a.arc }) {
+        for(int i = 1; i <= 3; i++) {
+            Entity *pt = SK.entity.FindByIdNoOops(hr.entity(i));
+            if(!pt || !pt->IsPoint()) continue;
+            params.push_back(pt->param[0]);
+            params.push_back(pt->param[1]);
+        }
+    }
+    return params;
+}
+
+// The bracket, the lines and the arc off the link in the first pose, as it was
+// taught, as if taught before the body was made as it is; which the moves
+// start from. How many of their parameters were moved.
+static int MoveOffInFirstPose(const RigidArm &a) {
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    std::vector<hParam> carried = CarriedParams(a);
+    int moved = 0;
+    for(auto &kept : g->poseConfig[g->PoseRoot(0)]) {
+        for(hParam hp : carried) {
+            if(hp.v != kept.first) continue;
+            kept.second += 4;
+            moved++;
+        }
+    }
+    return moved;
+}
+
+// From where the body's points are far from where its frame puts them, as a
+// pose taught before the body was made as it is has them: solved as they are,
+// not placed, as with them placed there at once the solve may not find its
+// way; which brings the body into its shape, and then solved again, placed,
+// from there. Just as solved without placing. And from where the body is in
+// its shape but for its arc's end, across the arc's centre from where the
+// body has it, where a solve without placing leaves it: placed all the same,
+// and put where the body has it.
+TEST_CASE(solved_from_out_of_its_shape_then_placed) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
+    CHECK_TRUE(Solved());
+    hGroup hg = SS.GW.activeGroup;
+    auto values = []() {
+        std::vector<double> at;
+        for(const Param &p : SK.param) at.push_back(p.val);
+        return at;
+    };
+    auto put = [](const std::vector<double> &at) {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = at[i++];
+    };
+    auto apart = [](const std::vector<double> &x, const std::vector<double> &y) {
+        double most = 0;
+        for(size_t i = 0; i < x.size() && i < y.size(); i++) {
+            most = std::max(most, fabs(x[i] - y[i]));
+        }
+        return most;
+    };
+    for(hParam hp : CarriedParams(a)) SK.GetParam(hp)->val += 4;
+    std::vector<double> off = values();
+    SS.SolveGroup(hg, /*andFindFree=*/false);
+    CHECK_TRUE(Solved());
+    std::vector<double> without = values();
+
+    // Not placed, from there, the body's points but its arc's end out of
+    // shape; then in it.
+    put(off);
+    SS.WriteEqSystemForGroup(hg);
+    SS.sys.placeByRigid = true;
+    int dof;
+    List<hConstraint> bad = {};
+    SolveResult how = SS.sys.Solve(G(), &dof, &bad, /*andFindBad=*/false,
+                                   /*andFindFree=*/false, /*forceDofCheck=*/false);
+    SS.sys.placeByRigid = false;
+    bad.Clear();
+    Platform::FreeAllTemporary();
+    CHECK_TRUE(how == SolveResult::OKAY);
+    CHECK_TRUE(SS.sys.placed.empty());
+    CHECK_TRUE(SS.sys.unshaped.size() == 2 * 8);
+    CHECK_TRUE(SS.sys.placeAgain);
+    // So, as the group's solved, again, placed.
+    put(off);
+    SS.sys.placeByRigid = true;
+    SS.SolveGroup(hg, /*andFindFree=*/false);
+    SS.sys.placeByRigid = false;
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(SS.sys.placed.size() == 2 * 9);
+    CHECK_FALSE(SS.sys.placeAgain);
+    CHECK_TRUE(apart(values(), without) < 1e-8);
+
+    // Its arc's end across the centre.
+    hEntity end = a.arc.entity(3);
+    Vector centre = PointAt(a.arc.entity(1)), was = PointAt(end);
+    SK.GetEntity(end)->PointForceTo(centre.ScaledBy(2).Minus(was));
+    std::vector<double> across = values();
+    SS.SolveGroup(hg, /*andFindFree=*/false);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(PointAt(end).Minus(was).Magnitude() > 3);
+    put(across);
+    SS.sys.placeByRigid = true;
+    SS.SolveGroup(hg, /*andFindFree=*/false);
+    SS.sys.placeByRigid = false;
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(SS.sys.placed.size() == 2 * 9);
+    CHECK_TRUE(PointAt(end).Minus(was).Magnitude() < 1e-8);
+}
+
+// The moves walked from a first pose taught with the body out of the shape it
+// now has: every step solved, the body's points placed, just as walked
+// without placing.
+TEST_CASE(walked_placed_from_a_pose_taught_out_of_its_shape) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
+    CHECK_TRUE(MoveOffInFirstPose(a) == 2 * 9);
+    Walked without = WalkPlaced(false), with = WalkPlaced(true);
+    for(int f : with.flags) CHECK_TRUE(f != SolveSpaceUI::POSE_SAMPLE_FAILED);
+    CHECK_TRUE(with.flags == without.flags);
+    CHECK_TRUE(with.dof == without.dof);
+    CHECK_TRUE(with.mismatch == without.mismatch);
+    int compared;
+    CHECK_TRUE(MostApart(with, without, &compared) < 1e-8);
+    CHECK_TRUE(compared > 300);
 }
 
 // Played, with the body's points placed by its frame, each frame where moving
@@ -911,4 +1041,53 @@ TEST_CASE(walked_in_its_shape_from_poses_taught_before) {
     CHECK_TRUE(steps > 30);
     // As closely as the solve holds the frame's two points apart.
     CHECK_TRUE(worst < 1e-7);
+}
+
+// With the paths previewed, another motion set chosen in the property browser,
+// whose first pose was taught with the body out of the shape it now has: its
+// moves walked as with a window, in slices, as the window's timer and refresh
+// go on with them, and all of it shown, every step, each with its ghost frame,
+// the body's points placed; just as walked without placing. And so again,
+// back and forth.
+TEST_CASE(motion_set_chosen_with_its_paths_previewed_placed) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    CHECK_TRUE(G()->activeMotionSet == 1);
+    CHECK_TRUE(MoveOffInFirstPose(a) == 2 * 9);
+    MouseOver mouse;
+    auto choose = [&](int i) {
+        TextWindow::ScreenMotionSet('s', TextWindow::PoseLink(hg, i));
+        SS.Refresh();
+        int slices = 0;
+        while(SS.poseWalk.dirty && SS.poseWalk.slice && slices < 1000) {
+            SS.poseWalk.slice->onTimeout();
+            SS.Refresh();
+            slices++;
+        }
+        return slices;
+    };
+    for(int round = 0; round < 2; round++) {
+        for(int i : { 0, 1 }) {
+            choose(i);
+            CHECK_TRUE(G()->activeMotionSet == i);
+            CHECK_FALSE(SS.poseWalk.dirty || SS.poseWalk.inProgress);
+            CHECK_TRUE(SS.posePreview.group == hg);
+            Walked shown = { SS.poseWalk.pointsAt, SS.posePreview.flags, SS.poseWalk.segmentDof,
+                             SS.poseWalk.mismatch };
+            CHECK_TRUE(shown.flags.size() > 30);
+            for(int f : shown.flags) {
+                CHECK_TRUE(f != SolveSpaceUI::POSE_SAMPLE_FAILED &&
+                           f != SolveSpaceUI::POSE_SAMPLE_SKIPPED);
+            }
+            for(const auto &frame : SS.posePreview.frames) CHECK_FALSE(frame.empty());
+            Walked without = WalkPlaced(false);
+            CHECK_TRUE(without.flags == shown.flags);
+            CHECK_TRUE(without.dof == shown.dof);
+            int compared;
+            CHECK_TRUE(MostApart(shown, without, &compared) < 1e-8);
+            CHECK_TRUE(compared > 300);
+        }
+    }
 }
