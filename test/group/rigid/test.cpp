@@ -806,9 +806,8 @@ public:
 };
 
 // The middle pose shaped by dragging the tip with the mouse, the paths
-// previewed: walked as it's dragged, at every fourth step, and let go, at
-// every step, with the body's points placed by its frame; the pose where the
-// drag left it.
+// previewed: walked as it's dragged, and let go, at every step, with the
+// body's points placed by its frame; the pose where the drag left it.
 static void ShapeWithTheMouse(Test::Helper *helper, const RigidArm &a) {
     hGroup hg = SS.GW.activeGroup;
     SS.EditPose(hg, 1);
@@ -819,6 +818,7 @@ static void ShapeWithTheMouse(Test::Helper *helper, const RigidArm &a) {
     Vector from = PointAt(tip);
     double elbowWas = SK.GetConstraint(a.elbow)->poseValue[1];
     bool dragged = false, skipped = false;
+    int walkedWhole = 0;
     {
         MouseOver mouse;
         Point2d head = SS.GW.ProjectPoint(from);
@@ -827,10 +827,16 @@ static void ShapeWithTheMouse(Test::Helper *helper, const RigidArm &a) {
         SS.GW.MouseLeftDown(head.x, head.y, false, false);
         for(int i = 1; i <= 10; i++) {
             mouse.Move(head.Plus(Point2d::From(-2 * i, -i)), true);
-            if(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS) dragged = true;
+            if(SS.GW.pending.operation != GraphicsWindow::Pending::DRAGGING_POINTS) continue;
+            dragged = true;
             for(int f : SS.posePreview.flags) {
                 if(f == SolveSpaceUI::POSE_SAMPLE_SKIPPED) skipped = true;
             }
+            // Each step walked, and shown, while dragged, nothing left for
+            // once it's let go.
+            bool shown = !SS.poseWalk.inProgress && !SS.poseWalk.dirty;
+            for(const auto &frame : SS.posePreview.frames) shown = shown && !frame.empty();
+            if(shown) walkedWhole++;
         }
         Point2d end = head.Plus(Point2d::From(-20, -10));
         SS.GW.MouseLeftUp(end.x, end.y, false, false);
@@ -838,7 +844,8 @@ static void ShapeWithTheMouse(Test::Helper *helper, const RigidArm &a) {
     }
     SS.poseWalk.sliceMs = 0;
     CHECK_TRUE(dragged);
-    CHECK_TRUE(skipped);
+    CHECK_FALSE(skipped);
+    CHECK_TRUE(walkedWhole > 0);
     CHECK_TRUE(Solved());
     CHECK_FALSE(SS.poseWalk.inProgress || SS.poseWalk.dirty);
     CHECK_TRUE(PointAt(tip).Minus(from).Magnitude() > 0.5);

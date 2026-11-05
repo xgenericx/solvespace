@@ -1114,8 +1114,8 @@ public:
         Platform::TimerRef  slice;
         // While dragging, of the steps to be solved again, only every so many
         // of each move, and those at its poses, the rest found once the drag
-        // is done; or every one, if 1.
-        int                 dragStride = 4;
+        // is done; or every one, if 1, as the walk now keeps up with a drag.
+        int                 dragStride = 1;
         std::vector<hEntity>                points;
         std::vector<std::vector<Vector>>    pointsAt;
         // How near the solve was to losing rank at each step, from the first

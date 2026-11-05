@@ -6031,14 +6031,16 @@ TEST_CASE(walked_in_slices_with_a_value_not_a_number) {
 // the drag four times as often, the rest left out, not drawn. Those found as
 // they were are shown as they were, at every step. Let go, every step is
 // walked again, those found while dragging too, and every one is shown, just
-// as walked without the drag.
+// as walked without the drag. Only if asked for: dragged, every step is
+// walked, as when let go.
 TEST_CASE(dragged_at_every_fourth_step_then_all) {
     CHECK_LOAD("workplane.slvs");
     Arm arm = WalkedArm();
     hGroup hg = SS.GW.activeGroup;
     SS.EditPose(hg, 2);
     CHECK_TRUE(G()->PoseEditing() == 2);
-    CHECK_TRUE(SS.poseWalk.dragStride == 4);
+    CHECK_TRUE(SS.poseWalk.dragStride == 1);
+    SS.poseWalk.dragStride = 4;
     const int steps = G()->PoseSteps(), kmin = SS.posePreview.firstStep,
               count = (int)SS.posePreview.flags.size(), nearS = 2 * steps;
     CHECK_TRUE(steps >= 8 && count > 4 * steps);
@@ -6122,6 +6124,7 @@ TEST_CASE(dragged_at_every_fourth_step_then_all) {
         CHECK_TRUE(SS.posePreview.paths[0][j].Minus(path[j]).Magnitude() < 1e-9);
     }
     SS.poseWalk.sliceMs = 0;
+    SS.poseWalk.dragStride = 1;
 }
 
 // Switching motion sets while a walk is put off part way, again and again, in
