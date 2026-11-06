@@ -749,6 +749,10 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
                 menu->AddItem(_("Other Supplementary Angle"),
                     []() { Constraint::MenuConstrain(Command::OTHER_ANGLE); });
             }
+            if(c->CanKeepSense()) {
+                menu->AddItem(_("Flip the Other Way Round"),
+                    []() { Constraint::MenuConstrain(Command::FLIP_WAY_ROUND); });
+            }
         }
         if(gs.constraintLabels > 0 || gs.points > 0) {
             menu->AddItem(_("Snap to Grid"),

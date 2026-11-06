@@ -65,6 +65,7 @@ set(testsuite_SOURCES
     constraint/angle/test.cpp
     constraint/parallel/test.cpp
     constraint/perpendicular/test.cpp
+    constraint/way_round/test.cpp
     constraint/arc_line_tangent/test.cpp
     constraint/cubic_line_tangent/test.cpp
     constraint/curve_curve_tangent/test.cpp

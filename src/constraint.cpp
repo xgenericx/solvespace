@@ -1186,6 +1186,9 @@ void Constraint::MenuConstrain(Command id) {
                 if(c->type == Type::ANGLE) {
                     SS.UndoRemember();
                     c->other = !(c->other);
+                    // Measured from back along the first line, and the other
+                    // way round, which leaves the sketch as it is.
+                    if(c->KeepsSense()) c->sense = -c->sense;
                     c->ModifyToSatisfy();
                     break;
                 }
@@ -1197,6 +1200,24 @@ void Constraint::MenuConstrain(Command id) {
                 }
             }
             Error(_("Must select an angle constraint."));
+            return;
+
+        // A parallel, a perpendicular, or an angle, kept the other way round
+        // from now on: so the sketch is solved that way, the mirror image.
+        case Command::FLIP_WAY_ROUND:
+            if(gs.constraints == 1 && gs.n == 0) {
+                Constraint *c = SK.GetConstraint(gs.constraint[0]);
+                if(c->CanKeepSense()) {
+                    SS.UndoRemember();
+                    if(c->sense == 0) c->sense = c->SenseNow();
+                    c->sense = -c->sense;
+                    SS.MarkGroupDirty(c->group);
+                    break;
+                }
+            }
+            Error(_("Must select a parallel, perpendicular or angle constraint in a "
+                    "workplane, other than a joint angle, to flip the other way "
+                    "round."));
             return;
 
         case Command::JOINT_ANGLE:
@@ -1251,6 +1272,9 @@ void Constraint::MenuConstrain(Command id) {
                         c->valA = 0;
                         c->valP = {};
                     }
+                    // Which way round it's kept taken again, as it is, as a
+                    // plain angle; a joint angle is signed of itself.
+                    c->sense = 0;
                     c->ModifyToSatisfy();
                     SS.MarkGroupDirty(c->group);
                     break;
@@ -1277,6 +1301,8 @@ void Constraint::MenuConstrain(Command id) {
                 if(c->HasLabel() && c->type != Type::COMMENT) {
                     SS.UndoRemember();
                     (c->reference) = !(c->reference);
+                    // Kept the way round it is when it next drives.
+                    c->sense = 0;
                     SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
                     break;
                 }

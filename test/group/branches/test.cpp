@@ -213,11 +213,11 @@ TEST_CASE(triangle_strip_every_arrangement) {
 }
 
 // A four-bar, pinned at its two pivots, its crank set by an angle from the
-// ground: the coupler and rocker can cross over, and with a plain angle,
-// which is the same either side, the crank can fold under the ground too, so
-// with a pivot held there are two flips; as a joint angle, which is signed,
-// just the one. With its crank held, only the crossing; with its rocker held,
-// nothing, since the crank's angle holds the coupler's other end.
+// ground: the coupler and rocker can cross over; but not the crank fold under
+// the ground, whether by a plain angle, which is kept the way round it is, or
+// a joint angle, which is signed, so with a pivot held there's just the one
+// flip. With its crank held, only the crossing; with its rocker held, nothing,
+// since the crank's angle holds the coupler's other end.
 static void FourBar(bool joint, bool crankAngle, Net *net, hRequest *crank, hRequest *rocker) {
     int g1 = net->Place(Vector::From(0, 0, 0)), g2 = net->Place(Vector::From(10, 0, 0)),
         c = net->Place(Vector::From(2, 3.4641016, 0)), r = net->Place(Vector::From(12.5, 7.6, 0));
@@ -250,7 +250,7 @@ TEST_CASE(four_bar_crossed) {
     FourBar(/*joint=*/false, /*crankAngle=*/true, &net, &crank, &rocker);
     CHECK_TRUE(Solved());
     CHECK_TRUE(G()->solved.dof == 0);
-    CHECK_TRUE(Find({ crank.entity(1) }) == 2);
+    CHECK_TRUE(Find({ crank.entity(1) }) == 1);
     CHECK_TRUE(Find({ crank.entity(0) }) == 1);
     CHECK_TRUE(Find({ rocker.entity(0) }) == 0);
 }

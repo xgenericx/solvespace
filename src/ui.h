@@ -177,6 +177,7 @@ enum class Command : uint32_t {
     KEEP_APART,
     KEEP_NOT_INSIDE,
     OTHER_ANGLE,
+    FLIP_WAY_ROUND,
     JOINT_ANGLE,
     REFERENCE,
     EQUAL,

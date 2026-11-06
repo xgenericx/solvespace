@@ -280,6 +280,7 @@ int Expr::Children() const {
         case Op::MINUS:
         case Op::TIMES:
         case Op::DIV:
+        case Op::ATAN2:
             return 2;
 
         case Op::NEGATE:
@@ -363,7 +364,8 @@ static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *then
         case Op::PLUS:
         case Op::MINUS:
         case Op::TIMES:
-        case Op::DIV: {
+        case Op::DIV:
+        case Op::ATAN2: {
             Folded a = CopyFolded(e->a, firstTry, thenTry, memo),
                    b = CopyFolded(e->b, firstTry, thenTry, memo);
             if(a.constant && b.constant) {
@@ -372,6 +374,7 @@ static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *then
                     case Op::PLUS:  v = a.v + b.v; break;
                     case Op::MINUS: v = a.v - b.v; break;
                     case Op::TIMES: v = a.v * b.v; break;
+                    case Op::ATAN2: v = atan2(a.v, b.v); break;
                     default:        v = a.v / b.v; break;
                 }
                 return { NULL, true, v };
@@ -475,6 +478,7 @@ double Expr::Eval() const {
         case Op::MINUS:         return a->Eval() - b->Eval();
         case Op::TIMES:         return a->Eval() * b->Eval();
         case Op::DIV:           return a->Eval() / b->Eval();
+        case Op::ATAN2:         return atan2(a->Eval(), b->Eval());
 
         case Op::NEGATE:        return -(a->Eval());
         case Op::SQRT:          return sqrt(a->Eval());
@@ -509,6 +513,12 @@ Expr *Expr::PartialWrt(hParam p) const {
             da = a->PartialWrt(p);
             db = b->PartialWrt(p);
             return ((da->Times(b))->Minus(a->Times(db)))->Div(b->Square());
+
+        case Op::ATAN2:
+            da = a->PartialWrt(p);
+            db = b->PartialWrt(p);
+            return ((b->Times(da))->Minus(a->Times(db)))->Div(
+                (a->Square())->Plus(b->Square()));
 
         case Op::SQRT:
             return (From(0.5)->Div(a->Sqrt()))->Times(a->PartialWrt(p));
@@ -584,6 +594,7 @@ Expr *Expr::FoldConstants(bool allocCopy, size_t depth) {
         case Op::TIMES:
         case Op::DIV:
         case Op::PLUS:
+        case Op::ATAN2:
             if(depth > 0) {
                 n->a = a->FoldConstants(allocCopy, depth - 1);
                 n->b = b->FoldConstants(allocCopy, depth - 1);
@@ -714,6 +725,7 @@ std::string Expr::Print() const {
         case Op::MINUS:     c = '-'; goto p;
         case Op::TIMES:     c = '*'; goto p;
         case Op::DIV:       c = '/'; goto p;
+        case Op::ATAN2:     return "(atan2 " + a->Print() + " " + b->Print() + ")";
 p:
             return "(" + a->Print() + " " + c + " " + b->Print() + ")";
             break;
@@ -1155,6 +1167,7 @@ void ExprJacobian::Evaluate(std::vector<Entry> *entries) {
                 case Expr::Op::MINUS:       v[i] = v[s.a] - v[s.b]; break;
                 case Expr::Op::TIMES:       v[i] = v[s.a] * v[s.b]; break;
                 case Expr::Op::DIV:         v[i] = v[s.a] / v[s.b]; break;
+                case Expr::Op::ATAN2:       v[i] = atan2(v[s.a], v[s.b]); break;
                 case Expr::Op::NEGATE:      v[i] = -v[s.a]; break;
                 case Expr::Op::SQRT:        v[i] = sqrt(v[s.a]); break;
                 case Expr::Op::SQUARE:      v[i] = v[s.a] * v[s.a]; break;
@@ -1186,6 +1199,12 @@ void ExprJacobian::Evaluate(std::vector<Entry> *entries) {
                     d[s.a] += g / v[s.b];
                     d[s.b] -= g * v[s.a] / (v[s.b] * v[s.b]);
                     break;
+                case Expr::Op::ATAN2: {
+                    double r2 = v[s.a] * v[s.a] + v[s.b] * v[s.b];
+                    d[s.a] += g * v[s.b] / r2;
+                    d[s.b] -= g * v[s.a] / r2;
+                    break;
+                }
                 case Expr::Op::NEGATE:      d[s.a] -= g; break;
                 case Expr::Op::SQRT:        d[s.a] += g * 0.5 / v[i]; break;
                 case Expr::Op::SQUARE:      d[s.a] += g * 2.0 * v[s.a]; break;
@@ -1277,6 +1296,7 @@ void ExprTape::Run() {
             case Expr::Op::MINUS:       r[i] = r[s.a] - r[s.b]; break;
             case Expr::Op::TIMES:       r[i] = r[s.a] * r[s.b]; break;
             case Expr::Op::DIV:         r[i] = r[s.a] / r[s.b]; break;
+            case Expr::Op::ATAN2:       r[i] = atan2(r[s.a], r[s.b]); break;
 
             case Expr::Op::NEGATE:      r[i] = -r[s.a]; break;
             case Expr::Op::SQRT:        r[i] = sqrt(r[s.a]); break;

@@ -163,6 +163,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Keep Apart"),                  Command::KEEP_APART,       0,       KN, mCon   },
 { 1, N_("Keep Not Inside"),             Command::KEEP_NOT_INSIDE,  0,       KN, mCon   },
 { 1, N_("Other S&upplementary Angle"),  Command::OTHER_ANGLE,      'u',     KN, mCon   },
+{ 1, N_("Flip the Other Way Round"),    Command::FLIP_WAY_ROUND,   0,       KN, mCon   },
 { 1, N_("Toggle &Joint Angle"),         Command::JOINT_ANGLE,      S|'u',   KN, mCon   },
 { 1, N_("Toggle R&eference Dim"),       Command::REFERENCE,        'e',     KN, mCon   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },

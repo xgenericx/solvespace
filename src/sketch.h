@@ -1176,6 +1176,17 @@ public:
     // angles still solves the same sketch as the plain angle between the same
     // two vectors.
     int         jointAngle;
+    // Of a parallel, a perpendicular, or an angle that isn't a joint angle,
+    // in a workplane: which way round it's kept, as its equation alone
+    // doesn't say. From the vector of entityA (reversed if other) to that
+    // of entityB about the workplane normal: for a parallel, +1 the same
+    // way, -1 the opposite; for a perpendicular, +1 a quarter turn on, -1
+    // back; for an angle, turned by valA, +1 on, -1 back. So that a solve
+    // from far off, as a motion set is chosen, or a drag jumps, doesn't
+    // leave it the other way, the mirror image, as either solves the
+    // equation; which it now only does the way it's kept. Zero until it's
+    // first solved, from the way it is then, or in a version without it.
+    int         sense;
     // A dimension can follow a joint angle, jointLeader: its value is then
     // jointRatio times the leader's angle, in degrees, plus jointOffset, in the
     // dimension's own units, in place of valA, which is kept up to date with
@@ -1265,6 +1276,19 @@ public:
     // marked for each solve, not saved.
     bool        heldByRigid;
     static void MarkHeldByRigid(hGroup hg);
+    // Whether it can be kept one way round, and is; and the way it is now, as
+    // above. Before each solve, those that can be, and aren't yet, kept the
+    // way they are.
+    bool CanKeepSense() const;
+    bool KeepsSense() const;
+    int SenseNow() const;
+    static void TakeSenses(hGroup hg);
+    // In radians, within (-pi, pi]: how far the vector of entityB is turned
+    // about the workplane normal from that of entityA, reversed if other;
+    // and how far past where the way it's kept has it, turned by an angle
+    // of cosine c and sine s. Zero only there, not half a turn round too.
+    double TurnedNow() const;
+    Expr *TurnedPast(Expr *c, Expr *s) const;
     // Whether it's of the same rigid body as another, and whether it would
     // be held by it, as a dimension of the body's own shape is.
     bool SameRigidBody(const ConstraintBase &c) const;

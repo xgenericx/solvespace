@@ -189,3 +189,63 @@ TEST_CASE(jacobian_by_ad) {
   }
   params.Clear();
 }
+
+// The angle of a point, as atan2 has it, all round: and so its derivatives, as
+// written out, found as it's evaluated, and on a tape, the same; even half a
+// turn round, where the angle jumps from one end of its range to the other,
+// but how it changes doesn't. And of constants, a constant.
+TEST_CASE(atan2_all_round) {
+  ParamList params = {};
+  for(uint32_t i = 1; i <= 2; i++) {
+    Param p = {};
+    p.h.v = 0x40000000 + i;
+    params.Add(&p);
+  }
+  hParam x = { 0x40000001 }, y = { 0x40000002 };
+  Param *px = params.FindById(x), *py = params.FindById(y);
+  Expr *f = Expr::From(y)->Times(Expr::From(2.0))->Atan2(Expr::From(x)->Minus(Expr::From(0.5)));
+  f = f->DeepCopyWithParamsAsPointers(&params, &params);
+  Expr *dx = f->PartialWrt(x), *dy = f->PartialWrt(y);
+  ExprJacobian jacobian;
+  jacobian.AddRow(f, [&](const Param *p) { return (p->h.v == x.v) ? 0 : 1; });
+  ExprTape tape;
+  int at = tape.Add(f);
+  for(int k = 0; k < 24; k++) {
+    double a = 2 * PI * k / 24 + 0.01;
+    for(double r : { 0.3, 2.0 }) {
+      px->val = 0.5 + r * cos(a);
+      py->val = r * sin(a) / 2;
+      double want = atan2(2 * py->val, px->val - 0.5);
+      CHECK_TRUE(fabs(f->Eval() - want) < 1e-12);
+      tape.Run();
+      CHECK_TRUE(EXACT(tape.Value(at) == f->Eval()));
+      // Against the change over a small step either way.
+      double h = 1e-6;
+      for(Param *p : { px, py }) {
+        p->val += h;
+        double up = f->Eval();
+        p->val -= 2 * h;
+        double down = f->Eval();
+        p->val += h;
+        double numeric = (up - down) / (2 * h);
+        double symbolic = ((p == px) ? dx : dy)->Eval();
+        CHECK_TRUE(fabs(numeric - symbolic) < 1e-5 * (1 + fabs(symbolic)));
+      }
+      std::vector<ExprJacobian::Entry> entries;
+      jacobian.Evaluate(&entries);
+      CHECK_TRUE(entries.size() == 2);
+      for(const ExprJacobian::Entry &e : entries) {
+        double symbolic = ((e.col == 0) ? dx : dy)->Eval();
+        CHECK_TRUE(fabs(e.value - symbolic) < 1e-12 * (1 + fabs(symbolic)));
+      }
+    }
+  }
+  // Exactly half a turn round: pi, and turning either way off it, as near.
+  px->val = 0.5 - 1;
+  py->val = 0;
+  CHECK_TRUE(fabs(f->Eval() - PI) < 1e-15);
+  CHECK_TRUE(fabs(dy->Eval() - (-2.0)) < 1e-12);
+  Expr *c = Expr::From(1.0)->Atan2(Expr::From(-1.0))->FoldConstants();
+  CHECK_TRUE(c->op == Expr::Op::CONSTANT && fabs(c->v - 3 * PI / 4) < 1e-15);
+  params.Clear();
+}

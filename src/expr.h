@@ -40,6 +40,9 @@ public:
         MINUS          = 101,
         TIMES          = 102,
         DIV            = 103,
+        // The angle, in radians within (-pi, pi], of the point (b, a): of a
+        // sine a and a cosine b, as atan2(a, b).
+        ATAN2          = 111,
         // Unary ops
         NEGATE         = 104,
         SQRT           = 105,
@@ -70,6 +73,7 @@ public:
     inline Expr *Minus(Expr *b_) { return AnyOp(Op::MINUS, b_); }
     inline Expr *Times(Expr *b_) { return AnyOp(Op::TIMES, b_); }
     inline Expr *Div  (Expr *b_) { return AnyOp(Op::DIV,   b_); }
+    inline Expr *Atan2(Expr *b_) { return AnyOp(Op::ATAN2, b_); }
 
     inline Expr *Negate() { return AnyOp(Op::NEGATE, NULL); }
     inline Expr *Sqrt  () { return AnyOp(Op::SQRT,   NULL); }

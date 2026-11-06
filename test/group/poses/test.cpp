@@ -3158,10 +3158,13 @@ TEST_CASE(blend_same_path_both_ways) {
             CHECK_TRUE(overlap > SS.poseTiming.moves[1].accel * 2);
         }
         CHECK_TRUE(SS.poseTiming.joints.size() == 2);
-        // All the way along, and into the blend, through it, and out.
+        // All the way along, and into the blend, through it, and out: just
+        // inside its ends, which, timed the other way, may round to just
+        // outside, where the curve of the move is as the walk sampled it, a
+        // little off the blend, which is solved.
         std::vector<double> times, inBlend;
         for(int k = 0; k <= 90; k++) times.push_back(forward.total * k / 90);
-        for(double f : { 0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0 }) {
+        for(double f : { 1e-6, 0.1, 0.25, 0.5, 0.75, 0.9, 1 - 1e-6 }) {
             inBlend.push_back(blendStart + f * overlap);
             times.push_back(inBlend.back());
         }

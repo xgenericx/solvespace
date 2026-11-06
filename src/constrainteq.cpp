@@ -883,6 +883,63 @@ void ConstraintBase::MarkHeldByRigid(hGroup hg) {
     }
 }
 
+bool ConstraintBase::CanKeepSense() const {
+    if(workplane == EntityBase::FREE_IN_3D) return false;
+    switch(type) {
+        case Type::PARALLEL:
+        case Type::PERPENDICULAR:   return true;
+        case Type::ANGLE:           return !IsJointAngle();
+        default:                    return false;
+    }
+}
+
+bool ConstraintBase::KeepsSense() const {
+    return sense != 0 && CanKeepSense();
+}
+
+double ConstraintBase::TurnedNow() const {
+    ExprVector a = SK.GetEntity(entityA)->VectorGetExprsInWorkplane(workplane),
+               b = SK.GetEntity(entityB)->VectorGetExprsInWorkplane(workplane);
+    double ax = a.x->Eval(), ay = a.y->Eval(), bx = b.x->Eval(), by = b.y->Eval();
+    if(other && type != Type::PARALLEL) {
+        ax = -ax;
+        ay = -ay;
+    }
+    return atan2(ax * by - ay * bx, ax * bx + ay * by);
+}
+
+// Of the two ways, the one nearer to how it's turned: for an angle, at its
+// value, which may be past a half turn.
+int ConstraintBase::SenseNow() const {
+    double turned = TurnedNow();
+    auto off = [&](double by) { return fabs(remainder(turned - by, 2 * PI)); };
+    if(type == Type::PARALLEL) return (off(0) <= off(PI)) ? 1 : -1;
+    double by = (type == Type::PERPENDICULAR) ? PI / 2 : valA * PI / 180;
+    return (off(by) <= off(-by)) ? 1 : -1;
+}
+
+void ConstraintBase::TakeSenses(hGroup hg) {
+    for(ConstraintBase &c : SK.constraint) {
+        if(c.group != hg || c.sense != 0 || c.reference || !c.CanKeepSense()) continue;
+        c.sense = c.SenseNow();
+    }
+}
+
+// The angle past, as the sine of it over the cosine, each times the lengths of
+// the two vectors, which atan2 takes as they are: so smooth all round, even
+// where it's half a turn past, where its derivative is as anywhere, and so is
+// solved back round from there.
+Expr *ConstraintBase::TurnedPast(Expr *c, Expr *s) const {
+    ExprVector a = SK.GetEntity(entityA)->VectorGetExprsInWorkplane(workplane),
+               b = SK.GetEntity(entityB)->VectorGetExprsInWorkplane(workplane);
+    if(other && type != Type::PARALLEL) a = a.ScaledBy(Expr::From(-1));
+    Expr *cross = (a.x->Times(b.y))->Minus(a.y->Times(b.x)),
+         *dot   = (a.x->Times(b.x))->Plus(a.y->Times(b.y));
+    Expr *sinPast = (cross->Times(c))->Minus(dot->Times(s)),
+         *cosPast = (dot->Times(c))->Plus(cross->Times(s));
+    return sinPast->Atan2(cosPast);
+}
+
 // Whether it only measures, generating no equations: if a drag that shapes a
 // pose leaves it free, and not if that keeps it as it is; or as it would
 // without the drag.
@@ -1075,6 +1132,11 @@ void ConstraintBase::ModifyToSatisfy() {
         }
         double delta = JointAngleMeasured() - from;
         valA = from + delta - 360*round(delta/360);
+    } else if(type == Type::ANGLE && KeepsSense()) {
+        // As it's turned, the way it's kept, and of the values that turn it
+        // so, the nearest to what it was, as it goes round past a half turn.
+        double v = sense * TurnedNow() * 180 / PI;
+        valA = v + 360 * round((valA - v) / 360);
     } else if(type == Type::ANGLE) {
         Vector a = SK.GetEntity(entityA)->VectorGetNum();
         Vector b = SK.GetEntity(entityB)->VectorGetNum();
@@ -2529,6 +2591,17 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
                 return;
             }
 
+            // Turned the way it's kept, by the angle, or a quarter turn.
+            if(KeepsSense()) {
+                if(type == Type::ANGLE) {
+                    Expr *turn = exA->Times(Expr::From(sense * PI / 180));
+                    AddEq(l, TurnedPast(turn->Cos(), turn->Sin()), 0);
+                } else {
+                    AddEq(l, TurnedPast(Expr::From(0.0), Expr::From((double)sense)), 0);
+                }
+                return;
+            }
+
             Expr *c = DirectionCosine(workplane, ae, be);
 
             if(type == Type::ANGLE) {
@@ -2655,6 +2728,9 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             if(workplane == EntityBase::FREE_IN_3D) {
                 ExprVector eq = VectorsParallel3d(a, b, valP);
                 AddEq(l, eq);
+            } else if(KeepsSense()) {
+                // The same way, or turned half round, as it's kept.
+                AddEq(l, TurnedPast(Expr::From((double)sense), Expr::From(0.0)), 0);
             } else {
                 // We use expressions written in workplane csys, so we can assume the workplane
                 // normal is (0, 0, 1). We can write the equation as:

@@ -697,6 +697,8 @@ bool System::NewtonSolve() {
 void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     // What the group's rigid bodies hold anyway, which then only measures.
     ConstraintBase::MarkHeldByRigid(g->h);
+    // And which way round each that can be is kept, for those not kept so yet.
+    ConstraintBase::TakeSenses(g->h);
     // In pose mode, S is fixed where it was put, unless the group is being
     // dragged, when it is left free, so that the drag moves along the moves;
     // except where the drag has reached the first or last pose. Which it is

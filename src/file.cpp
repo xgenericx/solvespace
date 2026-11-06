@@ -392,6 +392,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'c',  "Constraint.other2",        'b',    &(SS.sv.c.other2)             },
     { 'c',  "Constraint.reference",     'b',    &(SS.sv.c.reference)          },
     { 'c',  "Constraint.jointAngle",    'd',    &(SS.sv.c.jointAngle)         },
+    { 'c',  "Constraint.sense",         'd',    &(SS.sv.c.sense)              },
     { 'c',  "Constraint.jointLeader.v", 'x',    &(SS.sv.c.jointLeader.v)      },
     { 'c',  "Constraint.jointRatio",    'f',    &(SS.sv.c.jointRatio)         },
     { 'c',  "Constraint.jointOffset",   'f',    &(SS.sv.c.jointOffset)        },
