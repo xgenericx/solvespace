@@ -2842,17 +2842,12 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             }
             Expr *along = q.Dot(e)->Div(span),
                  *across0 = Expr::From(rigid[RIGID_ACROSS]);
+            // The end of an arc too, all of where it is, for which the arc
+            // writes nothing of its own: held only the way the arc goes there,
+            // with the arc keeping it as far from the centre as its start, it
+            // could as well be across the centre, the arc turned inside out.
             if(workplane != EntityBase::FREE_IN_3D) {
                 Expr *across = (e.x->Times(q.y))->Minus(e.y->Times(q.x))->Div(span);
-                if(entityC.v) {
-                    // The end of an arc, which the arc keeps as far from its
-                    // centre as its start: only where it is the way the arc
-                    // goes there.
-                    double t = rigid[RIGID_TANGENT];
-                    AddEq(l, (along->Minus(exA))->Times(Expr::From(cos(t)))->Plus(
-                             (across->Minus(across0))->Times(Expr::From(sin(t)))), 0);
-                    return;
-                }
                 AddEq(l, along->Minus(exA), 0);
                 AddEq(l, across->Minus(across0), 1);
                 return;

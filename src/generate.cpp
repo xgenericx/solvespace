@@ -953,18 +953,18 @@ bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<dou
         Group *g = SK.GetGroup(hg);
         g->solved.remove.Clear();
         g->solved.findToFixTimeout = SS.timeoutRedundantConstr;
-        // In pose mode, but for a drag, solved as the moves are walked and
-        // played: each rigid body as its frame, its points placed by it; and
-        // with nothing changed since it was solved in full but where it's
-        // put, the Jacobian found as the equations are evaluated. So that it
-        // goes along the moves as quickly however it's taken there: scrubbed
-        // along the plots, stepped, chosen, or another motion set.
+        // Solved as the moves are walked and played, however it's moved: each
+        // rigid body as its frame, its points placed by it, dragged too. And
+        // in pose mode, but for a drag, with nothing changed since it was
+        // solved in full but where it's put, the Jacobian found as the
+        // equations are evaluated. So that it goes along the moves as quickly
+        // however it's taken there: scrubbed along the plots, stepped, chosen,
+        // or another motion set.
         const bool byAD = sys.jacobianByAD, byRigid = sys.placeByRigid;
-        if(g->poseMode && !poseWalk.walking && !Dragging()) {
-            sys.placeByRigid = sys.placeByRigid || poseWalk.byRigid;
-            if(g->dofCheckOk && g->PosesMove()) {
-                sys.jacobianByAD = sys.jacobianByAD || poseWalk.byAD;
-            }
+        sys.placeByRigid = sys.placeByRigid || poseWalk.byRigid;
+        if(g->poseMode && !poseWalk.walking && !Dragging() && g->dofCheckOk &&
+           g->PosesMove()) {
+            sys.jacobianByAD = sys.jacobianByAD || poseWalk.byAD;
         }
         SolveResult how = sys.Solve(g, &(g->solved.dof),
                                        &(g->solved.remove),

@@ -221,9 +221,10 @@ public:
     // written in the equations as where the body's frame puts it, from the
     // two points that the frame is of, and found from them after: so that a
     // body of many points is solved for as its frame alone, the same, with
-    // the same freedoms. As while the moves are walked or played; not while
-    // anything's dragged, or what's free found, as that weighs how a free
-    // body moves by its frame rather than by all its points.
+    // the same freedoms. As however the group is solved, dragged too, where
+    // a free body's then moved as its frame is, rather than by all its
+    // points, as though the heavier for each; but not as what's free is found,
+    // which is of all of them.
     bool                            placeByRigid = false;
     struct Placed {
         Param   *param;

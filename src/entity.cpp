@@ -1269,12 +1269,16 @@ void EntityBase::GenerateEquations(IdList<Equation,hEquation> *l) const {
             // If the two endpoints of the arc are constrained coincident
             // (to make a complete circle), then our distance constraint
             // would be redundant and therefore overconstrain things.
+            // So would it be with the arc a rigid body's, which holds its
+            // end where the body has it, all of that.
             auto it = std::find_if(SK.constraint.begin(), SK.constraint.end(),
                                    [&](ConstraintBase const &con) {
                                        return (con.group == group) &&
-                                              (con.type == Constraint::Type::POINTS_COINCIDENT) &&
-                                              ((con.ptA == point[1] && con.ptB == point[2]) ||
-                                               (con.ptA == point[2] && con.ptB == point[1]));
+                                              (((con.type == Constraint::Type::POINTS_COINCIDENT) &&
+                                                ((con.ptA == point[1] && con.ptB == point[2]) ||
+                                                 (con.ptA == point[2] && con.ptB == point[1]))) ||
+                                               (con.type == Constraint::Type::RIGID &&
+                                                con.entityC == h && con.ptA.v != 0));
                                    });
             if(it != SK.constraint.end()) {
                 break;

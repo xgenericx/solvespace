@@ -650,9 +650,9 @@ static double MostApart(const Walked &a, const Walked &b, int *compared) {
 // Walked, each point of the body placed where its frame puts it, rather than
 // solved for: the same at every step, to the solver's tolerance, with the
 // same freedoms, flags and mismatches, and the arc an arc all along; solved
-// for with two unknowns fewer for each point placed, the arc's end too. But
-// not while anything's dragged, as that would weigh how the body moves by its
-// frame alone.
+// for with two unknowns fewer for each point placed, the arc's end too. And
+// so while anything's dragged, but for the point dragged, which is pulled
+// toward the mouse, and held by the body as it was.
 TEST_CASE(walked_with_its_points_placed_by_its_frame) {
     CHECK_LOAD("workplane.slvs");
     RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
@@ -681,9 +681,20 @@ TEST_CASE(walked_with_its_points_placed_by_its_frame) {
     SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
     SS.GW.pending.point = a.link2.entity(2);
     int dragFull = unknowns(false, &dofFull), dragPlaced = unknowns(true, &dofPlaced);
+    CHECK_TRUE(params == 2 * 9);
+    CHECK_TRUE(dragPlaced + 2 * 7 <= dragFull);
+    CHECK_TRUE(dofPlaced == dofFull);
+    // Its own point dragged, the bracket's corner: all the others placed.
+    hEntity corner = a.bracket.entity(2);
+    SS.GW.pending.point = corner;
+    unknowns(true, &dofPlaced);
+    CHECK_TRUE(params == 2 * 8);
+    for(const System::Placed &pl : SS.sys.placed) {
+        CHECK_TRUE(pl.param->h != SK.GetEntity(corner)->param[0] &&
+                   pl.param->h != SK.GetEntity(corner)->param[1]);
+    }
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     SS.GW.pending.point = {};
-    CHECK_TRUE(dragPlaced == dragFull);
     Regenerate();
 
     Walked before = WalkPlaced(false), after = WalkPlaced(true);
@@ -748,8 +759,8 @@ static int MoveOffInFirstPose(const RigidArm &a) {
 // way; which brings the body into its shape, and then solved again, placed,
 // from there. Just as solved without placing. And from where the body is in
 // its shape but for its arc's end, across the arc's centre from where the
-// body has it, where a solve without placing leaves it: placed all the same,
-// and put where the body has it.
+// body has it, the arc turned inside out: put where the body has it, placed
+// or not, as the body holds all of where it is.
 TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     CHECK_LOAD("workplane.slvs");
     RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
@@ -779,8 +790,7 @@ TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     CHECK_TRUE(Solved());
     std::vector<double> without = values();
 
-    // Not placed, from there, the body's points but its arc's end out of
-    // shape; then in it.
+    // Not placed, from there, the body's points out of shape; then in it.
     put(off);
     SS.WriteEqSystemForGroup(hg);
     SS.sys.placeByRigid = true;
@@ -793,7 +803,7 @@ TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     Platform::FreeAllTemporary();
     CHECK_TRUE(how == SolveResult::OKAY);
     CHECK_TRUE(SS.sys.placed.empty());
-    CHECK_TRUE(SS.sys.unshaped.size() == 2 * 8);
+    CHECK_TRUE(SS.sys.unshaped.size() == 2 * 9);
     CHECK_TRUE(SS.sys.placeAgain);
     // So, as the group's solved, again, placed.
     put(off);
@@ -814,7 +824,7 @@ TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     SS.SolveGroup(hg, /*andFindFree=*/false);
     SS.poseWalk.byRigid = true;
     CHECK_TRUE(Solved());
-    CHECK_TRUE(PointAt(end).Minus(was).Magnitude() > 3);
+    CHECK_TRUE(PointAt(end).Minus(was).Magnitude() < 1e-8);
     put(across);
     SS.sys.placeByRigid = true;
     SS.SolveGroup(hg, /*andFindFree=*/false);
@@ -1237,4 +1247,64 @@ TEST_CASE(moved_along_the_moves_placed) {
         worst = std::max(worst, solved[i].Minus(placed[i]).Magnitude());
     }
     CHECK_TRUE(worst < 1e-8);
+}
+
+// The arc's centre dragged with the mouse, the middle pose shaped, round the
+// shoulder in jumps of an eighth of a turn: the body only turned, after each,
+// its points all as far apart as they were; its arc not turned inside out,
+// its end across the centre, as the arc and the body's hold of the end
+// alone would let it be.
+TEST_CASE(arc_centre_dragged_round_keeps_the_body) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1);
+    SS.GW.scale = 20;
+    SS.poseWalk.sliceMs = 1000000;
+    std::vector<hEntity> points = { a.link1.entity(1), a.link1.entity(2) };
+    for(hRequest hr : { a.bracket, a.side, a.tab }) {
+        points.push_back(hr.entity(1));
+        points.push_back(hr.entity(2));
+    }
+    for(int i = 1; i <= 3; i++) points.push_back(a.arc.entity(i));
+    auto apart = [&]() {
+        std::vector<double> d;
+        for(size_t i = 0; i < points.size(); i++) {
+            for(size_t j = i + 1; j < points.size(); j++) {
+                d.push_back(PointAt(points[i]).Minus(PointAt(points[j])).Magnitude());
+            }
+        }
+        return d;
+    };
+    const std::vector<double> was = apart();
+    hEntity centre = a.arc.entity(1);
+    Vector pivot = PointAt(a.link1.entity(1));
+    double worst = 0;
+    int dragged = 0;
+    {
+        MouseOver mouse;
+        for(int k = 1; k <= 16; k++) {
+            Vector from = PointAt(centre), off = from.Minus(pivot);
+            double t = (k % 2 ? 1 : -1) * PI / 4 * (1 + k % 3);
+            Vector to = pivot.Plus(Vector::From(off.x * cos(t) - off.y * sin(t),
+                                                off.x * sin(t) + off.y * cos(t), 0));
+            Point2d head = SS.GW.ProjectPoint(from), tail = SS.GW.ProjectPoint(to);
+            mouse.Move(head, false);
+            if(SS.GW.hover.entity != centre) continue;
+            SS.GW.MouseLeftDown(head.x, head.y, false, false);
+            for(int i = 1; i <= 4; i++) {
+                mouse.Move(head.Plus(tail.Minus(head).ScaledBy(i / 4.0)), true);
+            }
+            if(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_POINTS) dragged++;
+            SS.GW.MouseLeftUp(tail.x, tail.y, false, false);
+            SS.Refresh();
+            std::vector<double> now = apart();
+            for(size_t i = 0; i < was.size(); i++) worst = std::max(worst, fabs(now[i] - was[i]));
+        }
+    }
+    SS.poseWalk.sliceMs = 0;
+    CHECK_TRUE(dragged >= 12);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(worst < 1e-6);
 }

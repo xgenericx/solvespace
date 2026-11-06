@@ -826,11 +826,9 @@ static Expr *WithPlaced(Expr *e, const std::unordered_map<uint32_t, Expr *> &at)
 // far along e, toward the second, b, and across it as the body has it, at
 // whatever length e is, which is what its two equations say, exactly; so
 // they're dropped, with its two unknowns, and it's written as that in every
-// other equation. And an arc's end, which the body holds only where it is the
-// way the arc goes there, the arc holding it from its centre: where the body
-// has it, all of it, if the body places all of the arc, and then without the
-// arc's own equation, which holds of itself. Not a point that a frame is of,
-// of this body or another, nor one dragged. And only where each body is in its
+// other equation; an arc's end too, which the body holds as it does any
+// other. Not a point that a frame is of, of this body or another, nor one
+// dragged, which is pulled toward the mouse. And only where each body is in its
 // shape, as any solve leaves it: not from where a pose taught before the body
 // was made as it is has its points, far from where its frame puts them, which
 // the solve may not find its way from with them placed there at once. Then
@@ -894,10 +892,10 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
         return u && v && u != v && u->tag == 0 && v->tag == 0 && !IsDragged(u->h) &&
                !IsDragged(v->h) && !anchors.count(u) && !anchors.count(v);
     };
-    // Each point of a body, but an arc's end.
+    // Each point of a body.
     for(const ConstraintBase &c : SK.constraint) {
         if(c.group != g->h || !isBodyPoint(c) || notPlaced.count(c.ptB.v)) continue;
-        if(c.ptA == c.entityA || c.entityC.v != 0) continue;
+        if(c.ptA == c.entityA) continue;
         if(!inPlane(c.ptA, c.workplane)) continue;
         EntityBase *pt = SK.GetEntity(c.ptA);
         Param *u = solvedAs(pt->param[0]), *v = solvedAs(pt->param[1]);
@@ -918,55 +916,14 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
         drop(c.h.equation(0));
         drop(c.h.equation(1));
     }
-    // And an arc's end, with its centre and its start of the same body.
-    std::set<Param *> ends;
-    for(const ConstraintBase &c : SK.constraint) {
-        if(c.group != g->h || !isBodyPoint(c) || notPlaced.count(c.ptB.v)) continue;
-        if(c.ptA == c.entityA || c.entityC.v == 0) continue;
-        EntityBase *arc = SK.entity.FindByIdNoOops(c.entityC);
-        if(!arc || arc->type != EntityBase::Type::ARC_OF_CIRCLE || !inPlane(c.ptA, c.workplane)) {
-            continue;
-        }
-        Equation *arcEq = eq.FindByIdNoOops(arc->h.equation(0));
-        if(!arcEq || arcEq->tag != 0) continue;
-        bool whole = true;
-        for(hEntity he : { arc->point[0], arc->point[1], arc->point[2] }) {
-            if(he == c.ptA) continue;
-            EntityBase *e = SK.GetEntity(he);
-            for(int i = 0; i < 2 && whole; i++) {
-                Param *p = (e->type == EntityBase::Type::POINT_IN_2D) ? solvedAs(e->param[i]) : NULL;
-                whole = p && ((p->tag == VAR_PLACED && bodyOf[p] == c.ptB.v) ||
-                              ofBody[c.ptB.v].count(p));
-            }
-        }
-        EntityBase *pt = SK.GetEntity(c.ptA);
-        Param *u = solvedAs(pt->param[0]), *v = solvedAs(pt->param[1]);
-        if(!whole || !placeable(u, v)) continue;
-        // Where the body has it, all of that, as for any other point: so not
-        // across the centre from there, where the arc's radius and the body's
-        // hold of it alone meet as well, and a solve from far off may go.
-        Expr *x, *y;
-        where(c, c.valA, c.rigid[ConstraintBase::RIGID_ACROSS], &x, &y);
-        at[u->h.v] = x;
-        at[v->h.v] = y;
-        u->tag = v->tag = VAR_PLACED;
-        bodyOf[u] = bodyOf[v] = c.ptB.v;
-        ends.insert(u);
-        ends.insert(v);
-        drop(c.h.equation(0));
-        arcEq->tag = EQ_PLACED;
-    }
     if(at.empty()) return;
-    // Each body in its shape by its points but its arcs' ends, which a solve
-    // without them placed may leave across the centre, and placing puts right.
-    std::vector<Placed> would, held;
+    std::vector<Placed> would;
     for(Param &p : param) {
         if(p.tag != VAR_PLACED) continue;
         would.push_back({ &p, at[p.h.v]->DeepCopyWithParamsAsPointers(&param, &(SK.param)) });
-        if(!ends.count(&p)) held.push_back(would.back());
     }
-    if(!PlacedInShape(held)) {
-        unshaped = std::move(held);
+    if(!PlacedInShape(would)) {
+        unshaped = std::move(would);
         for(Param &p : param) {
             if(p.tag == VAR_PLACED) p.tag = 0;
         }
@@ -1032,11 +989,7 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     unshaped.clear();
     placeAgain = false;
     if(placeByRigid && !andFindFree && !forceDofCheck && segments.empty()) {
-        bool dragging = false;
-        for(hParam hp : dragged) {
-            if(param.FindByIdNoOops(hp)) dragging = true;
-        }
-        if(!dragging) PlaceByRigidBodies(g, subMap);
+        PlaceByRigidBodies(g, subMap);
     }
 
     // Before solving the big system, see if we can find any equations that

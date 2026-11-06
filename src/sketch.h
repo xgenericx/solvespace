@@ -1253,9 +1253,10 @@ public:
     // how far along: how far across, and in 3d, out of the body's plane; how
     // far apart the body's first two points are, which the frame is measured
     // by; in 3d, how far its third point is across from the first two, the
-    // same; and for the end of an arc, which keeps its distance from the
-    // centre by the arc, the way the arc goes there, as an angle in the
-    // frame, which is all that's held of where it is. And a RIGID for the
+    // same; and for the end of an arc, the way the arc goes there, as an angle
+    // in the frame, which was all that was held of where it is, the arc
+    // keeping its distance from the centre, and is now kept only as files
+    // have it, the end held as any other point is. And a RIGID for the
     // radius of a circle, entityC, with no point, has the radius as valA.
     enum { RIGID_ACROSS = 0, RIGID_OUT = 1, RIGID_SPAN = 2, RIGID_LIFT = 3, RIGID_TANGENT = 4 };
     double      rigid[5];
