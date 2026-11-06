@@ -873,9 +873,13 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
     }
     std::unordered_map<uint32_t, Expr *> at;
     std::unordered_map<Param *, uint32_t> bodyOf;
-    auto drop = [&](hEquation he) {
-        Equation *e = eq.FindByIdNoOops(he);
-        if(e && e->tag == 0) e->tag = EQ_PLACED;
+    std::map<uint32_t, std::vector<Equation *>> droppedOf;
+    auto drop = [&](const ConstraintBase &c, int i) {
+        Equation *e = eq.FindByIdNoOops(c.h.equation(i));
+        if(e && e->tag == 0) {
+            e->tag = EQ_PLACED;
+            droppedOf[c.ptB.v].push_back(e);
+        }
     };
     // Where the frame of c's body puts a point, as far along and across as it
     // says.
@@ -904,8 +908,8 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
         // The same point as another of the same body, as already placed.
         if(u && v && u->tag == VAR_PLACED && v->tag == VAR_PLACED &&
            bodyOf[u] == c.ptB.v && bodyOf[v] == c.ptB.v) {
-            drop(c.h.equation(0));
-            drop(c.h.equation(1));
+            drop(c, 0);
+            drop(c, 1);
             continue;
         }
         if(!placeable(u, v)) continue;
@@ -915,29 +919,35 @@ void System::PlaceByRigidBodies(Group *g, const SubstitutionMap &subMap) {
         at[v->h.v] = y;
         u->tag = v->tag = VAR_PLACED;
         bodyOf[u] = bodyOf[v] = c.ptB.v;
-        drop(c.h.equation(0));
-        drop(c.h.equation(1));
+        drop(c, 0);
+        drop(c, 1);
     }
     if(at.empty()) return;
-    std::vector<Placed> would;
+    std::map<uint32_t, std::vector<Placed>> would;
     for(Param &p : param) {
         if(p.tag != VAR_PLACED) continue;
-        would.push_back({ &p, at[p.h.v]->DeepCopyWithParamsAsPointers(&param, &(SK.param)) });
+        would[bodyOf[&p]].push_back(
+            { &p, at[p.h.v]->DeepCopyWithParamsAsPointers(&param, &(SK.param)) });
     }
-    if(!PlacedInShape(would)) {
-        unshaped = std::move(would);
-        for(Param &p : param) {
-            if(p.tag == VAR_PLACED) p.tag = 0;
+    // Each body that's out of its shape solved as it is, its points and their
+    // equations as they were, and the rest placed: so one body out of shape
+    // costs a solve of its own points, not of every body's.
+    for(auto &body : would) {
+        if(PlacedInShape(body.second)) {
+            placed.insert(placed.end(), body.second.begin(), body.second.end());
+            continue;
         }
-        for(Equation &e : eq) {
-            if(e.tag == EQ_PLACED) e.tag = 0;
+        for(const Placed &pl : body.second) {
+            pl.param->tag = 0;
+            at.erase(pl.param->h.v);
         }
-        return;
+        for(Equation *e : droppedOf[body.first]) e->tag = 0;
+        unshaped.insert(unshaped.end(), body.second.begin(), body.second.end());
     }
+    if(at.empty()) return;
     for(Equation &e : eq) {
         if(e.tag == 0) e.e = WithPlaced(e.e, at);
     }
-    placed = std::move(would);
 }
 
 // Whether each of those points is where its body's frame puts it, as closely

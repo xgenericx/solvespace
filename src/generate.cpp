@@ -966,11 +966,26 @@ bool SolveSpaceUI::SolveGroupPasses(hGroup hg, bool andFindFree, std::vector<dou
            g->PosesMove()) {
             sys.jacobianByAD = sys.jacobianByAD || poseWalk.byAD;
         }
-        SolveResult how = sys.Solve(g, &(g->solved.dof),
-                                       &(g->solved.remove),
-                                       /*andFindBad=*/!g->allowRedundant,
-                                       /*andFindFree=*/andFindFree,
-                                       /*forceDofCheck=*/!g->dofCheckOk);
+        auto solve = [&]() {
+            return sys.Solve(g, &(g->solved.dof),
+                                &(g->solved.remove),
+                                /*andFindBad=*/!g->allowRedundant,
+                                /*andFindFree=*/andFindFree,
+                                /*forceDofCheck=*/!g->dofCheckOk);
+        };
+        SolveResult how = solve();
+        // But put far from where it was, as another motion set or pose can put
+        // it, the bodies placed by their frames may not come round to where
+        // the rest is solved, where solved point by point they do: so then
+        // solved so, as it is when it isn't walked.
+        if(how != SolveResult::OKAY && how != SolveResult::REDUNDANT_OKAY &&
+           sys.placeByRigid && !byRigid && !poseWalk.walking) {
+            sys.placeByRigid = false;
+            WriteEqSystemForGroup(hg);
+            g = SK.GetGroup(hg);
+            g->solved.remove.Clear();
+            how = solve();
+        }
         sys.jacobianByAD = byAD;
         sys.placeByRigid = byRigid;
         if(how == SolveResult::OKAY && !sys.leftSegment) {
