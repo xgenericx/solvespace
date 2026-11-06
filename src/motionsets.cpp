@@ -57,6 +57,7 @@ void Group::KeepMotionSet(MotionSet *ms) const {
         if(c.group != h) continue;
         // A design variable is the mechanism's, the same in every set.
         if(c.poseTaught && !c.designVar) ms->values.push_back({ c.h.v, c.valA });
+        if(c.KeepsSense()) ms->senses.push_back({ c.h.v, c.sense });
     }
 }
 
@@ -111,6 +112,15 @@ void Group::UseMotionSet(const MotionSet &ms) {
         }
         if(c.designVar && c.poseTaught) {
             for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = c.valA;
+        }
+        // The way round each is in the set; or if it hasn't one, as from a
+        // file from before, the way it is where the set puts it, taken as
+        // it's next solved.
+        if(c.CanKeepSense()) {
+            c.sense = 0;
+            for(const auto &kept : ms.senses) {
+                if(kept.first == c.h.v) c.sense = kept.second;
+            }
         }
     }
     EnsurePoseIds();
@@ -472,6 +482,9 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
             for(const auto &v : ms.values) {
                 fprintf(f, "MotionSet.value=%08x %.17g\n", v.first, v.second);
             }
+            for(const auto &s : ms.senses) {
+                fprintf(f, "MotionSet.sense=%08x %d\n", s.first, s.second);
+            }
             // And where everything is at its poses, and its pins; but the
             // group's own's are the group's, saved with it.
             if((int)set != g.activeMotionSet) {
@@ -617,6 +630,11 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
         double v;
         if(sscanf(val, "%x %lf", &h, &v) != 2) return false;
         ms.values.push_back({ h, v });
+    } else if(key == "MotionSet.sense") {
+        unsigned h;
+        int s;
+        if(sscanf(val, "%x %d", &h, &s) != 2 || (s != 1 && s != -1)) return false;
+        ms.senses.push_back({ h, s });
     } else if(key == "MotionSet.config") {
         if(!LoadConfigValues(val, ms.poseConfig)) return false;
     } else if(key == "MotionSet.pin") {

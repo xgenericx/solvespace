@@ -441,6 +441,9 @@ public:
         std::vector<std::pair<uint32_t, double>> params, values;
         // And at each of its poses.
         Config                          poseConfig[MAX_POSES];
+        // And which way round each parallel, perpendicular or angle that's
+        // kept so is, in this set: as one set can be another's mirror image.
+        std::vector<std::pair<uint32_t, int>> senses;
     };
     // All of them, the group's one, at activeMotionSet, as it was last kept.
     std::vector<MotionSet> motionSets;

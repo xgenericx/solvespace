@@ -258,6 +258,53 @@ TEST_CASE(from_before_kept_as_it_is) {
     CHECK_TRUE(Near(ArmAngle(p), 180));
 }
 
+// Each motion set its own way round, as one can be another's mirror image:
+// chosen, each comes up the way it was, and as saved; and a set with none
+// kept, as from a file from before, the way it left the group.
+TEST_CASE(each_motion_set_its_own_way) {
+    CHECK_LOAD("workplane.slvs");
+    Pair p = MakePair(5);
+    hConstraint par = AddConstraint(Constraint::Type::PARALLEL, p.ground.entity(0), p.arm.entity(0));
+    Regenerate();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    RunCommand(par, Command::FLIP_WAY_ROUND);
+    CHECK_TRUE(Near(ArmAngle(p), 180));
+    for(int round = 0; round < 2; round++) {
+        CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+        Regenerate();
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(Get(par)->sense == 1);
+        CHECK_TRUE(Near(ArmAngle(p), 0));
+        CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+        Regenerate();
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(Get(par)->sense == -1);
+        CHECK_TRUE(Near(ArmAngle(p), 180));
+    }
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "sets.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(Near(ArmAngle(p), 180));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    Regenerate();
+    CHECK_TRUE(Near(ArmAngle(p), 0));
+
+    // Kept by neither, it's the way each left it.
+    for(Group::MotionSet &ms : SK.GetGroup(hg)->motionSets) ms.senses.clear();
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    Regenerate();
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(ArmAngle(p), 180));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    Regenerate();
+    CHECK_TRUE(Near(ArmAngle(p), 0));
+}
+
 // In 3d, as before: a parallel there isn't kept either way round.
 TEST_CASE(not_in_3d) {
     CHECK_LOAD("workplane.slvs");
