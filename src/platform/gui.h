@@ -358,6 +358,8 @@ extern std::vector<FileFilter> Vector3dFileFilters;
 extern std::vector<FileFilter> ImportFileFilters;
 // Comma-separated value, like a spreadsheet would use
 extern std::vector<FileFilter> CsvFileFilters;
+// A web page, as an analysis's, which shows the rest
+extern std::vector<FileFilter> HtmlFileFilters;
 
 // A native dialog that asks to choose a file.
 class FileDialog {

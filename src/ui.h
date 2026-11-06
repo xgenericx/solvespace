@@ -551,6 +551,7 @@ public:
     static void ScreenConstraintToggleWatched(int link, uint32_t v);
     static void ScreenConstraintToggleDesignVar(int link, uint32_t v);
     static void ScreenConstraintSigned(int link, uint32_t v);
+    static void ScreenConstraintFlipJoint(int link, uint32_t v);
     static void ScreenOverlapSide(int link, uint32_t v);
     static void ScreenOverlapReshapes(int link, uint32_t v);
     // An obstacle's clearance typed; it made the other kind, or not one; and
@@ -832,6 +833,7 @@ public:
     static void ScreenChangePointLimit(int link, uint32_t v);
     static void ScreenChangePointPeak(int link, uint32_t v);
     static void ScreenExport(int link, uint32_t v);
+    static void ScreenExportAnalysis(int link, uint32_t v);
 
     // Its tabs: the timing, as above; the design variables, and sweeping
     // them; checks on the moves; and what's made of them. See motiontabs.cpp.
@@ -937,6 +939,11 @@ public:
     // all that change as it's shaped; and the rest.
     std::shared_ptr<BatchCanvas>    previewCanvas, previewEditedCanvas;
     bool previewDirty, previewEditedDirty;
+    // Drawn into a canvas of its own, not the window's, as for an image: so
+    // with none of the window's batches, each drawn into it instead; and, if
+    // any, these lines in the top left corner, as what the image is of.
+    bool drawingOffscreen;
+    std::vector<std::string> caption;
     // Which steps were of the moves being edited, as they were drawn.
     std::vector<char> previewEditedSteps;
     enum class PreviewPart { ALL, STILL, EDITED };

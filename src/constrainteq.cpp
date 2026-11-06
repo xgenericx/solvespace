@@ -883,12 +883,21 @@ void ConstraintBase::MarkHeldByRigid(hGroup hg) {
     }
 }
 
+// A horizontal or a vertical one too, as a parallel to the workplane's axis,
+// but only in a group with poses or motion sets, where it's moved far and
+// solved again: elsewhere, as in a drawing of thousands of them, it's kept as
+// it was, solved by substitution, which is far quicker.
 bool ConstraintBase::CanKeepSense() const {
     if(workplane == EntityBase::FREE_IN_3D) return false;
     switch(type) {
         case Type::PARALLEL:
         case Type::PERPENDICULAR:   return true;
         case Type::ANGLE:           return !IsJointAngle();
+        case Type::HORIZONTAL:
+        case Type::VERTICAL: {
+            Group *g = SK.group.FindByIdNoOops(group);
+            return g && (g->poseMode || g->posesTaught != 0 || !g->motionSets.empty());
+        }
         default:                    return false;
     }
 }
@@ -897,14 +906,33 @@ bool ConstraintBase::KeepsSense() const {
     return sense != 0 && CanKeepSense();
 }
 
-double ConstraintBase::TurnedNow() const {
-    ExprVector a = SK.GetEntity(entityA)->VectorGetExprsInWorkplane(workplane),
-               b = SK.GetEntity(entityB)->VectorGetExprsInWorkplane(workplane);
-    double ax = a.x->Eval(), ay = a.y->Eval(), bx = b.x->Eval(), by = b.y->Eval();
-    if(other && type != Type::PARALLEL) {
-        ax = -ax;
-        ay = -ay;
+// The two directions it's between, in the workplane: for a horizontal or a
+// vertical one, its axis, and its line, or from its first point to its second.
+void ConstraintBase::SenseVectors(ExprVector *a, ExprVector *b) const {
+    if(type == Type::HORIZONTAL || type == Type::VERTICAL) {
+        hEntity ha = ptA, hb = ptB;
+        if(entityA.v) {
+            EntityBase *e = SK.GetEntity(entityA);
+            ha = e->point[0];
+            hb = e->point[1];
+        }
+        Expr *au, *av, *bu, *bv;
+        SK.GetEntity(ha)->PointGetExprsInWorkplane(workplane, &au, &av);
+        SK.GetEntity(hb)->PointGetExprsInWorkplane(workplane, &bu, &bv);
+        bool across = (type == Type::VERTICAL);
+        *a = ExprVector::From(across ? 0.0 : 1.0, across ? 1.0 : 0.0, 0.0);
+        *b = ExprVector::From(bu->Minus(au), bv->Minus(av), Expr::From(0.0));
+        return;
     }
+    *a = SK.GetEntity(entityA)->VectorGetExprsInWorkplane(workplane);
+    *b = SK.GetEntity(entityB)->VectorGetExprsInWorkplane(workplane);
+    if(other && type != Type::PARALLEL) *a = a->ScaledBy(Expr::From(-1));
+}
+
+double ConstraintBase::TurnedNow() const {
+    ExprVector a, b;
+    SenseVectors(&a, &b);
+    double ax = a.x->Eval(), ay = a.y->Eval(), bx = b.x->Eval(), by = b.y->Eval();
     return atan2(ax * by - ay * bx, ax * bx + ay * by);
 }
 
@@ -913,7 +941,9 @@ double ConstraintBase::TurnedNow() const {
 int ConstraintBase::SenseNow() const {
     double turned = TurnedNow();
     auto off = [&](double by) { return fabs(remainder(turned - by, 2 * PI)); };
-    if(type == Type::PARALLEL) return (off(0) <= off(PI)) ? 1 : -1;
+    if(type == Type::PARALLEL || type == Type::HORIZONTAL || type == Type::VERTICAL) {
+        return (off(0) <= off(PI)) ? 1 : -1;
+    }
     double by = (type == Type::PERPENDICULAR) ? PI / 2 : valA * PI / 180;
     return (off(by) <= off(-by)) ? 1 : -1;
 }
@@ -930,9 +960,8 @@ void ConstraintBase::TakeSenses(hGroup hg) {
 // where it's half a turn past, where its derivative is as anywhere, and so is
 // solved back round from there.
 Expr *ConstraintBase::TurnedPast(Expr *c, Expr *s) const {
-    ExprVector a = SK.GetEntity(entityA)->VectorGetExprsInWorkplane(workplane),
-               b = SK.GetEntity(entityB)->VectorGetExprsInWorkplane(workplane);
-    if(other && type != Type::PARALLEL) a = a.ScaledBy(Expr::From(-1));
+    ExprVector a, b;
+    SenseVectors(&a, &b);
     Expr *cross = (a.x->Times(b.y))->Minus(a.y->Times(b.x)),
          *dot   = (a.x->Times(b.x))->Plus(a.y->Times(b.y));
     Expr *sinPast = (cross->Times(c))->Minus(dot->Times(s)),
@@ -2544,6 +2573,11 @@ void ConstraintBase::GenerateEquations(IdList<Equation,hEquation> *l,
             a->PointGetExprsInWorkplane(workplane, &au, &av);
             b->PointGetExprsInWorkplane(workplane, &bu, &bv);
 
+            // Or kept pointing the way it does, as a parallel to the axis.
+            if(KeepsSense()) {
+                AddEq(l, TurnedPast(Expr::From((double)sense), Expr::From(0.0)), 0);
+                return;
+            }
             AddEq(l, (type == Type::HORIZONTAL) ? av->Minus(bv) : au->Minus(bu), 0);
             return;
         }

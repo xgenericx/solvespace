@@ -1292,6 +1292,7 @@ public:
     // of cosine c and sine s. Zero only there, not half a turn round too.
     double TurnedNow() const;
     Expr *TurnedPast(Expr *c, Expr *s) const;
+    void SenseVectors(ExprVector *a, ExprVector *b) const;
     // Whether it's of the same rigid body as another, and whether it would
     // be held by it, as a dimension of the body's own shape is.
     bool SameRigidBody(const ConstraintBase &c) const;

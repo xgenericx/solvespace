@@ -131,6 +131,10 @@ std::vector<FileFilter> CsvFileFilters = {
     { CN_("file-type", "Comma-separated values"), { "csv" } },
 };
 
+std::vector<FileFilter> HtmlFileFilters = {
+    { CN_("file-type", "Web page"), { "html" } },
+};
+
 
 }
 }

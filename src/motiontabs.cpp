@@ -659,6 +659,12 @@ void MotionWindow::ShowOutput(hGroup hg) {
     AddTip(0, MAX_COLS, "the moves sampled evenly in time, for a controller: the joints, as a "
                         "ROS JointTrajectory, a C table, or a UR script; or the path of the "
                         "first point previewed, as G-code");
+    Printf(true, "%Ft analysis%E   %Fl%Ll%D%f[everything, of every motion set]%E",
+           hg.v, &ScreenExportAnalysis);
+    AddTip(0, MAX_COLS, "into a folder, with a page that shows it all: for each motion set, "
+                        "an image at each pose, as viewed, with the dimensions that have "
+                        "aliases, which are tabled too; the paths previewed, as an image and "
+                        "an SVG; the trajectory and its plots; and the warnings");
     Printf(true, "%Ft geometry%E   %Fl%Ll%D%f[paths as splines, in a sketch of their own]%E",
            hg.v, &ScreenPathsAsSplines);
     AddTip(0, MAX_COLS, "the paths of the points previewed, as splines through every step of "

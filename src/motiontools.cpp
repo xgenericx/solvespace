@@ -390,6 +390,69 @@ bool SolveSpaceUI::MakeDistanceSigned(hConstraint hc, hEntity line) {
     return true;
 }
 
+// A joint angle measured positive the other way round about its axis, the
+// sketch left where it is: so its value, and every value it's kept at, at each
+// pose of every motion set, as left by each, and where each pose has it, is
+// negated; its least and most, the other way round; what it follows it by,
+// and what follows it, it by, so that nothing coupled to it moves either.
+bool SolveSpaceUI::FlipJointDirection(hConstraint hc) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsJointAngle()) return false;
+    hGroup hg = c->group;
+    StopPoseBlend(hg);
+    UndoRemember();
+    c = SK.GetConstraint(hc);
+    c->jointAngle = -c->jointAngle;
+    c->valA = -c->valA;
+    for(int i = 0; i < Group::MAX_POSES; i++) c->poseValue[i] = -c->poseValue[i];
+    hParam valP = c->h.param(0);
+    if(Param *p = SK.param.FindByIdNoOops(valP)) p->val = -p->val;
+    auto negateIn = [&](Group::Config *config) {
+        for(auto &kept : *config) {
+            if(kept.first == valP.v) kept.second = -kept.second;
+        }
+    };
+    Group *g = SK.GetGroup(hg);
+    for(int i = 0; i < Group::MAX_POSES; i++) negateIn(&g->poseConfig[i]);
+    for(Group::MotionSet &ms : g->motionSets) {
+        for(Group::MotionSetDimension &md : ms.dimensions) {
+            if(md.constraint != hc.v) continue;
+            for(int i = 0; i < Group::MAX_POSES; i++) md.poseValue[i] = -md.poseValue[i];
+        }
+        for(auto &kept : ms.values) {
+            if(kept.first == hc.v) kept.second = -kept.second;
+        }
+        negateIn(&ms.params);
+        for(int i = 0; i < Group::MAX_POSES; i++) negateIn(&ms.poseConfig[i]);
+    }
+    if(c->limits != 0) {
+        double least = c->limitMin, most = c->limitMax;
+        int limits = c->limits;
+        c->limitMin = -most;
+        c->limitMax = -least;
+        c->limits = ((limits & Constraint::LIMIT_MIN) ? Constraint::LIMIT_MAX : 0) |
+                    ((limits & Constraint::LIMIT_MAX) ? Constraint::LIMIT_MIN : 0);
+    }
+    if(c->jointLeader.v != 0) {
+        c->jointRatio  = -c->jointRatio;
+        c->jointOffset = -c->jointOffset;
+    }
+    for(Constraint &f : SK.constraint) {
+        if(f.jointLeader == hc) f.jointRatio = -f.jointRatio;
+    }
+    if(designSweep.var == hc) {
+        designSweep.from = -designSweep.from;
+        designSweep.to   = -designSweep.to;
+    }
+    ForgetPoseWalkCache();
+    poseWalk.dirty = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    ScheduleShowTW();
+    ScheduleShowMW();
+    return true;
+}
+
 //-----------------------------------------------------------------------------
 // An arm drawn without dimensions, dimensioned as a chain from its base, so
 // that it can be posed.

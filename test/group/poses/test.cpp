@@ -5020,6 +5020,121 @@ static void ArmWithTwoMotionSets(Test::Helper *helper, Arm *made) {
     CHECK_TRUE(Near(PointAt(arm.tip), Reach(-30, 60, 10, 12)));
 }
 
+// A joint angle's direction flipped, with two motion sets: the arm where it was
+// at each pose of each, and along the moves; the values negated, in both sets;
+// and its limits the other way round. And flipped back, all as it was.
+TEST_CASE(joint_direction_flipped_in_every_motion_set) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    Constraint *e = Get(arm.elbowAngle);
+    e->limits = Constraint::LIMIT_MIN | Constraint::LIMIT_MAX;
+    e->limitMin = 0;
+    e->limitMax = 90;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    // Where the tip is at every pose, and half way, of each set; and the
+    // elbow's values there.
+    bool solvedAll = true;
+    auto everywhere = [&](std::vector<double> *values) -> std::vector<Vector> {
+        std::vector<Vector> at;
+        for(int set : { 0, 1, 1 }) {
+            solvedAll = SS.SwitchMotionSet(hg, set) && solvedAll;
+            for(double s : { 0.0, 0.5, 1.0 }) {
+                solvedAll = SS.MovePoseTo(hg, s) && Solved() && solvedAll;
+                at.push_back(PointAt(arm.tip));
+                if(values) values->push_back(Get(arm.elbowAngle)->valA);
+            }
+        }
+        return at;
+    };
+    std::vector<double> before, after;
+    std::vector<Vector> was = everywhere(&before);
+    int way = Get(arm.elbowAngle)->jointAngle;
+
+    CHECK_TRUE(SS.FlipJointDirection(arm.elbowAngle));
+    CHECK_TRUE(Get(arm.elbowAngle)->jointAngle == -way);
+    CHECK_TRUE(Get(arm.elbowAngle)->limits == (Constraint::LIMIT_MIN | Constraint::LIMIT_MAX));
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->limitMin, -90);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->limitMax, 0);
+    std::vector<Vector> is = everywhere(&after);
+    CHECK_TRUE(is.size() == was.size());
+    for(size_t i = 0; i < was.size(); i++) {
+        CHECK_TRUE(Near(is[i], was[i]));
+        CHECK_EQ_EPS(after[i], -before[i]);
+    }
+
+    CHECK_TRUE(SS.FlipJointDirection(arm.elbowAngle));
+    CHECK_TRUE(Get(arm.elbowAngle)->jointAngle == way);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->limitMin, 0);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->limitMax, 90);
+    is = everywhere(NULL);
+    for(size_t i = 0; i < was.size(); i++) CHECK_TRUE(Near(is[i], was[i]));
+    CHECK_TRUE(solvedAll);
+}
+
+// For analysis, everything of every motion set at once: a folder of each,
+// with an image at each pose, the dimensions with aliases tabled by pose, the
+// paths as an image and a drawing, the trajectory and the warnings; and a page
+// of it all. And the group left as it was, its own set, where it was in it.
+TEST_CASE(analysis_of_every_motion_set) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    for(int set : { 0, 1 }) {
+        CHECK_TRUE(SS.SwitchMotionSet(hg, set));
+        Get(arm.shoulderAngle)->alias = "JT1";
+        Get(arm.elbowAngle)->alias = "JT2";
+    }
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.25));
+    Vector tip = PointAt(arm.tip);
+
+    Platform::Path page = helper->GetAssetPath(__FILE__, "analysis.html", "out");
+    CHECK_TRUE(SS.ExportAnalysis(hg, page));
+    CHECK_TRUE(G()->activeMotionSet == 1);
+    CHECK_EQ_EPS(G()->poseS, 0.25);
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
+    CHECK_TRUE(SS.posePreview.group.v == 0);
+    CHECK_TRUE(SS.GW.caption.empty());
+
+    std::string html;
+    CHECK_TRUE(ReadFile(page, &html));
+    CHECK_TRUE(html.find(">main</h2>") != std::string::npos);
+    CHECK_TRUE(html.find(">set 2</h2>") != std::string::npos);
+    CHECK_TRUE(html.find("2%20set%202/pose%20B.png") != std::string::npos);
+    const char *files[] = { "pose A.png", "pose B.png", "dimensions.csv", "paths.png",
+                            "paths.svg", "trajectory.csv", "trajectory.svg", "warnings.txt" };
+    for(const char *dir : { "1 main", "2 set 2" }) {
+        Platform::Path at = page.Parent().Join(dir);
+        for(const char *file : files) CHECK_TRUE(FileExists(at.Join(file)));
+        // An image of the sketch, as it's viewed.
+        std::string png;
+        CHECK_TRUE(ReadFile(at.Join("pose A.png"), &png));
+        CHECK_TRUE(png.size() > 1000 && png.substr(1, 3) == "PNG");
+        std::string svg;
+        CHECK_TRUE(ReadFile(at.Join("paths.svg"), &svg));
+        CHECK_TRUE(svg.find("<svg") != std::string::npos);
+    }
+    // The dimensions with aliases, at each pose of the set: as taught.
+    std::string csv;
+    CHECK_TRUE(ReadFile(page.Parent().Join("2 set 2").Join("dimensions.csv"), &csv));
+    CHECK_TRUE(csv.find("dimension,unit,A,B\n") == 0);
+    CHECK_TRUE(csv.find("JT1,deg,-30,10\n") != std::string::npos);
+    CHECK_TRUE(csv.find("JT2,deg,60,20\n") != std::string::npos);
+    std::string warnings;
+    CHECK_TRUE(ReadFile(page.Parent().Join("2 set 2").Join("warnings.txt"), &warnings));
+    CHECK_TRUE(warnings == "nothing wrong along the moves\n");
+
+    for(const char *dir : { "1 main", "2 set 2" }) {
+        Platform::Path at = page.Parent().Join(dir);
+        for(const char *file : files) RemoveFile(at.Join(file));
+        Platform::RemoveEmptyDirectory(at);
+    }
+    RemoveFile(page);
+}
+
 // Motion sets: one group, the same mechanism, with several motions, each of
 // its own poses, made the group's own in turn, from where the group is, and
 // back; each change undone as one.

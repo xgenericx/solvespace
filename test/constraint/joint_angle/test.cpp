@@ -354,6 +354,61 @@ TEST_CASE(follow_by_offset) {
     CHECK_TRUE(SameDirection(GeometryAngle(b), 420));
 }
 
+// A joint angle's direction flipped, the sketch where it is: its value
+// negated, and those following it, by a ratio and by an offset, where they
+// were, and following it as before, whichever way it's then turned; and a
+// follower's own flipped the same. Undone as one.
+TEST_CASE(direction_flipped_keeps_the_sketch) {
+    CHECK_LOAD("workplane.slvs");
+    Joint a = MakeJointAngle(30, Vector::From(-25, 10, 0));
+    Joint b = MakeJointAngle(15, Vector::From(-25, -10, 0));
+    Joint c = MakeJointAngle(50, Vector::From(25, -10, 0));
+    RunCommandOn({ a.angle, b.angle }, {}, Command::RATIO);
+    RunCommandOn({ a.angle, c.angle }, {}, Command::DIFFERENCE);
+    CHECK_TRUE(Solved());
+    double geometry[3] = { GeometryAngle(a), GeometryAngle(b), GeometryAngle(c) };
+    auto unmoved = [&]() {
+        return SameDirection(GeometryAngle(a), geometry[0]) &&
+               SameDirection(GeometryAngle(b), geometry[1]) &&
+               SameDirection(GeometryAngle(c), geometry[2]);
+    };
+
+    int way = AngleOf(a)->jointAngle;
+    CHECK_TRUE(SS.FlipJointDirection(a.angle));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(AngleOf(a)->jointAngle == -way);
+    CHECK_EQ_EPS(AngleOf(a)->valA, -30);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 15);
+    CHECK_EQ_EPS(AngleOf(c)->valA, 50);
+    CHECK_TRUE(unmoved());
+    // Turned the other way, by its new reckoning, those following it go as
+    // they would have before.
+    SetValue(a, -90);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, 45);
+    CHECK_EQ_EPS(AngleOf(c)->valA, 110);
+    SetValue(a, -30);
+    CHECK_TRUE(unmoved());
+
+    // A follower's flipped, the same; undone as one, and done again.
+    CHECK_TRUE(SS.FlipJointDirection(b.angle));
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(AngleOf(b)->valA, -15);
+    CHECK_TRUE(unmoved());
+    SS.UndoUndo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_EQ_EPS(AngleOf(b)->valA, 15);
+    CHECK_TRUE(AngleOf(a)->jointAngle == -way);
+    CHECK_TRUE(unmoved());
+    SS.UndoRedo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_EQ_EPS(AngleOf(b)->valA, -15);
+    SetValue(a, -90);
+    CHECK_EQ_EPS(AngleOf(b)->valA, -45);
+    SetValue(a, -30);
+    CHECK_TRUE(unmoved());
+}
+
 // A reference joint angle can lead, turned by dragging its link.
 TEST_CASE(reference_leader) {
     CHECK_LOAD("workplane.slvs");

@@ -1278,7 +1278,7 @@ static void DrawOverlayLines(Canvas *canvas, const GraphicsWindow::Overlay &o) {
 void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
     for(Overlay &o : overlays) {
         if(!o.shown) continue;
-        if(cached) {
+        if(cached || drawingOffscreen) {
             DrawOverlayLines(canvas, o);
             continue;
         }
@@ -1604,7 +1604,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     // Draw all the things that don't change when we rotate: the steady
     // entities by themselves, only as how they look changes; and the rest.
-    if(persistentCanvas != NULL && steadyCanvas != NULL) {
+    if(persistentCanvas != NULL && steadyCanvas != NULL && !drawingOffscreen) {
         uint64_t look = SteadyLook();
         if(look != steadyDrawnAs) {
             steadyDrawnAs = look;
@@ -1674,7 +1674,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     // The group previewed as it moves between its poses: what doesn't change
     // as S does, or as the view does, drawn once, till it does; and the rest.
-    if(previewCanvas != NULL && previewEditedCanvas != NULL) {
+    if(previewCanvas != NULL && previewEditedCanvas != NULL && !drawingOffscreen) {
         RedrawPosePreview(&*previewCanvas, &*previewEditedCanvas);
         previewCanvas->Draw();
         previewEditedCanvas->Draw();
@@ -1750,8 +1750,9 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // In pose mode, say so, and where between the poses the group is, in the
     // top right corner: its dimensions aren't then theirs to change; or which
     // pose is being edited, when they are, and are recorded in it.
+    // Not with a caption, which says what's shown instead.
     Group *active = SK.group.FindByIdNoOops(activeGroup);
-    if(active && active->poseMode) {
+    if(active && active->poseMode && caption.empty()) {
         std::string text;
         int k = active->PoseSegment(active->poseS);
         if(active->PoseEditing() >= 0) {
@@ -1803,6 +1804,38 @@ void GraphicsWindow::Draw(Canvas *canvas) {
             .Plus(u.ScaledBy(camera.width / 2 / camera.scale - w - 15 / camera.scale))
             .Plus(v.ScaledBy(camera.height / 2 / camera.scale - h - below - 15 / camera.scale));
         canvas->DrawVectorText(text, h, corner, u, v, hcsDatum);
+    }
+
+    // What an image is of, line by line, down from the top left corner, on a
+    // panel of the background, to be read over the sketch.
+    if(!caption.empty()) {
+        double h = Style::DefaultTextHeight() / camera.scale, px = 1 / camera.scale;
+        double w = 0;
+        for(const std::string &line : caption) {
+            w = std::max(w, VectorFont::Builtin()->GetWidth(h, line));
+        }
+        Vector u = camera.projRight, v = camera.projUp;
+        Vector topLeft = camera.offset.ScaledBy(-1)
+            .Minus(u.ScaledBy(camera.width / 2 / camera.scale))
+            .Plus(v.ScaledBy(camera.height / 2 / camera.scale));
+        double down = 1.6 * h * caption.size() + 12 * px;
+        Vector a = topLeft.Plus(u.ScaledBy(8 * px)).Minus(v.ScaledBy(8 * px)),
+               b = a.Plus(u.ScaledBy(w + 14 * px)),
+               c = b.Minus(v.ScaledBy(down)),
+               d = a.Minus(v.ScaledBy(down));
+        Canvas::Fill panel = {};
+        panel.layer  = Canvas::Layer::FRONT;
+        panel.zIndex = 5;
+        panel.color  = SS.backgroundColor.WithAlpha(215);
+        canvas->DrawQuad(a, b, c, d, canvas->GetFill(panel));
+        Canvas::Stroke text = strokeDatum;
+        text.zIndex = 6;
+        Canvas::hStroke hcsText = canvas->GetStroke(text);
+        Vector corner = topLeft.Plus(u.ScaledBy(15 * px)).Minus(v.ScaledBy(h + 15 * px));
+        for(const std::string &line : caption) {
+            canvas->DrawVectorText(line, h, corner, u, v, hcsText);
+            corner = corner.Minus(v.ScaledBy(1.6 * h));
+        }
     }
 
     if(SS.centerOfMass.draw && !SS.centerOfMass.dirty) {

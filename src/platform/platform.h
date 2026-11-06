@@ -72,6 +72,10 @@ FILE *OpenFile(const Platform::Path &filename, const char *mode);
 bool ReadFile(const Platform::Path &filename, std::string *data);
 bool WriteFile(const Platform::Path &filename, const std::string &data);
 void RemoveFile(const Platform::Path &filename);
+// A directory made, if it isn't there: true if it's there after. And an empty
+// one removed.
+bool MakeDirectory(const Platform::Path &path);
+void RemoveEmptyDirectory(const Platform::Path &path);
 
 // Resource loading function.
 const void *LoadResource(const std::string &name, size_t *size);

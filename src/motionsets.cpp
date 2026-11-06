@@ -114,14 +114,32 @@ void Group::UseMotionSet(const MotionSet &ms) {
             for(int i = 0; i < MAX_POSES; i++) c.poseValue[i] = c.valA;
         }
         // The way round each is in the set; or if it hasn't one, as from a
-        // file from before, the way it is where the set puts it, taken as
-        // it's next solved.
+        // file from before, below.
         if(c.CanKeepSense()) {
             c.sense = 0;
             for(const auto &kept : ms.senses) {
                 if(kept.first == c.h.v) c.sense = kept.second;
             }
         }
+    }
+    // Those it hasn't, the way they were as its first pose was taught, which
+    // is what its moves start from, if that was kept; else the way they are
+    // where the set puts the group, taken as it's next solved.
+    const Config &first = poseConfig[PoseRoot(0)];
+    bool unkept = false;
+    for(const Constraint &c : SK.constraint) {
+        unkept = unkept || (c.group == h && c.sense == 0 && !c.reference && c.CanKeepSense());
+    }
+    if(unkept && !first.empty()) {
+        std::vector<double> was;
+        for(const Param &p : SK.param) was.push_back(p.val);
+        PutConfig(first);
+        for(Constraint &c : SK.constraint) {
+            if(c.group != h || c.sense != 0 || c.reference || !c.CanKeepSense()) continue;
+            c.sense = c.SenseNow();
+        }
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = was[i++];
     }
     EnsurePoseIds();
 }
@@ -267,11 +285,11 @@ bool SolveSpaceUI::NewMotionSet(hGroup hg, bool copy) {
     return true;
 }
 
-bool SolveSpaceUI::SwitchMotionSet(hGroup hg, int i) {
+bool SolveSpaceUI::SwitchMotionSet(hGroup hg, int i, bool rememberForUndo) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || i < 0 || i >= (int)g->motionSets.size()) return false;
     if(i == g->activeMotionSet) return true;
-    UndoRemember();
+    if(rememberForUndo) UndoRemember();
     g = SK.GetGroup(hg);
     KeepActiveMotionSet(g);
     MakeMotionSetOwn(hg, i);

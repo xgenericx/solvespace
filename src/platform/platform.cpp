@@ -448,6 +448,27 @@ bool FileExists(const Platform::Path &filename) {
     return true;
 }
 
+bool MakeDirectory(const Platform::Path &path) {
+#if defined(WIN32)
+    std::wstring wide = Widen(path.Expand().raw);
+    if(CreateDirectoryW(wide.c_str(), NULL)) return true;
+    DWORD attributes = GetFileAttributesW(wide.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    if(mkdir(path.raw.c_str(), 0777) == 0) return true;
+    struct stat st;
+    return stat(path.raw.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+void RemoveEmptyDirectory(const Platform::Path &path) {
+#if defined(WIN32)
+    RemoveDirectoryW(Widen(path.Expand().raw).c_str());
+#else
+    rmdir(path.raw.c_str());
+#endif
+}
+
 void RemoveFile(const Platform::Path &filename) {
     ssassert(filename.raw.length() == strlen(filename.raw.c_str()),
              "Unexpected null byte in middle of a path");

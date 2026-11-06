@@ -196,6 +196,10 @@ void TextWindow::ScreenConstraintSigned(int link, uint32_t v) {
     SS.ScheduleShowTW();
 }
 
+void TextWindow::ScreenConstraintFlipJoint(int link, uint32_t v) {
+    SS.FlipJointDirection(hConstraint{ v });
+}
+
 // Of an obstacle, or a work area, as a line or curve of it, or a point, is
 // selected: what it keeps out, or in, and how far; and in each group in pose
 // mode that keeps it, whether the moves do, and if not, where, and by what.
@@ -1005,6 +1009,18 @@ void TextWindow::DescribeSelection() {
             Printf(false, "  %Fl%f%D%Lm[make it signed, along its line]%E  "
                           "%Fd(so it can be zero, or past, as a position along a rail)%E",
                    &ScreenConstraintSigned, gs.constraint[0].v);
+        }
+        // A joint angle: which way it's positive, and that turned the other
+        // way round, the sketch staying where it is.
+        if(c->IsJointAngle()) {
+            bool in3d = (c->workplane == Entity::FREE_IN_3D);
+            const char *way = (c->jointAngle > 0)
+                ? (in3d ? "right-handed, about its axis" : "counter-clockwise")
+                : (in3d ? "left-handed, about its axis" : "clockwise");
+            Printf(true, "  %Ftpositive%E  %s  %Fl%Lf%D%f[flip direction]%E", way,
+                   gs.constraint[0].v, &ScreenConstraintFlipJoint);
+            Printf(false, "  %Fd(the sketch stays where it is; its values, at every pose of "
+                          "every motion set, and its limits, are negated)%E");
         }
 
         if(c->IsProjectible()) {

@@ -186,7 +186,8 @@ public:
     }
 };
 
-void SolveSpaceUI::ExportViewOrWireframeTo(const Platform::Path &filename, bool exportWireframe) {
+void SolveSpaceUI::ExportViewOrWireframeTo(const Platform::Path &filename, bool exportWireframe,
+                                           bool withPreview) {
     SEdgeList edges = {};
     SBezierList beziers = {};
 
@@ -242,6 +243,26 @@ void SolveSpaceUI::ExportViewOrWireframeTo(const Platform::Path &filename, bool 
             }
 
             canvas.Clear();
+        }
+    }
+
+    // The paths previewed, each from step to step, but for those not solved
+    // or not walked; and where moves are blended, the path through the blend.
+    if(withPreview) {
+        const std::vector<int> &flags = posePreview.flags;
+        for(const std::vector<Vector> &path : posePreview.paths) {
+            for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
+                bool drawn = true;
+                for(int f : { flags[j - 1], flags[j] }) {
+                    drawn = drawn && f != POSE_SAMPLE_FAILED && f != POSE_SAMPLE_SKIPPED;
+                }
+                if(drawn) edges.AddEdge(path[j - 1], path[j], Style::ANALYZE);
+            }
+        }
+        for(const std::vector<Vector> &path : posePreview.blendPaths) {
+            for(size_t j = 1; j < path.size(); j++) {
+                edges.AddEdge(path[j - 1], path[j], Style::ANALYZE);
+            }
         }
     }
 

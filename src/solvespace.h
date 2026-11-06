@@ -814,7 +814,9 @@ public:
     void ExportMeshAsThreeJsTo(FILE *f, const Platform::Path &filename,
                                SMesh *sm, SOutlineList *sol);
     void ExportMeshAsVrmlTo(FILE *f, const Platform::Path &filename, SMesh *sm);
-    void ExportViewOrWireframeTo(const Platform::Path &filename, bool exportWireframe);
+    // And with the paths previewed, if asked, as they're drawn.
+    void ExportViewOrWireframeTo(const Platform::Path &filename, bool exportWireframe,
+                                 bool withPreview = false);
     void ExportSectionTo(const Platform::Path &filename);
     void ExportWireframeCurves(SEdgeList *sel, SBezierList *sbl,
                                VectorFileWriter *out);
@@ -1064,6 +1066,16 @@ public:
                                          const std::vector<hEntity> &tracked);
     PoseTrajectory PoseCurves(hGroup hg, const std::vector<double> &times);
     bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg);
+    // For analysis, of each motion set of the group, all at once, into the
+    // folder of the page given, which shows it all: an image of the sketch at
+    // each pose, as it's viewed, with the values of the dimensions that have
+    // aliases, which are tabled too; the paths previewed, as an image and a
+    // drawing; the trajectory and its plots; and what's wrong along the moves.
+    bool ExportAnalysis(hGroup hg, const Platform::Path &page);
+    // What's wrong along the group's own moves, as last walked, line by line.
+    std::vector<std::string> PoseWalkWarnings(hGroup hg);
+    // The sketch as it's viewed, drawn into an image of its own.
+    std::shared_ptr<Pixmap> RenderView();
     // A dimension that defines a pose, which the moves arrive at otherwise:
     // what it arrives at, and what it's taught there.
     struct PoseOffDefinition {
@@ -1359,6 +1371,9 @@ public:
     // line, or none if it can't be.
     hEntity RailOfDistance(hConstraint hc, hEntity line = Entity::NO_ENTITY);
     bool MakeDistanceSigned(hConstraint hc, hEntity line = Entity::NO_ENTITY);
+    // A joint angle measured positive the other way round, the sketch where it
+    // is: its values negated, wherever they're kept.
+    bool FlipJointDirection(hConstraint hc);
     bool DimensionAsChain(hEntity base, hEntity reference = Entity::NO_ENTITY);
     // Overlap rules; see overlap.cpp. How one is now; whether it's broken, as
     // along the moves; each shown as it is, after a solve; and held, as a
@@ -1505,7 +1520,8 @@ public:
     // so on. Each undoable.
     void KeepActiveMotionSet(Group *g);
     bool NewMotionSet(hGroup hg, bool copy);
-    bool SwitchMotionSet(hGroup hg, int i);
+    // Or, as the analysis goes through them and back, not undoably.
+    bool SwitchMotionSet(hGroup hg, int i, bool rememberForUndo = true);
     bool RenameMotionSet(hGroup hg, int i, const std::string &name);
     bool DeleteMotionSet(hGroup hg, int i);
     // Set i walked, as it would be with some dimensions otherwise.

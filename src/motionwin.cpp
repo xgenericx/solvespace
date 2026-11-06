@@ -1246,6 +1246,24 @@ void MotionWindow::ScreenExport(int link, uint32_t v) {
     }
 }
 
+// Everything of every motion set, for analysis, into the folder of the page
+// that shows it.
+void MotionWindow::ScreenExportAnalysis(int link, uint32_t v) {
+    hGroup hg = { v };
+    Platform::SettingsRef settings = Platform::GetSettings();
+    Platform::FileDialogRef dialog = Platform::CreateSaveFileDialog(SS.GW.window);
+    dialog->AddFilters(Platform::HtmlFileFilters);
+    dialog->ThawChoices(settings, "Analysis");
+    if(!SS.saveFile.IsEmpty()) {
+        dialog->SuggestFilename(SS.saveFile.Parent().Join(SS.saveFile.FileStem() + "-analysis"));
+    }
+    if(!dialog->RunModal()) return;
+    dialog->FreezeChoices(settings, "Analysis");
+    if(SS.ExportAnalysis(hg, dialog->GetFilename())) {
+        Platform::OpenInBrowser(dialog->GetFilename().raw);
+    }
+}
+
 // How much faster than real time the moves play.
 bool MotionWindow::EditPlaySpeed(const std::string &s) {
     Expr *e = Expr::From(s, /*popUpError=*/true);

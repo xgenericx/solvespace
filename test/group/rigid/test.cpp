@@ -1108,12 +1108,15 @@ TEST_CASE(motion_set_chosen_with_its_paths_previewed_placed) {
     }
 }
 
-// A short line held upright from the end of a link, its joint with the link
-// measured; a pose shaped by dragging the line's end from above the link's end
-// to below and back, again and again, through drag after drag, with the
-// mouse, the link turning a little too, either way: the line flips over each
-// time, and its joint turns half way round, but never gains or loses a turn,
-// back where it was, but for the link's turning, whenever the line is.
+// A short line held over the end of a link, its end none of the way along the
+// base from there, so above it or below it, its joint with the link measured;
+// a pose shaped by dragging the line's end from above the link's end to below
+// and back, again and again, through drag after drag, with the mouse, the link
+// turning a little too, either way: the line flips over each time, and its
+// joint turns half way round, but never gains or loses a turn, back where it
+// was, but for the link's turning, whenever the line is. Not held vertical,
+// which in a group with poses keeps pointing the way it does, and so wouldn't
+// flip over.
 TEST_CASE(joint_flipped_over_by_dragging_keeps_its_turns) {
     CHECK_LOAD("workplane.slvs");
     StubUndoMenus();
@@ -1129,7 +1132,8 @@ TEST_CASE(joint_flipped_over_by_dragging_keeps_its_turns) {
     Constraint::ConstrainCoincident(link.entity(2), tool.entity(1));
     AddConstraint(Constraint::Type::PT_PT_DISTANCE, link.entity(1), link.entity(2), {}, {}, 10);
     AddConstraint(Constraint::Type::PT_PT_DISTANCE, tool.entity(1), tool.entity(2), {}, {}, 2);
-    AddConstraint(Constraint::Type::VERTICAL, {}, {}, tool.entity(0), {}, 0);
+    AddConstraint(Constraint::Type::PROJ_PT_DISTANCE, tool.entity(1), tool.entity(2),
+                  base.entity(0), {}, 0);
     hConstraint shoulder =
                     AddConstraint(Constraint::Type::ANGLE, {}, {}, base.entity(0), link.entity(0), 0),
                 wrist = AddConstraint(Constraint::Type::ANGLE, {}, {}, link.entity(0), tool.entity(0), 0);

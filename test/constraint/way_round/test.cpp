@@ -305,6 +305,54 @@ TEST_CASE(each_motion_set_its_own_way) {
     CHECK_TRUE(Near(ArmAngle(p), 0));
 }
 
+// A vertical line with a free end, in a group with poses, points the way it
+// did, solved from pointing the other way; in one without, as before, either
+// way. And a motion set that keeps no way round takes it from its first pose
+// as taught, not from where another set left the line.
+TEST_CASE(vertical_comes_back_round_with_poses) {
+    CHECK_LOAD("workplane.slvs");
+    Pair p = MakePair(80);
+    hConstraint vert = AddConstraint(Constraint::Type::VERTICAL, p.arm.entity(0), Entity::NO_ENTITY);
+    Regenerate();
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(ArmAngle(p), 90));
+    CHECK_FALSE(Get(vert)->CanKeepSense());
+    PutArm(p, -100);
+    CHECK_TRUE(Near(ArmAngle(p), -90));
+    PutArm(p, 100);
+
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    Regenerate();
+    CHECK_TRUE(Get(vert)->CanKeepSense());
+    CHECK_TRUE(Get(vert)->sense == 1);
+    for(double from : { -100.0, -80.0, 170.0, 10.0 }) {
+        PutArm(p, from);
+        CHECK_TRUE(Solved());
+        CHECK_TRUE(Near(ArmAngle(p), 90));
+    }
+
+    // A second set, taught pointing down.
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/false));
+    RunCommand(vert, Command::FLIP_WAY_ROUND);
+    CHECK_TRUE(Near(ArmAngle(p), -90));
+    SS.TeachPose(hg, 0);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    Regenerate();
+    CHECK_TRUE(Near(ArmAngle(p), 90));
+    // Neither keeping a way round, and the second with nowhere it left the
+    // line: each its first pose's way.
+    for(Group::MotionSet &ms : SK.GetGroup(hg)->motionSets) ms.senses.clear();
+    SK.GetGroup(hg)->motionSets[1].params.clear();
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    Regenerate();
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(Near(ArmAngle(p), -90));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    Regenerate();
+    CHECK_TRUE(Near(ArmAngle(p), 90));
+}
+
 // In 3d, as before: a parallel there isn't kept either way round.
 TEST_CASE(not_in_3d) {
     CHECK_LOAD("workplane.slvs");

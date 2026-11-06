@@ -483,6 +483,8 @@ void GraphicsWindow::Init() {
 
     showSnapGrid = false;
     dimSolidModel = true;
+    drawingOffscreen = false;
+    caption.clear();
     context.active = false;
     toolbarHovered = Command::NONE;
     // What the tools drew over the last file is nothing to do with this one.

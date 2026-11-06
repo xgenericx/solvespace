@@ -167,6 +167,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         drivers.cpp
         motiontabs.cpp
         motionsets.cpp
+        analysis.cpp
         drivesets.cpp
         overlap.cpp
         leastchange.cpp
@@ -289,8 +290,9 @@ if(ENABLE_GUI)
         ${solvespace_core_gl_SOURCES}
         $<TARGET_PROPERTY:resources,EXTRA_SOURCES>)
 
+    # And for images drawn apart from the window, as for an analysis.
     if(NOT USE_QT_GUI)
-        target_sources(solvespace PRIVATE platform/entrygui.cpp)
+        target_sources(solvespace PRIVATE platform/entrygui.cpp render/rendercairo.cpp)
     endif()
 
     add_dependencies(solvespace
