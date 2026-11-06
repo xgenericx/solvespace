@@ -1125,11 +1125,14 @@ bool GraphicsWindow::LockedInWorkplane() {
     return (SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D);
 }
 
+// Shown, or if it is, to the front, as it may be behind this window.
 void GraphicsWindow::ForceTextWindowShown() {
     if(!showTextWindow) {
         showTextWindow = true;
         showTextWndMenuItem->SetActive(true);
         SS.TW.window->SetVisible(true);
+    } else if(SS.TW.window) {
+        SS.TW.window->Focus();
     }
 }
 

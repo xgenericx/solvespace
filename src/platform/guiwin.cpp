@@ -536,6 +536,13 @@ public:
     WINDOWPLACEMENT placement = {};
     int minWidth = 0, minHeight = 0;
 
+    // A tool window's main window. Not its owner, which would keep it always
+    // in front of the main window; so it can be put behind it, as anything
+    // else can, and got back from the taskbar. It's still minimized with its
+    // main window, and restored with it.
+    HWND hMain = NULL;
+    bool minimizedWithMain = false;
+
 #if defined(HAVE_SPACEWARE)
     SiOpenData sod = {};
     SiHdl hSpaceWare = SI_NO_HANDLE;
@@ -569,12 +576,11 @@ public:
 
         RegisterWindowClass();
 
-        HWND hParentWindow = NULL;
         if(parentWindow) {
-            hParentWindow = parentWindow->hWindow;
+            hMain = parentWindow->hWindow;
         }
 
-        DWORD style = WS_SIZEBOX|WS_CLIPCHILDREN;
+        DWORD style = WS_SIZEBOX|WS_CLIPCHILDREN, exStyle = 0;
         switch(kind) {
             case Window::Kind::TOPLEVEL:
                 style |= WS_OVERLAPPEDWINDOW|WS_CLIPSIBLINGS;
@@ -582,12 +588,13 @@ public:
 
             case Window::Kind::TOOL:
                 style |= WS_POPUPWINDOW|WS_CAPTION;
+                exStyle |= WS_EX_APPWINDOW;
                 break;
         }
-        sscheck(hWindow = CreateWindowExW(0, L"SolveSpace", L"", style,
+        sscheck(hWindow = CreateWindowExW(exStyle, L"SolveSpace", L"", style,
                                           CW_USEDEFAULT, CW_USEDEFAULT,
                                           CW_USEDEFAULT, CW_USEDEFAULT,
-                                          hParentWindow, NULL, NULL, NULL));
+                                          NULL, NULL, NULL, NULL));
         sscheck(SetWindowLongPtr(hWindow, 0, (LONG_PTR)this));
 
         sscheck(hTooltip = CreateWindowExW(0, TOOLTIPS_CLASS, NULL,
@@ -790,6 +797,9 @@ public:
 
             case WM_SIZE:
                 window->Invalidate();
+                if(window->hMain == NULL) {
+                    window->ToolWindowsWithMain(wParam == SIZE_MINIMIZED);
+                }
                 break;
 
             case WM_SIZING: {
@@ -1014,12 +1024,10 @@ public:
             }
 
             case WM_SYSKEYDOWN: {
-                HWND hParent;
-                sscheck(hParent = GetParent(h));
-                if(hParent != NULL) {
+                if(window->hMain != NULL) {
                     // If the user presses the Alt key when a tool window has focus,
                     // then that should probably go to the main window instead.
-                    sscheck(SetForegroundWindow(hParent));
+                    sscheck(SetForegroundWindow(window->hMain));
                     break;
                 } else {
                     return DefWindowProcW(h, msg, wParam, lParam);
@@ -1129,6 +1137,32 @@ public:
         if(visible && !TitleBarOnScreen()) BringIntoView(NULL, 0);
     }
 
+    // This main window's tool windows that are shown, minimized as it's
+    // minimized; and those, restored as it's restored, without taking the
+    // keyboard from it.
+    void ToolWindowsWithMain(bool minimized) {
+        struct With { HWND hMain; bool minimized; } with = { hWindow, minimized };
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM lParam) -> BOOL {
+            const With &with = *(With *)lParam;
+            WCHAR className[16];
+            if(!GetClassNameW(h, className, 16) || wcscmp(className, L"SolveSpace") != 0) {
+                return TRUE;
+            }
+            WindowImplWin32 *tool = (WindowImplWin32 *)GetWindowLongPtr(h, 0);
+            if(tool == NULL || tool->hMain != with.hMain) return TRUE;
+            if(with.minimized) {
+                if(IsWindowVisible(h) && !IsIconic(h)) {
+                    ShowWindow(h, SW_SHOWMINNOACTIVE);
+                    tool->minimizedWithMain = true;
+                }
+            } else if(tool->minimizedWithMain) {
+                tool->minimizedWithMain = false;
+                if(IsWindowVisible(h) && IsIconic(h)) ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+            return TRUE;
+        }, (LPARAM)&with);
+    }
+
     bool TitleBarOnScreen() {
         RECT rc;
         sscheck(GetWindowRect(hWindow, &rc));
@@ -1164,7 +1198,9 @@ public:
         }
         x = std::max(work.left, std::min(x, work.right - w));
         y = std::max(work.top, std::min(y, work.bottom - h));
-        sscheck(SetWindowPos(hWindow, NULL, x, y, w, h, SWP_NOZORDER|SWP_NOACTIVATE));
+        // Brought inside another, it's in front of it too.
+        sscheck(SetWindowPos(hWindow, inside ? HWND_TOP : NULL, x, y, w, h,
+                             (inside ? 0 : SWP_NOZORDER)|SWP_NOACTIVATE));
     }
 
     void Focus() override {
