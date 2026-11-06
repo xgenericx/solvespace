@@ -118,3 +118,19 @@ TEST_CASE(reference_between_parallel_lines) {
     c->ModifyToSatisfy();
     CHECK_TRUE(c->valA == 42);
 }
+
+// A value within rounding of a whole number of degrees is shown as that,
+// whichever side of it it's on; and 0 as 0.
+TEST_CASE(label_of_whole_degrees) {
+    int decimals = SS.afterDecimalDegree;
+    SS.afterDecimalDegree = 2;
+    CHECK_TRUE(SS.DegreeToString(90) == "90");
+    CHECK_TRUE(SS.DegreeToString(90 + 1e-12) == "90");
+    CHECK_TRUE(SS.DegreeToString(90 - 1e-12) == "90");
+    CHECK_TRUE(SS.DegreeToString(-40 + 1e-12) == "-40");
+    CHECK_TRUE(SS.DegreeToString(-40 - 1e-12) == "-40");
+    CHECK_TRUE(SS.DegreeToString(-1e-12) == "0");
+    CHECK_TRUE(SS.DegreeToString(45.5) == "45.50");
+    CHECK_TRUE(SS.DegreeToString(89.999) == "90.00");
+    SS.afterDecimalDegree = decimals;
+}

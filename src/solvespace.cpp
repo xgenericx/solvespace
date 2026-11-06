@@ -537,10 +537,12 @@ std::string SolveSpaceUI::MmToStringSI(double v, int dim) {
                     compact ? "" : " ", unit.c_str(), DimToString(dim));
 }
 std::string SolveSpaceUI::DegreeToString(double v) {
-    if(fabs(v - floor(v)) > 1e-10) {
+    // Within rounding of a whole number of degrees, either side of it, shown
+    // as one, and as 0, not -0.
+    if(fabs(v - round(v)) > 1e-10) {
         return ssprintf("%.*f", afterDecimalDegree, v);
     } else {
-        return ssprintf("%.0f", v);
+        return ssprintf("%.0f", round(v) + 0.0);
     }
 }
 double SolveSpaceUI::ExprToMm(Expr *e) {
