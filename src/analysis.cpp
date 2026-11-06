@@ -31,6 +31,19 @@ std::shared_ptr<Pixmap> SolveSpaceUI::RenderView() {
     return frame;
 }
 
+void SolveSpaceUI::ShowProgress(const std::string &what, double done) {
+    progress.shown = true;
+    progress.what  = what;
+    progress.done  = std::max(0.0, std::min(1.0, done));
+    if(GW.window) GW.window->Redraw();
+}
+
+void SolveSpaceUI::HideProgress() {
+    progress.shown = false;
+    progress.what.clear();
+    if(GW.window) GW.window->Invalidate();
+}
+
 std::vector<std::string> SolveSpaceUI::PoseWalkWarnings(hGroup hg) {
     std::vector<std::string> said;
     Group *g = SK.group.FindByIdNoOops(hg);
@@ -222,7 +235,17 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
     std::vector<std::string> captionWas = GW.caption;
 
     std::vector<SetExported> done;
+    // How far it's got: each set an equal share, and of that, each step, of
+    // walking its moves, an image at each pose, then the paths, the drawing
+    // of them, and the trajectory.
+    auto step = [&](int i, int k, int of, const std::string &what) {
+        std::string name = SK.GetGroup(hg)->MotionSetName(i);
+        ShowProgress(ssprintf("Exporting the analysis: set %d of %d, %s: %s", i + 1, sets,
+                              name.c_str(), what.c_str()),
+                     (i + (double)k / std::max(1, of)) / sets);
+    };
     for(int i = 0; i < sets; i++) {
+        step(i, 0, 1, "walking its moves");
         if(sets > 1) SwitchMotionSet(hg, i, /*rememberForUndo=*/false);
         UpdatePoseWalk();
         g = SK.GetGroup(hg);
@@ -253,8 +276,9 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         posePreview.frames.clear();
         posePreview.blendPaths.clear();
         poseEnvelope.shown = false;
-        int n = g->PoseCount();
+        int n = g->PoseCount(), steps = 1 + n + 3;
         for(int j = 0; j < n; j++) {
+            step(i, 1 + j, steps, ssprintf("pose %c", Group::PoseName(j)));
             MovePoseTo(hg, j);
             g = SK.GetGroup(hg);
             set.poses.push_back(g->PoseTitle(j));
@@ -286,11 +310,13 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         Platform::WriteFile(dir.Join("dimensions.csv"), csv);
 
         // The paths, from the first pose, as an image and as a drawing.
+        step(i, 1 + n, steps, "the paths");
         MovePoseTo(hg, 0);
         GW.caption = { set.name + "  -  the paths previewed, " + g->PoseTitle(0) + " to " +
                        g->PoseTitle(n - 1) };
         RenderView()->WritePng(dir.Join("paths.png"), /*flip=*/true);
         GW.caption.clear();
+        step(i, 2 + n, steps, "the paths, as a drawing");
         ExportViewOrWireframeTo(dir.Join("paths.svg"), /*exportWireframe=*/false,
                                 /*withPreview=*/true);
         exportMode = false;
@@ -299,6 +325,7 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
 
         // The trajectory and its plots, if the moves make one; which they
         // don't, without arriving as the poses define, as the warnings say.
+        step(i, 3 + n, steps, "the trajectory");
         std::string why;
         set.trajectory = PoseMovesArriveAsDefined(hg, &why) &&
                          ExportPoseTrajectory(hg, dir.Join("trajectory.csv"),
@@ -315,11 +342,13 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
     }
 
     // Back as it was.
+    ShowProgress("Exporting the analysis: putting the group back as it was", 1);
     if(sets > 1) SwitchMotionSet(hg, own, /*rememberForUndo=*/false);
     MovePoseTo(hg, ownS);
     GW.caption = captionWas;
     if(!previewed) ClearPosePreview();
     UpdatePoseWalk();
+    HideProgress();
 
     // And the page that shows it all.
     std::string title = HtmlOf((saveFile.IsEmpty() ? std::string("sketch") : saveFile.FileStem()) +

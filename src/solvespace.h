@@ -1072,6 +1072,15 @@ public:
     // aliases, which are tabled too; the paths previewed, as an image and a
     // drawing; the trajectory and its plots; and what's wrong along the moves.
     bool ExportAnalysis(hGroup hg, const Platform::Path &page);
+    // How far a long job like that has got, as a fraction, and what it's
+    // doing: shown along the foot of the sketch, drawn again at once.
+    struct {
+        bool        shown;
+        std::string what;
+        double      done;
+    } progress;
+    void ShowProgress(const std::string &what, double done);
+    void HideProgress();
     // What's wrong along the group's own moves, as last walked, line by line.
     std::vector<std::string> PoseWalkWarnings(hGroup hg);
     // The sketch as it's viewed, drawn into an image of its own.

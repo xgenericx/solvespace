@@ -1493,6 +1493,15 @@ public:
     void Invalidate() override {
         sscheck(InvalidateRect(hWindow, NULL, /*bErase=*/FALSE));
     }
+
+    void Redraw() override {
+        sscheck(InvalidateRect(hWindow, NULL, /*bErase=*/FALSE));
+        sscheck(UpdateWindow(hWindow));
+        // Looking at what's waiting, without taking it, is enough for Windows
+        // not to take the window for hung.
+        MSG msg;
+        PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    }
 };
 
 #if HAVE_OPENGL == 3

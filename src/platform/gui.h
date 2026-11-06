@@ -280,6 +280,11 @@ public:
     virtual void SetScrollbarPosition(double pos) = 0;
 
     virtual void Invalidate() = 0;
+    // Drawn again at once, not later, as while a long job goes on, which
+    // doesn't return to the event loop till it's done: and the window kept
+    // answering meanwhile, though it takes no input till then. Where that
+    // can't be done, just drawn again later.
+    virtual void Redraw() { Invalidate(); }
 };
 
 typedef std::shared_ptr<Window> WindowRef;

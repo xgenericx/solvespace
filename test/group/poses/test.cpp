@@ -5098,6 +5098,7 @@ TEST_CASE(analysis_of_every_motion_set) {
     CHECK_TRUE(Near(PointAt(arm.tip), tip));
     CHECK_TRUE(SS.posePreview.group.v == 0);
     CHECK_TRUE(SS.GW.caption.empty());
+    CHECK_FALSE(SS.progress.shown);
 
     std::string html;
     CHECK_TRUE(ReadFile(page, &html));

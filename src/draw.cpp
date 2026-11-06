@@ -1961,10 +1961,33 @@ void GraphicsWindow::Paint() {
         SS.screenshotFile.Clear();
     }
 
-    // And finally the toolbar.
+    // And the toolbar.
     if(SS.showToolbar) {
         canvas->SetCamera(camera);
         ToolbarDraw(&uiCanvas);
+    }
+
+    // And finally how far a long job has got, along the foot of the sketch:
+    // a bar, and over it what it's doing, cut short to fit.
+    if(SS.progress.shown) {
+        int w = (int)camera.width;
+        int boxW = std::max(160, std::min(w - 40, 720));
+        int left = (w - boxW) / 2, right = left + boxW, bottom = 20, top = bottom + 56;
+        uiCanvas.DrawRect(left, right, top, bottom, /*fillColor=*/{ 30, 30, 30, 235 },
+                          /*outlineColor=*/{ 110, 110, 110, 255 }, 10);
+        int barL = left + 12, barR = right - 12, barB = bottom + 12, barT = barB + 10;
+        uiCanvas.DrawRect(barL, barR, barT, barB, /*fillColor=*/{ 70, 70, 70, 255 },
+                          /*outlineColor=*/{}, 11);
+        int filled = barL + (int)((barR - barL) * SS.progress.done);
+        if(filled > barL) {
+            uiCanvas.DrawRect(barL, filled, barT, barB, /*fillColor=*/{ 70, 160, 255, 255 },
+                              /*outlineColor=*/{}, 12);
+        }
+        std::string text = ssprintf("%3d%%  ", (int)(SS.progress.done * 100 + 0.5)) +
+                           SS.progress.what;
+        size_t fits = (size_t)std::max(4, (barR - barL) / 8);
+        if(text.size() > fits) text = text.substr(0, fits - 3) + "...";
+        uiCanvas.DrawBitmapText(text, barL, barT + 8, /*color=*/{ 240, 240, 240, 255 }, 12);
     }
 
     canvas->FlushFrame();
