@@ -1312,3 +1312,65 @@ TEST_CASE(arc_centre_dragged_round_keeps_the_body) {
     CHECK_TRUE(Solved());
     CHECK_TRUE(worst < 1e-6);
 }
+
+// Any of a rigid body's RIGID constraints selected, all that it holds can be
+// selected: its lines and curves, a circle by its radius held, and nothing
+// else; from its page too.
+TEST_CASE(all_it_holds_selected) {
+    CHECK_LOAD("workplane.slvs");
+    Clear();
+    hRequest line = AddLine(Vector::From(0, 0, 0), Vector::From(8, 0, 0));
+    hRequest arc = SS.GW.AddRequest(Request::Type::ARC_OF_CIRCLE, /*rememberForUndo=*/false);
+    SK.GetEntity(arc.entity(1))->PointForceTo(Vector::From(4, 5, 0));
+    SK.GetEntity(arc.entity(2))->PointForceTo(Vector::From(7, 5, 0));
+    SK.GetEntity(arc.entity(3))->PointForceTo(Vector::From(4, 8, 0));
+    hRequest circle = SS.GW.AddRequest(Request::Type::CIRCLE, /*rememberForUndo=*/false);
+    SK.GetEntity(circle.entity(1))->PointForceTo(Vector::From(12, 3, 0));
+    SK.GetEntity(circle.entity(64))->DistanceForceTo(2);
+    hRequest other = AddLine(Vector::From(0, 20, 0), Vector::From(8, 20, 0));
+    Regenerate();
+    std::vector<hEntity> all = { line.entity(0), arc.entity(0), circle.entity(0) };
+    CHECK_TRUE(SS.MakeRigid(all));
+    Regenerate();
+    std::vector<hConstraint> rigid;
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::RIGID) rigid.push_back(c.h);
+    }
+    CHECK_TRUE(rigid.size() > 2);
+    for(hConstraint hc : { rigid.front(), rigid.back() }) {
+        std::vector<hEntity> held = SS.RigidBodyEntities(hc);
+        std::sort(held.begin(), held.end(), [](hEntity a, hEntity b) { return a.v < b.v; });
+        std::vector<hEntity> want = all;
+        std::sort(want.begin(), want.end(), [](hEntity a, hEntity b) { return a.v < b.v; });
+        CHECK_TRUE(held == want);
+    }
+    CHECK_TRUE(SS.RigidBodyEntities(hConstraint{ 0 }).empty());
+    // Selected, from its page.
+    SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(rigid[0]);
+    SS.TW.Show();
+    bool clicked = false;
+    for(int r = 0; r < SS.TW.rows && !clicked; r++) {
+        std::string s;
+        for(int c = 0; c < TextGridWindow::MAX_COLS; c++) {
+            uint32_t ch = SS.TW.text[r][c];
+            s += (ch < 0x80) ? (char)ch : '?';
+        }
+        size_t at = s.find("[select them all]");
+        if(at == std::string::npos) continue;
+        CHECK_TRUE(s.find("holds 3 lines, curves and points rigid") != std::string::npos);
+        auto item = SS.TW.meta[r][at];
+        CHECK_TRUE(item.f != NULL);
+        item.f(item.link, item.data);
+        clicked = true;
+    }
+    CHECK_TRUE(clicked);
+    SS.GW.GroupSelection();
+    CHECK_TRUE(SS.GW.gs.entities == 3 && SS.GW.gs.constraints == 0 && SS.GW.gs.points == 0);
+    for(hEntity he : all) CHECK_TRUE(SS.GW.IsSelected(he));
+    CHECK_FALSE(SS.GW.IsSelected(other.entity(0)));
+    SS.TW.canvas = nullptr;
+    SS.GW.ClearSelection();
+    SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+}

@@ -520,6 +520,234 @@ void MotionWindow::ScreenChangeSingularBelow(int link, uint32_t v) {
     SS.MW.edit.meaning = TextWindow::Edit::SINGULAR_BELOW;
 }
 
+// How near everything that moves comes to each obstacle, nearest first: the
+// least through the moves, when, and where S is now; each obstacle's
+// clearance and goal; and, opened, each body's. Hovered, the obstacle or the
+// body is shown in the sketch; clicked, selected, as its page then shows;
+// and [go] puts S where it comes nearest.
+//
+// Of the links, each obstacle by its place in the list, and each body by
+// that and its own, as below.
+uint32_t MotionWindow::ClearanceLink(size_t obstacle, size_t body) {
+    return (uint32_t)(obstacle * 1024 + body + 1);
+}
+static bool ClearanceOfLink(uint32_t v, const SolveSpaceUI::ObstacleClearance **oc,
+                            const SolveSpaceUI::BodyClearance **bc) {
+    const auto &all = SS.ObstacleClearances();
+    size_t i = (v - 1) / 1024, j = (v - 1) % 1024;
+    if(v == 0 || i >= all.size()) return false;
+    *oc = &all[i];
+    *bc = (j < all[i].bodies.size()) ? &all[i].bodies[j] : NULL;
+    return true;
+}
+
+// The gap's colour: red if it's closer than the clearance, orange if than the
+// goal, green if it's kept to the goal, grey if only at least so much.
+static int ClearanceColor(const SolveSpaceUI::ObstacleClearance &oc, double gap, bool bound) {
+    if(!std::isfinite(gap)) return 'g';
+    if(gap < oc.clearance - 1e2 * LENGTH_EPS) return 'x';
+    if(oc.goal > oc.clearance && gap < oc.goal - 1e2 * LENGTH_EPS) return 'o';
+    if(oc.goal > oc.clearance) return 's';
+    return bound ? 'g' : 'd';
+}
+
+void MotionWindow::ShowClearances(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    const auto &all = SS.ObstacleClearances();
+    const auto &cl = SS.clearances;
+    Printf(true, "%Ft obstacles%E   %Fl%Ll%D%f[push to goals]%E   %Fl%Ll%f%s%E gaps in the sketch",
+           0, &ScreenPushToGoals, &ScreenClearanceShown,
+           cl.shown ? CHECK_TRUE : CHECK_FALSE);
+    AddTip(0, MAX_COLS, "how near everything that moves comes to each obstacle, nearest first; "
+                        "push to goals changes the poses' soft values, the least, so that each "
+                        "obstacle with a goal is kept that clear all along the moves");
+    if(all.empty()) {
+        Printf(false, "   %Fg(none: select lines or curves round the mechanism, then "
+                      "Motion > Toggle Obstacle)%E");
+        return;
+    }
+    if(!cl.pushed.empty()) {
+        Printf(false, "   %Fm%s%E", cl.pushed.c_str());
+    }
+    std::string header = "     " + PadToColumns("obstacle", 30) + PadToColumns("least", 16) +
+                         PadToColumns("when", 22) + PadToColumns("now", 14) +
+                         PadToColumns("clearance", 12) + "goal";
+    Printf(false, "%Fg%s%E", header.c_str());
+    int steps = g->PoseSteps();
+    auto when = [&](int k) {
+        if(k < 0 || steps <= 0) return std::string();
+        double s = (double)k / steps;
+        return Seconds(SS.PoseTimeAtS(hg, s)) + ", " + g->PoseMoveName(g->PoseSegment(s));
+    };
+    for(size_t i = 0; i < all.size(); i++) {
+        const SolveSpaceUI::ObstacleClearance &oc = all[i];
+        std::string name = SS.ObstacleName(oc.obstacle);
+        if(name.size() > 28) name = name.substr(0, 27) + "~";
+        std::string clearance = SS.MmToString(oc.clearance, true),
+                    goal = (oc.goal > 0) ? SS.MmToString(oc.goal, true) : std::string("none");
+        bool open = std::find(cl.expanded.begin(), cl.expanded.end(), oc.obstacle) !=
+                    cl.expanded.end();
+        char bg = (i & 1) ? 'd' : 'a';
+        if(!oc.counts) {
+            Printf(false, "%Bp     %Fl%Ll%D%f%h%s%E%s%Fg(not kept: %s)%E", bg,
+                   oc.obstacle.v, &ScreenSelectObstacle, &ScreenHoverObstacle, name.c_str(),
+                   Pad(name, 30).c_str(), oc.why.c_str());
+            continue;
+        }
+        const SolveSpaceUI::BodyClearance *near = oc.bodies.empty() ? NULL : &oc.bodies[0];
+        // Of the nearest body, through the moves, and where S is now, the
+        // nearest of them all then.
+        double least = near ? near->least : NAN, now = NAN;
+        bool leastBound = near && near->leastBound, nowBound = false;
+        for(const SolveSpaceUI::BodyClearance &b : oc.bodies) {
+            if(std::isfinite(b.now) && !(b.now >= now)) {
+                now = b.now;
+                nowBound = b.nowBound;
+            }
+        }
+        std::string leastText = SS.ClearanceText(least, leastBound, oc.area),
+                    nowText = SS.ClearanceText(now, nowBound, oc.area),
+                    whenText = near ? when(near->leastAt) : std::string();
+        uint32_t link = ClearanceLink(i, 0);
+        Printf(false, "%Bp   %Fl%Lx%D%f%s%E %Fl%Ll%D%f%h%s%E%s%Fp%s%E%s%Fl%Ll%D%f%h%s%E%s"
+                      "%Fp%s%E%s%Fl%Ll%D%f%s%E%s%Fl%Ll%D%f%s%E   %Fl%Ll%D%f[push]%E",
+               bg, oc.obstacle.v, &ScreenClearanceOpen, open ? "-" : "+",
+               oc.obstacle.v, &ScreenSelectObstacle, &ScreenHoverObstacle, name.c_str(),
+               Pad(name, 30).c_str(),
+               ClearanceColor(oc, least, leastBound), leastText.c_str(),
+               Pad(leastText, 16).c_str(),
+               link, &ScreenClearanceGo, &ScreenHoverClearanceBody,
+               whenText.empty() ? "" : whenText.c_str(), Pad(whenText, 22).c_str(),
+               ClearanceColor(oc, now, nowBound), nowText.c_str(), Pad(nowText, 14).c_str(),
+               oc.obstacle.v, &ScreenChangeObstacleClearanceHere, clearance.c_str(),
+               Pad(clearance, 12).c_str(),
+               oc.obstacle.v, &ScreenChangeObstacleGoal, goal.c_str(),
+               oc.obstacle.v, &ScreenPushToGoals);
+        AddTip(0, MAX_COLS, "hover to see it, click its name to select it; least is how near "
+                            "anything that moves comes in the moves, click when to go there; "
+                            "+ lists each body; click the clearance or goal to change it");
+        if(!open) continue;
+        for(size_t j = 0; j < oc.bodies.size(); j++) {
+            const SolveSpaceUI::BodyClearance &b = oc.bodies[j];
+            std::string body = SS.ClearanceBodyName(b);
+            if(body.size() > 26) body = body.substr(0, 25) + "~";
+            std::string l = SS.ClearanceText(b.least, b.leastBound, oc.area),
+                        n = SS.ClearanceText(b.now, b.nowBound, oc.area),
+                        w = when(b.leastAt);
+            uint32_t bl = ClearanceLink(i, j);
+            Printf(false, "%Bp       %Fl%Ll%D%f%h%s%E%s%Fp%s%E%s%Fl%Ll%D%f%h%s%E%s%Fp%s%E",
+                   bg, bl, &ScreenSelectClearanceBody, &ScreenHoverClearanceBody, body.c_str(),
+                   Pad(body, 28).c_str(),
+                   ClearanceColor(oc, b.least, b.leastBound), l.c_str(), Pad(l, 16).c_str(),
+                   bl, &ScreenClearanceGo, &ScreenHoverClearanceBody, w.c_str(),
+                   Pad(w, 22).c_str(), ClearanceColor(oc, b.now, b.nowBound), n.c_str());
+        }
+    }
+    if(SS.poseWalk.group != hg) {
+        Printf(false, "   %Fg(the moves aren't walked yet: least is known once they are)%E");
+    }
+}
+
+void MotionWindow::ScreenHoverObstacle(int link, uint32_t v) {
+    SS.GW.hover.Clear();
+    SS.GW.hover.entity = hEntity{ v };
+}
+
+void MotionWindow::ScreenSelectObstacle(int link, uint32_t v) {
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(hEntity{ v });
+    SS.ScheduleShowTW();
+}
+
+void MotionWindow::ScreenHoverClearanceBody(int link, uint32_t v) {
+    const SolveSpaceUI::ObstacleClearance *oc;
+    const SolveSpaceUI::BodyClearance *bc;
+    if(!ClearanceOfLink(v, &oc, &bc) || !bc || !bc->standIn.v) return;
+    SS.GW.hover.Clear();
+    SS.GW.hover.entity = bc->standIn;
+    SS.GW.hover.body = true;
+}
+
+void MotionWindow::ScreenSelectClearanceBody(int link, uint32_t v) {
+    const SolveSpaceUI::ObstacleClearance *oc;
+    const SolveSpaceUI::BodyClearance *bc;
+    if(!ClearanceOfLink(v, &oc, &bc) || !bc || !bc->standIn.v) return;
+    SS.GW.ClearSelection();
+    GraphicsWindow::Selection sel = {};
+    sel.entity = bc->standIn;
+    sel.body = true;
+    SS.GW.MakeSelected(&sel);
+    SS.ScheduleShowTW();
+}
+
+// To where it comes nearest, as a plot clicked goes to its time: not undone,
+// as only where S is.
+void MotionWindow::ScreenClearanceGo(int link, uint32_t v) {
+    const SolveSpaceUI::ObstacleClearance *oc;
+    const SolveSpaceUI::BodyClearance *bc;
+    if(!ClearanceOfLink(v, &oc, &bc) || !bc || bc->leastAt < 0) return;
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    if(SS.posePlay.playing) SS.StopPosePlay();
+    SS.MovePoseTo(g->h, (double)bc->leastAt / g->PoseSteps());
+    SS.GW.Invalidate();
+    SS.ScheduleShowTW();
+}
+
+void MotionWindow::ScreenClearanceOpen(int link, uint32_t v) {
+    auto &open = SS.clearances.expanded;
+    auto it = std::find(open.begin(), open.end(), hEntity{ v });
+    if(it == open.end()) {
+        open.push_back(hEntity{ v });
+    } else {
+        open.erase(it);
+    }
+}
+
+void MotionWindow::ScreenClearanceShown(int link, uint32_t v) {
+    SS.clearances.shown = !SS.clearances.shown;
+    SS.GW.Invalidate();
+}
+
+void MotionWindow::ScreenPushToGoals(int link, uint32_t v) {
+    SS.PushToGoals(SS.GW.activeGroup, hEntity{ v });
+    SS.GW.Invalidate();
+}
+
+void MotionWindow::ScreenChangeObstacleGoal(int link, uint32_t v) {
+    Request *r = SK.request.FindByIdNoOops(hEntity{ v }.request());
+    if(!r) return;
+    SS.MW.EditAt(99, (r->obstacleGoal > 0) ? SS.MmToString(r->obstacleGoal, true)
+                                            : std::string("none"));
+    SS.MW.edit.meaning = TextWindow::Edit::CLEARANCE_GOAL;
+    SS.MW.edit.point = hEntity{ v };
+}
+
+void MotionWindow::ScreenChangeObstacleClearanceHere(int link, uint32_t v) {
+    Request *r = SK.request.FindByIdNoOops(hEntity{ v }.request());
+    if(!r) return;
+    SS.MW.EditAt(87, SS.MmToString(r->obstacleClearance, true));
+    SS.MW.edit.meaning = TextWindow::Edit::CLEARANCE_OF;
+    SS.MW.edit.point = hEntity{ v };
+}
+
+// A distance typed, or none, for no goal.
+static bool DistanceTyped(const std::string &s, bool noneIsZero, double *v) {
+    std::string t = s;
+    t.erase(0, t.find_first_not_of(" \t"));
+    if(noneIsZero && t.find("none") == 0) {
+        *v = 0;
+        return true;
+    }
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    *v = SS.ExprToMm(e);
+    if(!(*v >= 0) || !std::isfinite(*v)) {
+        Error(_("A clearance can't be less than none."));
+        return false;
+    }
+    return true;
+}
+
 // The groups whose sweeps this group's can be measured against: any other
 // with lines or curves; first those that move between poses.
 static std::vector<hGroup> OtherSweepGroups(hGroup hg) {
@@ -762,6 +990,20 @@ bool MotionWindow::EditTabDone(const std::string &s) {
                 return true;
             }
             SS.exportEvery = dt;
+            return true;
+        }
+        case TextWindow::Edit::CLEARANCE_GOAL:
+        case TextWindow::Edit::CLEARANCE_OF: {
+            bool goal = (edit.meaning == TextWindow::Edit::CLEARANCE_GOAL);
+            double v;
+            if(!DistanceTyped(s, goal, &v)) return true;
+            if(goal) {
+                SS.SetObstacleGoal(edit.point, v);
+            } else if(SS.SetObstacleClearance(edit.point, v)) {
+                // Pushed, as typed on its page, if that breaks it.
+                SS.GenerateAll();
+                SS.PushObstacleAfterEdit(edit.point);
+            }
             return true;
         }
         case TextWindow::Edit::SINGULAR_BELOW: {

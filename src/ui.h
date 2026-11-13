@@ -498,7 +498,10 @@ public:
         SWEEP_TO              = 952,
         SWEEP_COUNT           = 953,
         SINGULAR_BELOW        = 954,
-        EXPORT_EVERY          = 955
+        EXPORT_EVERY          = 955,
+        CLEARANCE_GOAL        = 956,
+        CLEARANCE_OF          = 957,
+        OBSTACLE_GOAL         = 928
     };
     struct {
         bool        showAgain;
@@ -557,6 +560,8 @@ public:
     // An obstacle's clearance typed; it made the other kind, or not one; and
     // the clearance that new ones keep.
     static void ScreenChangeObstacleClearance(int link, uint32_t v);
+    static void ScreenChangeObstacleGoal(int link, uint32_t v);
+    static void ScreenSelectRigidBody(int link, uint32_t v);
     static void ScreenObstacleKind(int link, uint32_t v);
     static void ScreenChangeDefaultClearance(int link, uint32_t v);
     static void ScreenOverlapPushClear(int link, uint32_t v);
@@ -844,6 +849,10 @@ public:
     void ShowDesign(hGroup hg);
     void ShowWatched(hGroup hg);
     void ShowNearSingular(hGroup hg);
+    void ShowClearances(hGroup hg);
+    // A link to an obstacle's clearance, by its place in the list, and of
+    // one of its bodies, by its place among them.
+    static uint32_t ClearanceLink(size_t obstacle, size_t body);
     void ShowSweepGap(hGroup hg);
     void ShowOutput(hGroup hg);
     void ShowOverlays();
@@ -877,6 +886,16 @@ public:
     static void ScreenUnwatch(int link, uint32_t v);
     static void ScreenShowOverlay(int link, uint32_t v);
     static void ScreenRemoveOverlay(int link, uint32_t v);
+    static void ScreenHoverObstacle(int link, uint32_t v);
+    static void ScreenSelectObstacle(int link, uint32_t v);
+    static void ScreenHoverClearanceBody(int link, uint32_t v);
+    static void ScreenSelectClearanceBody(int link, uint32_t v);
+    static void ScreenClearanceGo(int link, uint32_t v);
+    static void ScreenClearanceOpen(int link, uint32_t v);
+    static void ScreenClearanceShown(int link, uint32_t v);
+    static void ScreenPushToGoals(int link, uint32_t v);
+    static void ScreenChangeObstacleGoal(int link, uint32_t v);
+    static void ScreenChangeObstacleClearanceHere(int link, uint32_t v);
 };
 
 class GraphicsWindow {
@@ -946,6 +965,10 @@ public:
     std::vector<std::string> caption;
     // Which steps were of the moves being edited, as they were drawn.
     std::vector<char> previewEditedSteps;
+    // And of each path previewed, which body of the envelope it's drawn in the
+    // colour of, as it was drawn.
+    std::vector<int> previewPathBodies;
+    void UpdatePreviewPathBodies();
     enum class PreviewPart { ALL, STILL, EDITED };
 
     // Drawn over the sketch by the motion tools, as the family of paths a
@@ -1316,6 +1339,7 @@ public:
     // Obstacles, over the sketch, as obstacles: shaded, how far clear of
     // them the moves keep, and which the moves break; and the push brush.
     void DrawObstacles(Canvas *canvas);
+    void DrawClearances(Canvas *canvas);
     void Draw(Canvas *canvas);
     void Paint();
 

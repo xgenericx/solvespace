@@ -2337,6 +2337,22 @@ void TextWindow::EditControlDone(std::string s) {
             }
             break;
 
+        case Edit::OBSTACLE_GOAL: {
+            std::string t = s;
+            t.erase(0, t.find_first_not_of(" \t"));
+            if(t.find("none") == 0) {
+                SS.SetObstacleGoal(edit.request.entity(0), 0);
+            } else if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                double v = SS.ExprToMm(e);
+                if(!(v >= 0) || !std::isfinite(v)) {
+                    Error(_("A clearance can't be less than none."));
+                } else {
+                    SS.SetObstacleGoal(edit.request.entity(0), v);
+                }
+            }
+            break;
+        }
+
         case Edit::POSE_ALIAS:
             SS.SetPoseAlias(PoseLinkGroup((uint32_t)edit.i), PoseLinkIndex((uint32_t)edit.i), s);
             break;

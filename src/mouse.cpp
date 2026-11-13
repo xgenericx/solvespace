@@ -753,6 +753,11 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
                 menu->AddItem(_("Flip the Other Way Round"),
                     []() { Constraint::MenuConstrain(Command::FLIP_WAY_ROUND); });
             }
+            if(c->type == Constraint::Type::RIGID) {
+                hConstraint hc = c->h;
+                menu->AddItem(_("Select All It Holds Rigid"),
+                    [hc]() { SS.SelectRigidBodyOf(hc); });
+            }
         }
         if(gs.constraintLabels > 0 || gs.points > 0) {
             menu->AddItem(_("Snap to Grid"),
@@ -2001,7 +2006,18 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
         }
     }
 
-    SS.UndoRemember();
+    // Remembered for undo as it was before it was typed, which is put back
+    // for that, and then as typed again.
+    {
+        double valT = valA, ratioT = jointRatio, offsetT = jointOffset;
+        valA = valA0;
+        jointRatio = ratio0;
+        jointOffset = offset0;
+        SS.UndoRemember();
+        valA = valT;
+        jointRatio = ratioT;
+        jointOffset = offsetT;
+    }
     if(!isJoint) {
         HoldInEveryPose(h);
         SS.MarkGroupDirty(group);

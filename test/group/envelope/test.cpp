@@ -457,6 +457,88 @@ TEST_CASE(envelope_per_body) {
     SS.poseEnvelope.shown = false;
 }
 
+// A canvas as the path preview is cached in, which keeps the colour and width
+// of each line drawn.
+class StrokesDrawn : public BatchCanvas {
+public:
+    std::vector<Stroke> drawn;
+    void DrawLine(const Vector &, const Vector &, hStroke hcs) override {
+        drawn.push_back(*strokes.FindById(hcs));
+    }
+    void DrawEdges(const SEdgeList &, hStroke) override {}
+    bool DrawBeziers(const SBezierList &, hStroke) override { return false; }
+    void DrawOutlines(const SOutlineList &, hStroke, DrawOutlinesAs) override {}
+    void DrawVectorText(const std::string &, double, const Vector &, const Vector &,
+                        const Vector &, hStroke) override {}
+    void DrawQuad(const Vector &, const Vector &, const Vector &, const Vector &,
+                  hFill) override {}
+    void DrawPoint(const Vector &, hStroke) override {}
+    void DrawPolygon(const SPolygon &, hFill) override {}
+    void DrawMesh(const SMesh &, hFill, hFill) override {}
+    void DrawFaces(const SMesh &, const std::vector<uint32_t> &, hFill) override {}
+    void DrawPixmap(std::shared_ptr<const Pixmap>, const Vector &, const Vector &,
+                    const Vector &, const Point2d &, const Point2d &, hFill) override {}
+    void InvalidatePixmap(std::shared_ptr<const Pixmap>) override {}
+    void Finalize() override {}
+    void Draw() override {}
+};
+
+// The paths previewed, while the envelope's shown, each in the colour of the
+// body its point is an end of, thinly: the first link's ends in one, the
+// second's in another; all in the one colour of the envelope of all; and in
+// the paths' own colour, as wide as they were, with no envelope.
+TEST_CASE(paths_in_their_bodies_colours) {
+    CHECK_LOAD("workplane.slvs");
+    SS.poseEnvelope.shown = SS.poseEnvelope.perBody = false;
+    hConstraint elbow;
+    hGroup hg = MakeArm(&elbow);
+    hRequest link1 = SK.request[SK.request.n - 2].h, link2 = SK.request[SK.request.n - 1].h;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(link1.entity(0));
+    SS.GW.MakeSelected(link2.entity(0));
+    TextWindow::ScreenPoseEnvelope('b', hg.v);
+    CHECK_TRUE(SS.posePreview.group == hg);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.posePreview.points.size() == 4);
+    auto colours = [&]() {
+        SS.GW.UpdatePreviewPathBodies();
+        StrokesDrawn canvas;
+        SS.GW.DrawPosePreview(&canvas, /*cached=*/true);
+        std::vector<std::pair<RgbaColor, double>> of;
+        for(const Canvas::Stroke &s : canvas.drawn) {
+            if(s.zIndex != 3 || s.color.alpha != 255) continue;
+            bool seen = false;
+            for(const auto &o : of) seen = seen || (o.first.Equals(s.color) && o.second == s.width);
+            if(!seen) of.push_back({ s.color, s.width });
+        }
+        return of;
+    };
+    std::vector<std::pair<RgbaColor, double>> of = colours();
+    CHECK_TRUE(SS.poseEnvelope.bodies == 2);
+    std::vector<hEntity> ends = { link1.entity(1), link1.entity(2), link2.entity(1),
+                                  link2.entity(2) };
+    for(size_t i = 0; i < 4; i++) {
+        size_t k = std::find(ends.begin(), ends.end(), SS.posePreview.points[i]) - ends.begin();
+        CHECK_TRUE(SS.GW.previewPathBodies[i] == (k < 2 ? 0 : 1));
+    }
+    CHECK_TRUE(of.size() == 2);
+    for(const auto &o : of) CHECK_TRUE(o.second == 1);
+    CHECK_FALSE(of[0].first.Equals(of[1].first));
+
+    TextWindow::ScreenPoseEnvelope('b', hg.v);
+    of = colours();
+    CHECK_TRUE(SS.GW.previewPathBodies == std::vector<int>(4, 0));
+    CHECK_TRUE(of.size() == 1 && of[0].second == 1);
+
+    TextWindow::ScreenPoseEnvelope(0, hg.v);
+    CHECK_FALSE(SS.poseEnvelope.shown);
+    of = colours();
+    CHECK_TRUE(SS.GW.previewPathBodies.empty());
+    CHECK_TRUE(of.size() == 1);
+    CHECK_TRUE(of[0].first.Equals(Style::Color(Style::ANALYZE)));
+    CHECK_TRUE(of[0].second == Style::Stroke(Style::ANALYZE).width);
+}
+
 // Given ENVELOPE_TIMING, how long finding the outline takes: an arm of three
 // links, each a curve of 20 pieces, through many steps; and how far from the
 // edge of what's swept, exactly known, a link turned a quarter turn is

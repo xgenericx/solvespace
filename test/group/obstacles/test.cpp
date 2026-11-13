@@ -359,13 +359,14 @@ TEST_CASE(obstacle_clearance_kept_with_it) {
 }
 
 // Saved with the file, and loaded, as made; and what it keeps by itself, not
-// saved, but made again from it. Copied and pasted, an obstacle still, with
-// nothing it keeps by itself copied.
+// saved, but made again from it; and its goal. Copied and pasted, an obstacle
+// still, its goal too, with nothing it keeps by itself copied.
 TEST_CASE(obstacle_saved_and_copied) {
     CHECK_LOAD("../poses/workplane.slvs");
     Arm arm = ThreePoses();
     (void)arm;
     hRequest post = ObstaclePost(Vector::From(-20, 20, 0), 1, 0.5);
+    CHECK_TRUE(SS.SetObstacleGoal(post.entity(0), 1.5));
     CHECK_TRUE(ObstacleRulesIn(SS.GW.activeGroup) == 1);
     int constraints = 0;
     for(const Constraint &c : SK.constraint) {
@@ -378,6 +379,7 @@ TEST_CASE(obstacle_saved_and_copied) {
     CHECK_TRUE(ReadFile(path, &text));
     CHECK_TRUE(text.find("Request.obstacle=1\n") != std::string::npos);
     CHECK_TRUE(text.find("Request.obstacleClearance=0.5") != std::string::npos);
+    CHECK_TRUE(text.find("Request.obstacleGoal=1.5") != std::string::npos);
     int saved = 0;
     for(size_t at = text.find("AddConstraint"); at != std::string::npos;
         at = text.find("AddConstraint", at + 1)) {
@@ -389,6 +391,7 @@ TEST_CASE(obstacle_saved_and_copied) {
     RemoveFile(path);
     CHECK_TRUE(SK.GetRequest(post)->obstacle == Request::OBSTACLE);
     CHECK_EQ_EPS(SK.GetRequest(post)->obstacleClearance, 0.5);
+    CHECK_EQ_EPS(SK.GetRequest(post)->obstacleGoal, 1.5);
     CHECK_TRUE(ObstacleRulesIn(SS.GW.activeGroup) == 1);
     CHECK_EQ_EPS(Get(RuleOf(post.entity(0)))->valA, 0.5);
 
@@ -403,7 +406,9 @@ TEST_CASE(obstacle_saved_and_copied) {
     CHECK_TRUE(SK.request.n == requests + 1);
     int obstacles = 0;
     for(const Request &r : SK.request) {
-        if(r.obstacle == Request::OBSTACLE) obstacles++;
+        if(r.obstacle != Request::OBSTACLE) continue;
+        obstacles++;
+        CHECK_EQ_EPS(r.obstacleGoal, 1.5);
     }
     CHECK_TRUE(obstacles == 2);
     CHECK_TRUE(ObstacleRulesIn(SS.GW.activeGroup) == 2);
@@ -1699,4 +1704,479 @@ TEST_CASE(obstacle_between_moves_by_other_drive_sets) {
         CHECK_LOAD("../poses/workplane.slvs");
         CHECK_TRUE(SS.prodPushed.empty());
     }
+}
+
+// How far a point is from a line between two others.
+static double FromSegment(Vector p, Vector a, Vector b) {
+    Vector d = b.Minus(a);
+    double t = max(0.0, min(1.0, p.Minus(a).Dot(d) / d.Dot(d)));
+    return p.Minus(a.Plus(d.ScaledBy(t))).Magnitude();
+}
+
+// Of the three poses' arm, at step k of the moves, where the elbow and the tip
+// are, the joints going straight from each pose's values to the next's.
+static void ArmAt(int k, int steps, Vector *elbow, Vector *tip) {
+    const double shoulder[] = { 30, 60, 90 }, bend[] = { 45, 30, 10 };
+    int m = min(1, k / steps);
+    double u = (double)(k - m * steps) / steps;
+    double a1 = (shoulder[m] + (shoulder[m + 1] - shoulder[m]) * u) * PI / 180,
+           a2 = a1 + (bend[m] + (bend[m + 1] - bend[m]) * u) * PI / 180;
+    *elbow = Vector::From(10 * cos(a1), 10 * sin(a1), 0);
+    *tip = elbow->Plus(Vector::From(8 * cos(a2), 8 * sin(a2), 0));
+}
+
+// How near each body comes to an obstacle through the moves, and when, as
+// found from where the links are at each step; and where S is now. Of a post
+// far off, only at least so much.
+TEST_CASE(clearance_of_each_body) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Vector at = Vector::From(2, 12, 0);
+    hRequest post = ObstaclePost(at, 1, 0.25);
+    hRequest far = ObstaclePost(Vector::From(-60, -60, 0), 1);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.group == hg);
+    int steps = G()->PoseSteps(), last = 2 * steps;
+    double upper = VERY_POSITIVE, lower = VERY_POSITIVE;
+    int upperAt = -1, lowerAt = -1;
+    for(int k = 0; k <= last; k++) {
+        Vector elbow, tip;
+        ArmAt(k, steps, &elbow, &tip);
+        double u = FromSegment(at, Vector::From(0, 0, 0), elbow) - 1,
+               l = FromSegment(at, elbow, tip) - 1;
+        if(u < upper) { upper = u; upperAt = k; }
+        if(l < lower) { lower = l; lowerAt = k; }
+    }
+    const SolveSpaceUI::ObstacleClearance *oc = SS.ObstacleClearanceOf(post.entity(0));
+    CHECK_TRUE(oc != NULL);
+    CHECK_TRUE(oc->counts && oc->bodies.size() == 2);
+    CHECK_TRUE(fabs(oc->clearance - 0.25) < 1e-12);
+    bool upperFound = false, lowerFound = false;
+    for(const SolveSpaceUI::BodyClearance &b : oc->bodies) {
+        CHECK_FALSE(b.leastBound);
+        bool isUpper = (b.standIn == arm.upperLink);
+        CHECK_TRUE(isUpper || b.standIn == arm.lowerLink);
+        (isUpper ? upperFound : lowerFound) = true;
+        double want = isUpper ? upper : lower;
+        CHECK_TRUE(fabs(b.least - want) < 1e-6);
+        CHECK_TRUE(b.leastAt == (isUpper ? upperAt : lowerAt));
+        // Where, on the body and on the post, that far apart; or crossed,
+        // where it's furthest in, and the edge nearest that.
+        CHECK_TRUE(fabs(b.leastNear.at.Minus(b.leastNear.to).Magnitude() - fabs(want)) < 1e-6);
+        CHECK_TRUE(fabs(b.leastNear.to.Minus(at).Magnitude() - 1) < 1e-6);
+        CHECK_TRUE(b.leastNear.on == (isUpper ? arm.upperLink : arm.lowerLink));
+        CHECK_TRUE(b.leastNear.of == post.entity(0));
+        // And where S is now, at A.
+        Vector elbow, tip;
+        ArmAt(0, steps, &elbow, &tip);
+        double now = isUpper ? FromSegment(at, Vector::From(0, 0, 0), elbow) - 1
+                             : FromSegment(at, elbow, tip) - 1;
+        CHECK_TRUE(fabs(b.now - now) < 1e-6);
+    }
+    CHECK_TRUE(upperFound && lowerFound);
+    // The nearest first, and the obstacle by it.
+    CHECK_TRUE(oc->bodies[0].least <= oc->bodies[1].least);
+    CHECK_TRUE(fabs(oc->least - min(upper, lower)) < 1e-6);
+    CHECK_TRUE(SS.ObstacleClearances()[0].obstacle == post.entity(0));
+    // Far off, at least so far, through the moves; and exactly, now.
+    const SolveSpaceUI::ObstacleClearance *ofFar = SS.ObstacleClearanceOf(far.entity(0));
+    CHECK_TRUE(ofFar != NULL && ofFar->bodies.size() == 2);
+    for(const SolveSpaceUI::BodyClearance &b : ofFar->bodies) {
+        CHECK_TRUE(b.leastBound);
+        CHECK_TRUE(b.least > 60 && b.least <= b.now + 1e-9);
+        CHECK_FALSE(b.nowBound);
+    }
+    CHECK_TRUE(SS.ClearanceText(2.5, false, false) == "2.50 mm");
+    CHECK_TRUE(SS.ClearanceText(-0.5, false, false) == "crossed by 0.50 mm");
+    CHECK_TRUE(SS.ClearanceText(-0.5, false, true) == "out by 0.50 mm");
+}
+
+// A goal, of all its loop, saved, and undone as one change; and the poses
+// pushed to it, at B, which is soft, the least, so that every body is kept as
+// clear all along the moves; undone as one change too. One that can't be
+// reached all the way is pushed part of the way, and said so.
+TEST_CASE(clearance_pushed_to_a_goal) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Vector at = TipAt(0.5);
+    hRequest post = ObstaclePost(at.Plus(at.WithMagnitude(2.5)), 0.5, 0.25);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    double before = SS.ObstacleClearanceOf(post.entity(0))->least;
+    CHECK_TRUE(before > 0.25 && before < 2);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+    CHECK_FALSE(SS.PushToGoals(hg));
+    CHECK_TRUE(SS.clearances.pushed.find("no obstacle has a goal") != std::string::npos);
+    CHECK_TRUE(SS.SetObstacleGoal(post.entity(0), 2));
+    CHECK_TRUE(SK.GetRequest(post)->obstacleGoal == 2);
+    SS.UndoUndo();
+    CHECK_TRUE(SK.GetRequest(post)->obstacleGoal == 0);
+    SS.UndoRedo();
+    CHECK_TRUE(SK.GetRequest(post)->obstacleGoal == 2);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.PushToGoals(hg));
+    CHECK_TRUE(SS.clearances.pushed.find("pushed to the goals: B: ") == 0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    const SolveSpaceUI::ObstacleClearance *oc = SS.ObstacleClearanceOf(post.entity(0));
+    CHECK_TRUE(oc->least >= 2 - 1e-6);
+    std::vector<double> now = PoseValues(arm.shoulderAngle);
+    CHECK_TRUE(now[1] != shoulder[1]);
+    CHECK_TRUE(EXACT(now[0] == shoulder[0] && now[2] == shoulder[2]));
+    SS.UndoUndo();
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(SK.GetRequest(post)->obstacleGoal == 2);
+
+    // Too far to reach, with only B to push, and A and C locked: part of the
+    // way, the bodies kept further than they were.
+    CHECK_TRUE(SS.SetObstacleGoal(post.entity(0), 30));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    CHECK_FALSE(SS.PushToGoals(hg));
+    CHECK_TRUE(SS.clearances.pushed.find("the goals can't all be reached, so pushed") == 0 ||
+               SS.clearances.pushed.find("the goals can't be reached, even part") == 0);
+    CHECK_FALSE(SS.progress.shown);
+}
+
+// How long the group's own walk takes with many obstacles round the arm, each
+// body's clearance to each measured at every step, and without, to compare;
+// run only with CLEARANCE_TIMING set.
+TEST_CASE(clearance_timing) {
+    if(!getenv("CLEARANCE_TIMING")) return;
+    for(int obstacles : { 1, 10, 40 }) {
+        for(double radius : { 22.0, 12.0 }) {
+            CHECK_LOAD("../poses/workplane.slvs");
+            ThreePoses();
+            std::vector<hEntity> posts;
+            for(int i = 0; i < obstacles; i++) {
+                double t = 2 * PI * i / obstacles;
+                posts.push_back(Post(Vector::From(radius * cos(t), radius * sin(t), 0), 0.8)
+                                    .entity(0));
+            }
+            MakeObstacle(posts);
+            auto leastOf = [](bool measure) {
+                SS.poseWalk.measureNear = measure;
+                double least = VERY_POSITIVE;
+                for(int i = 0; i < 12; i++) {
+                    SS.ForgetPoseWalkCache();
+                    SS.poseWalk.dirty = true;
+                    int64_t t0 = GetMilliseconds();
+                    auto c0 = std::chrono::steady_clock::now();
+                    SS.UpdatePoseWalk();
+                    (void)t0;
+                    least = min(least, std::chrono::duration<double, std::milli>(
+                                           std::chrono::steady_clock::now() - c0).count());
+                }
+                SS.poseWalk.measureNear = true;
+                return least;
+            };
+            double without = leastOf(false), with = leastOf(true);
+            fprintf(stderr, "%d obstacles %g from the shoulder: the walk %.2f ms, measuring "
+                            "every body's clearance %.2f ms\n",
+                    obstacles, radius, without, with);
+        }
+    }
+}
+
+static std::string MWRowText(int r) {
+    std::string s;
+    for(int c = 0; c < TextGridWindow::MAX_COLS; c++) {
+        uint32_t ch = SS.MW.text[r][c];
+        s += (ch < 0x80) ? (char)ch : '?';
+    }
+    return s;
+}
+
+static int MWFindRow(const std::string &what, int from = 0) {
+    for(int r = from; r < SS.MW.rows; r++) {
+        if(MWRowText(r).find(what) != std::string::npos) return r;
+    }
+    return -1;
+}
+
+// What's in the motion window at a row and column, clicked, or hovered over.
+static bool MWAct(int r, const std::string &what, bool click) {
+    if(r < 0) return false;
+    size_t c = MWRowText(r).find(what);
+    if(c == std::string::npos) return false;
+    auto item = SS.MW.meta[r][c];
+    if(item.link == TextGridWindow::NOT_A_LINK) return false;
+    if(click) {
+        if(!item.f) return false;
+        item.f(item.link, item.data);
+        SS.MW.Show();
+    } else {
+        if(!item.h) return false;
+        SS.GW.hover.Clear();
+        item.h(item.link, item.data);
+    }
+    return true;
+}
+
+// The obstacles in the checks tab, nearest first: hovered over, the obstacle
+// is in the sketch, and clicked, selected, with its page; opened, each of its
+// bodies, which hovered over is the body, and clicked, selected, with its
+// page; when, clicked, goes there, not undone. Its clearance and goal typed
+// there, each undone as one change; and pushed to its goal from there, said
+// so. Hovering over the page's links is the same.
+TEST_CASE(clearances_clicked_through) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Vector at = TipAt(0.5);
+    hRequest near = ObstaclePost(at.Plus(at.WithMagnitude(2.5)), 0.5, 0.25);
+    hRequest far = ObstaclePost(Vector::From(-30, 25, 0), 1);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    TextWindowShown shown;
+    // Shown at the checks tab; and as it was after, however this ends.
+    struct ChecksShown {
+        ChecksShown() {
+            SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
+            SS.MW.tab = MotionWindow::TAB_CHECKS;
+        }
+        ~ChecksShown() {
+            SS.MW.canvas = nullptr;
+            SS.MW.tab = MotionWindow::TAB_TIMING;
+            SS.MW.edit.meaning = TextWindow::Edit::NOTHING;
+            SS.clearances.expanded.clear();
+            SS.clearances.pushed.clear();
+        }
+    } checksShown;
+    SS.MW.Show();
+    std::string nearName = SS.ObstacleName(near.entity(0)), farName = SS.ObstacleName(far.entity(0));
+    int rowNear = MWFindRow(nearName), rowFar = MWFindRow(farName);
+    CHECK_TRUE(MWFindRow("obstacles") >= 0);
+    CHECK_TRUE(rowNear >= 0 && rowFar > rowNear);
+    // Hovered over, and clicked.
+    CHECK_TRUE(MWAct(rowNear, nearName, /*click=*/false));
+    CHECK_TRUE(SS.GW.hover.entity == near.entity(0) && !SS.GW.hover.body);
+    CHECK_TRUE(MWAct(rowNear, nearName, /*click=*/true));
+    CHECK_TRUE(SS.GW.selection.n == 1 && SS.GW.selection[0].entity == near.entity(0));
+    SS.TW.Show();
+    CHECK_TRUE(FindRow("nearest along the moves") >= 0);
+    CHECK_TRUE(FindRow("goal none") >= 0);
+    // Opened, its bodies.
+    CHECK_TRUE(MWAct(rowNear, "+", /*click=*/true));
+    rowNear = MWFindRow(nearName);
+    std::string upper = "body of " + SK.GetEntity(arm.upperLink)->DescriptionString(),
+                lower = "body of " + SK.GetEntity(arm.lowerLink)->DescriptionString();
+    int rowUpper = MWFindRow(upper, rowNear), rowLower = MWFindRow(lower, rowNear);
+    CHECK_TRUE(rowUpper > rowNear && rowLower > rowNear && rowLower < rowFar + 3);
+    CHECK_TRUE(MWAct(rowLower, lower, /*click=*/false));
+    CHECK_TRUE(SS.GW.hover.body && SS.GW.hover.entity == arm.lowerLink);
+    CHECK_TRUE(MWAct(rowLower, lower, /*click=*/true));
+    CHECK_TRUE(SS.GW.selection.n == 1 && SS.GW.selection[0].body &&
+               SS.GW.selection[0].entity == arm.lowerLink);
+    SS.TW.Show();
+    CHECK_TRUE(FindRow("NEAREST TO EACH OBSTACLE, ALONG THE MOVES") >= 0);
+    CHECK_TRUE(FindRow(nearName) >= 0 && FindRow(farName) >= 0);
+    // Gone to where it's nearest: S there, the gap as least, and not undone.
+    const SolveSpaceUI::ObstacleClearance *oc = SS.ObstacleClearanceOf(near.entity(0));
+    const SolveSpaceUI::BodyClearance *lowerBody = NULL;
+    for(const auto &b : oc->bodies) if(b.standIn == arm.lowerLink) lowerBody = &b;
+    CHECK_TRUE(lowerBody != NULL);
+    int k = lowerBody->leastAt;
+    double least = lowerBody->least;
+    int undoWas = SS.undo.cnt;
+    rowLower = MWFindRow(lower);
+    CHECK_TRUE(MWAct(rowLower, " s, ", /*click=*/true));
+    CHECK_TRUE(fabs(G()->poseS - (double)k / G()->PoseSteps()) < 1e-9);
+    CHECK_TRUE(SS.undo.cnt == undoWas);
+    oc = SS.ObstacleClearanceOf(near.entity(0));
+    for(const auto &b : oc->bodies) {
+        if(b.standIn == arm.lowerLink) CHECK_TRUE(fabs(b.now - least) < 1e-6);
+    }
+    // Its goal typed, and its clearance, each undone as one change.
+    SS.MW.Show();
+    rowNear = MWFindRow(nearName);
+    CHECK_TRUE(MWAct(rowNear, "none", /*click=*/true));
+    CHECK_TRUE(SS.MW.edit.meaning == TextWindow::Edit::CLEARANCE_GOAL);
+    CHECK_TRUE(SS.MW.EditTabDone("2"));
+    CHECK_TRUE(SK.GetRequest(near)->obstacleGoal == 2);
+    SS.MW.edit.meaning = TextWindow::Edit::CLEARANCE_OF;
+    SS.MW.edit.point = near.entity(0);
+    CHECK_TRUE(SS.MW.EditTabDone("0.3"));
+    CHECK_TRUE(SK.GetRequest(near)->obstacleClearance == 0.3);
+    SS.UndoUndo();
+    CHECK_TRUE(SK.GetRequest(near)->obstacleClearance == 0.25);
+    CHECK_TRUE(SK.GetRequest(near)->obstacleGoal == 2);
+    SS.UndoUndo();
+    CHECK_TRUE(SK.GetRequest(near)->obstacleGoal == 0);
+    SS.UndoRedo();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    // Pushed from its row, and said so.
+    SS.MW.Show();
+    rowNear = MWFindRow(nearName);
+    CHECK_TRUE(MWAct(rowNear, "[push]", /*click=*/true));
+    CHECK_TRUE(MWFindRow("pushed to the goals: B:") >= 0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.ObstacleClearanceOf(near.entity(0))->least >= 2 - 1e-6);
+    // Shown in the sketch, by its box, or not.
+    CHECK_FALSE(SS.clearances.shown);
+    int rowShown = MWFindRow("gaps in the sketch");
+    CHECK_TRUE(rowShown >= 0);
+    int box = (int)MWRowText(rowShown).find("gaps in the sketch") - 2;
+    auto item = SS.MW.meta[rowShown][box];
+    CHECK_TRUE(item.link != TextGridWindow::NOT_A_LINK && item.f);
+    item.f(item.link, item.data);
+    CHECK_TRUE(SS.clearances.shown);
+    item.f(item.link, item.data);
+    CHECK_FALSE(SS.clearances.shown);
+    (void)hg;
+}
+
+// Drawn over the sketch, if that's shown: the gap where each obstacle's
+// nearest body comes nearest, and where S is now; and of a body hovered over,
+// as it is there, its paths previewed.
+TEST_CASE(clearances_drawn) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    Vector at = TipAt(0.5);
+    hRequest post = ObstaclePost(at.Plus(at.WithMagnitude(2.5)), 0.5, 0.25);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(SS.GW.activeGroup);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    SS.GW.ClearSelection();
+    SS.GW.hover.Clear();
+    SS.GW.offset = Vector::From(-6, -10, 0);
+    SS.GW.scale  = 12;
+    SS.clearances.shown = false;
+    std::shared_ptr<Pixmap> plain = Test::RenderGraphics(300, 300);
+    SS.clearances.shown = true;
+    std::shared_ptr<Pixmap> gaps = Test::RenderGraphics(300, 300);
+    CHECK_TRUE(Differing(plain, gaps) > 100);
+    SS.GW.hover.entity = arm.lowerLink;
+    SS.GW.hover.body = true;
+    std::shared_ptr<Pixmap> hovered = Test::RenderGraphics(300, 300);
+    CHECK_TRUE(Differing(gaps, hovered) > 100);
+    // An obstacle hovered over: the body nearest it, and the nearest path.
+    SS.GW.hover.Clear();
+    SS.clearances.shown = false;
+    SS.GW.hover.entity = post.entity(0);
+    std::shared_ptr<Pixmap> obstacle = Test::RenderGraphics(300, 300);
+    CHECK_TRUE(Differing(plain, obstacle) > 100);
+    if(const char *to = getenv("CLEARANCE_PNG")) {
+        gaps->WritePng(Platform::Path::From(std::string(to) + "gaps.png"));
+        hovered->WritePng(Platform::Path::From(std::string(to) + "hovered.png"));
+        obstacle->WritePng(Platform::Path::From(std::string(to) + "obstacle.png"));
+    }
+    SS.GW.hover.Clear();
+    SS.clearances.shown = false;
+}
+
+// Exported for analysis: how near each body comes to each obstacle, a row of
+// each, in clearances.csv; the nearest of each tabled on the page; and one
+// closer than its goal warned of.
+TEST_CASE(clearances_exported) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Vector at = TipAt(0.5);
+    hRequest post = ObstaclePost(at.Plus(at.WithMagnitude(2.5)), 0.5, 0.25);
+    CHECK_TRUE(SS.SetObstacleGoal(post.entity(0), 5));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    Platform::Path page = helper->GetAssetPath(__FILE__, "analysis.html", "out");
+    CHECK_TRUE(SS.ExportAnalysis(hg, page));
+    Platform::Path dir = page.Parent().Join("1 " + G()->MotionSetName(0));
+    std::string csv, warnings, html;
+    CHECK_TRUE(Platform::ReadFile(dir.Join("clearances.csv"), &csv));
+    CHECK_TRUE(csv.find("obstacle,body,least,at least,time (s),move,clearance,goal,unit\n") == 0);
+    std::string name = SS.ObstacleName(post.entity(0));
+    int rows = 0;
+    for(size_t i = 0; (i = csv.find("\n" + name + ",body of ", i)) != std::string::npos; i++) rows++;
+    CHECK_TRUE(rows == 2);
+    CHECK_TRUE(csv.find(",0.25,5.00,mm\n") != std::string::npos);
+    CHECK_TRUE(Platform::ReadFile(dir.Join("warnings.txt"), &warnings));
+    CHECK_TRUE(warnings.find(name + ": body of ") != std::string::npos);
+    CHECK_TRUE(warnings.find("closer than its goal of 5.00") != std::string::npos);
+    CHECK_TRUE(Platform::ReadFile(page, &html));
+    CHECK_TRUE(html.find("<th>obstacle</th><th>nearest</th>") != std::string::npos);
+    CHECK_TRUE(html.find("clearances.csv\">clearances</a>") != std::string::npos);
+    for(const char *file : { "pose A.png", "pose B.png", "pose C.png", "dimensions.csv",
+                             "clearances.csv", "paths.png", "paths.svg", "trajectory.csv",
+                             "trajectory.svg", "warnings.txt" }) {
+        Platform::RemoveFile(dir.Join(file));
+    }
+    Platform::RemoveEmptyDirectory(dir);
+    Platform::RemoveFile(page);
+    CHECK_FALSE(Platform::FileExists(dir.Join("warnings.txt")));
+}
+
+// Pasted into a group in pose mode, many things at once: its moves aren't
+// walked as each is pasted, which in a large sketch took seconds each, but
+// once, after; and each pasted where it was copied from.
+TEST_CASE(pasted_into_a_posed_group_walks_once) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    ThreePoses();
+    StubUndoMenus();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    std::vector<hRequest> lines;
+    for(int i = 0; i < 10; i++) {
+        lines.push_back(AddLine(Vector::From(30, i, 0), Vector::From(35, i, 0)));
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UpdatePoseWalk();
+    SS.GW.ClearSelection();
+    for(hRequest hr : lines) SS.GW.MakeSelected(hr.entity(0));
+    SS.GW.CopySelection();
+    SS.GW.ClearSelection();
+    SS.poseWalk.solvedFully = 0;
+    int requests = SK.request.n;
+    SS.GW.PasteClipboard(Vector::From(0, 20, 0), 0, 1);
+    CHECK_TRUE(SK.request.n == requests + 10);
+    CHECK_TRUE(SS.poseWalk.solvedFully == 0);
+    CHECK_TRUE(SS.poseWalk.dirty && !SS.poseWalk.hold);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest last = SK.request[SK.request.n - 1].h;
+    CHECK_TRUE(At(last.entity(1)).Equals(Vector::From(30, 29, 0)));
+    CHECK_TRUE(At(last.entity(2)).Equals(Vector::From(35, 29, 0)));
+}
+
+// Undone, or redone, back to moves as they were walked before: what was found
+// of them then used again, not walked again; and as it was.
+TEST_CASE(undo_walks_nothing_again) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    std::vector<std::vector<Vector>> before = SS.posePreview.paths;
+    CHECK_TRUE(!before.empty() && !before[0].empty());
+    // Typed, which is remembered for undo as it was, once.
+    int undos = SS.undo.cnt;
+    SetValue(arm.lowerLength, 9);
+    CHECK_TRUE(SS.undo.cnt == undos + 1);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.samplesSolved > 0);
+    std::vector<std::vector<Vector>> changed = SS.posePreview.paths;
+    CHECK_FALSE(changed[0].back().Equals(before[0].back()));
+    SS.UndoUndo();
+    CHECK_TRUE(Get(arm.lowerLength)->valA == 8);
+    for(int i = 0; i < 3; i++) CHECK_TRUE(Get(arm.lowerLength)->poseValue[i] == 8);
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.samplesSolved == 0);
+    CHECK_TRUE(SS.posePreview.paths.size() == before.size());
+    for(size_t i = 0; i < before.size(); i++) {
+        for(size_t j = 0; j < before[i].size(); j++) {
+            CHECK_TRUE(SS.posePreview.paths[i][j].Equals(before[i][j]));
+        }
+    }
+    SS.UndoRedo();
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.samplesSolved == 0);
+    CHECK_TRUE(SS.posePreview.paths[0].back().Equals(changed[0].back()));
 }

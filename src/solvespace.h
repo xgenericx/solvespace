@@ -1091,6 +1091,22 @@ public:
         hConstraint h;
         double      arrived, defined;
     };
+    // Of an obstacle's rule, of a part of everything that moves, where it's
+    // nearest the obstacle, or of a work area, furthest out to its edge: the
+    // place on the part, and on the obstacle, and the line or curve of each
+    // that's at, if that's known; none of it of a part that's only bound.
+    struct ObstacleNear {
+        Vector  at, to;
+        hEntity on, of;
+    };
+    // And at a step of the moves: how much it keeps to, as OverlapMargin has
+    // it; whether that's only at least so much; and where. NaN where the step
+    // can't be solved, or isn't walked yet.
+    struct ObstacleNearAt {
+        double          margin;
+        bool            bound;
+        ObstacleNear    near;
+    };
     // What walking the active group along its moves found: for each move,
     // its degrees of freedom, and whether it could be solved all the way; and
     // for each pose, whether the group arrives there differently from how it
@@ -1166,6 +1182,17 @@ public:
         // if not found; and whether it agrees, or can't be solved.
         std::vector<int>                    definedFree;
         std::vector<char>                   definedAgree;
+        // And of the group's own walk, if it has obstacles that count: of
+        // each of their rules, each part of everything that moves, a body,
+        // as which rule and part; and at each step from the first pose to the
+        // last, how near it comes, exactly as far as nearBand. And a number
+        // of its own for each walk that finds them, never the same twice.
+        // Unless that's turned off, to compare.
+        bool                                        measureNear = true;
+        std::vector<std::pair<hConstraint, int>>    nearOf;
+        std::vector<std::vector<ObstacleNearAt>>    nearAt;
+        double                                      nearBand;
+        uint64_t                                    nearWalk;
     } poseWalk;
     bool PoseNearSingularIn(int move);
     // The paths of some points as their group goes along its moves, a sample
@@ -1427,6 +1454,60 @@ public:
     // Of an obstacle's rule, a line or curve of a part of everything that
     // moves, to name it by; or none.
     hEntity ObstaclePartStandIn(const Constraint &c, int part);
+    // Clearances; see clearance.cpp. How far round each obstacle the walk
+    // measures exactly how near everything that moves comes to it.
+    double ClearanceBand(hGroup hg);
+    // Of each body of everything that moves, how near it comes to an
+    // obstacle: as how far apart, or of a work area, in from its edge, as
+    // negative where it's crossed, or out, by so much; through the moves as
+    // last walked, the least, at which step from the first pose, and where;
+    // and where S is now. Each with whether it's only at least so much, as
+    // far as it is; NaN where it isn't known.
+    struct BodyClearance {
+        int             part;
+        hEntity         standIn;
+        double          least;
+        bool            leastBound;
+        int             leastAt;
+        ObstacleNear    leastNear;
+        double          now;
+        bool            nowBound;
+        ObstacleNear    nowNear;
+    };
+    // Of each obstacle of the active group, by the first of its lines and
+    // curves: its clearance and goal; whether it counts, and if not, why; and
+    // its bodies, nearest first, and how near the nearest comes. Nearest
+    // first, then those that don't count.
+    struct ObstacleClearance {
+        hConstraint                 rule;
+        hEntity                     obstacle;
+        bool                        area, counts;
+        std::string                 why;
+        double                      clearance, goal, least;
+        std::vector<BodyClearance>  bodies;
+    };
+    struct {
+        hGroup                          group;
+        uint64_t                        key;
+        std::vector<ObstacleClearance>  obstacles;
+        // Whether they're drawn over the sketch; and of which obstacles the
+        // bodies are listed in the motion window.
+        bool                            shown;
+        std::vector<hEntity>            expanded;
+        // What the last push to the goals did, as said.
+        std::string                     pushed;
+    } clearances;
+    const std::vector<ObstacleClearance> &ObstacleClearances();
+    const ObstacleClearance *ObstacleClearanceOf(hEntity he);
+    std::string ClearanceText(double gap, bool bound, bool area);
+    std::string ObstacleName(hEntity he);
+    std::string ClearanceBodyName(const BodyClearance &b);
+    // A goal for an obstacle's clearance, all of its loop's; 0 for none.
+    bool SetObstacleGoal(hEntity he, double goal);
+    // The poses of the active group pushed so that each obstacle with a goal,
+    // or the one given, is kept that clear all along the moves; true if that
+    // could be done.
+    bool PushToGoals(hGroup hg, hEntity only = Entity::NO_ENTITY);
     // Rigid bodies of a group, each as its RIGID constraints have it: its
     // frame's points, first, second, and in 3d, third; all its points, those
     // first; the circles whose radii it holds; its constraints, and the one
@@ -1440,6 +1521,10 @@ public:
         hConstraint                 label;
     };
     static std::vector<RigidBody> RigidBodiesOf(hGroup hg);
+    // All that a rigid body holds, by any of its RIGID constraints: its lines
+    // and curves, and its points of none of them; and that selected, alone.
+    static std::vector<hEntity> RigidBodyEntities(hConstraint hc);
+    bool SelectRigidBodyOf(hConstraint hc);
     // What's selected that could be a body: points, and lines, arcs, circles
     // and cubics, as entities.
     std::vector<hEntity> SelectedBodyEntities();
@@ -1781,9 +1866,12 @@ public:
         std::vector<int>            brokenMoves, brokenPoses, brokenPins;
     };
     // With focus NULL, every prod must be pushed clear; given focus, just the
-    // prods in it, and every other rule, prods too, kept no worse.
+    // prods in it, and every other rule, prods too, kept no worse. And given
+    // beyond, of those of the focus in it, each kept so much more than it
+    // must, as to a goal.
     bool StartPoseReshape(hGroup hg, PoseReshape *pr,
-                          const std::vector<hConstraint> *focus = NULL);
+                          const std::vector<hConstraint> *focus = NULL,
+                          const std::vector<std::pair<hConstraint, double>> *beyond = NULL);
     bool StepPoseReshape(PoseReshape *pr);
     void ApplyPoseReshape(const PoseReshape &pr, bool teach);
     // Its prods held all along the moves, or those of the focus, by
@@ -1879,9 +1967,12 @@ public:
     bool ObstacleRuleCounts(const Constraint &c, std::string *why = NULL);
     // Of an obstacle's rule, each part as OverlapMargin has it, with the way
     // out of each, if asked, and whether it's only bound; true if any's broken.
+    // And if asked, where each is nearest the obstacle, or of a work area,
+    // furthest out to its edge, as ObstacleNear.
     bool ObstaclePartsNow(const Constraint &c, uint64_t stamp, double band,
                           std::vector<double> *margins, std::vector<Vector> *ways = NULL,
-                          std::vector<char> *bound = NULL);
+                          std::vector<char> *bound = NULL,
+                          std::vector<ObstacleNear> *nears = NULL);
     // Of keeping apart, how far all of the first is past all of the second
     // that way, as across a line between them square to it, more than it
     // must be; as negative, if it isn't. Of an obstacle's, of the part asked

@@ -592,6 +592,11 @@ void SolveSpaceUI::AfterNewFile() {
     // and what last stopped a push, or was pushed, which was of the sketch before
     prodBlocked = {};
     prodPushed.clear();
+    // and how near what moves came to the obstacles, which were of it too
+    clearances.pushed.clear();
+    clearances.expanded.clear();
+    clearances.key = 0;
+    clearances.obstacles.clear();
     // and the naked edges
     nakedEdges.Clear();
     // and any sweep of a design variable, or gap between sweeps

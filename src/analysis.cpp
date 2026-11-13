@@ -209,6 +209,9 @@ struct SetExported {
     std::vector<std::vector<std::string>> values;
     bool                                  trajectory;
     std::vector<std::string>              warnings;
+    // Of each obstacle, its nearest body, how near, when, its clearance and
+    // goal, as the page tables them.
+    std::vector<std::vector<std::string>> clearances;
 };
 
 }
@@ -309,6 +312,59 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         }
         Platform::WriteFile(dir.Join("dimensions.csv"), csv);
 
+        // How near each body comes to each obstacle along the moves, and when;
+        // and those that come closer than its clearance, or its goal, warned of.
+        const std::vector<ObstacleClearance> &clear = ObstacleClearances();
+        if(!clear.empty()) {
+            std::string unit = UnitName();
+            std::string cc = "obstacle,body,least,at least,time (s),move,clearance,goal,unit\n";
+            auto number = [&](double mm) {
+                return std::isfinite(mm) ? MmToString(mm, /*editable=*/true) : std::string();
+            };
+            for(const ObstacleClearance &oc : clear) {
+                std::string name = ObstacleName(oc.obstacle);
+                if(!oc.counts) {
+                    cc += CsvOf(name) + ",,,,,,"  + number(oc.clearance) + "," +
+                          number(oc.goal) + "," + unit + "\n";
+                    continue;
+                }
+                for(size_t j = 0; j < oc.bodies.size(); j++) {
+                    const BodyClearance &b = oc.bodies[j];
+                    double s = (b.leastAt >= 0) ? (double)b.leastAt / g->PoseSteps() : NAN;
+                    std::string time = std::isfinite(s) ? ssprintf("%.4g", PoseTimeAtS(hg, s))
+                                                        : std::string(),
+                                move = std::isfinite(s) ? g->PoseMoveName(g->PoseSegment(s))
+                                                        : std::string(),
+                                body = ClearanceBodyName(b);
+                    cc += CsvOf(name) + "," + CsvOf(body) + "," + number(b.least) + "," +
+                          (b.leastBound ? "yes" : "no") + "," + time + "," + CsvOf(move) + "," +
+                          number(oc.clearance) + "," + number(oc.goal) + "," + unit + "\n";
+                    if(j == 0) {
+                        set.clearances.push_back({ name, body,
+                                                   ClearanceText(b.least, b.leastBound, oc.area),
+                                                   time.empty() ? "" : time + " s, " + move,
+                                                   number(oc.clearance),
+                                                   oc.goal > 0 ? number(oc.goal) : "none" });
+                    }
+                    if(!std::isfinite(b.least) || b.leastBound) continue;
+                    const double tol = 1e2 * LENGTH_EPS;
+                    std::string where = time.empty() ? "" : " at " + time + " s, in " + move;
+                    if(b.least < oc.clearance - tol) {
+                        set.warnings.push_back(ssprintf("%s: %s comes within %s, closer than "
+                            "its clearance of %s%s", name.c_str(), body.c_str(),
+                            ClearanceText(b.least, false, oc.area).c_str(),
+                            number(oc.clearance).c_str(), where.c_str()));
+                    } else if(oc.goal > oc.clearance && b.least < oc.goal - tol) {
+                        set.warnings.push_back(ssprintf("%s: %s comes within %s, closer than "
+                            "its goal of %s%s", name.c_str(), body.c_str(),
+                            ClearanceText(b.least, false, oc.area).c_str(),
+                            number(oc.goal).c_str(), where.c_str()));
+                    }
+                }
+            }
+            Platform::WriteFile(dir.Join("clearances.csv"), cc);
+        }
+
         // The paths, from the first pose, as an image and as a drawing.
         step(i, 1 + n, steps, "the paths");
         MovePoseTo(hg, 0);
@@ -392,7 +448,20 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
                     "paths.png\" alt=\"the paths\"></a><figcaption>the paths previewed "
                     "(<a href=\"" + dir + "paths.svg\">as a drawing</a>)</figcaption></figure>\n";
         }
+        if(!set.clearances.empty()) {
+            html += "<table><tr><th>obstacle</th><th>nearest</th><th>least</th><th>when</th>"
+                    "<th>clearance</th><th>goal</th></tr>\n";
+            for(const std::vector<std::string> &row : set.clearances) {
+                html += "<tr>";
+                for(const std::string &cell : row) html += "<td>" + HtmlOf(cell) + "</td>";
+                html += "</tr>\n";
+            }
+            html += "</table>\n";
+        }
         html += "<p><a href=\"" + dir + "dimensions.csv\">dimensions</a>";
+        if(!set.clearances.empty()) {
+            html += " &middot; <a href=\"" + dir + "clearances.csv\">clearances</a>";
+        }
         if(set.trajectory) {
             html += " &middot; <a href=\"" + dir + "trajectory.csv\">trajectory</a> &middot; "
                     "<a href=\"" + dir + "trajectory.svg\">its plots</a>";

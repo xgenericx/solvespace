@@ -116,6 +116,7 @@ void GraphicsWindow::CopySelection() {
             if(Request *r = SK.request.FindByIdNoOops(e->h.request())) {
                 cr.obstacle          = r->obstacle;
                 cr.obstacleClearance = r->obstacleClearance;
+                cr.obstacleGoal      = r->obstacleGoal;
             }
         }
         {for(int i = 0; i < pts; i++) {
@@ -193,6 +194,10 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         return he;
     };
 
+    // The moves of a group in pose mode walked once, after it's all pasted,
+    // not as each thing is: in a large sketch that took seconds each.
+    bool walkHeld = SS.poseWalk.hold;
+    SS.poseWalk.hold = true;
     ClipboardRequest *cr;
     for(cr = SS.clipboard.r.First(); cr; cr = SS.clipboard.r.NextAfter(cr)) {
         hRequest hr = AddRequest(cr->type, /*rememberForUndo=*/false);
@@ -205,9 +210,13 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         r->construction = cr->construction;
         r->obstacle          = cr->obstacle;
         r->obstacleClearance = cr->obstacleClearance;
+        r->obstacleGoal      = cr->obstacleGoal;
         // Need to regen to get the right number of points, if extraPoints
-        // changed.
-        SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
+        // changed; it was made with none.
+        if(r->extraPoints != 0) {
+            SS.GenerateAll(SolveSpaceUI::Generate::REGEN);
+            r = SK.GetRequest(hr);
+        }
         SS.MarkGroupDirty(r->group);
         bool hasDistance;
         int i, pts;
@@ -368,6 +377,8 @@ void GraphicsWindow::PasteClipboard(Vector trans, double theta, double scale) {
         }
         for(Constraint &c : made) Constraint::AddConstraint(&c, /*rememberForUndo=*/false);
     }
+    SS.poseWalk.hold = walkHeld;
+    if(!walkHeld) SS.poseWalk.dirty = true;
 }
 
 void GraphicsWindow::MenuClipboard(Command id) {

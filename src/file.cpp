@@ -336,6 +336,7 @@ const SolveSpaceUI::SaveTable SolveSpaceUI::SAVED[] = {
     { 'r',  "Request.construction",     'b',    &(SS.sv.r.construction)       },
     { 'r',  "Request.obstacle",         'd',    &(SS.sv.r.obstacle)           },
     { 'r',  "Request.obstacleClearance", 'f',   &(SS.sv.r.obstacleClearance)  },
+    { 'r',  "Request.obstacleGoal",      'f',   &(SS.sv.r.obstacleGoal)       },
     { 'r',  "Request.style",            'x',    &(SS.sv.r.style)              },
     { 'r',  "Request.str",              'S',    &(SS.sv.r.str)                },
     { 'r',  "Request.font",             'S',    &(SS.sv.r.font)               },

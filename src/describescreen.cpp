@@ -210,8 +210,11 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
     bool area = (r->obstacle == Request::WORK_AREA);
     Printf(true, "%Ft%s%E  %s", area ? "WORK AREA" : "OBSTACLE",
            area ? "everything that moves kept inside it" : "everything that moves kept out of it");
-    Printf(false, "   %Ftclearance%E %s %Fl%Ll%D%f[change]%E", SS.MmToString(r->obstacleClearance, true).c_str(),
-           he.v, &ScreenChangeObstacleClearance);
+    std::string goal = (r->obstacleGoal > 0) ? SS.MmToString(r->obstacleGoal, true)
+                                             : std::string("none");
+    Printf(false, "   %Ftclearance%E %s %Fl%Ll%D%f[change]%E   %Ftgoal%E %s %Fl%Ll%D%f[change]%E",
+           SS.MmToString(r->obstacleClearance, true).c_str(),
+           he.v, &ScreenChangeObstacleClearance, goal.c_str(), he.v, &ScreenChangeObstacleGoal);
     std::vector<hConstraint> rules = SS.ObstacleRulesOf(he);
     if(rules.empty()) {
         Printf(false, "   %Fgno group in pose mode is drawn in or after its group, to keep it%E");
@@ -257,6 +260,31 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
         }
         Printf(false, "   %Fd%s%E: %s", g->DescriptionString().c_str(), state.c_str());
     }
+    // And of the active group, how near each body comes to it.
+    const auto &all = SS.ObstacleClearances();
+    std::vector<hEntity> shape = SS.ObstacleShapeOf(he);
+    for(size_t i = 0; i < all.size() && !shape.empty(); i++) {
+        const SolveSpaceUI::ObstacleClearance &oc = all[i];
+        if(oc.obstacle != shape[0] || !oc.counts) continue;
+        Printf(true, "   %Ftnearest along the moves%E   %Fl%Ll%D%f[push to its goal]%E",
+               oc.obstacle.v, &MotionWindow::ScreenPushToGoals);
+        for(size_t j = 0; j < oc.bodies.size(); j++) {
+            const SolveSpaceUI::BodyClearance &b = oc.bodies[j];
+            std::string body = SS.ClearanceBodyName(b),
+                        least = SS.ClearanceText(b.least, b.leastBound, oc.area),
+                        now = SS.ClearanceText(b.now, b.nowBound, oc.area);
+            uint32_t link = MotionWindow::ClearanceLink(i, j);
+            bool close = std::isfinite(b.least) && b.least < oc.clearance - 1e2 * LENGTH_EPS;
+            Printf(false, "%Bp     %Fl%Ll%D%f%h%s%E  %Fp%s%E %Fl%Ll%D%f%h[go]%E  now %s", (j & 1) ? 'd' : 'a',
+                   link, &MotionWindow::ScreenSelectClearanceBody,
+                   &MotionWindow::ScreenHoverClearanceBody, body.c_str(), close ? 'x' : 'd',
+                   least.c_str(), link, &MotionWindow::ScreenClearanceGo,
+                   &MotionWindow::ScreenHoverClearanceBody, now.c_str());
+        }
+        if(!SS.clearances.pushed.empty()) {
+            Printf(false, "   %Fm%s%E", SS.clearances.pushed.c_str());
+        }
+    }
     Printf(false, "   %Fgdragged, or its place or clearance typed, it pushes the active group's%E");
     Printf(false, "   %Fgposes, in pose mode, by their soft values%E");
     if(area) {
@@ -266,6 +294,23 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
         Printf(false, "   %Fl%Lw%D%f[make it a work area]%E  %Fl%Ln%D%f[not an obstacle]%E",
                he.v, &ScreenObstacleKind, he.v, &ScreenObstacleKind);
     }
+}
+
+void TextWindow::ScreenSelectRigidBody(int link, uint32_t v) {
+    SS.SelectRigidBodyOf(hConstraint{ v });
+}
+
+void TextWindow::ScreenChangeObstacleGoal(int link, uint32_t v) {
+    hEntity he = { v };
+    if(!he.isFromRequest()) return;
+    Request *r = SK.request.FindByIdNoOops(he.request());
+    if(!r || !r->obstacle) return;
+    SS.TW.edit.meaning = Edit::OBSTACLE_GOAL;
+    SS.TW.edit.request = r->h;
+    // After the clearance and its link, as the line has them.
+    int col = 3 + 10 + (int)SS.MmToString(r->obstacleClearance, true).size() + 1 + 8 + 3 + 5;
+    SS.TW.ShowEditControl(col, (r->obstacleGoal > 0) ? SS.MmToString(r->obstacleGoal, true)
+                                                    : std::string("none"));
 }
 
 void TextWindow::ScreenChangeObstacleClearance(int link, uint32_t v) {
@@ -914,6 +959,13 @@ void TextWindow::DescribeSelection() {
         } else {
             Printf(false, "%FtCONSTRAINT%E  %s", desc.c_str());
         }
+        // Of a rigid body, all that it holds, to select.
+        if(c->type == Constraint::Type::RIGID) {
+            int held = (int)SS.RigidBodyEntities(c->h).size();
+            Printf(true, "  %Fdholds %d lines, curves and points rigid%E  "
+                         "%Fl%Ll%D%f[select them all]%E",
+                   held, c->h.v, &ScreenSelectRigidBody);
+        }
         if(c->type != Constraint::Type::COMMENT) {
             if(c->alias.empty()) {
                 Printf(true, "  %Ftalias%E   (none) %Fl%Lc%D%f[set]%E",
@@ -1096,6 +1148,28 @@ void TextWindow::DescribeSelection() {
                    (&TextWindow::ScreenSelectEntity), &(TextWindow::ScreenHoverEntity),
                    e->DescriptionString().c_str());
             a++;
+        }
+        // And how near it comes to each obstacle, along the moves.
+        const auto &all = SS.ObstacleClearances();
+        int listed = 0;
+        for(size_t i = 0; i < all.size(); i++) {
+            const SolveSpaceUI::ObstacleClearance &oc = all[i];
+            for(size_t j = 0; j < oc.bodies.size(); j++) {
+                const SolveSpaceUI::BodyClearance &b = oc.bodies[j];
+                if(std::find(curves.begin(), curves.end(), b.standIn) == curves.end()) continue;
+                if(listed == 0) Printf(true, "%FtNEAREST TO EACH OBSTACLE, ALONG THE MOVES:%E");
+                std::string name = SS.ObstacleName(oc.obstacle),
+                            least = SS.ClearanceText(b.least, b.leastBound, oc.area),
+                            now = SS.ClearanceText(b.now, b.nowBound, oc.area);
+                bool close = std::isfinite(b.least) && b.least < oc.clearance - 1e2 * LENGTH_EPS;
+                uint32_t link = MotionWindow::ClearanceLink(i, j);
+                Printf(false, "%Bp   %Fl%Ll%D%f%h%s%E  %Fp%s%E %Fl%Ll%D%f%h[go]%E  now %s",
+                       (listed & 1) ? 'd' : 'a', oc.obstacle.v, &MotionWindow::ScreenSelectObstacle,
+                       &MotionWindow::ScreenHoverObstacle, name.c_str(), close ? 'x' : 'd',
+                       least.c_str(), link, &MotionWindow::ScreenClearanceGo,
+                       &MotionWindow::ScreenHoverClearanceBody, now.c_str());
+                listed++;
+            }
         }
         Printf(true, "%Fd  Select something else too, then Constrain > Keep Apart, Keep%E");
         Printf(false, "%Fd  Inside, Keep Overlapping or Keep Not Inside, for a rule against%E");

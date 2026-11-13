@@ -60,7 +60,7 @@ The pictures come from this build, cropped to the part being described.</p>
   <li><a href="#sets">Motion sets: several motions of one mechanism</a></li>
   <li><a href="#overlap">Overlap rules: inside, overlapping, apart, not inside</a></li>
   <li><a href="#prods">Prods: pushing the poses clear</a></li>
-  <li><a href="#obstacles">Obstacles, work areas and the push brush</a></li>
+  <li><a href="#obstacles">Obstacles, work areas and the push brush</a>; <a href="#clearances">how near it comes, and goals</a></li>
   <li><a href="#drivesets">Drive sets: by the joints, or by the tip</a></li>
   <li><a href="#trouble">If something doesn't show</a></li>
 </ol>
@@ -1352,6 +1352,45 @@ poses moving, puts a circle round the mouse: an obstacle you hold.</p>
   <li>The scroll wheel sizes it; <kbd>Ctrl</kbd> with the wheel still zooms.</li>
   <li>It goes on until <kbd>Esc</kbd>, or another tool.</li>
 </ul>
+
+<h3 id="clearances">How near it comes, and goals</h3>
+<p>The <b>checks</b> tab of the motion window lists the obstacles, the nearest
+first. Each row says how near anything that moves comes to it, the
+<b>least</b> through all of the moves, <b>when</b>, and how near it is
+<b>now</b>, where S is; then its clearance and its goal. Red is closer than the
+clearance, orange closer than the goal, green kept to the goal. Gaps are
+measured at every step of the walk, exactly near the mechanism; further off, an
+obstacle shows as <i>&ge; so far</i>.</p>
+<ul>
+  <li>Hover over an obstacle's name to see it in the sketch, with just the
+      body that comes nearest it, as it is then, and a line between the two
+      places that come nearest, and how far; and if the paths are
+      previewed, in their colour, the nearest any of them comes; click it to
+      select it, and its page shows each body's gap too.</li>
+  <li>Click <b>+</b> to list each body. Hover over a body to see it, as it is
+      when it comes nearest, if the paths are previewed; click it to select
+      it, and its page lists its gap to every obstacle.</li>
+  <li>Click a <b>when</b> to go there: S is put where it comes nearest. That
+      isn't undone, as moving S isn't.</li>
+  <li>Hovering over an obstacle, or a link, in the sketch shows the same
+      lines. Tick <b>gaps in the sketch</b> to show every obstacle's nearest
+      gap all the time, and thinly, the gap now.</li>
+</ul>
+<p>A <b>goal</b> is how clear you'd like it kept: further than the clearance,
+which must be kept. Click the goal to type it, or <i>none</i>; it's saved with
+the obstacle, all of its loop, and one <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes it.
+The moves aren't kept to it, but <b>[push to goals]</b> pushes them there: the
+poses' soft values change by as little as they can, so that every obstacle with
+a goal is kept that clear all along the moves, the rest kept no worse, as a
+prod pushes them (<a href="#prods">section 16</a>). Locked poses and pins hold,
+so the first and last poses stay where they are unless you unlock them.
+<b>[push]</b> on a row pushes to that obstacle's goal alone, keeping the others
+that reach theirs. If a goal can't be reached, the poses are pushed part of the
+way, as far as can be found, and the line under the heading says how far, and
+what held them. It's all one change, undone as one.</p>
+<p>The analysis export, <b>everything, of every motion set</b> on the output
+tab, writes each motion set's gaps to <i>clearances.csv</i>, tables the nearest of each obstacle on its
+page, and warns of any closer than its clearance or its goal.</p>
 
 <!-- ===================================================================== -->
 <h2 id="drivesets">18. Drive sets: by the joints, or by the tip</h2>

@@ -283,7 +283,8 @@ double SizeOfGroup(hGroup hg) {
 // obstacle's rule, each part of everything that moves, each a body, a rule of
 // its own.
 bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
-                                    const std::vector<hConstraint> *focus) {
+                                    const std::vector<hConstraint> *focus,
+                                    const std::vector<std::pair<hConstraint, double>> *beyond) {
     *pr = {};
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PosesMove() || g->PoseCount() < 2) return false;
@@ -299,6 +300,19 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
     // breaking, which is held, and well beyond.
     pr->size = SizeOfGroup(hg);
     pr->band = 4 * NEAR * max(pr->size, 1e3 * LENGTH_EPS);
+    // How much more than it must each of the focus is to keep to, if any is;
+    // and measured exactly that much further too.
+    auto beyondOf = [&](hConstraint hc) {
+        for(const auto &b : beyond ? *beyond : std::vector<std::pair<hConstraint, double>>()) {
+            if(b.first == hc) return max(0.0, b.second);
+        }
+        return 0.0;
+    };
+    double furthest = 0;
+    for(const auto &b : beyond ? *beyond : std::vector<std::pair<hConstraint, double>>()) {
+        furthest = max(furthest, b.second);
+    }
+    pr->band += furthest;
     std::vector<hConstraint> others;
     std::vector<int> otherParts;
     uint64_t stamp = OverlapStructureStamp();
@@ -426,7 +440,7 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
         double must = 0;
         if(rule) {
             hConstraint hc = prod ? pr->prods[r] : pr->kept[r - pr->prods.size()];
-            must = TargetOf(*SK.GetConstraint(hc));
+            must = TargetOf(*SK.GetConstraint(hc)) + (prod ? beyondOf(hc) : 0.0);
         }
         // One that didn't somewhere, at every step, no more broken than it
         // was at its worst: so it may be broken elsewhere along the moves,

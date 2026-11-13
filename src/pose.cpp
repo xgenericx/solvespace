@@ -1699,8 +1699,22 @@ struct WalkCache {
     std::vector<std::vector<std::pair<hConstraint, int>>> brokenParts;
     std::vector<std::vector<double>>        params;
     std::vector<double>                     conditionAt;
+    std::vector<std::pair<hConstraint, int>>    nearOf;
+    double                                      nearBand = 0;
+    std::vector<std::vector<SolveSpaceUI::ObstacleNearAt>> nearAt;
+    // Whether it's all of a walk, every step of it found as it then was, and
+    // nothing put off: as it settles, once nothing more is changing.
+    bool                                    settled = false;
 };
 WalkCache walkCache;
+// And the last few such walks before it, each with the blends solved then, to
+// be used again if the moves are put back as they were for one, as by an undo.
+struct WalkKept {
+    WalkCache                                   cache;
+    std::vector<SolveSpaceUI::PoseBlendSolved>  blends;
+};
+std::vector<WalkKept> walksKept;
+const size_t WALKS_KEPT = 3;
 // Each solve at a step of a walk, numbered, never again the same.
 uint64_t walkSolves = 0;
 }
@@ -1747,6 +1761,7 @@ static void FillSkippedSteps(std::vector<T> *at, const std::vector<char> &skippe
 
 void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
+    walksKept.clear();
     poseBlendsSolved.clear();
 }
 
@@ -1774,6 +1789,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     std::vector<std::vector<PoseOffDefinition>> shownOffDefined = poseWalk.offDefined;
     std::vector<hEntity> shownPoints = poseWalk.points;
     std::vector<std::vector<Vector>> shownPointsAt = std::move(poseWalk.pointsAt);
+    std::vector<std::pair<hConstraint, int>> shownNearOf = poseWalk.nearOf;
+    std::vector<std::vector<ObstacleNearAt>> shownNearAt;
+    double shownNearBand = poseWalk.nearBand;
+    if(own) shownNearAt = std::move(poseWalk.nearAt);
     auto showAsBefore = [&]() {
         posePreview = std::move(shownPreview);
         poseWalk.group = shownGroup;
@@ -1785,6 +1804,11 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         poseWalk.offDefined = shownOffDefined;
         poseWalk.points = shownPoints;
         poseWalk.pointsAt = std::move(shownPointsAt);
+        if(own) {
+            poseWalk.nearOf = shownNearOf;
+            poseWalk.nearAt = std::move(shownNearAt);
+            poseWalk.nearBand = shownNearBand;
+        }
     };
     poseWalk.dirty = false;
     poseWalk.group = {};
@@ -1803,6 +1827,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
     if(!g || !g->PoseModeActive()) {
         poseWalk.pointsAt = std::move(shownPointsAt);
+        if(own) {
+            poseWalk.nearOf.clear();
+            poseWalk.nearWalk++;
+        }
         return;
     }
 
@@ -1930,6 +1958,25 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         sweptParts[r] = parts;
         for(int p = 0; p < parts; p++) swept.push_back({ c->h, c->IsObstacleRule() ? p : -1 });
     }
+    // And of the group's own walk, how near each part of everything that moves
+    // comes to each obstacle, at every step, exactly as far as a band round
+    // it: of each of those that's of an obstacle's rule, which it's of there.
+    std::vector<int> nearSlotOf(swept.size(), -1);
+    std::vector<std::pair<hConstraint, int>> nearOf;
+    for(size_t i = 0; own && poseWalk.measureNear && i < swept.size(); i++) {
+        if(!SK.GetConstraint(swept[i].rule)->IsObstacleRule()) continue;
+        nearSlotOf[i] = (int)nearOf.size();
+        nearOf.push_back({ swept[i].rule, swept[i].part });
+    }
+    const bool measureNear = !nearOf.empty();
+    const double nearBand = measureNear ? ClearanceBand(hg) : 0;
+    if(own) {
+        poseWalk.nearOf = nearOf;
+        poseWalk.nearBand = nearBand;
+        poseWalk.nearAt.assign(nearOf.size(),
+                               std::vector<ObstacleNearAt>(lastK + 1, { NAN, false, {} }));
+    }
+    std::vector<ObstacleNear> partNears;
     std::vector<double> ownAt(swept.size(), NAN);
     std::vector<Vector> wayAt(swept.size(), Vector::From(0, 0, 0));
     std::vector<char> boundAt(swept.size(), 0);
@@ -2073,6 +2120,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         segNow = seg;
         if(ok) {
             poseWalk.segmentDof[seg] = max(poseWalk.segmentDof[seg], gg->solved.dof);
+            int kNow = (int)lround(s * steps);
             for(size_t r = 0; r < limited.size(); r++) {
                 hConstraint hc = limited[r];
                 Constraint *c = SK.GetConstraint(hc);
@@ -2083,15 +2131,26 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                     // another's, only to tell whether it's broken.
                     int at = sweptOf[r];
                     bool prod = at >= 0 && sweptParts[r] > 0 && prodOf[at] >= 0;
-                    allowed = !ObstaclePartsNow(*c, overlapStamp, prod ? prodBand : 0,
+                    allowed = !ObstaclePartsNow(*c, overlapStamp,
+                                                prod ? prodBand : measureNear ? nearBand : 0,
                                                 &partMargins, prod ? &partWays : NULL,
-                                                &partBound);
+                                                &partBound, measureNear ? &partNears : NULL);
                     for(int p = 0; at >= 0 && p < sweptParts[r]; p++) {
                         bool known = p < (int)partMargins.size();
                         ownAt[at + p] = known ? partMargins[p] : NAN;
                         wayAt[at + p] = (known && prod) ? partWays[p] : Vector::From(0, 0, 0);
                         boundAt[at + p] = known ? partBound[p] : 0;
                         if(known && partMargins[p] < -1e2 * LENGTH_EPS) noteBroken(hc, p);
+                        // How near it comes here: at a pose, the nearer of
+                        // the moves either side of it.
+                        int slot = nearSlotOf[at + p];
+                        if(!known || slot < 0 || kNow < 0 || kNow > lastK ||
+                           p >= (int)partNears.size() || !std::isfinite(partMargins[p])) {
+                            continue;
+                        }
+                        ObstacleNearAt &was = poseWalk.nearAt[slot][kNow];
+                        if(std::isfinite(was.margin) && was.margin <= partMargins[p]) continue;
+                        was = { partMargins[p], partBound[p] != 0, partNears[p] };
                     }
                 } else if(c->IsOverlapRule()) {
                     double *own = (sweptOf[r] >= 0) ? &ownAt[sweptOf[r]] : NULL;
@@ -2409,6 +2468,35 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // changed, as when going on with a walk put off part way. And while
     // dragging, going on with one, whatever was found, whatever has changed
     // since, but how the walk is made up: found again once it's done, after.
+    // As it was walked before the last: if it's not of what was last walked,
+    // all of it, but of one kept from before, as an undo puts it back, that
+    // used again, with its blends, and the last kept in its place. Or if it's
+    // of neither, what was last walked kept, before it's walked from.
+    auto settledAs = [&](const WalkCache &c) {
+        return c.valid && c.settled && SameValues(c.shape, shape) &&
+               c.printAt.size() == (size_t)count && c.prints.size() == 1 &&
+               c.editeds.size() == 1 && SameValues(c.prints[0], print) &&
+               SameValues(c.editeds[0], editedValues) && c.nearOf == nearOf &&
+               c.nearBand == nearBand;
+    };
+    if(own && !goingOn && !settledAs(walkCache)) {
+        bool found = false;
+        for(WalkKept &kept : walksKept) {
+            if(!settledAs(kept.cache)) continue;
+            std::swap(kept.cache, walkCache);
+            std::swap(kept.blends, poseBlendsSolved);
+            found = true;
+            break;
+        }
+        if(!found && walkCache.settled) {
+            if(walksKept.size() >= WALKS_KEPT) walksKept.erase(walksKept.begin());
+            walksKept.push_back({ walkCache, poseBlendsSolved });
+        }
+    }
+    // Nothing as it was found, if what's measured of the obstacles isn't.
+    if(own && (walkCache.nearOf != nearOf || walkCache.nearBand != nearBand)) {
+        walkCache.valid = false;
+    }
     bool sameShape = walkCache.valid && SameValues(walkCache.shape, shape) &&
                      walkCache.printAt.size() == (size_t)count;
     auto versionOf = [](const std::vector<std::vector<double>> &kept,
@@ -2466,6 +2554,11 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             }
             for(size_t i = 0; i < groupPoints.size(); i++) {
                 poseWalk.pointsAt[i][k] = walkCache.pointsAt[i][k];
+            }
+            for(size_t i = 0; measureNear && i < nearOf.size(); i++) {
+                if(i < walkCache.nearAt.size() && k < (int)walkCache.nearAt[i].size()) {
+                    poseWalk.nearAt[i][k] = walkCache.nearAt[i][k];
+                }
             }
         }
     };
@@ -2695,6 +2788,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     walkCache.brokenParts = poseWalk.brokenParts;
     walkCache.params = std::move(paramsAt);
     walkCache.conditionAt = conditionAt;
+    if(own) {
+        walkCache.nearOf = nearOf;
+        walkCache.nearBand = nearBand;
+        walkCache.nearAt = poseWalk.nearAt;
+    }
+    walkCache.settled = !incomplete && !stale && stride == 1 && !Dragging() &&
+                        std::find(skipped.begin(), skipped.end(), 1) == skipped.end();
 
     // Put off part way: what's shown is as it was, till it's done, but the
     // solver's results for the group, as it starts.
@@ -2760,6 +2860,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         poseWalk.dirty = true;
         return;
     }
+    if(own) poseWalk.nearWalk++;
     // Done with some of it found as it was before, while dragging, or only
     // some of the steps: found again, all of it, once that's done.
     const bool anySkipped = std::find(skipped.begin(), skipped.end(), 1) != skipped.end();

@@ -1483,10 +1483,11 @@ bool SolveSpaceUI::OverlapBrokenNow(const Constraint &c, uint64_t stamp, double 
 // worst, but for those that only say they're no worse than band.
 bool SolveSpaceUI::ObstaclePartsNow(const Constraint &c, uint64_t stamp, double band,
                                     std::vector<double> *margins, std::vector<Vector> *ways,
-                                    std::vector<char> *bound) {
+                                    std::vector<char> *bound, std::vector<ObstacleNear> *nears) {
     margins->clear();
     if(ways) ways->clear();
     if(bound) bound->clear();
+    if(nears) nears->clear();
     if(stamp == 0) stamp = StructureStamp();
     // The obstacle, and everything that moves, found once, all of its parts
     // made; then each part on its own.
@@ -1505,6 +1506,7 @@ bool SolveSpaceUI::ObstaclePartsNow(const Constraint &c, uint64_t stamp, double 
         const Side &part = ev->parts[p];
         double m = NAN;
         Vector way = Vector::From(0, 0, 0);
+        ObstacleNear where = {};
         bool b = false;
         double near = BoxGap(part.geom.Lo(), part.geom.Hi(), blo, bhi);
         if(apart && near - g > band) {
@@ -1516,6 +1518,14 @@ bool SolveSpaceUI::ObstaclePartsNow(const Constraint &c, uint64_t stamp, double 
                                          (int)p);
             if(v.measured) {
                 m = -v.by;
+                // Where they're nearest, or furthest in, and on what of each,
+                // as it would be held there.
+                where.at = v.at;
+                where.to = v.to;
+                if(v.hold) {
+                    where.on = v.secondFirst ? v.contact.b.entity : v.contact.a.entity;
+                    where.of = v.secondFirst ? v.contact.a.entity : v.contact.b.entity;
+                }
                 if(ways && v.hold) {
                     // As OverlapMargin has it.
                     bool more = c.type == Constraint::Type::OVERLAP_APART ||
@@ -1527,6 +1537,7 @@ bool SolveSpaceUI::ObstaclePartsNow(const Constraint &c, uint64_t stamp, double 
         margins->push_back(m);
         if(ways) ways->push_back(way);
         if(bound) bound->push_back(b ? 1 : 0);
+        if(nears) nears->push_back(where);
         broken = broken || (std::isfinite(m) && m < -tol);
     }
     return broken;

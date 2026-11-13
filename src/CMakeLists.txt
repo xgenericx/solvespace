@@ -163,6 +163,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         prod.cpp
         pins.cpp
         obstacle.cpp
+        clearance.cpp
         flips.cpp
         drivers.cpp
         motiontabs.cpp

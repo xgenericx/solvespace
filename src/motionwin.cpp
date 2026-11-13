@@ -193,6 +193,7 @@ void MotionWindow::Show() {
                 ShowDesign(g->h);
                 break;
             case TAB_CHECKS:
+                ShowClearances(g->h);
                 ShowWatched(g->h);
                 ShowNearSingular(g->h);
                 ShowSweepGap(g->h);

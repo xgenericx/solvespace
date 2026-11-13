@@ -37,6 +37,54 @@ std::vector<SolveSpaceUI::RigidBody> SolveSpaceUI::RigidBodiesOf(hGroup hg) {
     return bodies;
 }
 
+// Of a rigid body, by any of its RIGID constraints, all that it holds: its
+// lines and curves, all of whose points it holds, and its circles, whose
+// radii it holds; and its points that are of none of those.
+std::vector<hEntity> SolveSpaceUI::RigidBodyEntities(hConstraint hc) {
+    std::vector<hEntity> held;
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->type != Constraint::Type::RIGID) return held;
+    for(const RigidBody &b : RigidBodiesOf(c->group)) {
+        if(std::find(b.constraints.begin(), b.constraints.end(), hc) == b.constraints.end()) {
+            continue;
+        }
+        auto holds = [&](hEntity he) {
+            return std::find(b.points.begin(), b.points.end(), he) != b.points.end();
+        };
+        std::vector<hEntity> onCurves;
+        SK.ForEachEntityOf(c->group, [&](const Entity &e) {
+            int n = ConstraintBase::CurvePoints(&e);
+            if(n <= 0) return;
+            bool all = true;
+            if(e.type == Entity::Type::CIRCLE) {
+                all = std::find(b.circles.begin(), b.circles.end(), e.h) != b.circles.end();
+            } else {
+                for(int i = 0; i < n && all; i++) all = holds(e.point[i]);
+            }
+            if(!all) return;
+            held.push_back(e.h);
+            for(int i = 0; i < n; i++) onCurves.push_back(e.point[i]);
+        });
+        for(hEntity he : b.points) {
+            if(std::find(onCurves.begin(), onCurves.end(), he) == onCurves.end()) {
+                held.push_back(he);
+            }
+        }
+        break;
+    }
+    return held;
+}
+
+bool SolveSpaceUI::SelectRigidBodyOf(hConstraint hc) {
+    std::vector<hEntity> held = RigidBodyEntities(hc);
+    if(held.empty()) return false;
+    GW.ClearSelection();
+    for(hEntity he : held) GW.MakeSelected(he);
+    GW.Invalidate();
+    ScheduleShowTW();
+    return true;
+}
+
 std::vector<hEntity> SolveSpaceUI::SelectedBodyEntities() {
     GW.GroupSelection();
     const auto &gs = GW.gs;

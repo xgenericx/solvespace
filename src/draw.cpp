@@ -1023,6 +1023,50 @@ static RgbaColor EditedColor() {
     return RgbaColor::FromFloat(1.0f, 0.2f, 1.0f);
 }
 
+// The colour of each body of the envelope, the first in gold, as the one of
+// all; none of them the frames' cyan, the edited magenta, nor the red of what
+// fails.
+static RgbaColor BodyColor(int body) {
+    static const RgbaColor colours[] = {
+        RgbaColor::FromFloat(1.0f, 0.78f, 0.1f),  RgbaColor::FromFloat(0.4f, 1.0f, 0.4f),
+        RgbaColor::FromFloat(0.75f, 0.55f, 1.0f), RgbaColor::FromFloat(1.0f, 0.5f, 0.15f),
+        RgbaColor::FromFloat(1.0f, 0.65f, 0.8f),  RgbaColor::FromFloat(0.3f, 0.55f, 1.0f),
+    };
+    return colours[body % (int)(sizeof(colours) / sizeof(colours[0]))];
+}
+
+// While the envelope's shown, of each path previewed, which of its bodies the
+// point is of, as an end of one of that body's lines or curves, so as to be
+// drawn in its colour; or of the one envelope of all; or -1, of none. Told the
+// preview, if that changes.
+void GraphicsWindow::UpdatePreviewPathBodies() {
+    std::vector<int> bodies;
+    const auto &env = SS.poseEnvelope;
+    if(env.shown) {
+        SS.UpdatePoseEnvelope();
+        const std::vector<hEntity> &points = SS.posePreview.points;
+        bodies.assign(SS.posePreview.paths.size(), env.bodies > 0 ? 0 : -1);
+        if(!env.bodyCurves.empty()) {
+            std::map<uint32_t, int> bodyOf;
+            for(size_t b = 0; b < env.bodyCurves.size(); b++) {
+                for(hEntity he : env.bodyCurves[b]) {
+                    Entity *e = SK.entity.FindByIdNoOops(he);
+                    int n = e ? ConstraintBase::CurvePoints(e) : 0;
+                    for(int k = 0; k < n; k++) bodyOf.emplace(e->point[k].v, (int)b);
+                }
+            }
+            for(size_t i = 0; i < bodies.size(); i++) {
+                auto it = (i < points.size()) ? bodyOf.find(points[i].v) : bodyOf.end();
+                bodies[i] = (it != bodyOf.end()) ? it->second : -1;
+            }
+        }
+    }
+    if(bodies != previewPathBodies) {
+        previewPathBodies = std::move(bodies);
+        previewDirty = true;
+    }
+}
+
 void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart part) {
     // Over the images and the other groups, as the paths below are, but under
     // the active group, so that the links that drive the moves show over it:
@@ -1071,27 +1115,15 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     // And the outline of all that the frames sweep through, if it's shown: in
     // front, bold round its outside, thinner round its holes. Not cached, since
     // in 3d it's of the plane of the screen; but found again only when the
-    // frames change, or the view does. One of each body, each in its own
-    // colour, the first in gold, as the one of all; none of them the frames'
-    // cyan, the edited magenta, nor the red of what fails.
+    // frames change, or the view does: found as the preview's drawn, before
+    // this. One of each body, each in its own colour.
     if(!cached && part != PreviewPart::STILL && SS.poseEnvelope.shown) {
-        SS.UpdatePoseEnvelope();
-        static const RgbaColor colours[] = {
-            RgbaColor::FromFloat(1.0f, 0.78f, 0.1f),  RgbaColor::FromFloat(0.4f, 1.0f, 0.4f),
-            RgbaColor::FromFloat(0.75f, 0.55f, 1.0f), RgbaColor::FromFloat(1.0f, 0.5f, 0.15f),
-            RgbaColor::FromFloat(1.0f, 0.65f, 0.8f),  RgbaColor::FromFloat(0.3f, 0.55f, 1.0f),
-        };
-        const int ncolours = (int)(sizeof(colours) / sizeof(colours[0]));
-        Canvas::hStroke hcsOutside[ncolours], hcsHole[ncolours];
-        for(int c = 0; c < ncolours; c++) {
-            hcsOutside[c] = OverlayStroke(canvas, colours[c], 2.5);
-            hcsHole[c] = OverlayStroke(canvas, colours[c].WithAlpha(170), 1.5);
-        }
         const auto &env = SS.poseEnvelope;
         for(size_t i = 0; i < env.loops.size(); i++) {
             const std::vector<Vector> &loop = env.loops[i];
-            int c = (i < env.body.size()) ? env.body[i] % ncolours : 0;
-            Canvas::hStroke hcs = env.hole[i] ? hcsHole[c] : hcsOutside[c];
+            RgbaColor colour = BodyColor((i < env.body.size()) ? env.body[i] : 0);
+            Canvas::hStroke hcs = env.hole[i] ? OverlayStroke(canvas, colour.WithAlpha(170), 1.5)
+                                              : OverlayStroke(canvas, colour, 2.5);
             for(size_t k = 1; k < loop.size(); k++) canvas->DrawLine(loop[k - 1], loop[k], hcs);
         }
     }
@@ -1099,14 +1131,26 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     // And the paths previewed between the poses of a group: through each step,
     // with a tick at each, so that how fast a point moves along its path shows;
     // dashed beyond the poses, and in red where the sketch can't be solved.
+    // While the envelope's shown, each in the colour of the body it's of, as
+    // thinly as can be drawn.
     if(SS.posePreview.paths.empty()) return;
     Canvas::Stroke strokePath = strokeAnalyze;
     strokePath.zIndex = 3;
-    Canvas::hStroke hcsPath = canvas->GetStroke(strokePath);
     Canvas::Stroke strokeEdited = strokePath;
     strokeEdited.color = EditedColor();
     strokeEdited.width += editedWider;
     Canvas::hStroke hcsEdited = canvas->GetStroke(strokeEdited);
+    Canvas::Stroke strokeBeyond = strokePath;
+    strokeBeyond.stipplePattern = StipplePattern::DASH;
+    strokeBeyond.stippleScale = 4.0;
+    auto pathStroke = [&](size_t i, bool beyond) {
+        Canvas::Stroke stroke = beyond ? strokeBeyond : strokePath;
+        if(i < previewPathBodies.size() && previewPathBodies[i] >= 0) {
+            stroke.color = BodyColor(previewPathBodies[i]);
+            stroke.width = 1;
+        }
+        return canvas->GetStroke(stroke);
+    };
     const std::vector<int> &flags = SS.posePreview.flags;
     if(!cached) {
         // Which is all that's drawn as it's viewed: a cached canvas has no
@@ -1114,26 +1158,25 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
         const Camera &camera = canvas->GetCamera();
         Vector tu = camera.projRight.WithMagnitude(3 / camera.scale),
                tv = camera.projUp.WithMagnitude(3 / camera.scale);
-        for(const std::vector<Vector> &path : SS.posePreview.paths) {
+        for(size_t i = 0; i < SS.posePreview.paths.size(); i++) {
+            const std::vector<Vector> &path = SS.posePreview.paths[i];
+            Canvas::hStroke hcsOwn = pathStroke(i, /*beyond=*/false);
             for(size_t j = 0; j < path.size() && j < flags.size(); j++) {
                 if(flags[j] == SolveSpaceUI::POSE_SAMPLE_FAILED ||
                    flags[j] == SolveSpaceUI::POSE_SAMPLE_SKIPPED) {
                     continue;
                 }
-                Canvas::hStroke hcs = SS.PoseSampleEdited(j) ? hcsEdited : hcsPath;
+                Canvas::hStroke hcs = SS.PoseSampleEdited(j) ? hcsEdited : hcsOwn;
                 canvas->DrawLine(path[j].Minus(tu), path[j].Plus(tu), hcs);
                 canvas->DrawLine(path[j].Minus(tv), path[j].Plus(tv), hcs);
             }
         }
         return;
     }
-    Canvas::Stroke strokeBeyond = strokePath;
-    strokeBeyond.stipplePattern = StipplePattern::DASH;
-    strokeBeyond.stippleScale = 4.0;
-    Canvas::hStroke hcsBeyond = canvas->GetStroke(strokeBeyond);
-    strokeBeyond.color = EditedColor();
-    strokeBeyond.width += editedWider;
-    Canvas::hStroke hcsEditedBeyond = canvas->GetStroke(strokeBeyond);
+    Canvas::Stroke strokeEditedBeyond = strokeBeyond;
+    strokeEditedBeyond.color = EditedColor();
+    strokeEditedBeyond.width += editedWider;
+    Canvas::hStroke hcsEditedBeyond = canvas->GetStroke(strokeEditedBeyond);
     Canvas::Stroke strokeFailed = Style::Stroke(Style::DRAW_ERROR);
     strokeFailed.layer = Canvas::Layer::NORMAL;
     strokeFailed.zIndex = 3;
@@ -1143,7 +1186,10 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
     Canvas::Stroke strokeSingular = strokePath;
     strokeSingular.color = RgbaColor::FromFloat(1.0f, 0.55f, 0.0f);
     Canvas::hStroke hcsSingular = canvas->GetStroke(strokeSingular);
-    for(const std::vector<Vector> &path : SS.posePreview.paths) {
+    for(size_t p = 0; p < SS.posePreview.paths.size(); p++) {
+        const std::vector<Vector> &path = SS.posePreview.paths[p];
+        Canvas::hStroke hcsPath = pathStroke(p, /*beyond=*/false),
+                        hcsBeyond = pathStroke(p, /*beyond=*/true);
         // Each piece from the step before, or past those skipped, as while
         // dragging, from the last one walked.
         size_t last = 0;
@@ -1536,6 +1582,202 @@ void GraphicsWindow::DrawObstacles(Canvas *canvas) {
     }
 }
 
+// How near everything that moves comes to each obstacle, if that's shown: of
+// each obstacle, between the two places nearest along the moves, with how
+// far, in red if closer than its clearance, orange if than its goal, green if
+// kept to that; and thinly, where S is now. And of an obstacle hovered over or
+// selected, just the body that comes nearest it, where it does; or of a body,
+// its gap to each obstacle: shown so whether that's shown or not, with the
+// body as it is there, if the moves are previewed.
+void GraphicsWindow::DrawClearances(Canvas *canvas) {
+    const auto &all = SS.ObstacleClearances();
+    if(all.empty()) return;
+    const Camera &camera = canvas->GetCamera();
+    uint64_t stamp = SS.OverlapStructureStamp();
+    // What's hovered over or selected: an obstacle, by any of its lines or
+    // curves; or a body, by its lines and curves.
+    std::vector<Selection> picked = { hover };
+    for(Selection *s = selection.First(); s; s = selection.NextAfter(s)) picked.push_back(*s);
+    auto obstaclePicked = [&](hEntity obstacle) {
+        for(const Selection &s : picked) {
+            if(!s.entity.v || s.body) continue;
+            std::vector<hEntity> shape = SS.ObstacleShapeOf(s.entity, stamp);
+            if(!shape.empty() && shape[0] == obstacle) return true;
+        }
+        return false;
+    };
+    // Of a body, as picked from the envelope, or by any of its lines and
+    // curves, as a link hovered over.
+    auto bodyPicked = [&](hEntity standIn) {
+        for(const Selection &s : picked) {
+            if(!s.entity.v) continue;
+            Entity *e = SK.entity.FindByIdNoOops(s.entity);
+            if(!s.body && (!e || e->obstacle || e->IsPoint())) continue;
+            std::vector<hEntity> curves;
+            if(s.entity == standIn) return true;
+            if(SS.PoseBodyOf(s.entity, &curves) &&
+               std::find(curves.begin(), curves.end(), standIn) != curves.end()) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto colourOf = [](const SolveSpaceUI::ObstacleClearance &oc, double gap) {
+        const double tol = 1e2 * LENGTH_EPS;
+        if(gap < oc.clearance - tol) return RgbaColor::FromFloat(1.0f, 0.15f, 0.15f);
+        if(oc.goal > oc.clearance && gap < oc.goal - tol) return RgbaColor::FromFloat(1.0f, 0.6f, 0.1f);
+        if(oc.goal > oc.clearance) return RgbaColor::FromFloat(0.3f, 1.0f, 0.4f);
+        return RgbaColor::FromFloat(1.0f, 1.0f, 0.5f);
+    };
+    // A gap, with a tick across each end, and how far, by it.
+    auto gapLine = [&](const SolveSpaceUI::ObstacleClearance &oc,
+                       const SolveSpaceUI::ObstacleNear &near, double gap, RgbaColor colour,
+                       double width, const std::string &more, bool below = false) {
+        Vector a = near.at, b = near.to;
+        if(!std::isfinite(a.x + a.y + a.z + b.x + b.y + b.z)) return;
+        Canvas::hStroke hcs = OverlayStroke(canvas, colour, width);
+        canvas->DrawLine(near.at, near.to, hcs);
+        Vector along = near.to.Minus(near.at), n = camera.projRight.Cross(camera.projUp);
+        Vector across = (along.Magnitude() > LENGTH_EPS)
+                            ? along.Cross(n).WithMagnitude(5 / camera.scale)
+                            : camera.projUp.WithMagnitude(5 / camera.scale);
+        for(const Vector &end : { near.at, near.to }) {
+            canvas->DrawLine(end.Minus(across), end.Plus(across), hcs);
+        }
+        std::string text = SS.ClearanceText(gap, /*bound=*/false, oc.area) + more;
+        double h = Style::DefaultTextHeight() / camera.scale;
+        // Above it, or below, as for a path's, which may be at the same place.
+        Vector mid = near.at.Plus(near.to).ScaledBy(0.5)
+                         .Plus(camera.projRight.ScaledBy(8 / camera.scale))
+                         .Plus(camera.projUp.ScaledBy(below ? -(4 + 1.5 * Style::DefaultTextHeight()) / camera.scale
+                                                            : 4 / camera.scale));
+        canvas->DrawVectorText(text, h, mid, camera.projRight, camera.projUp, hcs);
+    };
+    // The body as it is at a step of the moves, as the preview has it.
+    const auto &pv = SS.posePreview;
+    auto ghost = [&](hEntity standIn, int k, RgbaColor colour) {
+        if(pv.group != activeGroup) return;
+        int j = k - pv.firstStep;
+        if(j < 0 || j >= (int)pv.frames.size() || j >= (int)pv.curvePieces.size()) return;
+        const std::vector<int> &counts = pv.curvePieces[j];
+        if(counts.size() != pv.curves.size()) return;
+        std::vector<hEntity> curves;
+        if(!SS.PoseBodyOf(standIn, &curves)) curves = { standIn };
+        Canvas::hStroke hcs = OverlayStroke(canvas, colour.WithAlpha(150), 2);
+        size_t start = 0;
+        for(size_t m = 0; m < counts.size(); m++) {
+            size_t end = start + (size_t)counts[m];
+            if(end > pv.frames[j].size()) return;
+            if(std::find(curves.begin(), curves.end(), pv.curves[m]) != curves.end()) {
+                for(size_t p = start; p < end; p++) {
+                    canvas->DrawLine(pv.frames[j][p].first, pv.frames[j][p].second, hcs);
+                }
+            }
+            start = end;
+        }
+    };
+    Group *g = SK.group.FindByIdNoOops(activeGroup);
+    int steps = g ? g->PoseSteps() : 0;
+    auto when = [&](int k) {
+        if(!g || k < 0 || steps <= 0) return std::string();
+        return " at " + ssprintf("%.3g s", SS.PoseTimeAtS(activeGroup, (double)k / steps));
+    };
+    // The nearest places of two short lines.
+    auto nearestOf = [](Vector a0, Vector a1, Vector b0, Vector b1, Vector *pa, Vector *pb) {
+        Vector da = a1.Minus(a0), db = b1.Minus(b0), r = a0.Minus(b0);
+        double aa = da.Dot(da), bb = db.Dot(db), ab = da.Dot(db), ar = da.Dot(r),
+               br = db.Dot(r), s = 0, t = 0;
+        double den = aa * bb - ab * ab;
+        if(aa < 1e-30 && bb < 1e-30) {
+            s = t = 0;
+        } else if(aa < 1e-30) {
+            t = max(0.0, min(1.0, br / bb));
+        } else if(bb < 1e-30) {
+            s = max(0.0, min(1.0, -ar / aa));
+        } else {
+            s = (den > 1e-30 * aa * bb) ? max(0.0, min(1.0, (ab * br - bb * ar) / den)) : 0;
+            t = (ab * s + br) / bb;
+            if(t < 0) {
+                t = 0;
+                s = max(0.0, min(1.0, -ar / aa));
+            } else if(t > 1) {
+                t = 1;
+                s = max(0.0, min(1.0, (ab - ar) / aa));
+            }
+        }
+        *pa = a0.Plus(da.ScaledBy(s));
+        *pb = b0.Plus(db.ScaledBy(t));
+    };
+    // Of an obstacle picked, with the paths previewed, the nearest any of them
+    // comes to it, within the poses, and when: in the paths' own colour.
+    auto nearestPath = [&](const SolveSpaceUI::ObstacleClearance &oc) {
+        if(pv.group != activeGroup || pv.paths.empty()) return;
+        SEdgeList el = {};
+        for(hEntity h : SS.ObstacleShapeOf(oc.obstacle, stamp)) {
+            Entity *e = SK.entity.FindByIdNoOops(h);
+            if(!e) continue;
+            for(const SEdge &se : e->GetOrGenerateEdges()->l) el.AddEdge(se.a, se.b);
+        }
+        double best = VERY_POSITIVE;
+        SolveSpaceUI::ObstacleNear at = {};
+        int bestStep = -1;
+        auto counts = [&](size_t j) {
+            if(j >= pv.flags.size()) return false;
+            int f = pv.flags[j];
+            return f != SolveSpaceUI::POSE_SAMPLE_FAILED &&
+                   f != SolveSpaceUI::POSE_SAMPLE_SKIPPED &&
+                   f != SolveSpaceUI::POSE_SAMPLE_EXTRAPOLATED;
+        };
+        for(const std::vector<Vector> &path : pv.paths) {
+            for(size_t j = 1; j < path.size(); j++) {
+                if(!counts(j - 1) || !counts(j)) continue;
+                for(const SEdge &se : el.l) {
+                    Vector p, q;
+                    nearestOf(path[j - 1], path[j], se.a, se.b, &p, &q);
+                    double d = p.Minus(q).Magnitude();
+                    if(d >= best) continue;
+                    best = d;
+                    at.at = p;
+                    at.to = q;
+                    bestStep = (int)j + pv.firstStep;
+                }
+            }
+        }
+        el.Clear();
+        if(bestStep < 0) return;
+        Canvas::Stroke s = Style::Stroke(Style::ANALYZE);
+        gapLine(oc, at, best, s.color, 2,
+                best < 1e2 * LENGTH_EPS ? " (a path crosses it)" : " to a path" + when(bestStep),
+                /*below=*/true);
+    };
+    for(const SolveSpaceUI::ObstacleClearance &oc : all) {
+        if(!oc.counts || oc.bodies.empty()) continue;
+        // Of an obstacle picked, only what comes nearest it, where it does;
+        // and the nearest path previewed.
+        bool thisPicked = obstaclePicked(oc.obstacle);
+        if(thisPicked) nearestPath(oc);
+        for(size_t j = 0; j < oc.bodies.size(); j++) {
+            const SolveSpaceUI::BodyClearance &b = oc.bodies[j];
+            bool nearest = thisPicked && j == 0, ofBody = bodyPicked(b.standIn);
+            bool shown = (SS.clearances.shown && j == 0) || nearest || ofBody;
+            if(!shown) continue;
+            bool emphasized = nearest || ofBody;
+            if(std::isfinite(b.least) && !b.leastBound && b.leastNear.on.v) {
+                RgbaColor colour = colourOf(oc, b.least);
+                gapLine(oc, b.leastNear, b.least, colour, emphasized ? 3 : 2, when(b.leastAt));
+                if(emphasized) ghost(b.standIn, b.leastAt, colour);
+            }
+            // And now, thinly, unless it's just as near; not of an obstacle
+            // picked, which says only where it comes nearest.
+            if(thisPicked && !ofBody) continue;
+            if(std::isfinite(b.now) && !b.nowBound && b.nowNear.on.v &&
+               !(std::isfinite(b.least) && fabs(b.now - b.least) < 1e2 * LENGTH_EPS)) {
+                gapLine(oc, b.nowNear, b.now, colourOf(oc, b.now).WithAlpha(170), 1, " now");
+            }
+        }
+    }
+}
+
 // How the steady entities look, as one number: which groups they're of, what
 // those were made from, and how they're shown; and what else they're drawn
 // by, as the active group, how lines out of sight and curves are drawn, and
@@ -1674,6 +1916,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     // The group previewed as it moves between its poses: what doesn't change
     // as S does, or as the view does, drawn once, till it does; and the rest.
+    UpdatePreviewPathBodies();
     if(previewCanvas != NULL && previewEditedCanvas != NULL && !drawingOffscreen) {
         RedrawPosePreview(&*previewCanvas, &*previewEditedCanvas);
         previewCanvas->Draw();
@@ -1689,6 +1932,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     DrawPosePins(canvas);
     // And the obstacles, as obstacles, and the push brush.
     DrawObstacles(canvas);
+    DrawClearances(canvas);
     if(SS.sweepGap.hovering) {
         const auto &gap = SS.sweepGap;
         Canvas::Stroke stroke = {};

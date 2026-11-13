@@ -790,6 +790,10 @@ public:
     enum { OBSTACLE = 1, WORK_AREA = 2 };
     int         obstacle;
     double      obstacleClearance;
+    // And how far clear, or in, it's wanted, as a goal the moves are pushed
+    // to, if asked, but not kept to: as a goal more than the clearance, or 0
+    // for none.
+    double      obstacleGoal;
 
     std::string str;
     std::string font;
@@ -1820,6 +1824,7 @@ public:
     // And as an obstacle, as its request is.
     int         obstacle;
     double      obstacleClearance;
+    double      obstacleGoal;
 
     Vector      point[MAX_POINTS_IN_ENTITY];
     double      distance;
