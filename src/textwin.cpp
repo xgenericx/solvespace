@@ -273,6 +273,9 @@ void TextWindow::Init() {
                     bool leftDown = (event.button == MouseEvent::Button::LEFT);
                     this->MouseEvent(isClick, leftDown, event.x, event.y);
                     return true;
+                } else if(event.type == MouseEvent::Type::RELEASE) {
+                    nudgeHeld.down = false;
+                    return false;
                 } else if(event.type == MouseEvent::Type::LEAVE) {
                     MouseLeave();
                     return true;
@@ -280,6 +283,7 @@ void TextWindow::Init() {
                     if (event.scrollDelta == 0) {
                         return true;
                     }
+                    if(NudgeByWheel(event.scrollDelta, event.shiftDown)) return true;
                     if (abs(event.scrollDelta) < 0.2) {
                         if (event.scrollDelta > 0) {
                             event.scrollDelta = 0.2;
@@ -1287,7 +1291,70 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
     }
 }
 
+// The spinner of a dimension that the mouse is over, if it is.
+bool TextWindow::HoveredSpinner(hConstraint *hc, int *link) {
+    if(hoveredRow <= 0 && hoveredCol <= 0) return false;
+    const auto &item = meta[hoveredRow][hoveredCol];
+    if(item.f != &TextWindow::ScreenNudgeConstraint) return false;
+    if(item.link != '+' && item.link != '-') return false;
+    *hc = hConstraint{ item.data };
+    *link = item.link;
+    return true;
+}
+
+// Stepped again after a moment, held down, then again and again quickly,
+// each once the last has been solved.
+void TextWindow::HoldNudge(hConstraint hc, int link) {
+    if(!nudgeHeld.timer) {
+        nudgeHeld.timer = Platform::CreateTimer();
+        nudgeHeld.timer->onTimeout = [this]() { RepeatNudge(); };
+    }
+    nudgeHeld.constraint = hc;
+    nudgeHeld.link = link;
+    nudgeHeld.down = true;
+    nudgeHeld.timer->RunAfter(400);
+}
+
+void TextWindow::RepeatNudge() {
+    hConstraint hc;
+    int link;
+    if(!nudgeHeld.down || !HoveredSpinner(&hc, &link) || hc.v != nudgeHeld.constraint.v ||
+       link != nudgeHeld.link) {
+        nudgeHeld.down = false;
+        return;
+    }
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->Nudge((link == '+') ? 1 : -1)) {
+        nudgeHeld.down = false;
+        return;
+    }
+    SS.GenerateAll();
+    Show();
+    SS.GW.Invalidate();
+    if(SS.jogStalled) {
+        nudgeHeld.down = false;
+        return;
+    }
+    nudgeHeld.timer->RunAfter(60);
+}
+
+// The wheel over a spinner steps its dimension, up for up; a tenth as far
+// with Shift.
+bool TextWindow::NudgeByWheel(double delta, bool fine) {
+    hConstraint hc;
+    int link;
+    if(window->IsEditorVisible() || !HoveredSpinner(&hc, &link)) return false;
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return false;
+    double by = (delta > 0) ? 1 : -1;
+    if(c->Nudge(fine ? by / 10 : by)) SS.GenerateAll();
+    Show();
+    SS.GW.Invalidate();
+    return true;
+}
+
 void TextWindow::MouseLeave() {
+    nudgeHeld.down = false;
     hoveredButton = NULL;
     hoveredRow = 0;
     hoveredCol = 0;

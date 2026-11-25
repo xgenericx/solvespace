@@ -93,20 +93,22 @@ void MakePinRows(const Group *g, PoseReshape *pr) {
         pose = g->PoseRoot(pose);
         bool line = !e->IsPoint();
         int a = pointOf(line ? e->point[0] : e->h);
+        // A point on a line, by the ways square to the line only.
+        if(!line && pin.onLine) {
+            for(Vector way : SS.PinAcross(g, pin.dir)) {
+                pr->pinRows.push_back({ (int)i, pose, a, -1, way, none, pin.at.Dot(way) });
+            }
+            continue;
+        }
         for(Vector way : ways) {
             pr->pinRows.push_back({ (int)i, pose, a, -1, way, none, pin.at.Dot(way) });
         }
         if(!line) continue;
         int b = pointOf(e->point[1]);
         Vector dir = pin.dir.WithMagnitude(1);
-        std::vector<Vector> across;
-        if(plane) {
-            across = { n.Cross(dir).WithMagnitude(1) };
-        } else {
-            Vector e1 = dir.Normal(0).WithMagnitude(1);
-            across = { e1, dir.Cross(e1).WithMagnitude(1) };
+        for(Vector way : SS.PinAcross(g, dir)) {
+            pr->pinRows.push_back({ (int)i, pose, a, b, way, dir, 0 });
         }
-        for(Vector way : across) pr->pinRows.push_back({ (int)i, pose, a, b, way, dir, 0 });
     }
 }
 

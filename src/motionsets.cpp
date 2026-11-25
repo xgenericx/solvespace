@@ -18,8 +18,10 @@ std::string Group::MotionSetName(int i) const {
 
 void Group::KeepMotionSet(MotionSet *ms) const {
     std::string name = ms->name;
+    bool leftOut = ms->leftOut;
     *ms = {};
     ms->name        = name;
+    ms->leftOut     = leftOut;
     ms->posesTaught = posesTaught;
     ms->poseS       = poseS;
     for(int i = 0; i < MAX_POSES; i++) {
@@ -266,6 +268,8 @@ bool SolveSpaceUI::NewMotionSet(hGroup hg, bool copy) {
     if(copy) {
         made = g->motionSets[g->activeMotionSet];
         made.name = g->MotionSetName(g->activeMotionSet) + " copy";
+        // And in the analysis, as a new one is, whether that was or not.
+        made.leftOut = false;
     } else {
         // With no poses, nor anything followed, to teach poses of its own.
         made.name = ssprintf("set %d", (int)g->motionSets.size() + 1);
@@ -406,20 +410,26 @@ static void SaveConfigLines(FILE *f, const char *key, int pose, const Group::Con
 }
 
 // A pin, on a line: the number of its pose, what's pinned, where, and the way
-// it points, if it's a line.
+// it points, if it's a line; and for a point held on a line, the line it's
+// held on, after, which those that don't know of that leave out.
 static void SavePinLine(FILE *f, const char *key, const Group::PosePin &pin) {
-    fprintf(f, "%s=%d %08x %.17g %.17g %.17g %.17g %.17g %.17g\n", key, pin.poseId,
+    fprintf(f, "%s=%d %08x %.17g %.17g %.17g %.17g %.17g %.17g", key, pin.poseId,
             pin.entity.v, pin.at.x, pin.at.y, pin.at.z, pin.dir.x, pin.dir.y, pin.dir.z);
+    if(pin.onLine) fprintf(f, " %08x", pin.line.v);
+    fprintf(f, "\n");
 }
 
 static bool LoadPinLine(const char *val, std::vector<Group::PosePin> *pins) {
     Group::PosePin pin = {};
-    unsigned he;
-    if(sscanf(val, "%d %x %lf %lf %lf %lf %lf %lf", &pin.poseId, &he, &pin.at.x, &pin.at.y,
-              &pin.at.z, &pin.dir.x, &pin.dir.y, &pin.dir.z) != 8) {
-        return false;
-    }
+    unsigned he, hl;
+    int got = sscanf(val, "%d %x %lf %lf %lf %lf %lf %lf %x", &pin.poseId, &he, &pin.at.x,
+                     &pin.at.y, &pin.at.z, &pin.dir.x, &pin.dir.y, &pin.dir.z, &hl);
+    if(got != 8 && got != 9) return false;
     pin.entity = hEntity{ he };
+    if(got == 9) {
+        pin.onLine = true;
+        pin.line   = hEntity{ hl };
+    }
     pins->push_back(pin);
     return true;
 }
@@ -449,6 +459,7 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
             const Group::MotionSet &ms = g.motionSets[set];
             fprintf(f, "MotionSet.group=%08x\n", g.h.v);
             if(!ms.name.empty()) fprintf(f, "MotionSet.name=%s\n", ms.name.c_str());
+            if(ms.leftOut) fprintf(f, "MotionSet.leftOut=1\n");
             // And which poses are locked, as chosen, if any, after that, which
             // is all that a version from before reads.
             if(ms.poseLockOn != 0 || ms.poseLockOff != 0) {
@@ -519,7 +530,7 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
 // Each group's own, after everything they're of; and its pins.
 void SolveSpaceUI::SavePoseConfigs(FILE *f) {
     for(const Group &g : SK.group) {
-        bool any = !g.posePins.empty();
+        bool any = !g.posePins.empty() || !g.linkedStyle.empty();
         for(int i = 0; i < Group::MAX_POSES; i++) any = any || !g.poseConfig[i].empty();
         if(!any) continue;
         fprintf(f, "PoseConfig.group=%08x\n", g.h.v);
@@ -527,6 +538,11 @@ void SolveSpaceUI::SavePoseConfigs(FILE *f) {
             SaveConfigLines(f, "PoseConfig.pose", i, g.poseConfig[i]);
         }
         for(const Group::PosePin &pin : g.posePins) SavePinLine(f, "PoseConfig.pin", pin);
+        // And the styles given to what's linked in, with the group's other
+        // own lists, though not of its poses.
+        for(const auto &styled : g.linkedStyle) {
+            fprintf(f, "PoseConfig.linkedStyle=%08x %08x\n", styled.first, styled.second);
+        }
         fprintf(f, "\n");
     }
 }
@@ -552,6 +568,12 @@ bool SolveSpaceUI::LoadPoseConfigLine(const char *line, bool *unknown) {
     } else if(key == "PoseConfig.pin") {
         Group *g = SK.group.FindByIdNoOops(loadingConfigGroup);
         return g && LoadPinLine(val, &g->posePins);
+    } else if(key == "PoseConfig.linkedStyle") {
+        Group *g = SK.group.FindByIdNoOops(loadingConfigGroup);
+        unsigned he = 0, hs = 0;
+        if(!g || sscanf(val, "%x %x", &he, &hs) != 2) return false;
+        g->linkedStyle[he] = hs;
+        return true;
     }
     *unknown = true;
     return false;
@@ -584,6 +606,8 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
         loadingSetGroup = hGroup{ v };
     } else if(key == "MotionSet.name") {
         ms.name = val;
+    } else if(key == "MotionSet.leftOut") {
+        ms.leftOut = (atoi(val) != 0);
     } else if(key == "MotionSet.posesTaught") {
         // Then which poses are locked, as chosen, if any.
         ms.posesTaught = atoi(val);

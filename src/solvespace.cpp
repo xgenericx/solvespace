@@ -104,6 +104,7 @@ void SolveSpaceUI::Init() {
     exportShadedTriangles = settings->ThawBool("ExportShadedTriangles", true);
     // Export pwl curves (instead of exact) always
     exportPwlCurves = settings->ThawBool("ExportPwlCurves", false);
+    analysisVideo = settings->ThawBool("AnalysisVideo", true);
     // Background color on-screen
     backgroundColor = settings->ThawColor("BackgroundColor", RGBi(0, 0, 0));
     // Whether export canvas size is fixed or derived from bbox
@@ -313,6 +314,7 @@ void SolveSpaceUI::Exit() {
     settings->FreezeBool("ExportShadedTriangles", exportShadedTriangles);
     // Export pwl curves (instead of exact) always
     settings->FreezeBool("ExportPwlCurves", exportPwlCurves);
+    settings->FreezeBool("AnalysisVideo", analysisVideo);
     // Background color on-screen
     settings->FreezeColor("BackgroundColor", backgroundColor);
     // Whether export canvas size is fixed or derived from bbox

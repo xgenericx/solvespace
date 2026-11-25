@@ -939,6 +939,64 @@ void SolveSpaceUI::ForgetOverlapRule(hConstraint hc) {
     sides.erase({ hc.v, 1 });
 }
 
+// Each rule that what's tagged to be deleted takes either of its sides away
+// from, tagged too: a loop, or a curve, by any of it; a body, rigid or as it
+// moves, by all of it, or a rigid one by its label, but not by a line or two
+// of it, which leaves the body. Not an obstacle's, which goes with it, made
+// again from what's left.
+void SolveSpaceUI::TagOverlapRulesOfDeleted() {
+    auto deleted = [](hEntity he) {
+        if(!he.isFromRequest()) return false;
+        Request *r = SK.request.FindByIdNoOops(he.request());
+        return r && r->tag != 0;
+    };
+    for(Constraint &c : SK.constraint) {
+        if(!c.IsOverlapRule() || c.IsObstacleRule() || c.tag) continue;
+        for(int second = 0; second < 2 && !c.tag; second++) {
+            hEntity he = second ? c.entityB : c.entityA;
+            bool curveOnly = second ? c.other2 : c.other;
+            bool wholeBody = !curveOnly && (second ? c.wholeBody2 : c.wholeBody) != 0;
+            Side s;
+            if(!ResolveSide(he, curveOnly, wholeBody, FrameOf(c).flat, &s)) continue;
+            Entity *e = SK.entity.FindByIdNoOops(he);
+            const RigidBody *rigid = NULL;
+            std::vector<RigidBody> bodies;
+            if(e && !e->IsPoint() && !curveOnly && !s.ofBody && e->group.v != 0 && !e->obstacle) {
+                bodies = RigidBodiesOf(e->group);
+                for(const RigidBody &body : bodies) {
+                    int n = ConstraintBase::CurvePoints(e);
+                    bool of = n > 0;
+                    for(int i = 0; i < n && of; i++) {
+                        of = std::find(body.points.begin(), body.points.end(), e->point[i]) !=
+                             body.points.end();
+                    }
+                    if(of) {
+                        rigid = &body;
+                        break;
+                    }
+                }
+            }
+            bool gone;
+            if(s.ofBody || rigid) {
+                gone = !s.curves.empty();
+                for(hEntity h : s.curves) gone = gone && deleted(h);
+                for(size_t i = 0; rigid && i < rigid->constraints.size() && !gone; i++) {
+                    Constraint *k = SK.constraint.FindByIdNoOops(rigid->constraints[i]);
+                    gone = k && k->tag != 0;
+                }
+                if(rigid && rigid->label.v) {
+                    Constraint *k = SK.constraint.FindByIdNoOops(rigid->label);
+                    gone = gone || (k && k->tag != 0);
+                }
+            } else {
+                gone = deleted(he);
+                for(hEntity h : s.curves) gone = gone || deleted(h);
+            }
+            if(gone) c.tag = 1;
+        }
+    }
+}
+
 // The verdict of a rule between two sides, as they're made; of an obstacle's,
 // the first being one part of everything that moves, and remembered as that
 // part, as held apart.

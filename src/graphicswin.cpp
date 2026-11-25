@@ -125,6 +125,8 @@ const MenuEntry Menu[] = {
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("Link / Assemble..."),          Command::GROUP_LINK,       S|'i',   KN, mGrp   },
 { 1, N_("Link Recent"),                 Command::GROUP_RECENT,     0,       KN, mGrp   },
+{ 1, NULL,                              Command::NONE,             0,       KN, NULL   },
+{ 1, N_("&Duplicate Group..."),         Command::GROUP_DUPLICATE,  0,       KN, mGrp   },
 
 { 0, N_("&Sketch"),                     Command::NONE,             0,       KN, mReq   },
 { 1, N_("In &Workplane"),               Command::SEL_WORKPLANE,    '2',     KR, mReq   },
@@ -219,6 +221,7 @@ const MenuEntry Menu[] = {
 { 1, N_("Unrigid Selected"),            Command::MOTION_UNRIGID,   0,       KN, mMot   },
 { 1, N_("Fully D&imension Selected"),   Command::MOTION_FULLY_DIMENSION, 0, KN, mMot   },
 { 1, N_("Find Branch &Flips of Selected"), Command::MOTION_BRANCH_FLIPS, 0, KN, mMot   },
+{ 1, N_("Mirror Motion Set Across Selected Line"), Command::MOTION_MIRROR, 0, KN, mMot  },
 { 1, N_("Measure C&learance"),          Command::CLEARANCE,        0,       KN, mCon   },
 { 1, NULL,                              Command::NONE,             0,       KN, NULL   },
 { 1, N_("&New Motion Set"),             Command::MOTION_SET_NEW,   0,       KN, mMot   },

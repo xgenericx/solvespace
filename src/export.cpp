@@ -246,17 +246,85 @@ void SolveSpaceUI::ExportViewOrWireframeTo(const Platform::Path &filename, bool 
         }
     }
 
-    // The paths previewed, each from step to step, but for those not solved
-    // or not walked; and where moves are blended, the path through the blend.
+    // The preview, as it's drawn: the frames of what moves at each step,
+    // faded, as on the screen; over them the paths, from step to step, but
+    // for those not solved, and past those not walked; and where moves are
+    // blended, the path through the blend. While the envelope's shown, its
+    // outline too, and each path in the colour of its body. Each colour a
+    // style of its own while the file's written, to tell them apart in it.
+    std::vector<hStyle> madeStyles;
     if(withPreview) {
+        uint32_t next = Style::FIRST_CUSTOM;
+        for(const Style &s : SK.style) next = max(next, s.h.v + 1);
+        auto styleOf = [&](RgbaColor colour, double width, int zIndex) {
+            Style s = {};
+            Style::FillDefaultStyle(&s, NULL, /*factory=*/true);
+            s.h          = hStyle{ next++ };
+            s.name       = "preview";
+            s.color      = colour;
+            s.width      = width;
+            s.zIndex     = zIndex;
+            s.exportable = true;
+            SK.style.Add(&s);
+            madeStyles.push_back(s.h);
+            return (int)s.h.v;
+        };
+        // Faded towards what's behind them; but not so near white as to be
+        // written black instead.
+        RgbaColor analyze = Style::Color(Style::ANALYZE),
+                  behind  = exportBackgroundColor ? backgroundColor : RGBi(255, 255, 255);
+        double faded = exportBackgroundColor ? 70.0 / 255 : 0.45;
+        auto fade = [&](RgbaColor c) {
+            return RgbaColor::FromFloat(
+                (float)(behind.redF()   + (c.redF()   - behind.redF())   * faded),
+                (float)(behind.greenF() + (c.greenF() - behind.greenF()) * faded),
+                (float)(behind.blueF()  + (c.blueF()  - behind.blueF())  * faded));
+        };
         const std::vector<int> &flags = posePreview.flags;
-        for(const std::vector<Vector> &path : posePreview.paths) {
-            for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
-                bool drawn = true;
-                for(int f : { flags[j - 1], flags[j] }) {
-                    drawn = drawn && f != POSE_SAMPLE_FAILED && f != POSE_SAMPLE_SKIPPED;
+        if(!posePreview.frames.empty()) {
+            int frameStyle = styleOf(fade(analyze), 1, 3);
+            for(size_t j = 0; j < posePreview.frames.size() && j < flags.size(); j++) {
+                if(flags[j] == POSE_SAMPLE_FAILED || flags[j] == POSE_SAMPLE_SKIPPED) continue;
+                for(const std::pair<Vector, Vector> &piece : posePreview.frames[j]) {
+                    edges.AddEdge(piece.first, piece.second, frameStyle);
                 }
-                if(drawn) edges.AddEdge(path[j - 1], path[j], Style::ANALYZE);
+            }
+        }
+        GW.UpdatePreviewPathBodies();
+        std::map<int, int> bodyStyles;
+        auto bodyStyle = [&](int body) {
+            auto it = bodyStyles.find(body);
+            if(it == bodyStyles.end()) {
+                int style = styleOf(GraphicsWindow::BodyColor(body), 1, 4);
+                it = bodyStyles.emplace(body, style).first;
+            }
+            return it->second;
+        };
+        const auto &env = poseEnvelope;
+        if(env.shown) {
+            for(size_t i = 0; i < env.loops.size(); i++) {
+                int style = bodyStyle((i < env.body.size()) ? env.body[i] : 0);
+                const std::vector<Vector> &loop = env.loops[i];
+                for(size_t k = 1; k < loop.size(); k++) {
+                    edges.AddEdge(loop[k - 1], loop[k], style);
+                }
+            }
+        }
+        const std::vector<int> &bodies = GW.previewPathBodies;
+        for(size_t i = 0; i < posePreview.paths.size(); i++) {
+            const std::vector<Vector> &path = posePreview.paths[i];
+            int style = (i < bodies.size() && bodies[i] >= 0) ? bodyStyle(bodies[i])
+                                                               : (int)Style::ANALYZE;
+            size_t last = 0;
+            for(size_t j = 1; j < path.size() && j < flags.size(); j++) {
+                if(flags[j] == POSE_SAMPLE_SKIPPED) continue;
+                size_t from = last;
+                last = j;
+                if(flags[from] == POSE_SAMPLE_SKIPPED || flags[from] == POSE_SAMPLE_FAILED ||
+                   flags[j] == POSE_SAMPLE_FAILED) {
+                    continue;
+                }
+                edges.AddEdge(path[from], path[j], style);
             }
         }
         for(const std::vector<Vector> &path : posePreview.blendPaths) {
@@ -308,6 +376,8 @@ void SolveSpaceUI::ExportViewOrWireframeTo(const Platform::Path &filename, bool 
 
     edges.Clear();
     beziers.Clear();
+    // And the preview's styles gone again, the file written.
+    for(hStyle hs : madeStyles) SK.style.RemoveById(hs);
 }
 
 void SolveSpaceUI::ExportWireframeCurves(SEdgeList *sel, SBezierList *sbl,

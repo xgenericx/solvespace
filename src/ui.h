@@ -166,6 +166,7 @@ enum class Command : uint32_t {
     GROUP_TRANS,
     GROUP_LINK,
     GROUP_RECENT,
+    GROUP_DUPLICATE,
     // Constrain
     DISTANCE_DIA,
     REF_DISTANCE,
@@ -234,6 +235,7 @@ enum class Command : uint32_t {
     MOTION_UNRIGID,
     MOTION_FULLY_DIMENSION,
     MOTION_BRANCH_FLIPS,
+    MOTION_MIRROR,
     MOTION_TOGGLE_PIN,
     // Help
     LOCALE,
@@ -356,6 +358,20 @@ public:
                             double mx, double my);
     Button *hoveredButton;
 
+    // A dimension's spinner held down, which steps it again and again, until
+    // it's let go, or the mouse leaves it; and the wheel over a spinner,
+    // which steps it as the spinner does.
+    struct {
+        Platform::TimerRef timer;
+        hConstraint        constraint;
+        int                link;
+        bool               down;
+    } nudgeHeld = {};
+    bool HoveredSpinner(hConstraint *hc, int *link);
+    void HoldNudge(hConstraint hc, int link);
+    void RepeatNudge();
+    bool NudgeByWheel(double delta, bool fine);
+
     Vector HsvToRgb(Vector hsv);
     Vector RgbToHsv(Vector rgb);
     std::shared_ptr<Pixmap> HsvPattern2d(int w, int h);
@@ -411,6 +427,7 @@ public:
         GROUP_SCALE           = 3,
         GROUP_COLOR           = 4,
         GROUP_OPACITY         = 5,
+        GROUP_DUPLICATE       = 6,
         // For the configuration screen
         LIGHT_DIRECTION       = 100,
         LIGHT_INTENSITY       = 101,
@@ -577,6 +594,7 @@ public:
     static void ScreenShakeFreedoms(int link, uint32_t v);
     static void ScreenShowGroupsSpecial(int link, uint32_t v);
     static void ScreenDeleteGroup(int link, uint32_t v);
+    static void ScreenDuplicateGroup(int link, uint32_t v);
 
     static void ScreenHoverGroupWorkplane(int link, uint32_t v);
     static void ScreenHoverRequest(int link, uint32_t v);
@@ -664,6 +682,9 @@ public:
     static void ScreenPoseInsert(int link, uint32_t v);
     static void ScreenPoseDelete(int link, uint32_t v);
     static void ScreenPoseLock(int link, uint32_t v);
+    static void ScreenPoseTick(int link, uint32_t v);
+    static void ScreenPoseUntickAll(int link, uint32_t v);
+    static void ScreenPoseCopyTicked(int link, uint32_t v);
     static void ScreenPoseUnpin(int link, uint32_t v);
     static void ScreenPoseState(int link, uint32_t v);
     static void ScreenPoseDefines(int link, uint32_t v);
@@ -839,6 +860,8 @@ public:
     static void ScreenChangePointPeak(int link, uint32_t v);
     static void ScreenExport(int link, uint32_t v);
     static void ScreenExportAnalysis(int link, uint32_t v);
+    static void ScreenAnalysisSet(int link, uint32_t v);
+    static void ScreenAnalysisVideo(int link, uint32_t v);
 
     // Its tabs: the timing, as above; the design variables, and sweeping
     // them; checks on the moves; and what's made of them. See motiontabs.cpp.
@@ -969,6 +992,7 @@ public:
     // colour of, as it was drawn.
     std::vector<int> previewPathBodies;
     void UpdatePreviewPathBodies();
+    static RgbaColor BodyColor(int body);
     enum class PreviewPart { ALL, STILL, EDITED };
 
     // Drawn over the sketch by the motion tools, as the family of paths a

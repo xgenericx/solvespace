@@ -3416,6 +3416,32 @@ TEST_CASE(blends_kept_while_unchanged) {
     CHECK_TRUE(SameBlends(BlendsFound(), edited, 1e-9));
 }
 
+// Nor for a pose being edited, another edited instead, or done with, with
+// nothing changed: the blends are found from the same, however the walk then
+// goes, which done with, is walked again, all of it.
+TEST_CASE(blends_kept_through_editing_a_pose) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 2);
+    std::vector<double> found = BlendsFound();
+    // Each walked as it's done, as it's generated again.
+    SS.EditPose(hg, 1);
+    CHECK_TRUE(G()->PoseEditing() == 1 && !SS.poseWalk.dirty);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    SS.EditPose(hg, 2);
+    CHECK_TRUE(G()->PoseEditing() == 2 && !SS.poseWalk.dirty);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    SS.StopPoseEdit(hg);
+    CHECK_TRUE(G()->PoseEditing() < 0 && !SS.poseWalk.dirty);
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    CHECK_TRUE(SameBlends(BlendsFound(), found, 1e-9));
+}
+
 // And so with a value that isn't a number among all that they're found from,
 // as a plain angle that only measures was taught at a pose where its lines
 // were parallel: walked again with nothing changed, no blend is solved through
@@ -5090,13 +5116,19 @@ TEST_CASE(analysis_of_every_motion_set) {
     }
     CHECK_TRUE(SS.MovePoseTo(hg, 0.25));
     Vector tip = PointAt(arm.tip);
+    // The tip's path previewed, as it's left.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.GW.ClearSelection();
+    CHECK_FALSE(SS.posePreview.paths.empty());
 
     Platform::Path page = helper->GetAssetPath(__FILE__, "analysis.html", "out");
     CHECK_TRUE(SS.ExportAnalysis(hg, page));
     CHECK_TRUE(G()->activeMotionSet == 1);
     CHECK_EQ_EPS(G()->poseS, 0.25);
     CHECK_TRUE(Near(PointAt(arm.tip), tip));
-    CHECK_TRUE(SS.posePreview.group.v == 0);
+    CHECK_TRUE(SS.posePreview.group == hg);
     CHECK_TRUE(SS.GW.caption.empty());
     CHECK_FALSE(SS.progress.shown);
 
@@ -5105,8 +5137,12 @@ TEST_CASE(analysis_of_every_motion_set) {
     CHECK_TRUE(html.find(">main</h2>") != std::string::npos);
     CHECK_TRUE(html.find(">set 2</h2>") != std::string::npos);
     CHECK_TRUE(html.find("2%20set%202/pose%20B.png") != std::string::npos);
+    // Each video loaded only as it's played, its first frame shown till then.
+    CHECK_TRUE(html.find("<video controls loop preload=\"none\" poster=\"2%20set%202/"
+                         "moves.png\" src=\"2%20set%202/moves.mp4\">") != std::string::npos);
     const char *files[] = { "pose A.png", "pose B.png", "dimensions.csv", "paths.png",
-                            "paths.svg", "trajectory.csv", "trajectory.svg", "warnings.txt" };
+                            "paths.svg", "trajectory.csv", "trajectory.svg", "warnings.txt",
+                            "moves.mp4", "moves.png" };
     for(const char *dir : { "1 main", "2 set 2" }) {
         Platform::Path at = page.Parent().Join(dir);
         for(const char *file : files) CHECK_TRUE(FileExists(at.Join(file)));
@@ -5117,6 +5153,12 @@ TEST_CASE(analysis_of_every_motion_set) {
         std::string svg;
         CHECK_TRUE(ReadFile(at.Join("paths.svg"), &svg));
         CHECK_TRUE(svg.find("<svg") != std::string::npos);
+        // With the paths in it, in their own style.
+        CHECK_TRUE(svg.find("class='sb'") != std::string::npos);
+        // And the video of the moves, an MP4.
+        std::string mp4;
+        CHECK_TRUE(ReadFile(at.Join("moves.mp4"), &mp4));
+        CHECK_TRUE(mp4.size() > 1000 && mp4.substr(4, 4) == "ftyp");
     }
     // The dimensions with aliases, at each pose of the set: as taught.
     std::string csv;
@@ -5134,6 +5176,772 @@ TEST_CASE(analysis_of_every_motion_set) {
         Platform::RemoveEmptyDirectory(at);
     }
     RemoveFile(page);
+}
+
+// A motion set left out of the analysis, as a throwaway: none of it exported,
+// and named on the page as left out; kept so as the set's switched away from
+// and back to, and saved. Each set's drive set named on the page; and with
+// every set left out, nothing exported.
+TEST_CASE(analysis_leaves_out_unticked_sets) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.NewDriveSet(hg, { arm.shoulderAngle, arm.elbowAngle }));
+    SK.GetGroup(hg)->driveSets[0].name = "joints";
+    // Ticked, as a set is, till it's unticked.
+    CHECK_FALSE(G()->motionSets[0].leftOut || G()->motionSets[1].leftOut);
+    MotionWindow::ScreenAnalysisSet(0, 0);
+    CHECK_TRUE(G()->motionSets[0].leftOut);
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
+    CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
+    CHECK_TRUE(G()->motionSets[0].leftOut);
+    CHECK_FALSE(G()->motionSets[1].leftOut);
+    Platform::Path saved = helper->GetAssetPath(__FILE__, "leftout.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(saved));
+    CHECK_TRUE(SS.LoadFromFile(saved));
+    SS.AfterNewFile();
+    RemoveFile(saved);
+    hg = SS.GW.activeGroup;
+    CHECK_TRUE(G()->motionSets[0].leftOut);
+    CHECK_FALSE(G()->motionSets[1].leftOut);
+
+    Platform::Path page = helper->GetAssetPath(__FILE__, "leftout.html", "out");
+    CHECK_TRUE(SS.ExportAnalysis(hg, page));
+    CHECK_FALSE(FileExists(page.Parent().Join("1 main").Join("dimensions.csv")));
+    CHECK_TRUE(FileExists(page.Parent().Join("2 set 2").Join("dimensions.csv")));
+    std::string html;
+    CHECK_TRUE(ReadFile(page, &html));
+    CHECK_TRUE(html.find(">main</h2>") == std::string::npos);
+    CHECK_TRUE(html.find(">set 2</h2>") != std::string::npos);
+    CHECK_TRUE(html.find("Left out: main.") != std::string::npos);
+    CHECK_TRUE(html.find("<p>Driven by joints.</p>") != std::string::npos);
+    const char *files[] = { "pose A.png", "pose B.png", "dimensions.csv", "paths.png",
+                            "paths.svg", "trajectory.csv", "trajectory.svg", "warnings.txt",
+                            "moves.mp4" };
+    Platform::Path at = page.Parent().Join("2 set 2");
+    for(const char *file : files) RemoveFile(at.Join(file));
+    Platform::RemoveEmptyDirectory(at);
+    RemoveFile(page);
+
+    MotionWindow::ScreenAnalysisSet(0, 1);
+    CHECK_TRUE(G()->motionSets[1].leftOut);
+    CHECK_FALSE(SS.ExportAnalysis(hg, page));
+    CHECK_FALSE(FileExists(page));
+}
+
+// Mirrored across a line: where a point would be.
+static Vector MirroredOver(Vector p, Vector a, Vector b) {
+    Vector d = b.Minus(a).WithMagnitude(1), r = p.Minus(a);
+    return a.Plus(d.ScaledBy(2 * r.Dot(d))).Minus(r);
+}
+
+// A fixed line, of the active group, dragged where it is.
+static hRequest FixedLine(Vector a, Vector b) {
+    hRequest hr = AddLine(a, b);
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, hr.entity(i), Entity::NO_ENTITY,
+                              Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return hr;
+}
+
+// Of each pose, where the points are.
+static std::vector<std::vector<Vector>> AtEachPose(const std::vector<hEntity> &points) {
+    std::vector<std::vector<Vector>> at;
+    hGroup hg = SS.GW.activeGroup;
+    for(int i = 0; i < G()->PoseCount(); i++) {
+        if(!SS.MovePoseTo(hg, i)) return {};
+        at.push_back({});
+        for(hEntity he : points) at.back().push_back(PointAt(he));
+    }
+    return at;
+}
+
+// The poses of the arm mirrored across a line through its origin, the base
+// line: at every pose, each joint turned the other way, the lengths as they
+// were, the elbow and tip where mirrored they'd be, and the base as it was.
+// Mirrored again, as it was; and that undone, mirrored.
+TEST_CASE(motion_set_mirrored_across_line_through_origin) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseModeActive());
+    std::vector<std::vector<Vector>> was = AtEachPose({ arm.elbow, arm.tip });
+    CHECK_TRUE(was.size() == 2);
+    Vector a = PointAt(SK.GetEntity(arm.baseLine)->point[0]),
+           b = PointAt(SK.GetEntity(arm.baseLine)->point[1]);
+
+    std::string report;
+    CHECK_TRUE(SS.MirrorMotionSet(hg, arm.baseLine, &report));
+    CHECK_TRUE(report.find("Mirrored 2 dimensions") == 0);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], -30);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], -100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], -45);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 60);
+    CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[1], 10);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[1], 12);
+    std::vector<std::vector<Vector>> is = AtEachPose({ arm.elbow, arm.tip });
+    CHECK_TRUE(is.size() == 2);
+    for(int i = 0; i < 2; i++) {
+        for(int k = 0; k < 2; k++) CHECK_TRUE(Near(is[i][k], MirroredOver(was[i][k], a, b)));
+    }
+    CHECK_TRUE(Near(PointAt(SK.GetEntity(arm.baseLine)->point[0]), a));
+
+    // Mirrored back.
+    CHECK_TRUE(SS.MirrorMotionSet(hg, arm.baseLine, &report));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], -60);
+    is = AtEachPose({ arm.elbow, arm.tip });
+    for(int i = 0; i < 2; i++) {
+        for(int k = 0; k < 2; k++) CHECK_TRUE(Near(is[i][k], was[i][k]));
+    }
+    // And that undone.
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], -100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], -45);
+
+    // As the menu does it, of the line selected.
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.baseLine);
+    MotionWindow::MenuMotion(Command::MOTION_MIRROR);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], 45);
+}
+
+// With the arm lying along the line at one pose, its elbow and tip on it
+// there: those mirrored too, onto themselves, not hinges that cut the arm
+// from what's mirrored at the other poses.
+TEST_CASE(motion_set_mirrored_with_arm_along_line_at_a_pose) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SetValue(arm.shoulderAngle, 0);
+    SetValue(arm.elbowAngle, 0);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseCount() == 3);
+    std::vector<std::vector<Vector>> was = AtEachPose({ arm.elbow, arm.tip });
+    CHECK_TRUE(was.size() == 3);
+    CHECK_EQ_EPS(was[2][1].y, 0);
+    Vector a = PointAt(SK.GetEntity(arm.baseLine)->point[0]),
+           b = PointAt(SK.GetEntity(arm.baseLine)->point[1]);
+
+    std::string report;
+    CHECK_TRUE(SS.MirrorMotionSet(hg, arm.baseLine, &report));
+    CHECK_TRUE(report.find("Mirrored 2 dimensions") == 0);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], -100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], -45);
+    std::vector<std::vector<Vector>> is = AtEachPose({ arm.elbow, arm.tip });
+    CHECK_TRUE(is.size() == 3);
+    for(int i = 0; i < 3; i++) {
+        for(int k = 0; k < 2; k++) CHECK_TRUE(Near(is[i][k], MirroredOver(was[i][k], a, b)));
+    }
+}
+
+// With a station by the arm, placed by dimensions held through the moves at
+// their own values, as a support is: it mirrored too, those held at their
+// values mirrored; and the arm as it always is.
+TEST_CASE(motion_set_mirrored_with_station_held_through_moves) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    hRequest station = AddLine(Vector::From(0, 0, 0), Vector::From(4, -5, 0));
+    hEntity at = station.entity(2);
+    Constraint::ConstrainCoincident(station.entity(1), arm.shoulder);
+    hConstraint off = AddConstraint(Constraint::Type::PT_LINE_DISTANCE, at, {}, arm.baseLine, {}, 5);
+    hConstraint from = AddConstraint(Constraint::Type::PT_PT_DISTANCE, at, arm.shoulder, {}, {},
+                                     sqrt(41));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Solved());
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SS.TeachPose(hg, 1);
+    int all = (1 << G()->PoseCount()) - 1;
+    for(hConstraint hc : { off, from }) {
+        Get(hc)->poseFree = all;
+        Get(hc)->poseHeld = all;
+    }
+    SS.SetPoseMode(hg, true);
+    std::vector<std::vector<Vector>> was = AtEachPose({ arm.elbow, arm.tip, at });
+    CHECK_TRUE(was.size() == 2);
+    Vector a = PointAt(SK.GetEntity(arm.baseLine)->point[0]),
+           b = PointAt(SK.GetEntity(arm.baseLine)->point[1]);
+
+    std::string report;
+    CHECK_TRUE(SS.MirrorMotionSet(hg, arm.baseLine, &report));
+    CHECK_TRUE(report.find("Mirrored 3 dimensions") == 0);
+    std::vector<std::vector<Vector>> is = AtEachPose({ arm.elbow, arm.tip, at });
+    CHECK_TRUE(is.size() == 2);
+    for(int i = 0; i < 2; i++) {
+        for(int k = 0; k < 3; k++) CHECK_TRUE(Near(is[i][k], MirroredOver(was[i][k], a, b)));
+    }
+    CHECK_EQ_EPS(Get(from)->valA, sqrt(41));
+}
+
+// Across a line through the origin at 45 degrees: the shoulder at 90 less
+// what it was, the elbow the other way, the tip with its x and y swapped. And
+// across one that misses the origin, which the arm, fixed there, can't be:
+// refused, with nothing changed.
+TEST_CASE(motion_set_mirrored_across_slanted_line) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    std::vector<std::vector<Vector>> was = AtEachPose({ arm.tip });
+    hRequest slant = FixedLine(Vector::From(0, 0, 0), Vector::From(5, 5, 0));
+    std::string report;
+    CHECK_TRUE(SS.MirrorMotionSet(hg, slant.entity(0), &report));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 60);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], -10);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], -45);
+    std::vector<std::vector<Vector>> is = AtEachPose({ arm.tip });
+    for(int i = 0; i < 2; i++) {
+        CHECK_TRUE(Near(is[i][0], Vector::From(was[i][0].y, was[i][0].x, 0)));
+    }
+
+    hRequest off = FixedLine(Vector::From(5, -5, 0), Vector::From(5, 5, 0));
+    double shoulder = Get(arm.shoulderAngle)->poseValue[1];
+    CHECK_FALSE(SS.MirrorMotionSet(hg, off.entity(0), &report));
+    CHECK_TRUE(report.find("Nothing was changed.") != std::string::npos);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], shoulder);
+    CHECK_TRUE(Solved());
+}
+
+// Where a point is at a pose as it was taught there, in its workplane.
+static Vector TaughtAt(int pose, hEntity point) {
+    Entity *e = SK.GetEntity(point);
+    Vector at = Vector::From(NAN, NAN, 0);
+    for(const auto &p : G()->poseConfig[G()->PoseRoot(pose)]) {
+        if(p.first == e->param[0].v) at.x = p.second;
+        if(p.first == e->param[1].v) at.y = p.second;
+    }
+    return at;
+}
+
+// Across a line from the arm's origin to its tip, joined to both, so that it
+// moves with them: the other branch, at every pose, the elbow mirrored across
+// the line it is at there, the tip just where it was. And with the moves
+// driven by where the tip is, rather than by the joints, the same, the elbow
+// still the other way, as it's taught at each pose.
+TEST_CASE(motion_set_mirrored_to_other_branch) {
+    for(bool byTip : { false, true }) {
+        CHECK_LOAD("workplane.slvs");
+        StubUndoMenus();
+        Arm arm = MakeArm(30, 45, 10, 8);
+        hGroup hg = SS.GW.activeGroup;
+        if(byTip) AddTipCoordinates(&arm);
+        hRequest reach = AddLine(PointAt(arm.shoulder), PointAt(arm.tip));
+        Constraint::ConstrainCoincident(reach.entity(1), arm.shoulder);
+        Constraint::ConstrainCoincident(reach.entity(2), arm.tip);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        SS.TeachPose(hg, 0);
+        SetValue(arm.shoulderAngle, 100);
+        SetValue(arm.elbowAngle, -60);
+        SS.TeachPose(hg, 1);
+        SS.SetPoseMode(hg, true);
+        if(byTip) DriveByTip(arm);
+        CHECK_TRUE(G()->PoseModeActive());
+        std::vector<std::vector<Vector>> was(2);
+        for(int i = 0; i < 2; i++) {
+            for(hEntity he : { arm.shoulder, arm.elbow, arm.tip }) was[i].push_back(TaughtAt(i, he));
+        }
+        std::string report;
+        CHECK_TRUE(SS.MirrorMotionSet(hg, reach.entity(0), &report));
+        CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], -45);
+        CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], 60);
+        for(int i = 0; i < 2; i++) {
+            CHECK_TRUE(Near(TaughtAt(i, arm.tip), was[i][2]));
+            CHECK_TRUE(Near(TaughtAt(i, arm.elbow), MirroredOver(was[i][1], was[i][0], was[i][2])));
+        }
+        CHECK_TRUE(Solved());
+    }
+}
+
+// The arm's base on a track along x, a rail, how far along it a dimension
+// from the rail's end: mirrored across a line square to the track, the base
+// goes to its mirrored place along it, and the shoulder turns as the mirror
+// has it; the rail, fixed, stays. Across one at a slant to the track, which
+// the base can't follow: refused.
+TEST_CASE(motion_set_mirrored_along_track) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest rail = FixedLine(Vector::From(-30, 0, 0), Vector::From(30, 0, 0));
+    Vector elbow = Reach(30, 0, 10, 0), tip = Reach(30, 45, 10, 8);
+    hRequest link1 = AddLine(Vector::From(0, 0, 0), elbow), link2 = AddLine(elbow, tip);
+    Constraint::ConstrainCoincident(link1.entity(2), link2.entity(1));
+    Constraint::Constrain(Constraint::Type::PT_ON_LINE, link1.entity(1), Entity::NO_ENTITY,
+                          rail.entity(0));
+    hConstraint track = AddConstraint(Constraint::Type::PT_PT_DISTANCE, rail.entity(1),
+                                      link1.entity(1), {}, {}, 30);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link1.entity(1), link1.entity(2), {}, {},
+                  10);
+    AddConstraint(Constraint::Type::PT_PT_DISTANCE, link2.entity(1), link2.entity(2), {}, {},
+                  8);
+    hConstraint shoulder = AddConstraint(Constraint::Type::ANGLE, {}, {}, rail.entity(0),
+                                         link1.entity(0), 0),
+                bend = AddConstraint(Constraint::Type::ANGLE, {}, {}, link1.entity(0),
+                                     link2.entity(0), 0);
+    Get(shoulder)->ModifyToSatisfy();
+    Get(bend)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    RunCommand({ shoulder }, Command::JOINT_ANGLE);
+    RunCommand({ bend }, Command::JOINT_ANGLE);
+    CHECK_TRUE(Solved());
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(track, 34);
+    SetValue(shoulder, 100);
+    SetValue(bend, -60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseModeActive());
+    std::vector<hEntity> points = { link1.entity(1), link1.entity(2), link2.entity(2) };
+    std::vector<std::vector<Vector>> was = AtEachPose(points);
+    CHECK_TRUE(was.size() == 2);
+    Vector end = PointAt(rail.entity(1));
+
+    Vector a = Vector::From(20, -5, 0), b = Vector::From(20, 5, 0);
+    hRequest across = FixedLine(a, b);
+    std::string report;
+    CHECK_TRUE(SS.MirrorMotionSet(hg, across.entity(0), &report));
+    CHECK_EQ_EPS(Get(track)->poseValue[0], 70);
+    CHECK_EQ_EPS(Get(track)->poseValue[1], 66);
+    CHECK_EQ_EPS(Get(shoulder)->poseValue[0], 150);
+    CHECK_EQ_EPS(Get(shoulder)->poseValue[1], 80);
+    CHECK_EQ_EPS(Get(bend)->poseValue[1], 60);
+    std::vector<std::vector<Vector>> is = AtEachPose(points);
+    CHECK_TRUE(is.size() == 2);
+    for(int i = 0; i < 2; i++) {
+        for(int k = 0; k < 3; k++) CHECK_TRUE(Near(is[i][k], MirroredOver(was[i][k], a, b)));
+    }
+    CHECK_TRUE(Near(PointAt(rail.entity(1)), end));
+
+    hRequest slant = FixedLine(Vector::From(20, -5, 0), Vector::From(23, 5, 0));
+    CHECK_FALSE(SS.MirrorMotionSet(hg, slant.entity(0), &report));
+    CHECK_TRUE(report.find("Nothing was changed.") != std::string::npos);
+    CHECK_EQ_EPS(Get(track)->poseValue[1], 66);
+}
+
+// A rigid end of the arm that isn't symmetric, an L on the tip, turned at a
+// wrist: mirrored, the poses are, and it points the mirrored way, but it isn't
+// mirrored itself; its corners go round the same way as they did.
+TEST_CASE(motion_set_mirrored_keeps_bodies) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    Vector tip = PointAt(arm.tip);
+    Vector p = tip.Plus(Vector::From(3, 0, 0)), q = tip.Plus(Vector::From(1, 1, 0));
+    hRequest tp = AddLine(tip, p), pq = AddLine(p, q);
+    Constraint::ConstrainCoincident(tp.entity(1), arm.tip);
+    Constraint::ConstrainCoincident(tp.entity(2), pq.entity(1));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.MakeRigid({ tp.entity(0), pq.entity(0) }));
+    hConstraint wrist = AddConstraint(Constraint::Type::ANGLE, {}, {},
+                                      arm.tip.request().entity(0), tp.entity(0), 0);
+    Get(wrist)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    RunCommand({ wrist }, Command::JOINT_ANGLE);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SetValue(wrist, 20);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(G()->PoseModeActive());
+    auto turning = [](const std::vector<Vector> &c) {
+        return (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[1].y - c[0].y) * (c[2].x - c[0].x);
+    };
+    std::vector<std::vector<Vector>> was = AtEachPose({ arm.tip, pq.entity(1), pq.entity(2) });
+    CHECK_TRUE(was.size() == 2);
+    Vector a = PointAt(SK.GetEntity(arm.baseLine)->point[0]),
+           b = PointAt(SK.GetEntity(arm.baseLine)->point[1]);
+    std::string report;
+    CHECK_TRUE(SS.MirrorMotionSet(hg, arm.baseLine, &report));
+    std::vector<std::vector<Vector>> is = AtEachPose({ arm.tip, pq.entity(1), pq.entity(2) });
+    CHECK_TRUE(is.size() == 2);
+    for(int i = 0; i < 2; i++) {
+        // The tip where mirrored; the body the same shape, and the same way
+        // round, not mirrored; and pointing, from the tip along its first
+        // edge, the mirrored way.
+        CHECK_TRUE(Near(is[i][0], MirroredOver(was[i][0], a, b)));
+        CHECK_EQ_EPS(is[i][1].Minus(is[i][0]).Magnitude(), 3);
+        CHECK_TRUE(turning(is[i]) * turning(was[i]) > 0);
+        Vector heading = was[i][1].Minus(was[i][0]),
+               mirrored = MirroredOver(heading, Vector::From(0, 0, 0), b.Minus(a));
+        CHECK_TRUE(Near(is[i][1].Minus(is[i][0]), mirrored));
+    }
+    CHECK_TRUE(Solved());
+}
+
+// The arm taught at A and B, with where its tip is measured, and pose B
+// edited.
+static Arm ArmEditedAtB() {
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    AddTipCoordinates(&arm);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 1);
+    SS.nudgeLength = 1;
+    SS.nudgeAngle = 1;
+    return arm;
+}
+
+static std::string Typed(double v) {
+    return ssprintf("%.12g", v);
+}
+
+// Where the tip is, which only measures, typed at a pose: the joints turned
+// for it, the least they can be, and taught so; the lengths as they were.
+// With where it is across that locked, both met, the joints just so. Past
+// where the arm reaches, as near as it can, stretched out, and said so; and
+// that undone.
+TEST_CASE(free_dimension_typed_at_pose_moves_drivers) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmEditedAtB();
+    CHECK_TRUE(G()->PoseShaping());
+    CHECK_TRUE(Get(arm.tipX)->ActsAsReference());
+    CHECK_TRUE(Get(arm.tipX)->JogsDrivers());
+    CHECK_TRUE(Get(arm.tipX)->CanNudge());
+    CHECK_FALSE(Get(arm.shoulderAngle)->JogsDrivers());
+    double x0 = Get(arm.tipX)->valA;
+
+    CHECK_TRUE(Get(arm.tipX)->ApplyEditedValue(Typed(x0 + 1)));
+    SS.GenerateAll();
+    CHECK_FALSE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, x0 + 1);
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 10);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 8);
+    double shoulder = Get(arm.shoulderAngle)->valA;
+    CHECK_TRUE(fabs(shoulder - 100) > 0.1);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], shoulder);
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[1], x0 + 1);
+    CHECK_TRUE(Solved());
+
+    // With the tip's other coordinate locked.
+    double y1 = Get(arm.tipY)->valA;
+    Get(arm.tipY)->poseLocked = 1;
+    CHECK_TRUE(Get(arm.tipX)->ApplyEditedValue(Typed(x0 + 2)));
+    SS.GenerateAll();
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, x0 + 2);
+    CHECK_EQ_EPS(Get(arm.tipY)->valA, y1);
+    Get(arm.tipY)->poseLocked = 0;
+
+    // Out of reach.
+    double before = Get(arm.tipX)->valA;
+    CHECK_TRUE(Get(arm.tipX)->ApplyEditedValue("40"));
+    SS.GenerateAll();
+    CHECK_TRUE(SS.jogStalled);
+    CHECK_TRUE(Get(arm.tipX)->valA > 17.99 && Get(arm.tipX)->valA < 18 + 1e-6);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 8);
+    CHECK_TRUE(Solved());
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, before);
+}
+
+// Its spinners step it, held down or by the wheel, each step on from the
+// last undone with it, as one. One held, that the joints needn't change for,
+// a length, just holds its new value, as before.
+TEST_CASE(free_dimension_stepped_at_pose) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmEditedAtB();
+    double x0 = Get(arm.tipX)->valA;
+    CHECK_TRUE(Get(arm.tipX)->Nudge(1));
+    SS.GenerateAll();
+    CHECK_TRUE(Get(arm.tipX)->Nudge(1));
+    SS.GenerateAll();
+    CHECK_TRUE(Get(arm.tipX)->Nudge(-0.5));
+    SS.GenerateAll();
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, x0 + 1.5);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, x0);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 100);
+
+    CHECK_TRUE(Get(arm.lowerLength)->JogsDrivers());
+    CHECK_TRUE(Get(arm.lowerLength)->ApplyEditedValue("9"));
+    SS.GenerateAll();
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 9);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 100);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, -60);
+    CHECK_TRUE(Solved());
+}
+
+// The tip pinned at B: a length held there, made longer, keeps the tip where
+// it's pinned, the joints turned for it; where the tip is across, which only
+// measures, can't then be changed, and isn't, which is said; and a joint
+// typed, which moves the tip, leaves the pin off, as it shows.
+TEST_CASE(pins_kept_at_edited_pose) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmEditedAtB();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.TogglePosePin(arm.tip));
+    CHECK_TRUE(G()->posePins.size() == 1);
+    Vector tip = PointAt(arm.tip);
+    CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
+
+    CHECK_TRUE(Get(arm.lowerLength)->ApplyEditedValue("9"));
+    SS.GenerateAll();
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, 9);
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
+    CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
+    CHECK_TRUE(fabs(Get(arm.shoulderAngle)->valA - 100) > 0.1);
+    CHECK_TRUE(Solved());
+
+    double x = Get(arm.tipX)->valA;
+    CHECK_TRUE(Get(arm.tipX)->ApplyEditedValue(Typed(x + 1)));
+    SS.GenerateAll();
+    CHECK_TRUE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, x);
+    CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
+
+    CHECK_TRUE(Get(arm.shoulderAngle)->ApplyEditedValue("120"));
+    SS.GenerateAll();
+    std::string how;
+    CHECK_FALSE(SS.PinHeldNow(G(), G()->posePins[0], &how));
+    CHECK_TRUE(how.find(" off") != std::string::npos);
+    CHECK_TRUE(hg.v == SS.GW.activeGroup.v);
+}
+
+// The arm taught at A, B and C; B and C ticked, with the group at A. What's
+// typed into a dimension is changed at each of those, and not at A: where the
+// tip is, by so much more, at each from where it was there; a joint, to the
+// value typed; a joint stepped, at each on from its own, undone as one. And
+// what can't be at one, refused, with nothing changed. The group left at A.
+TEST_CASE(dimension_changed_at_ticked_poses) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    AddTipCoordinates(&arm);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 30);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    SS.nudgeAngle = 1;
+    G()->TickPose(1, true);
+    G()->TickPose(2, true);
+    CHECK_TRUE(G()->TickedPoses() == std::vector<int>({ 1, 2 }));
+    CHECK_TRUE(SS.AppliesAtTickedPoses(Get(arm.tipX)));
+    CHECK_TRUE(Get(arm.tipX)->CanNudge());
+    double x[3], shoulderA = Get(arm.shoulderAngle)->poseValue[0];
+    for(int i = 0; i < 3; i++) x[i] = Get(arm.tipX)->poseValue[i];
+
+    CHECK_TRUE(Get(arm.tipX)->ApplyEditedValue("+=1"));
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[0], x[0]);
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[1], x[1] + 1);
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[2], x[2] + 1);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], shoulderA);
+    CHECK_TRUE(fabs(G()->poseS) < 1e-9);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    CHECK_TRUE(Solved());
+
+    CHECK_TRUE(Get(arm.shoulderAngle)->ApplyEditedValue("50"));
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], shoulderA);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 50);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[2], 50);
+
+    double elbow[3];
+    for(int i = 0; i < 3; i++) elbow[i] = Get(arm.elbowAngle)->poseValue[i];
+    CHECK_TRUE(Get(arm.elbowAngle)->Nudge(1));
+    CHECK_TRUE(Get(arm.elbowAngle)->Nudge(1));
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], elbow[0]);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], elbow[1] + 2);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[2], elbow[2] + 2);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[1], elbow[1]);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[2], elbow[2]);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], 50);
+
+    // A length can't be made zero, at any.
+    CHECK_FALSE(Get(arm.lowerLength)->ApplyEditedValue("-=8"));
+    CHECK_EQ_EPS(Get(arm.lowerLength)->poseValue[1], 8);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[2], 50);
+    CHECK_TRUE(Solved());
+
+    // And unticked, only where the group is.
+    TextWindow::ScreenPoseUntickAll(0, hg.v);
+    CHECK_FALSE(SS.AppliesAtTickedPoses(Get(arm.tipX)));
+}
+
+// The arm taught at A, B and C, with the elbow bent one way at A and the
+// other at B and C; the group at A.
+static Arm ArmAtThreePoses() {
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    AddTipCoordinates(&arm);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 100);
+    SetValue(arm.elbowAngle, -60);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, -30);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    SS.nudgeLength = 1;
+    SS.nudgeAngle = 1;
+    return arm;
+}
+
+// Pose A copied to B and C, ticked: every value, so that they're A, joints
+// and all; undone as one. Or just where the tip is: at C, the tip where it is
+// at A, but the elbow still bent C's way, the least change; and A, and B,
+// unticked, as they were. Refused, with nothing changed, from between poses.
+TEST_CASE(pose_copied_to_ticked_poses) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmAtThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Vector tipA = PointAt(arm.tip);
+    double shoulder[3], elbow[3];
+    for(int i = 0; i < 3; i++) {
+        shoulder[i] = Get(arm.shoulderAngle)->poseValue[i];
+        elbow[i] = Get(arm.elbowAngle)->poseValue[i];
+    }
+    G()->TickPose(1, true);
+    G()->TickPose(2, true);
+    CHECK_TRUE(SS.CopyPoseToTicked(hg, true, {}, {}));
+    for(int i = 1; i < 3; i++) {
+        CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[i], shoulder[0]);
+        CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[i], elbow[0]);
+        CHECK_EQ_EPS(Get(arm.tipX)->poseValue[i], Get(arm.tipX)->poseValue[0]);
+    }
+    CHECK_TRUE(fabs(G()->poseS) < 1e-9 && G()->PoseEditing() < 0);
+    CHECK_TRUE(Solved());
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], shoulder[1]);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[2], elbow[2]);
+
+    G()->TickPose(1, false);
+    CHECK_TRUE(SS.CopyPoseToTicked(hg, false, arm.tip, {}));
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[2], Get(arm.tipX)->poseValue[0]);
+    CHECK_EQ_EPS(Get(arm.tipY)->poseValue[2], Get(arm.tipY)->poseValue[0]);
+    CHECK_TRUE(Get(arm.elbowAngle)->poseValue[2] < 0);
+    CHECK_TRUE(fabs(Get(arm.elbowAngle)->poseValue[2] + elbow[0]) < 1e-6);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[1], shoulder[1]);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->poseValue[0], elbow[0]);
+    CHECK_TRUE(Near(PointAt(arm.tip), tipA));
+    CHECK_TRUE(Solved());
+
+    // The lower link, where it starts and the way it points, which for this
+    // arm is all of it: the joints as at A.
+    hEntity lower = hRequest{ arm.tip.request() }.entity(0);
+    CHECK_TRUE(SS.CopyPoseToTicked(hg, false, {}, lower));
+    CHECK_TRUE(fabs(Get(arm.shoulderAngle)->poseValue[2] - shoulder[0]) < 1e-5);
+    CHECK_TRUE(fabs(Get(arm.elbowAngle)->poseValue[2] - elbow[0]) < 1e-5);
+    CHECK_TRUE(Solved());
+
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    CHECK_FALSE(SS.CopyPoseToTicked(hg, true, {}, {}));
+    CHECK_EQ_EPS(Get(arm.tipX)->poseValue[2], Get(arm.tipX)->poseValue[0]);
+}
+
+// Pinned with B and C ticked: at each, where the tip is there; again, at
+// neither. And held on a line, the lower link's, as it is at B: on it, and
+// where the tip is typed across, it goes along the line, not off it; saved
+// and read back so.
+TEST_CASE(pins_at_ticked_poses_and_on_a_line) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmAtThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    G()->TickPose(1, true);
+    G()->TickPose(2, true);
+    CHECK_TRUE(SS.TogglePosePin(arm.tip));
+    CHECK_TRUE(G()->posePins.size() == 2);
+    std::vector<std::vector<Vector>> at = AtEachPose({ arm.tip });
+    for(const Group::PosePin &pin : G()->posePins) {
+        int i = G()->PoseIndexOfId(pin.poseId);
+        CHECK_TRUE(i == 1 || i == 2);
+        CHECK_TRUE(Near(pin.at, at[i][0]));
+    }
+    CHECK_TRUE(SS.TogglePosePin(arm.tip));
+    CHECK_TRUE(G()->posePins.empty());
+
+    G()->poseTicked.clear();
+    SS.EditPose(hg, 1);
+    hEntity lower = hRequest{ arm.tip.request() }.entity(0);
+    Vector dir = PointAt(arm.tip).Minus(PointAt(arm.elbow)).WithMagnitude(1);
+    CHECK_TRUE(SS.TogglePosePin(arm.tip, lower));
+    CHECK_TRUE(G()->posePins.size() == 1 && G()->posePins[0].onLine);
+    CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
+    CHECK_TRUE(SS.PosePinName(G()->posePins[0]).find(" on line") != std::string::npos);
+
+    double x = Get(arm.tipX)->valA, y = Get(arm.tipY)->valA;
+    CHECK_TRUE(Get(arm.tipX)->ApplyEditedValue(Typed(x + 1)));
+    SS.GenerateAll();
+    CHECK_FALSE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.tipX)->valA, x + 1);
+    Vector off = PointAt(arm.tip).Minus(G()->posePins[0].at);
+    CHECK_TRUE(fabs(off.Cross(dir).z) < 1e-6);
+    CHECK_TRUE(fabs(Get(arm.tipY)->valA - y) > 0.1);
+    CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
+
+    // And off it, said how far.
+    CHECK_TRUE(Get(arm.shoulderAngle)->ApplyEditedValue("120"));
+    SS.GenerateAll();
+    std::string how;
+    CHECK_FALSE(SS.PinHeldNow(G(), G()->posePins[0], &how));
+    CHECK_TRUE(how.find("off its line") != std::string::npos);
+    SS.UndoUndo();
+
+    Group::PosePin was = G()->posePins[0];
+    Platform::Path path = helper->GetAssetPath(__FILE__, "pins_on_line.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    CHECK_TRUE(G()->posePins.size() == 1);
+    CHECK_TRUE(G()->posePins[0].onLine && G()->posePins[0].line == was.line);
+    CHECK_TRUE(Near(G()->posePins[0].at, was.at) && Near(G()->posePins[0].dir, was.dir));
+}
+
+// The video of the moves: a frame every 1/60 s, from the first pose to the
+// last, both included, as the moves are timed; each of the view, as rendered,
+// with the arm where it is then; and the group left where it was.
+TEST_CASE(analysis_video_frames) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm;
+    ArmWithTwoMotionSets(helper, &arm);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.25));
+    Vector tip = PointAt(arm.tip);
+    double total = SS.PoseTimelineLength(hg);
+    CHECK_TRUE(total > 0);
+    std::vector<std::shared_ptr<Pixmap>> frames;
+    SS.analysisVideoFrames = &frames;
+    std::vector<double> told;
+    std::string why = SS.ExportMovesVideo(hg, Platform::Path::From("unused.mp4"), "main",
+                                          "joints", [&](double done) { told.push_back(done); });
+    SS.analysisVideoFrames = NULL;
+    CHECK_TRUE(why.empty());
+    CHECK_TRUE((int)frames.size() == (int)ceil(total * 60 - 1e-9) + 1);
+    CHECK_TRUE(!told.empty() && told.back() == 1);
+    Camera camera = SS.GW.GetCamera();
+    for(const auto &f : frames) {
+        CHECK_TRUE(f->width == (size_t)camera.width && f->height == (size_t)camera.height);
+    }
+    // The arm moving, so the first frame and the last aren't the same.
+    CHECK_FALSE(frames.front()->Equals(*frames.back()));
+    CHECK_TRUE(SS.GW.caption.empty());
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.25));
+    CHECK_TRUE(Near(PointAt(arm.tip), tip));
 }
 
 // Motion sets: one group, the same mechanism, with several motions, each of
@@ -8191,4 +8999,195 @@ TEST_CASE(pressure_a2_smooth_through_poses) {
         }
     }
     Constraint::smoothThroughPoses = false;
+}
+
+// Of a group, its requests, or its constraints, but not what obstacles keep by
+// themselves, in the order they were made.
+static std::vector<hRequest> RequestsOf(hGroup hg) {
+    std::vector<hRequest> of;
+    for(const Request &r : SK.request) {
+        if(r.group == hg) of.push_back(r.h);
+    }
+    return of;
+}
+static std::vector<hConstraint> ConstraintsOf(hGroup hg) {
+    std::vector<hConstraint> of;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && !c.IsObstacleRule()) of.push_back(c.h);
+    }
+    return of;
+}
+
+// The arm duplicated, poses and all: a group just after it, of the same lines
+// and dimensions, each its own, the aliases with the suffix; where the arm is,
+// at each pose, as the arm is. Undone as one, and done again. Changed, it
+// moves alone. Saved and loaded, as it was. The next suffix, _3; and _2 again
+// refused, its aliases already taken.
+TEST_CASE(group_duplicated_with_its_poses) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmAtThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Get(arm.shoulderAngle)->alias = "JT1";
+    Get(arm.elbowAngle)->alias = "JT2";
+    std::vector<std::vector<Vector>> was = AtEachPose({ arm.elbow, arm.tip });
+    CHECK_TRUE(SS.MovePoseTo(hg, 1));
+    CHECK_TRUE(SS.TogglePosePin(arm.tip));
+    CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/true));
+    CHECK_TRUE(G()->motionSets.size() == 2);
+    int groups = SK.group.n;
+    std::vector<hRequest> requests = RequestsOf(hg);
+    std::vector<hConstraint> constraints = ConstraintsOf(hg);
+    CHECK_TRUE(SS.DuplicateSuffix(hg) == "_2");
+
+    hGroup dup = SS.DuplicateGroup(hg, "_2");
+    CHECK_TRUE(dup.v != 0 && SS.GW.activeGroup == dup);
+    CHECK_TRUE(SK.group.n == groups + 1);
+    CHECK_TRUE(SK.GetGroup(dup)->order == SK.GetGroup(hg)->order + 1);
+    CHECK_TRUE(SK.GetGroup(dup)->name == SK.GetGroup(hg)->name + "_2");
+    CHECK_TRUE(SK.GetGroup(dup)->type == SK.GetGroup(hg)->type);
+    std::vector<hRequest> dupRequests = RequestsOf(dup);
+    std::vector<hConstraint> dupConstraints = ConstraintsOf(dup);
+    CHECK_TRUE(dupRequests.size() == requests.size());
+    CHECK_TRUE(dupConstraints.size() == constraints.size());
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(G()->PoseCount() == 3 && G()->poseMode && G()->PoseHere() == 1);
+
+    auto copyOf = [&](hEntity he) {
+        for(size_t i = 0; i < requests.size(); i++) {
+            if(requests[i] == he.request()) return dupRequests[i].entity(he.v & 0xffff);
+        }
+        return Entity::NO_ENTITY;
+    };
+    auto copyOfC = [&](hConstraint hc) {
+        for(size_t i = 0; i < constraints.size(); i++) {
+            if(constraints[i] == hc) return dupConstraints[i];
+        }
+        return hConstraint{};
+    };
+    hEntity elbow = copyOf(arm.elbow), tip = copyOf(arm.tip);
+    hConstraint upper = copyOfC(arm.upperLength), shoulder = copyOfC(arm.shoulderAngle);
+    CHECK_TRUE(Get(shoulder)->alias == "JT1_2" && Get(copyOfC(arm.elbowAngle))->alias == "JT2_2");
+    CHECK_TRUE(Get(arm.shoulderAngle)->alias == "JT1");
+    CHECK_TRUE(Get(shoulder)->workplane == G()->h.entity(0));
+    CHECK_TRUE(Get(arm.shoulderAngle)->workplane == SK.GetGroup(hg)->h.entity(0));
+    for(int i = 0; i < 3; i++) {
+        CHECK_EQ_EPS(Get(shoulder)->poseValue[i], Get(arm.shoulderAngle)->poseValue[i]);
+    }
+    CHECK_TRUE(G()->posePins.size() == 1 && G()->posePins[0].entity == tip);
+    CHECK_TRUE(G()->motionSets.size() == 2);
+    for(const Group::MotionSet &ms : G()->motionSets) {
+        CHECK_TRUE(!ms.dimensions.empty());
+        for(const Group::MotionSetDimension &d : ms.dimensions) {
+            CHECK_TRUE(Get(hConstraint{ d.constraint })->group == dup);
+        }
+        for(const auto &p : ms.params) CHECK_TRUE(p.first != arm.tip.request().param(0).v);
+    }
+    for(const auto &kept : G()->poseConfig[0]) {
+        CHECK_TRUE(SK.GetParam(hParam{ kept.first }) != NULL);
+        CHECK_TRUE(hParam{ kept.first }.request() != arm.tip.request());
+    }
+    std::vector<std::vector<Vector>> at = AtEachPose({ elbow, tip });
+    CHECK_TRUE(at.size() == 3);
+    for(int i = 0; i < 3; i++) {
+        CHECK_TRUE(Near(at[i][0], was[i][0]) && Near(at[i][1], was[i][1]));
+    }
+
+    SS.UndoUndo();
+    CHECK_TRUE(SK.group.n == groups && !SK.group.FindByIdNoOops(dup));
+    CHECK_TRUE(ConstraintsOf(hg).size() == constraints.size());
+    SS.UndoRedo();
+    CHECK_TRUE(SK.group.FindByIdNoOops(dup) && ConstraintsOf(dup).size() == constraints.size());
+
+    SS.GW.activeGroup = dup;
+    CHECK_TRUE(SS.MovePoseTo(dup, 0));
+    SetValue(upper, 12);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(!Near(PointAt(elbow), was[0][0]));
+    CHECK_TRUE(Near(PointAt(arm.elbow), was[1][0]));
+
+    Platform::Path path = helper->GetAssetPath(__FILE__, "duplicated.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(path));
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    RemoveFile(path);
+    CHECK_TRUE(SK.group.FindByIdNoOops(dup) && SK.GetGroup(dup)->PoseCount() == 3);
+    CHECK_TRUE(Get(shoulder)->alias == "JT1_2" && Get(shoulder)->group == dup);
+    CHECK_EQ_EPS(Get(upper)->valA, 12);
+
+    CHECK_TRUE(SS.DuplicateSuffix(hg) == "_3");
+    CHECK_TRUE(SS.DuplicateGroup(hg, "_2").v == 0);
+    CHECK_TRUE(SK.group.n == groups + 1);
+}
+
+// With DUPLICATE_TIMING_FILE, each group of the file duplicated, and undone:
+// how long it takes, and whether the copy solves as the group does, with as
+// many entities, poses and sets.
+TEST_CASE(duplicate_timing) {
+    const char *file = getenv("DUPLICATE_TIMING_FILE");
+    if(!file) return;
+    StubUndoMenus();
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(file)));
+    SS.AfterNewFile();
+    std::vector<hGroup> groups;
+    for(hGroup hg : SK.groupOrder) {
+        if(hg != Group::HGROUP_REFERENCES) groups.push_back(hg);
+    }
+    for(hGroup hg : groups) {
+        auto entitiesOf = [](hGroup of) {
+            int n = 0;
+            for(const Entity &e : SK.entity) n += (e.group == of);
+            return n;
+        };
+        Group *g = SK.GetGroup(hg);
+        std::string name = g->name;
+        bool okay = g->IsSolvedOkay();
+        int dof = g->solved.dof, poses = g->PoseCount(), sets = (int)g->motionSets.size();
+        int entities = entitiesOf(hg);
+        SS.GW.activeGroup = hg;
+        auto t = std::chrono::steady_clock::now();
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        double regen = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - t).count();
+        t = std::chrono::steady_clock::now();
+        hGroup dup = SS.DuplicateGroup(hg, SS.DuplicateSuffix(hg));
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t).count();
+        CHECK_TRUE(dup.v != 0);
+        if(!dup.v) continue;
+        Group *d = SK.GetGroup(dup);
+        bool same = d->IsSolvedOkay() == okay && d->solved.dof == dof &&
+                    d->PoseCount() == poses && (int)d->motionSets.size() == sets &&
+                    entitiesOf(dup) == entities;
+        fprintf(stderr, "%-32s %6d entities %2d poses %2d sets: %8.0f ms, regenerated alone"
+                " %.0f ms  %s (%s, dof %d -> %s, %d)\n",
+                name.c_str(), entities, poses, sets, ms, regen, same ? "same" : "DIFFERENT",
+                okay ? "okay" : "not okay", dof, d->IsSolvedOkay() ? "okay" : "not okay",
+                d->solved.dof);
+        CHECK_TRUE(same);
+        SS.UndoUndo();
+    }
+}
+
+// From the group's page: its dup, which asks for the suffix, _2 at first,
+// where it is; typed, with spaces about it, the copy made with that suffix.
+TEST_CASE(group_duplicated_from_its_page) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmAtThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    Get(arm.shoulderAngle)->alias = "JT1";
+    SS.GW.ClearSelection();
+    SS.TW.GoToScreen(TextWindow::Screen::GROUP_INFO);
+    SS.TW.shown.group = hg;
+    SS.TW.Show();
+    TextWindow::ScreenDuplicateGroup(0, hg.v);
+    CHECK_TRUE(SS.TW.editControl.shown && SS.TW.edit.meaning == TextWindow::Edit::GROUP_DUPLICATE);
+    CHECK_TRUE(SS.TW.edit.group == hg);
+    int groups = SK.group.n;
+    SS.TW.EditControlDone("  _v2 ");
+    CHECK_TRUE(SK.group.n == groups + 1 && SS.GW.activeGroup != hg);
+    CHECK_TRUE(G()->name == SK.GetGroup(hg)->name + "_v2" && G()->PoseCount() == 3);
+    bool aliased = false;
+    for(const Constraint &c : SK.constraint) aliased = aliased || (c.group == G()->h && c.alias == "JT1_v2");
+    CHECK_TRUE(aliased);
+    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::GROUP_INFO && SS.TW.shown.group == G()->h);
 }

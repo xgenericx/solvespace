@@ -1157,3 +1157,140 @@ TEST_CASE(saved) {
     CHECK_TRUE(c->other2 && !c->other);
     CHECK_EQ_EPS(c->valA, 1.5);
 }
+
+namespace {
+// A graphics window that shows nothing, for what deleting tells it.
+class NullWindow : public Platform::Window {
+public:
+    double GetPixelDensity() override { return 96; }
+    double GetDevicePixelRatio() override { return 1; }
+    bool IsVisible() override { return true; }
+    void SetVisible(bool visible) override {}
+    void Focus() override {}
+    bool IsFullScreen() override { return false; }
+    void SetFullScreen(bool fullScreen) override {}
+    void SetTitle(const std::string &title) override {}
+    void SetMenuBar(Platform::MenuBarRef menuBar) override {}
+    void GetContentSize(double *width, double *height) override {
+        *width = 800;
+        *height = 600;
+    }
+    void SetMinContentSize(double width, double height) override {}
+    void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void SetCursor(Cursor cursor) override {}
+    void SetTooltip(const std::string &text, double x, double y, double width,
+                    double height) override {}
+    bool IsEditorVisible() override { return false; }
+    void ShowEditor(double x, double y, double fontHeight, double minWidth, bool isMonospace,
+                    const std::string &text) override {}
+    void HideEditor() override {}
+    void SetScrollbarVisible(bool visible) override {}
+    void ConfigureScrollbar(double min, double max, double pageSize) override {}
+    double GetScrollbarPosition() override { return 0; }
+    void SetScrollbarPosition(double pos) override {}
+    void Invalidate() override {}
+};
+}
+
+// What's selected deleted, as from the menu, with a window to be told, and
+// the menus' items that it ticks stood in for.
+static void Delete(const std::vector<hEntity> &entities,
+                   const std::vector<hConstraint> &constraints = {}) {
+    SS.GW.window = std::make_shared<NullWindow>();
+    GraphicsWindow &gw = SS.GW;
+    std::vector<Platform::MenuItemRef *> stoodIn;
+    for(Platform::MenuItemRef *item :
+        { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,
+          &gw.explodeMenuItem, &gw.showToolbarMenuItem, &gw.showTextWndMenuItem,
+          &gw.showMotionWndMenuItem, &gw.fullScreenMenuItem, &gw.unitsMmMenuItem,
+          &gw.unitsMetersMenuItem, &gw.unitsInchesMenuItem, &gw.unitsFeetInchesMenuItem,
+          &gw.inWorkplaneMenuItem, &gw.in3dMenuItem, &gw.undoMenuItem, &gw.redoMenuItem }) {
+        if(*item) continue;
+        *item = std::make_shared<NullMenuItem>();
+        stoodIn.push_back(item);
+    }
+    SS.GW.ClearSelection();
+    for(hEntity he : entities) SS.GW.MakeSelected(he);
+    for(hConstraint hc : constraints) SS.GW.MakeSelected(hc);
+    SS.UndoRemember();
+    SS.GW.DeleteSelection();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.window = nullptr;
+    for(Platform::MenuItemRef *item : stoodIn) *item = nullptr;
+}
+
+static bool Exists(hConstraint hc) {
+    return SK.constraint.FindByIdNoOops(hc) != NULL;
+}
+
+// A triangle, a, b and c joined end to end, a disk kept apart from it and a
+// point kept inside it; a rigid body, if asked.
+struct Kept {
+    hRequest    a, b, c, disk;
+    hConstraint apart, inside;
+};
+static Kept TriangleKept(bool rigid) {
+    Kept k = {};
+    k.disk = AddCircle(Vector::From(0, 0, 0), 3, /*fixed=*/true);
+    k.a = AddLine(Vector::From(10, 0, 0), Vector::From(14, 0, 0));
+    k.b = AddLine(Vector::From(14, 0, 0), Vector::From(12, 3, 0));
+    k.c = AddLine(Vector::From(12, 3, 0), Vector::From(10, 0, 0));
+    Constraint::ConstrainCoincident(k.a.entity(2), k.b.entity(1));
+    Constraint::ConstrainCoincident(k.b.entity(2), k.c.entity(1));
+    Constraint::ConstrainCoincident(k.c.entity(2), k.a.entity(1));
+    Regenerate();
+    if(rigid) SS.MakeRigid({ k.a.entity(0), k.b.entity(0), k.c.entity(0) });
+    hEntity point = AddPoint(Vector::From(12, 1, 0));
+    Regenerate();
+    k.apart = Rule(Constraint::Type::OVERLAP_APART, k.a.entity(0), k.disk.entity(0), 0.5);
+    k.inside = Rule(Constraint::Type::OVERLAP_INSIDE, point, k.a.entity(0));
+    return k;
+}
+
+// A rule goes with what it keeps apart, or inside: the curve it was made
+// on, or any other of the loop that counts as it, or all the rest of it; and
+// it's back with it, undone.
+TEST_CASE(rules_deleted_with_their_loop) {
+    for(int which = 0; which < 3; which++) {
+        CHECK_LOAD("workplane.slvs");
+        Clean();
+        Kept k = TriangleKept(/*rigid=*/false);
+        if(which == 0) Delete({ k.a.entity(0) });
+        if(which == 1) Delete({ k.b.entity(0) });
+        if(which == 2) Delete({ k.b.entity(0), k.c.entity(0) });
+        CHECK_TRUE(!Exists(k.apart) && !Exists(k.inside));
+        SS.UndoUndo();
+        CHECK_TRUE(Exists(k.apart) && Exists(k.inside));
+    }
+    // But not with what isn't of either side.
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    Kept k = TriangleKept(/*rigid=*/false);
+    hRequest other = AddLine(Vector::From(-20, 0, 0), Vector::From(-20, 5, 0));
+    Regenerate();
+    Delete({ other.entity(0) });
+    CHECK_TRUE(Exists(k.apart) && Exists(k.inside));
+}
+
+// Of a rigid body: by its label, the body gone, it goes; but not for a line
+// of it, which leaves the body.
+TEST_CASE(rules_deleted_with_their_rigid_body) {
+    CHECK_LOAD("workplane.slvs");
+    Clean();
+    Kept k = TriangleKept(/*rigid=*/true);
+    hConstraint label = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::RIGID) {
+            label = c.h;
+            break;
+        }
+    }
+    CHECK_TRUE(label.v != 0);
+    Delete({}, { label });
+    CHECK_TRUE(!Exists(k.apart) && !Exists(k.inside));
+    SS.UndoUndo();
+    CHECK_TRUE(Exists(k.apart) && Exists(k.inside));
+    Delete({ k.b.entity(0) });
+    CHECK_TRUE(Exists(k.apart));
+}

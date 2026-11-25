@@ -166,6 +166,19 @@ void Style::AssignSelectionToStyle(uint32_t v) {
         Entity *e = SK.GetEntity(he);
         if(!e->IsStylable()) continue;
 
+        // Of what's linked in, as a rigid drawing: given its style here; or
+        // with none, its own again.
+        Group *g = SK.group.FindByIdNoOops(e->group);
+        if(!he.isFromRequest() && g && g->type == Group::Type::LINKED) {
+            if(v == 0) {
+                g->linkedStyle.erase(he.v);
+            } else {
+                g->linkedStyle[he.v] = v;
+            }
+            SS.MarkGroupDirty(g->h);
+            continue;
+        }
+
         if(!he.isFromRequest()) {
             showError = true;
             continue;
@@ -544,7 +557,21 @@ void TextWindow::ScreenDeleteStyle(int link, uint32_t v) {
     if(s) {
         SK.style.RemoveById(hs);
         // And it will get recreated automatically if something is still using
-        // the style, so no need to do anything else.
+        // the style, so no need to do anything else. But what's linked in,
+        // given it here, has its own again.
+        for(Group &g : SK.group) {
+            bool had = false;
+            for(auto it = g.linkedStyle.begin(); it != g.linkedStyle.end();) {
+                if(it->second == hs.v) {
+                    it = g.linkedStyle.erase(it);
+                    had = true;
+                } else {
+                    ++it;
+                }
+            }
+            if(had) SS.MarkGroupDirty(g.h);
+        }
+        SS.GenerateAll();
     }
     SS.TW.GoToScreen(Screen::LIST_OF_STYLES);
     SS.GW.Invalidate();

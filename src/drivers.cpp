@@ -544,6 +544,7 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
                   *std::min_element(d.v.begin(), d.v.end());
         d.moved = d.range > tol;
         double slowest = -1, moves = 0, total = 0;
+        bool turnsBack = false;
         for(int i = 1; i < n; i++) {
             // Only in a move that it moves in, if only to come back.
             double lo = d.v[poseAt[i - 1]], hi = lo;
@@ -552,16 +553,24 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
                 hi = std::max(hi, d.v[k]);
             }
             if(hi - lo <= tol) continue;
+            double up = 0, down = 0;
             for(int k = poseAt[i - 1] + 1; k <= poseAt[i]; k++) {
+                double dv = d.v[k] - d.v[k - 1];
+                (dv > 0 ? up : down) += fabs(dv);
                 if(step[k] < 1e-9 * size) continue;
-                double dv = fabs(d.v[k] - d.v[k - 1]);
                 moves += step[k];
-                total += dv;
-                double rate = dv / step[k];
+                total += fabs(dv);
+                double rate = fabs(dv) / step[k];
                 if(slowest < 0 || rate < slowest) slowest = rate;
             }
+            // And whether it goes one way and then back in the move, by more
+            // than a little: as a rocker does, past where the crank and
+            // coupler line up, which driven from one value to the other it
+            // would never reach, so arriving with the loop crossed.
+            if(min(up, down) > max(tol, 0.002 * (up + down))) turnsBack = true;
         }
         d.score = (slowest >= 0 && total > 0) ? slowest / (total / moves) : 1;
+        if(turnsBack) d.score = 0;
     }
     // Nothing to drive, if nothing's moved yet.
     bool anyMoved = false;
@@ -682,6 +691,18 @@ int SolveSpaceUI::AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *s
         bool drives = false;
         for(int i = 0; i < n; i++) {
             c->poseValue[i] = d.v[poseAt[i]];
+            // And a joint angle's own parameter, which counts its turns, kept
+            // with where everything was at each pose, as if it had been there
+            // as each was taught.
+            if(c->IsJointAngle()) {
+                Group::Config &config = g->poseConfig[g->PoseRoot(i)];
+                uint32_t own = c->h.param(0).v;
+                bool kept = false;
+                for(auto &k : config) {
+                    if(k.first == own) kept = true;
+                }
+                if(!kept && !config.empty()) config.push_back({ own, c->poseValue[i] });
+            }
             if(i == 0) continue;
             drives = drives || fabs(d.v[poseAt[i]] - d.v[poseAt[i - 1]]) >
                                (Angular(d) ? turned : far);

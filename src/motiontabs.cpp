@@ -887,12 +887,32 @@ void MotionWindow::ShowOutput(hGroup hg) {
     AddTip(0, MAX_COLS, "the moves sampled evenly in time, for a controller: the joints, as a "
                         "ROS JointTrajectory, a C table, or a UR script; or the path of the "
                         "first point previewed, as G-code");
-    Printf(true, "%Ft analysis%E   %Fl%Ll%D%f[everything, of every motion set]%E",
-           hg.v, &ScreenExportAnalysis);
+    Group *g = SK.GetGroup(hg);
+    bool choose = !g->motionSets.empty() && g->MotionSetCount() > 1;
+    Printf(true, "%Ft analysis%E   %Fl%Ll%D%f[everything, of %s]%E", hg.v,
+           &ScreenExportAnalysis, choose ? "the motion sets ticked" : "the motion set");
     AddTip(0, MAX_COLS, "into a folder, with a page that shows it all: for each motion set, "
                         "an image at each pose, as viewed, with the dimensions that have "
                         "aliases, which are tabled too; the paths previewed, as an image and "
-                        "an SVG; the trajectory and its plots; and the warnings");
+                        "an SVG; the trajectory and its plots; the warnings; and which drive "
+                        "set drives the moves");
+    Printf(false, "   %Fl%Ll%f%s%E with a video of the moves, played in time, as an MP4 at %d "
+                  "frames a second", &ScreenAnalysisVideo,
+           SS.analysisVideo ? CHECK_TRUE : CHECK_FALSE, SS.analysisVideoFps);
+    AddTip(0, MAX_COLS, "each motion set's moves played through, as viewed, with the paths as "
+                        "they're previewed, as a high quality H.264 video; it takes a while "
+                        "with a large sketch");
+    // Of more than one motion set, which are in it, each ticked or not: those
+    // not, like throwaways, left out. Kept with the set, and saved.
+    if(choose) {
+        for(int i = 0; i < (int)g->motionSets.size(); i++) {
+            Printf(false, "%Bp   %Fl%Ll%D%f%s%E %s", (i & 1) ? 'd' : 'a', (uint32_t)i,
+                   &ScreenAnalysisSet, g->motionSets[i].leftOut ? CHECK_FALSE : CHECK_TRUE,
+                   g->MotionSetName(i).c_str());
+        }
+        AddTip(0, MAX_COLS, "which motion sets are in the analysis: untick those not worth "
+                            "showing, like throwaways; saved with each set");
+    }
     Printf(true, "%Ft geometry%E   %Fl%Ll%D%f[paths as splines, in a sketch of their own]%E",
            hg.v, &ScreenPathsAsSplines);
     AddTip(0, MAX_COLS, "the paths of the points previewed, as splines through every step of "
@@ -1162,20 +1182,45 @@ void MotionWindow::MenuMotion(Command id) {
             SS.ScheduleShowTW();
             break;
         }
-        case Command::MOTION_TOGGLE_PIN: {
-            // A pin at the pose the group is at, of the point or line
-            // selected; or none, if there's one.
+        // The poses of the motion set mirrored across the line selected, in
+        // the group's workplane: their dimensions, as the mirror has them.
+        case Command::MOTION_MIRROR: {
             SS.GW.GroupSelection();
             const auto &gs = SS.GW.gs;
-            hEntity he = {};
-            if(gs.n == 1 && gs.points == 1) he = gs.point[0];
-            if(gs.n == 1 && gs.lineSegments == 1) he = gs.entity[0];
-            if(!he.v) {
-                Error(_("Select one point, or one line segment, of the active group to pin at "
-                        "the pose it's at, or to unpin."));
+            if(gs.n != 1 || gs.lineSegments != 1 || gs.constraints > 0) {
+                Error(_("Select one line, of any group, to mirror the poses of the motion set "
+                        "across: a line through a joint of an arm mirrors what hangs from it, "
+                        "and one square to a track, the track too."));
                 break;
             }
-            SS.TogglePosePin(he);
+            std::string report;
+            if(!SS.MirrorMotionSet(SS.GW.activeGroup, gs.entity[0], &report)) {
+                Error("%s", report.c_str());
+            } else {
+                Message("%s", report.c_str());
+            }
+            break;
+        }
+        case Command::MOTION_TOGGLE_PIN: {
+            // A pin at the pose the group is at, or those ticked, of the
+            // point or line selected; or a point and a line, the point held
+            // on the line; or none, if there's one.
+            SS.GW.GroupSelection();
+            const auto &gs = SS.GW.gs;
+            hEntity he = {}, on = {};
+            if(gs.n == 1 && gs.points == 1) he = gs.point[0];
+            if(gs.n == 1 && gs.lineSegments == 1) he = gs.entity[0];
+            if(gs.n == 2 && gs.points == 1 && gs.lineSegments == 1) {
+                he = gs.point[0];
+                on = gs.entity[0];
+            }
+            if(!he.v) {
+                Error(_("Select one point, or one line segment, of the active group to pin at "
+                        "the pose it's at, or to unpin; or a point and a line, to hold the "
+                        "point on the line."));
+                break;
+            }
+            SS.TogglePosePin(he, on);
             break;
         }
         case Command::MOTION_SET_NEW:

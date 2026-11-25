@@ -539,6 +539,64 @@ TEST_CASE(paths_in_their_bodies_colours) {
     CHECK_TRUE(of[0].second == Style::Stroke(Style::ANALYZE).width);
 }
 
+// The preview drawn as a drawing, as it's shown: the frames of the links at
+// each step, faded; the paths over them, and the envelope's outline, each in
+// its body's colour while that's shown, and in the paths' own without; and
+// nothing left of the styles each colour was written in.
+TEST_CASE(preview_exported_as_drawn) {
+    CHECK_LOAD("workplane.slvs");
+    SS.poseEnvelope.shown = SS.poseEnvelope.perBody = false;
+    hConstraint elbow;
+    hGroup hg = MakeArm(&elbow);
+    hRequest link1 = SK.request[SK.request.n - 2].h, link2 = SK.request[SK.request.n - 1].h;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(link1.entity(0));
+    SS.GW.MakeSelected(link2.entity(0));
+    TextWindow::ScreenPoseEnvelope('b', hg.v);
+    SS.UpdatePoseWalk();
+    CHECK_FALSE(SS.posePreview.frames.empty());
+    int styles = SK.style.n;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "preview.svg", "out");
+    // Of each colour, how many lines and curves are drawn in it.
+    auto drawn = [&]() -> std::map<std::string, int> {
+        SS.ExportViewOrWireframeTo(path, /*exportWireframe=*/false, /*withPreview=*/true);
+        SS.exportMode = false;
+        std::string svg;
+        if(!ReadFile(path, &svg)) return {};
+        RemoveFile(path);
+        std::map<std::string, std::string> colourOf;
+        for(size_t at = svg.find("\n."); at != std::string::npos; at = svg.find("\n.", at + 1)) {
+            size_t name = at + 2, stroke = svg.find("stroke:#", at);
+            colourOf[svg.substr(name, svg.find(' ', name) - name)] = svg.substr(stroke + 8, 6);
+        }
+        std::map<std::string, int> count;
+        for(size_t at = svg.find("class='"); at != std::string::npos;
+            at = svg.find("class='", at + 1)) {
+            size_t name = at + 7;
+            count[colourOf[svg.substr(name, svg.find('\'', name) - name)]]++;
+        }
+        return count;
+    };
+    auto hex = [](RgbaColor c) { return ssprintf("%02x%02x%02x", c.red, c.green, c.blue); };
+    std::map<std::string, int> count = drawn();
+    CHECK_TRUE(SK.style.n == styles);
+    // The frames faded cyan; the two bodies' colours, of their outlines and
+    // paths; and not the paths' own, with each in its body's.
+    CHECK_TRUE(count["8cffff"] > 10);
+    CHECK_TRUE(count[hex(GraphicsWindow::BodyColor(0))] > 2);
+    CHECK_TRUE(count[hex(GraphicsWindow::BodyColor(1))] > 2);
+    CHECK_TRUE(count[hex(Style::Color(Style::ANALYZE))] == 0);
+
+    TextWindow::ScreenPoseEnvelope('b', hg.v);
+    TextWindow::ScreenPoseEnvelope(0, hg.v);
+    CHECK_FALSE(SS.poseEnvelope.shown);
+    count = drawn();
+    CHECK_TRUE(SK.style.n == styles);
+    CHECK_TRUE(count["8cffff"] > 10);
+    CHECK_TRUE(count[hex(GraphicsWindow::BodyColor(1))] == 0);
+    CHECK_TRUE(count[hex(Style::Color(Style::ANALYZE))] > 0);
+}
+
 // Given ENVELOPE_TIMING, how long finding the outline takes: an arm of three
 // links, each a curve of 20 pieces, through many steps; and how far from the
 // edge of what's swept, exactly known, a link turned a quarter turn is

@@ -1005,6 +1005,14 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
             menu->AddItem(_("Find Branch Flips"),
                 []() { MotionWindow::MenuMotion(Command::MOTION_BRANCH_FLIPS); });
         }
+        // Of one line, in pose mode: the motion set's poses mirrored across it.
+        if(gs.n == 1 && gs.lineSegments == 1 && gs.constraints == 0) {
+            Group *pg = SK.group.FindByIdNoOops(activeGroup);
+            if(pg && pg->PoseModeActive()) {
+                menu->AddItem(_("Mirror Motion Set Across This Line"),
+                    []() { MotionWindow::MenuMotion(Command::MOTION_MIRROR); });
+            }
+        }
         if(watchable) {
             menu->AddItem(_("Watch Through the Moves"),
                 []() { MotionWindow::MenuMotion(Command::MOTION_WATCH); });
@@ -1228,6 +1236,23 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
                 pending.command == Command::PUSH_BRUSH))) {
                 SizePushBrush(event.shiftDown ? event.scrollDelta / 10 : event.scrollDelta);
                 break;
+            }
+            // Over the label of a dimension that's selected, in pose mode, it
+            // steps it, as its spinners do; a tenth as far with Shift.
+            if(!event.controlDown && hover.constraint.v && event.scrollDelta != 0) {
+                Constraint *c = SK.constraint.FindByIdNoOops(hover.constraint);
+                Group *g = c ? SK.group.FindByIdNoOops(c->group) : NULL;
+                bool selected = false;
+                for(Selection *s = selection.First(); s; s = selection.NextAfter(s)) {
+                    selected = selected || s->constraint.v == hover.constraint.v;
+                }
+                if(selected && g && g->poseMode && c->CanNudge()) {
+                    double by = (event.scrollDelta > 0) ? 1 : -1;
+                    if(c->Nudge(event.shiftDown ? by / 10 : by)) SS.GenerateAll();
+                    SS.ScheduleShowTW();
+                    Invalidate();
+                    break;
+                }
             }
             this->MouseScroll(event.shiftDown ? event.scrollDelta / 10 : event.scrollDelta);
             break;
@@ -1857,10 +1882,14 @@ static void HoldInEveryPose(hConstraint hc) {
 }
 
 // Whether its spinners can step it now: it has a value of its own, that it
-// holds, not measures; and it isn't driving a move between poses with S in
-// the middle of it, where a new value would turn pose mode off.
+// holds, not measures, or it measures at a pose, where what drives the pose
+// is changed for it; and it isn't driving a move between poses with S in the
+// middle of it, where a new value would turn pose mode off.
 bool Constraint::CanNudge() const {
-    if(!HasLabel() || type == Type::COMMENT || JointLeader() || ActsAsReference()) return false;
+    if(!HasLabel() || type == Type::COMMENT || JointLeader()) return false;
+    // With poses ticked, at each, wherever the group is.
+    if(SS.AppliesAtTickedPoses(this)) return true;
+    if(ActsAsReference()) return JogsDrivers();
     if(IsPoseDriver()) {
         double s = SK.GetGroup(group)->poseS;
         return fabs(s - floor(s + 0.5)) < 1e-6;
@@ -1868,35 +1897,67 @@ bool Constraint::CanNudge() const {
     return true;
 }
 
-// Step it up or down, as its spinners do, by the step for its kind, as if the
-// value one step on had been typed; so a joint angle turns on through it, and
-// at a pose, the pose is edited. Nothing that can't be negative is stepped
-// to zero or below. Returns whether it was.
-bool Constraint::Nudge(int direction) {
-    if(!CanNudge()) return false;
-    double value, step;
+// Its value as it's typed: in the units shown, and as a radius, if shown so;
+// and how far one step of its spinners takes that.
+double Constraint::TypedValueNow(double *step) const {
+    double value, by;
     switch(type) {
         case Type::ANGLE:
             value = jointAngle ? valA : fabs(valA);
-            step = SS.nudgeAngle;
+            by = SS.nudgeAngle;
             break;
         case Type::LENGTH_RATIO:
         case Type::ARC_ARC_LEN_RATIO:
         case Type::ARC_LINE_LEN_RATIO:
             value = fabs(valA);
-            step = 0.01;
+            by = 0.01;
             break;
         default:
-            // As it's edited: in the units shown, and as a radius, if shown so.
             value = (ShowsSign() ? valA : fabs(valA)) / SS.MmPerUnit();
             if(type == Type::DIAMETER && other) value /= 2;
-            step = SS.nudgeLength / SS.MmPerUnit();
+            by = SS.nudgeLength / SS.MmPerUnit();
             break;
     }
-    double to = value + direction * step;
+    if(step) *step = by;
+    return value;
+}
+
+// What's typed for it stepped that way, by that many steps; or nothing, if
+// that would make what can't be negative zero or less.
+std::string Constraint::NudgedText(double direction) const {
+    double step, to = TypedValueNow(&step) + direction * step;
     bool plainAngle = (type == Type::ANGLE && !jointAngle);
-    if((!ValueCanBeNegative() || plainAngle) && to <= 1e-9) return false;
-    return ApplyEditedValue(ssprintf("%.12g", to));
+    if((!ValueCanBeNegative() || plainAngle) && to <= 1e-9) return "";
+    return ssprintf("%.12g", to);
+}
+
+// Step it up or down, as its spinners do, by the step for its kind, as if the
+// value one step on had been typed; so a joint angle turns on through it, and
+// at a pose, the pose is edited. Nothing that can't be negative is stepped
+// to zero or below. Returns whether it was.
+bool Constraint::Nudge(double direction) {
+    if(!CanNudge()) return false;
+    // Held down, or by the wheel, one step on from the last is undone with
+    // it, as one.
+    int64_t now = GetMilliseconds();
+    bool continues = SS.lastNudge.h.v == h.v && now - SS.lastNudge.at < 1000;
+    SS.lastNudge.h = h;
+    hConstraint hc = h;
+    SS.nudgeContinues = continues;
+    bool done;
+    if(SS.AppliesAtTickedPoses(this)) {
+        // At each pose ticked, on from what it is there.
+        done = SS.ChangeAtTickedPoses(h, [direction](Constraint *c) {
+            return c->NudgedText(direction);
+        });
+    } else {
+        std::string to = NudgedText(direction);
+        done = !to.empty() && ApplyEditedValue(to);
+    }
+    SS.nudgeContinues = false;
+    SS.lastNudge.h = hc;
+    SS.lastNudge.at = GetMilliseconds();
+    return done;
 }
 
 // Set the value that the user typed, and solve. A joint angle is turned to its
@@ -1910,7 +1971,19 @@ bool Constraint::Nudge(int direction) {
 // "ratio" or "ratio, value at zero". Returns false, having changed nothing, if
 // it can't be parsed, or if it would ask a dimension that can't be negative,
 // like a length, to be.
-bool Constraint::ApplyEditedValue(const std::string &s) {
+bool Constraint::ApplyEditedValue(const std::string &typed) {
+    // With poses ticked, at each of those.
+    if(SS.AppliesAtTickedPoses(this)) {
+        return SS.ChangeAtTickedPoses(h, [typed](Constraint *) { return typed; });
+    }
+    // Typed as += or -= so much, so much more or less than it is.
+    std::string s = typed;
+    if(s.size() >= 2 && (s[0] == '+' || s[0] == '-') && s[1] == '=') {
+        Expr *by = Expr::From(s.substr(2), /*popUpError=*/true);
+        if(!by) return false;
+        double delta = ValueIsDistance() ? SS.ExprToMm(by) / SS.MmPerUnit() : by->Eval();
+        s = ssprintf("%.12g", TypedValueNow(NULL) + ((s[0] == '+') ? delta : -delta));
+    }
     // A dimension driving its group's move holds the value at S; to give it
     // another at a pose, that pose is edited, so that the value is recorded
     // in it. Between the poses, pose mode goes off instead, with every
@@ -2006,9 +2079,19 @@ bool Constraint::ApplyEditedValue(const std::string &s) {
         }
     }
 
+    // One that measures at a pose, or is held there, is met by what drives
+    // the pose, unless the rest can follow it as it is.
+    if(JogsDrivers()) {
+        double want = valA;
+        valA = valA0;
+        SolveSpaceUI::Jog jog = SS.JogDimension(h, want);
+        if(jog != SolveSpaceUI::Jog::PLAIN) return jog == SolveSpaceUI::Jog::DONE;
+        valA = want;
+    }
+
     // Remembered for undo as it was before it was typed, which is put back
     // for that, and then as typed again.
-    {
+    if(!SS.nudgeContinues) {
         double valT = valA, ratioT = jointRatio, offsetT = jointOffset;
         valA = valA0;
         jointRatio = ratio0;
@@ -2061,9 +2144,10 @@ void GraphicsWindow::EditConstraint(hConstraint constraint) {
         // Not meaningful to edit a constraint without a dimension
         return;
     }
-    if(c->ActsAsReference()) {
+    if(c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c)) {
         // Not meaningful to edit a reference dimension, or one that only
-        // measures during the move between poses that its group is in
+        // measures during the move between poses that its group is in,
+        // unless at a pose, where what drives it is changed for it
         return;
     }
 

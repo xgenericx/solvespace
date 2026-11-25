@@ -110,10 +110,36 @@ void Group::KeepConfig(Config *config) const {
 }
 
 // Those made since it was kept, it has nothing of; and those deleted since,
-// are passed by.
-void Group::PutConfig(const Config &config) {
+// are passed by. But a joint angle made since, as one added from how the
+// group was dragged, would be left at its angle now, wherever its lines are
+// put, from which the solve could bring them round another way, as a
+// four-bar crossed; so it's put at the angle they're at, counting its turns
+// from what it's taught at the pose, if that's the pose put, or else from
+// where it was.
+void Group::PutConfig(const Config &config, int pose) {
+    std::set<uint32_t> put;
+    hGroup of = {};
     for(const auto &kept : config) {
-        if(Param *p = SK.param.FindByIdNoOops(hParam{ kept.first })) p->val = kept.second;
+        Param *p = SK.param.FindByIdNoOops(hParam{ kept.first });
+        if(!p) continue;
+        p->val = kept.second;
+        put.insert(kept.first);
+        if(!of.v && !(kept.first & 0x80000000)) {
+            if(Request *r = SK.request.FindByIdNoOops(hParam{ kept.first }.request())) {
+                of = r->group;
+            }
+        }
+    }
+    if(!of.v) return;
+    for(Constraint &c : SK.constraint) {
+        if(c.group != of || !c.JointAngleHasParam() || put.count(c.valP.v)) continue;
+        Param *p = SK.param.FindByIdNoOops(c.valP);
+        if(!p) continue;
+        double measured = c.JointAngleMeasured(), from = p->val;
+        if(pose >= 0 && pose < MAX_POSES && (c.poseTaught & (1 << pose))) {
+            from = c.poseValue[pose];
+        }
+        if(std::isfinite(measured)) p->val = measured + 360 * round((from - measured) / 360);
     }
 }
 
@@ -687,7 +713,7 @@ static bool GoToPoseAsTaught(hGroup hg, int index) {
     std::vector<double> saved;
     for(const Param &p : SK.param) saved.push_back(p.val);
     std::vector<std::pair<hConstraint, double>> valuesWere;
-    Group::PutConfig(config);
+    Group::PutConfig(config, index);
     // The move whose drivers hold the pose being edited: the one to it, or
     // for the first, from it; references too, as a tip's position, which
     // hold it at what they're given, rather than what they measure.
@@ -729,11 +755,11 @@ static bool GoToPoseAsTaught(hGroup hg, int index) {
 // there along the moves first, or with just the one pose, by its values. If
 // it can't get there, it isn't edited, since what it would record wouldn't
 // be that pose.
-void SolveSpaceUI::EditPose(hGroup hg, int index) {
+void SolveSpaceUI::EditPose(hGroup hg, int index, bool rememberForUndo) {
     Group *g = SK.GetGroup(hg);
     if(!g->poseMode || index < 0 || index >= g->PoseCount()) return;
     StopPosePlay();
-    UndoRemember();
+    if(rememberForUndo) UndoRemember();
     if(g->PoseModeActive() && GoToPoseAsTaught(hg, index)) return;
     g = SK.GetGroup(hg);
     bool there;
@@ -859,6 +885,91 @@ bool SolveSpaceUI::LearnNewPoseDimensions() {
     return true;
 }
 
+// Each point of the group's rigid bodies in a workplane put where its body's
+// frame puts it, as the solve places it: so that after the frames are guessed
+// on from the last steps, which bends a body that turns a little out of its
+// shape, the solve still places each body by its frame, rather than finding
+// it out of shape and solving all its points, and then solving again.
+void SolveSpaceUI::PutRigidPointsInShape(hGroup hg) {
+    auto inPlane = [](hEntity he, hEntity wrkpl) -> Entity * {
+        Entity *e = SK.entity.FindByIdNoOops(he);
+        return (e && e->type == Entity::Type::POINT_IN_2D && e->workplane == wrkpl) ? e : NULL;
+    };
+    auto isBodyPoint = [](const Constraint &c) {
+        return c.type == Constraint::Type::RIGID && c.ptA.v != 0 &&
+               c.workplane != Entity::FREE_IN_3D;
+    };
+    // The points made one by being coincident, as the solve makes them, which
+    // are put together: a body's point that's another's frame moves that
+    // frame too. Only the group's own, not what an earlier group solved.
+    std::map<uint32_t, uint32_t> parent;
+    std::function<uint32_t(uint32_t)> root = [&](uint32_t v) {
+        auto it = parent.find(v);
+        if(it == parent.end() || it->second == v) return v;
+        return it->second = root(it->second);
+    };
+    std::map<uint32_t, std::vector<Entity *>> together;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || c.type != Constraint::Type::POINTS_COINCIDENT) continue;
+        Entity *a = SK.entity.FindByIdNoOops(c.ptA), *b = SK.entity.FindByIdNoOops(c.ptB);
+        if(!a || !b || a->type != Entity::Type::POINT_IN_2D || a->type != b->type ||
+           a->workplane != b->workplane) {
+            continue;
+        }
+        parent[root(c.ptA.v)] = root(c.ptB.v);
+    }
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg) continue;
+        for(hEntity he : { c.ptA, c.ptB }) {
+            Entity *e = SK.entity.FindByIdNoOops(he);
+            if(!e || e->type != Entity::Type::POINT_IN_2D || e->group != hg) continue;
+            std::vector<Entity *> &with = together[root(he.v)];
+            if(std::find(with.begin(), with.end(), e) == with.end()) with.push_back(e);
+        }
+    }
+    // Not a frame's own points, which the frames are guessed by.
+    std::set<uint32_t> anchors;
+    for(const Constraint &c : SK.constraint) {
+        if(c.group == hg && isBodyPoint(c)) {
+            anchors.insert(root(c.ptB.v));
+            anchors.insert(root(c.entityA.v));
+        }
+    }
+    // Each point by the first body that places it; along a chain of bodies,
+    // each frame on from where the body before put it.
+    std::set<uint32_t> put;
+    for(int pass = 0; pass < 4; pass++) {
+        double moved = 0;
+        put.clear();
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg || !isBodyPoint(c) || c.ptA == c.entityA) continue;
+            Entity *a = inPlane(c.ptB, c.workplane), *b = inPlane(c.entityA, c.workplane),
+                   *p = inPlane(c.ptA, c.workplane);
+            uint32_t at = root(c.ptA.v);
+            if(!a || !b || !p || p->group != hg || anchors.count(at) || !put.insert(at).second) {
+                continue;
+            }
+            double au = SK.GetParam(a->param[0])->val, av = SK.GetParam(a->param[1])->val,
+                   ex = SK.GetParam(b->param[0])->val - au,
+                   ey = SK.GetParam(b->param[1])->val - av, ee = ex * ex + ey * ey;
+            if(!(ee > LENGTH_EPS * LENGTH_EPS)) continue;
+            double k = c.rigid[Constraint::RIGID_SPAN] / ee, along = c.valA,
+                   across = c.rigid[Constraint::RIGID_ACROSS],
+                   u = au + (along * ex - across * ey) * k,
+                   v = av + (along * ey + across * ex) * k;
+            auto it = together.find(at);
+            std::vector<Entity *> one = { p };
+            for(Entity *e : (it != together.end()) ? it->second : one) {
+                Param *pu = SK.GetParam(e->param[0]), *pv = SK.GetParam(e->param[1]);
+                moved = max(moved, max(fabs(pu->val - u), fabs(pv->val - v)));
+                pu->val = u;
+                pv->val = v;
+            }
+        }
+        if(moved < LENGTH_EPS) break;
+    }
+}
+
 // Move the group to S = s, in steps small enough that no joint angle turns
 // too far in one, and not so far as to ask a dimension that can't be negative
 // to be. Returns false if it refused to, or failed to solve on the way.
@@ -905,11 +1016,55 @@ bool SolveSpaceUI::MovePoseTo(hGroup hg, double s1) {
     // S changing doesn't change the moves, so neither what the walk found.
     poseWalk.hold = true;
     bool ok = true;
+    auto &solved = poseMoveSolved;
+    auto values = [&]() {
+        std::vector<double> v;
+        v.reserve(SK.param.n);
+        for(const Param &p : SK.param) v.push_back(p.val);
+        return v;
+    };
     for(int i = 1; i <= steps && ok; i++) {
-        SK.GetGroup(hg)->poseS = (i == steps) ? s1 : s0 + (s1 - s0) * i / steps;
+        double s = (i == steps) ? s1 : s0 + (s1 - s0) * i / steps;
+        // On from the last two steps, if it's just where the last left it,
+        // and they're of the same move as this, and not too far apart.
+        std::vector<double> now = values();
+        size_t have = solved.s.size();
+        if(solved.group == hg && have == 2 && solved.at[1] == now) {
+            double before = solved.s[0], last = solved.s[1];
+            double ratio = (last == before) ? 0 : (s - last) / (last - before);
+            bool sameMove = true;
+            for(int j = 1; j < n - 1; j++) {
+                if(j > min(before, s) && j < max(before, s)) sameMove = false;
+            }
+            if(sameMove && ratio > 0 && ratio <= 2) {
+                size_t j = 0;
+                for(Param &p : SK.param) {
+                    p.val += ratio * (solved.at[1][j] - solved.at[0][j]);
+                    j++;
+                }
+                PutRigidPointsInShape(hg);
+            }
+        }
+        SK.GetGroup(hg)->poseS = s;
         MarkGroupDirty(hg);
         GenerateAll();
         ok = SK.GetGroup(hg)->IsSolvedOkay();
+        if(ok) {
+            if(solved.group != hg || (have > 0 && solved.at.back() != now)) {
+                solved.s.clear();
+                solved.at.clear();
+            }
+            solved.group = hg;
+            solved.s.push_back(s);
+            solved.at.push_back(values());
+            if(solved.s.size() > 2) {
+                solved.s.erase(solved.s.begin());
+                solved.at.erase(solved.at.begin());
+            }
+        } else {
+            solved.s.clear();
+            solved.at.clear();
+        }
     }
     poseWalk.hold = false;
     return ok;
@@ -975,7 +1130,7 @@ bool SolveSpaceUI::FlipInEveryPose(hGroup hg, const std::function<bool()> &flip,
                                g->PoseTitle(i).c_str());
             return false;
         }
-        Group::PutConfig(config);
+        Group::PutConfig(config, i);
         was[i] = side();
     }
     putParams();
@@ -1021,7 +1176,7 @@ bool SolveSpaceUI::FlipInEveryPose(hGroup hg, const std::function<bool()> &flip,
     std::vector<int> unflipped;
     auto along = [&](int dir) {
         Group *ga = SK.GetGroup(hg);
-        Group::PutConfig(ga->poseConfig[ga->PoseRoot(start)]);
+        Group::PutConfig(ga->poseConfig[ga->PoseRoot(start)], start);
         ga->poseEditing = 0;
         ga->poseS = start;
         for(int i = start + dir; i >= 0 && i < n; i += dir) {
@@ -1066,11 +1221,11 @@ bool SolveSpaceUI::FlipInEveryPose(hGroup hg, const std::function<bool()> &flip,
     // And back where it was: at the pose it was editing, or along the moves.
     g = SK.GetGroup(hg);
     if(editingWas > 0) {
-        Group::PutConfig(g->poseConfig[g->PoseRoot(editingWas - 1)]);
+        Group::PutConfig(g->poseConfig[g->PoseRoot(editingWas - 1)], editingWas - 1);
         g->poseS = editingWas - 1;
         g->poseEditing = editingWas;
     } else {
-        Group::PutConfig(g->poseConfig[g->PoseRoot(start)]);
+        Group::PutConfig(g->poseConfig[g->PoseRoot(start)], start);
         g->poseS = start;
         if(fabs(sWas - start) > 1e-12) MovePoseTo(hg, sWas);
     }
@@ -1381,6 +1536,10 @@ bool SolveSpaceUI::PoseMovesArriveAsDefined(hGroup hg, std::string *why) {
         if(i < (int)poseWalk.mismatch.size() && poseWalk.mismatch[i]) {
             *why += ssprintf("\n    at %s, the move there arrives otherwise than the next leaves",
                              g->PoseTitle(i).c_str());
+        }
+        if(i < (int)poseWalk.assembledOtherwise.size() && poseWalk.assembledOtherwise[i]) {
+            *why += ssprintf("\n    at %s, the moves arrive put together otherwise than it's "
+                             "taught, as a linkage crossed", g->PoseTitle(i).c_str());
         }
         if(i >= (int)poseWalk.offDefined.size()) continue;
         for(const PoseOffDefinition &off : poseWalk.offDefined[i]) {
@@ -2364,15 +2523,24 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     }
     const bool anchored = !first.empty() && determined;
     // And how the walk is made up, of what, without the values; and the
-    // values of the poses edited.
-    std::vector<double> print, shape, editedValues;
-    auto add = [&](double v) { print.push_back(v); };
-    auto addShape = [&](double v) {
+    // values of the poses edited. And for the blends, all of it but the
+    // poses, whichever is edited, if any, and the values in each pose: so
+    // that one is found again only for the poses either side of it, and not
+    // just for a pose being edited, or done with.
+    std::vector<double> print, shape, editedValues, whole;
+    std::vector<std::vector<double>> valuesIn(n);
+    auto add = [&](double v) {
         print.push_back(v);
+        whole.push_back(v);
+    };
+    auto addShape = [&](double v) {
+        add(v);
         shape.push_back(v);
     };
     addShape(hg.v); addShape(n); addShape(steps); addShape(kmin); addShape(kmax);
-    addShape(editing); addShape(previewing); addShape(SK.param.n); addShape(anchored);
+    print.push_back(editing);
+    shape.push_back(editing);
+    addShape(previewing); addShape(SK.param.n); addShape(anchored);
     // Where S is, which the walk only starts from if not from the first pose.
     if(!anchored) add(s0);
     for(int i = 0; i < n; i++) addShape(g->poseLink[i] ? g->PoseRoot(i) : -1);
@@ -2391,7 +2559,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         addShape(c.h.v); addShape((double)c.type); addShape(c.reference);
         addShape(c.jointAngle); addShape(c.jointLeader.v);
         add(c.jointRatio); add(c.jointOffset); add(c.jointPaused);
-        addShape(c.poseTaught); addShape(c.poseFree); addShape(c.poseHeld);
+        // But not what an overlap rule has in the poses, which it takes no
+        // part in: as it's recorded in a pose edited, and not in one made
+        // again, it would seem to change with every pose edited.
+        const bool inPoses = !c.IsOverlapRule();
+        if(inPoses) {
+            addShape(c.poseTaught); addShape(c.poseFree); addShape(c.poseHeld);
+        }
         addShape(c.poseDefinesOn); addShape(c.poseDefinesOff); addShape(c.designVar);
         addShape(c.limits); add(c.limitMin); add(c.limitMax);
         add(c.other); add(c.other2);
@@ -2421,12 +2595,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         // in the poses.
         bool posed = c.HasAllPoses();
         if(!c.reference && (!posed || c.poseHeld != 0)) add(c.valA);
-        for(int i = 0; i < n; i++) {
+        for(int i = 0; i < n && inPoses; i++) {
             if(!isEdited(i)) {
-                add(c.poseValue[i]);
+                print.push_back(c.poseValue[i]);
             } else {
                 editedValues.push_back(c.poseValue[i]);
             }
+            valuesIn[i].push_back(c.poseValue[i]);
         }
     }
     // Where the walk starts from: the first pose as it was taught, which is
@@ -2437,7 +2612,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 if(isEdited(0)) {
                     editedValues.push_back(v);
                 } else {
-                    add(v);
+                    print.push_back(v);
                 }
             }
         }
@@ -2651,7 +2826,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         for(Param &p : SK.param) p.val = at[i++];
         return true;
     };
-    if(anchored) Group::PutConfig(first);
+    if(anchored) Group::PutConfig(first, 0);
     for(int k = kstart; k >= kmin; k--) walk(k, /*forward=*/false);
     if(!anchored || !loadAt(kstart)) restore();
     stopped = false;
@@ -2963,16 +3138,17 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     std::vector<PoseBlendFrom> blendFrom(n);
     for(int at = 1; at + 1 < n; at++) {
         PoseBlendFrom &from = blendFrom[at];
-        from.key = print;
-        bool edits = moveEdited(at - 1) || moveEdited(at);
-        from.key.push_back(edits);
-        if(edits) from.key.insert(from.key.end(), editedValues.begin(), editedValues.end());
+        from.key = whole;
+        from.values.clear();
+        for(int i = at - 1; i <= at + 1; i++) {
+            from.values.insert(from.values.end(), valuesIn[i].begin(), valuesIn[i].end());
+        }
         int j = at * steps - kmin;
         from.start = NULL;
         if(j >= 0 && j < count && solveOf[j] != 0 &&
            walkCache.params[j].size() == (size_t)SK.param.n) {
             from.start = &walkCache.params[j];
-            from.key.push_back((double)solveOf[j]);
+            from.key.push_back(0);
         } else {
             from.key.push_back(-1);
             for(const Param &p : SK.param) from.key.push_back(p.val);
@@ -3027,12 +3203,13 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         if(solvedHere > 0 || !sameShape || (int)poseWalk.definedFree.size() != n) {
             poseWalk.definedFree.assign(n, -1);
             poseWalk.definedAgree.assign(n, 1);
+            poseWalk.assembledOtherwise.assign(n, 0);
             for(int i = 0; i < n; i++) {
                 Group *gd = SK.GetGroup(hg);
                 if(gd->PoseRoot(i) != i) continue;
                 const Group::Config &config = gd->poseConfig[i];
                 if(config.empty()) continue;
-                Group::PutConfig(config);
+                Group::PutConfig(config, i);
                 bool redundantWas = gd->allowRedundant;
                 gd->allowRedundant = true;
                 gd->poseDefinitionCheck = i + 1;
@@ -3044,6 +3221,19 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 bool agree = (how == SolveResult::OKAY || how == SolveResult::REDUNDANT_OKAY);
                 poseWalk.definedAgree[i] = agree;
                 poseWalk.definedFree[i] = agree ? gd->solved.dof : -1;
+                // Where everything is, so, against where the moves arrive.
+                if(agree && gd->solved.dof == 0 && i * steps <= lastK) {
+                    for(size_t p = 0; p < groupPoints.size(); p++) {
+                        if(p >= poseWalk.pointsAt.size()) break;
+                        Vector arrived = poseWalk.pointsAt[p][i * steps];
+                        if(!std::isfinite(arrived.x)) continue;
+                        Vector here = SK.GetEntity(groupPoints[p])->PointGetNum();
+                        if(here.Minus(arrived).Magnitude() > 1e3 * LENGTH_EPS) {
+                            poseWalk.assembledOtherwise[i] = 1;
+                            break;
+                        }
+                    }
+                }
                 gd->poseDefinitionCheck = 0;
                 gd->allowRedundant = redundantWas;
             }
@@ -3054,6 +3244,18 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 if(root == i) continue;
                 poseWalk.definedFree[i] = poseWalk.definedFree[root];
                 poseWalk.definedAgree[i] = poseWalk.definedAgree[root];
+                poseWalk.assembledOtherwise[i] = poseWalk.assembledOtherwise[root];
+            }
+        }
+    }
+    // Shown at the pose as arriving otherwise, as found now or before.
+    if(own && poseWalk.group == hg) {
+        for(int i = 0; i < n && i < (int)poseWalk.assembledOtherwise.size(); i++) {
+            if(!poseWalk.assembledOtherwise[i]) continue;
+            int j = i * steps - kmin;
+            if(j >= 0 && j < (int)posePreview.flags.size() &&
+               posePreview.flags[j] != POSE_SAMPLE_FAILED) {
+                posePreview.flags[j] = POSE_SAMPLE_MISMATCH;
             }
         }
     }
@@ -3435,7 +3637,7 @@ bool SolveSpaceUI::PoseAsLeft(hGroup hg, int pose, const std::vector<PoseOverrid
         }
     }
     const Group::Config &taught = g->poseConfig[g->PoseRoot(pose)];
-    if(!taught.empty()) Group::PutConfig(taught);
+    if(!taught.empty()) Group::PutConfig(taught, pose);
     g->poseS = pose;
     g->poseSegmentOverride = pose + 1;
     if(Param *p = SK.param.FindByIdNoOops(g->PoseSParam())) p->val = pose;

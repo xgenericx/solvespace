@@ -606,6 +606,18 @@ private:
     void Send(Reader *r);
 };
 
+// Frames written one after another as a video, of the size and at the rate
+// it's opened with: an MP4 of H.264, on Windows; or not, and why, if it can't.
+// Each frame as rendered, bottom up.
+class VideoWriter {
+public:
+    static std::unique_ptr<VideoWriter> Open(const Platform::Path &path, size_t width,
+                                             size_t height, int fps, std::string *why);
+    virtual bool Add(const Pixmap &frame) = 0;
+    virtual bool Finish() = 0;
+    virtual ~VideoWriter() {}
+};
+
 class SolveSpaceUI {
 public:
     TextWindow                 *pTW;
@@ -840,7 +852,7 @@ public:
     void InsertPose(hGroup hg, int after);
     void DeletePose(hGroup hg, int index);
     void SetPoseMode(hGroup hg, bool on);
-    void EditPose(hGroup hg, int index);
+    void EditPose(hGroup hg, int index, bool rememberForUndo = true);
     void StopPoseEdit(hGroup hg);
     bool RecordPose(hGroup hg, int index, int driversOf = 0);
     bool LearnNewPoseDimensions();
@@ -859,6 +871,19 @@ public:
     int AddPoseDrivers(hGroup hg, bool rememberForUndo, std::string *said);
     void FinishPoseShaping(hGroup hg, bool rememberForUndo);
     bool MovePoseTo(hGroup hg, double s);
+    // Where the group was solved at the last two steps that moving S made,
+    // and at what S, so that the next starts as far on again from there, as
+    // the walk's steps do: and not from just where it is, which at a point
+    // where a linkage could go either way, as a parallelogram through
+    // straight, leaves it free to go the other.
+    struct {
+        hGroup                              group;
+        std::vector<double>                 s;
+        std::vector<std::vector<double>>    at;
+    } poseMoveSolved;
+    // And the points of its rigid bodies then put back in their shapes, by
+    // their frames, which that bends a body that turns out of.
+    static void PutRigidPointsInShape(hGroup hg);
     void StepPose(hGroup hg, int direction);
     void TogglePosePlay(hGroup hg);
     void StopPosePlay();
@@ -943,6 +968,11 @@ public:
         std::vector<std::vector<Vector>>    where;
         std::vector<double>                 peakSpeed, peakAccel;
         std::vector<double>                 pointPeakSpeed, pointPeakAccel;
+        // Which of the joints are blended, driving, and which only measure
+        // here, as they would follow the rest: as of a four-bar driven by its
+        // crank into the pose and its rocker out, the one or the other, but
+        // not both, which the loop can't take at once. All, if empty.
+        std::vector<char>                   blended;
     };
     // Found with the walk: the moves' timing, and of the dimensions that drive
     // any move, the fastest each changes, and speeds up or slows down, in any;
@@ -994,6 +1024,9 @@ public:
     // where everything is now.
     struct PoseBlendFrom {
         std::vector<double>                 key;
+        // And the values of the poses either side, as they're recorded,
+        // which a pose being edited records again, as near as it's solved.
+        std::vector<double>                 values;
         const std::vector<double>           *start;
     };
     // And what was found of a blend, kept with all that it was found from,
@@ -1002,6 +1035,7 @@ public:
     // misses the pose, if it was solved.
     struct PoseBlendSolved {
         std::vector<double>                 key;
+        std::vector<double>                 found;
         PoseBlendWindow                     window;
         bool                                pathsAdded;
         std::vector<std::vector<Vector>>    paths;
@@ -1085,6 +1119,9 @@ public:
     std::vector<std::string> PoseWalkWarnings(hGroup hg);
     // The sketch as it's viewed, drawn into an image of its own.
     std::shared_ptr<Pixmap> RenderView();
+    std::string ExportMovesVideo(hGroup hg, const Platform::Path &path,
+                                 const std::string &setName, const std::string &driven,
+                                 const std::function<void(double)> &progressed);
     // A dimension that defines a pose, which the moves arrive at otherwise:
     // what it arrives at, and what it's taught there.
     struct PoseOffDefinition {
@@ -1182,6 +1219,11 @@ public:
         // if not found; and whether it agrees, or can't be solved.
         std::vector<int>                    definedFree;
         std::vector<char>                   definedAgree;
+        // And whether, so solved, it's put together otherwise than the moves
+        // arrive at it: as a four-bar crossed, where what drives the move
+        // can't tell the two ways apart, or turns back on the way, as a
+        // rocker does where the crank and coupler line up.
+        std::vector<char>                   assembledOtherwise;
         // And of the group's own walk, if it has obstacles that count: of
         // each of their rules, each part of everything that moves, a body,
         // as which rule and part; and at each step from the first pose to the
@@ -1436,6 +1478,7 @@ public:
     // what it's part of instead; or empty.
     std::string OverlapBodyFallback(const Constraint &c, bool second);
     void ForgetOverlapRule(hConstraint hc);
+    void TagOverlapRulesOfDeleted();
     // Obstacles; see obstacle.cpp. Whether a request can be one: a line or a
     // curve. What each obstacle keeps by itself, made again as the obstacles
     // are now, true if that's changed. Lines and curves made obstacles of a
@@ -1599,6 +1642,53 @@ public:
     bool MakeBranchFlipAt(size_t i, bool remember, std::string *why, std::string *said);
     // To the next arrangement, or the one before, each one flip from the last.
     bool StepBranchArrangement(int direction);
+    // The poses of the active group's motion set mirrored across the line: its
+    // dimensions' values, at every pose, as the mirror would have them, and
+    // its bodies placed by them as they are. False, changing nothing, if it
+    // can't be; and in report, what was done, or why not. See flips.cpp.
+    bool MirrorMotionSet(hGroup hg, hEntity line, std::string *report);
+    // A dimension that measures, or is held, at a pose of the active group,
+    // given the value want: what drives the pose changed as little as it can
+    // be for it, counted in steps of the spinners, or as nearly as it can be,
+    // which is said. PLAIN if it's just set, as one held that the rest can
+    // follow is. See jog.cpp.
+    enum class Jog { PLAIN, DONE, REFUSED };
+    Jog JogDimension(hConstraint hc, double want);
+    // Whether the last one given came as near as it could, not there; and
+    // the one before, for steps of the spinners that go on past it.
+    bool jogStalled = false;
+    struct {
+        hConstraint h = {};
+        bool        stalled = false;
+    } lastJog;
+    // Whether a step of the spinners goes on from the last, for the same
+    // dimension, held down or by the wheel: remembered for undo just once.
+    bool nudgeContinues = false;
+    // Messages from JogDimension, kept here to be said together, if not null.
+    std::vector<std::string> *jogSaid = NULL;
+    // A dimension changed at each of the poses ticked, rather than where the
+    // group is: what's typed there, by textAt, at each, as typed. Refused,
+    // with nothing changed, if any can't be; see jog.cpp.
+    bool atTickedPoses = false;
+    bool AppliesAtTickedPoses(const Constraint *c);
+    bool ChangeAtTickedPoses(hConstraint hc,
+                             const std::function<std::string(Constraint *)> &textAt);
+    struct {
+        hConstraint h = {};
+        int64_t     at = 0;
+    } lastNudge;
+    // From the pose the group is at, or is being edited, to each of the poses
+    // ticked: all of it, every value, if all; or else where a point is, and
+    // with a line, the way that points, a line alone by its first point, as
+    // near as each can be by what drives it there, keeping what's locked and
+    // pinned there. Refused, with nothing changed, if any can't be.
+    bool CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity line);
+    // A copy of the group, just after it, with its poses and sets, and the
+    // aliases of its dimensions with the suffix, active; or nothing, and why
+    // shown, if it can't be. And the first suffix, as _2, that would do. See
+    // duplicate.cpp.
+    hGroup DuplicateGroup(hGroup hg, const std::string &suffix);
+    std::string DuplicateSuffix(hGroup hg);
     // A flip made in every pose, by flip, which puts the group as flipped
     // from where it is, or false if it can't; side telling whether it has
     // been, as BranchFlipSide does. See pose.cpp.
@@ -1934,10 +2024,16 @@ public:
     void ProdBlockedBy(const PoseReshape &pr);
     // Pins: see pins.cpp. One at the pose the group is at, or being edited,
     // of a point or a line of the active group, where it is; or if there's
-    // one, none. False, saying why, if it can't be.
-    bool TogglePosePin(hEntity he);
+    // one, none. Or with poses ticked, at each of those. With a line, the
+    // point held on it. False, saying why, if it can't be.
+    bool TogglePosePin(hEntity he, hEntity onLine = {});
+    // The ways square to dir that a pin is measured by, as PosePinPlane has.
+    std::vector<Vector> PinAcross(const Group *g, Vector dir);
     void RemovePosePin(hGroup hg, int i);
     std::string PosePinName(const Group::PosePin &pin);
+    // Whether the pin is where it's pinned, with its group at its pose; and
+    // if not, in how, how far off.
+    bool PinHeldNow(const Group *g, const Group::PosePin &pin, std::string *how = NULL);
     // The poses where the moves are blended and a prod's broken in the blend,
     // which a prod doesn't push; as the moves are walked now.
     std::vector<int> BlendsBreakingProds(hGroup hg);
@@ -2054,6 +2150,12 @@ public:
     bool ExportPoseTrajectoryAs(hGroup hg, TrajectoryFormat format, double dt,
                                 const Platform::Path &path);
     double exportEvery = 0.01;
+    // Whether the analysis has a video of each motion set's moves, played in
+    // time, at so many frames a second; and the frames it's made of, if made
+    // by a test, rather than written.
+    bool analysisVideo = true;
+    int  analysisVideoFps = 60;
+    std::vector<std::shared_ptr<Pixmap>> *analysisVideoFrames = NULL;
     // The last fit of an image to the sketch over it, shown in the text
     // window, and drawn over the sketch while it is.
     struct {
@@ -2257,6 +2359,18 @@ inline bool SameValues(const std::vector<double> &a, const std::vector<double> &
     if(a.size() != b.size()) return false;
     for(size_t i = 0; i < a.size(); i++) {
         if(a[i] != b[i] && !(std::isnan(a[i]) && std::isnan(b[i]))) return false;
+    }
+    return true;
+}
+// Or but for how closely they're solved.
+inline bool NearlySameValues(const std::vector<double> &a, const std::vector<double> &b) {
+    if(a.size() != b.size()) return false;
+    for(size_t i = 0; i < a.size(); i++) {
+        if(std::isnan(a[i]) || std::isnan(b[i])) {
+            if(std::isnan(a[i]) != std::isnan(b[i])) return false;
+            continue;
+        }
+        if(fabs(a[i] - b[i]) > 1e-6 * std::max(1.0, fabs(a[i]))) return false;
     }
     return true;
 }

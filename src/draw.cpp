@@ -1026,7 +1026,7 @@ static RgbaColor EditedColor() {
 // The colour of each body of the envelope, the first in gold, as the one of
 // all; none of them the frames' cyan, the edited magenta, nor the red of what
 // fails.
-static RgbaColor BodyColor(int body) {
+RgbaColor GraphicsWindow::BodyColor(int body) {
     static const RgbaColor colours[] = {
         RgbaColor::FromFloat(1.0f, 0.78f, 0.1f),  RgbaColor::FromFloat(0.4f, 1.0f, 0.4f),
         RgbaColor::FromFloat(0.75f, 0.55f, 1.0f), RgbaColor::FromFloat(1.0f, 0.5f, 0.15f),
@@ -1357,19 +1357,17 @@ void GraphicsWindow::DrawOverlays(Canvas *canvas, bool cached) {
 
 // The active group's pins, in pose mode: each where it holds its point, or
 // its line's first, a needle up to a round head, and its pose's name by it;
-// a line's, an arrow too, the way it's pinned to point. Those at another pose
+// a line's, an arrow too, the way it's pinned to point; or for a point held
+// on a line, a piece of that line. Those at another pose
 // than the one the group's at, or being edited, faint; the one hovered, or
-// dragged, bright; and those that last stopped a push, red. Sized on the
+// dragged, bright; and those that last stopped a push, or with the group at
+// their pose, aren't where they're pinned, red. Sized on the
 // screen, so never cached.
 void GraphicsWindow::DrawPosePins(Canvas *canvas) {
     Group *g = SK.group.FindByIdNoOops(activeGroup);
     if(!g || !g->PoseModeActive() || g->posePins.empty()) return;
     const Camera &camera = canvas->GetCamera();
-    int here = g->PoseEditing();
-    if(here < 0 && !g->PoseNext()) {
-        int nearest = (int)floor(g->poseS + 0.5);
-        if(fabs(g->poseS - nearest) < 1e-6 && nearest < g->PoseCount()) here = nearest;
-    }
+    int here = g->PoseHere();
     const auto &blocked = SS.prodBlocked;
     int dragged = SS.pinDrag.active ? SS.pinDrag.pin : -1;
     Vector view = camera.projRight.Cross(camera.projUp);
@@ -1380,8 +1378,9 @@ void GraphicsWindow::DrawPosePins(Canvas *canvas) {
         if(!PinShown(g, pin, &pose)) continue;
         const std::vector<int> &stopping = blocked.pins;
         bool same = here >= 0 && g->PoseRoot(here) == g->PoseRoot(pose),
-             stops = blocked.group == g->h &&
-                     std::find(stopping.begin(), stopping.end(), (int)i) != stopping.end(),
+             stops = (blocked.group == g->h &&
+                      std::find(stopping.begin(), stopping.end(), (int)i) != stopping.end()) ||
+                     (same && !SS.PinHeldNow(g, pin)),
              bright = (int)i == dragged || (int)i + 1 == hoveredPin;
         RgbaColor color = stops  ? Style::Color(Style::DRAW_ERROR) :
                           bright ? RgbaColor::FromFloat(1.0f, 1.0f, 0.35f)
@@ -1411,6 +1410,12 @@ void GraphicsWindow::DrawPosePins(Canvas *canvas) {
         canvas->DrawVectorText(g->PoseTitle(pose), h, text, camera.projRight, camera.projUp,
                                hcs);
         if(pin.dir.Magnitude() < 0.5) continue;
+        // On a line, that line, a way each side of where it holds.
+        if(pin.onLine) {
+            Vector reach = pin.dir.WithMagnitude(60 / camera.scale);
+            canvas->DrawLine(pin.at.Minus(reach), pin.at.Plus(reach), hcs);
+            continue;
+        }
         Vector dir = pin.dir.WithMagnitude(1), end = pin.at.Plus(dir.ScaledBy(28 / camera.scale));
         canvas->DrawLine(pin.at, end, hcs);
         Vector across = view.Cross(dir);

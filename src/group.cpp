@@ -102,6 +102,19 @@ void Group::MenuGroup(Command id)  {
 void Group::MenuGroup(Command id, Platform::Path linkFile) {
     Platform::SettingsRef settings = Platform::GetSettings();
 
+    // The active group duplicated, on its page, with the suffix asked for.
+    if(id == Command::GROUP_DUPLICATE) {
+        hGroup hg = SS.GW.activeGroup;
+        if(hg == Group::HGROUP_REFERENCES) {
+            Error(_("The references can't be duplicated; activate a group of your own."));
+            return;
+        }
+        TextWindow::ScreenSelectGroup(0, hg.v);
+        SS.TW.Show();
+        TextWindow::ScreenDuplicateGroup(0, hg.v);
+        return;
+    }
+
     Group g = {};
     g.visible = true;
     g.color = RGBi(100, 100, 100);
@@ -826,6 +839,12 @@ void Group::Generate(EntityList *entity, ParamList *param)
                     h.param(0), h.param(1), h.param(2),
                     h.param(3), h.param(4), h.param(5), h.param(6), NO_PARAM,
                     CopyAs::N_ROT_TRANS);
+            }
+            // Each in the style it's given here, if it's given one.
+            for(const auto &styled : linkedStyle) {
+                if(Entity *e = entity->FindByIdNoOops(hEntity{ styled.first })) {
+                    e->style.v = styled.second;
+                }
             }
             return;
     }

@@ -249,6 +249,36 @@ void TextWindow::ScreenPoseLock(int link, uint32_t v) {
     int i = PoseLinkIndex(v);
     SS.SetPoseLocked(hg, i, !g->PoseLocked(i));
 }
+// A pose ticked, or not, for what's typed or stepped to change it too; not
+// remembered for undo, as what's selected isn't.
+void TextWindow::ScreenPoseTick(int link, uint32_t v) {
+    hGroup hg = PoseLinkGroup(v);
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    int i = PoseLinkIndex(v);
+    g->TickPose(i, !g->PoseTicked(i));
+    SS.ScheduleShowTW();
+}
+void TextWindow::ScreenPoseUntickAll(int link, uint32_t v) {
+    if(Group *g = SK.group.FindByIdNoOops(hGroup{ v })) g->poseTicked.clear();
+    SS.ScheduleShowTW();
+}
+// The pose the group is at copied to those ticked: a for every value, or w
+// for where what's selected is, a point, a line, or both.
+void TextWindow::ScreenPoseCopyTicked(int link, uint32_t v) {
+    hEntity point = {}, line = {};
+    if(link == 'w') {
+        SS.GW.GroupSelection();
+        const auto &gs = SS.GW.gs;
+        if(gs.points == 1) point = gs.point[0];
+        if(gs.lineSegments == 1) line = gs.entity[0];
+        if(gs.n != gs.points + gs.lineSegments || gs.points > 1 || gs.lineSegments > 1) {
+            point = {};
+            line = {};
+        }
+    }
+    SS.CopyPoseToTicked(hGroup{ v }, link == 'a', point, line);
+}
 // A pin let go of: of the group, and which, as PinLink says.
 static uint32_t PinLink(hGroup hg, int i) { return (hg.v << 10) | (uint32_t)(i & 1023); }
 void TextWindow::ScreenPoseUnpin(int link, uint32_t v) {
@@ -471,6 +501,8 @@ void TextWindow::ScreenNudgeConstraint(int link, uint32_t v) {
     if(!c || !c->Nudge((link == '+') ? 1 : -1)) return;
     // Solve now, since the screen is redrawn as soon as this returns.
     SS.GenerateAll();
+    // And again, held down, unless it's gone as far as it can.
+    if(!SS.jogStalled) SS.TW.HoldNudge(hConstraint{ v }, link);
 }
 // Change how far the spinners step angles, 'a', or lengths, 'l'.
 void TextWindow::ScreenChangeNudge(int link, uint32_t v) {
@@ -870,6 +902,29 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         Printf(false, "%Bd   S  %s %Fl%Ls%D%f[change]%E   %Fg%s%E",
                s.c_str(), hg.v, &ScreenPoseChangeS, place.c_str());
     }
+    // With poses ticked, which they are, and that what's typed into a
+    // dimension, or stepped, is changed at each.
+    std::vector<int> ticked = on ? g->TickedPoses() : std::vector<int>();
+    if(!ticked.empty()) {
+        std::string which;
+        for(int i : ticked) which += (which.empty() ? "" : ", ") + g->PoseTitle(i);
+        Printf(false, "%Bd   %Fiticked %s%E  %Fl%Lu%D%f[untick all]%E", which.c_str(), hg.v,
+               &ScreenPoseUntickAll);
+        Printf(false, "%Bd   %Fg(a dimension typed, as a value or += or -= so much, or stepped, "
+                      "is changed at each; a pin made, made at each)%E");
+        // And the pose that the group is at copied to them.
+        int from = g->PoseHere();
+        bool others = false;
+        for(int i : ticked) others = others || (from >= 0 && g->PoseRoot(i) != g->PoseRoot(from));
+        if(others) {
+            Printf(false, "%Bd   copy %s to them: %Fl%La%D%f[every value]%E "
+                          "%Fl%Lw%D%f[where the selected is]%E",
+                   g->PoseTitle(from).c_str(), hg.v, &ScreenPoseCopyTicked, hg.v,
+                   &ScreenPoseCopyTicked);
+            Printf(false, "%Bd   %Fg(select a point, as a tool's tip; and a line too, for the "
+                          "way it points)%E");
+        }
+    }
 
     // What walking along the moves found, if it's for this group; and how the
     // moves were timed with it.
@@ -912,6 +967,9 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
             int free = walk.definedFree[i];
             if(!walk.definedAgree[i]) {
                 warn += "  what defines it can't all be";
+            } else if(i < (int)walk.assembledOtherwise.size() && walk.assembledOtherwise[i]) {
+                warn += "  the moves arrive put together otherwise, as crossed: drive the "
+                        "move by a joint that doesn't turn back on the way";
             } else if(free > 0) {
                 warn += ssprintf("  %d degree%s of freedom not defined, as taught", free,
                                  free == 1 ? "" : "s");
@@ -952,27 +1010,39 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
             // default, or as chosen.
             const char *lock = g->PoseLocked(i) ? CHECK_TRUE : CHECK_FALSE;
             char lockColor = (g->PoseLockChosen(i) < 0) ? 'g' : 'l';
-            Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Lg%D%f[go]%E "
+            // And whether it's ticked, to be changed with the others ticked.
+            const char *tick = g->PoseTicked(i) ? CHECK_TRUE : CHECK_FALSE;
+            Printf(false, "%Bp %Fl%Ly%D%f%s%E%s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E "
+                          "%Fl%Lg%D%f[go]%E "
                           "%Fl%Le%D%f%s%E %Fl%Li%D%f[insert after]%E %Fl%Lx%D%f[delete]%E "
                           "%Fp%Lk%D%f%s lock%E"
                           "  %Fp%Lr%D%f%s%E%Fl%Lw%D%f%s%E%Fg%s%E%Fm%s%E",
-                   (i & 1) ? 'd' : 'a', at, link, &ScreenPoseInfo, Group::PoseName(i),
+                   (i & 1) ? 'd' : 'a', link, &ScreenPoseTick, tick, at, link, &ScreenPoseInfo,
+                   Group::PoseName(i),
                    named(i).c_str(),
                    link, &ScreenPoseTeach, link, &ScreenPoseGo, link, &ScreenPoseEdit, edit,
                    link, &ScreenPoseInsert, link, &ScreenPoseDelete,
                    lockColor, link, &ScreenPoseLock, lock,
                    chosen ? 'i' : 'l', link, &ScreenPoseGo, info.c_str(),
                    link, &ScreenPoseChangeTime, time.c_str(), how.c_str(), warn.c_str());
-            // And its pins, each to let go of; red, if it last stopped a push.
+            // And its pins, each to let go of; red, if it last stopped a push,
+            // or with the group at its pose, it isn't where it's pinned.
             const auto &blocked = SS.prodBlocked;
+            int there = g->PoseHere();
             for(size_t p = 0; p < g->posePins.size(); p++) {
                 if(g->PoseIndexOfId(g->posePins[p].poseId) != i) continue;
                 bool stops = blocked.group == hg && std::find(blocked.pins.begin(),
                                  blocked.pins.end(), (int)p) != blocked.pins.end();
-                Printf(false, "%Bp      %Fppinned%E %s %Fl%Lu%D%f[unpin]%E",
+                std::string how;
+                if(there >= 0 && g->PoseRoot(there) == g->PoseRoot(i) &&
+                   !SS.PinHeldNow(g, g->posePins[p], &how)) {
+                    how = "  " + how;
+                    stops = true;
+                }
+                Printf(false, "%Bp      %Fppinned%E %s %Fl%Lu%D%f[unpin]%E%Fx%s%E",
                        (i & 1) ? 'd' : 'a', stops ? 'x' : 'd',
                        SS.PosePinName(g->posePins[p]).c_str(), PinLink(hg, (int)p),
-                       &ScreenPoseUnpin);
+                       &ScreenPoseUnpin, how.c_str());
             }
         } else if(g->poseMode) {
             Printf(false, "%Bp  %s%Fl%Lo%D%f%c%E%Fd%s%E  %Fl%Lt%D%f[teach]%E %Fl%Le%D%f%s%E "
@@ -1056,7 +1126,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
 void TextWindow::ScreenEditConstraintValue(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || c->ActsAsReference()) return;
+    if(!c || (c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c))) return;
 
     // The value starts after the three columns of indentation.
     SS.TW.ShowEditControl(3, c->EditValueString());
@@ -1341,11 +1411,13 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                // What drives the move is highlighted, as it is in the sketch.
                driving ? 'i' : ((a & 1) ? 'd' : 'a'),
                // The value; a driving one can be edited, a reference one is
-               // only measured, so clicking it just selects the constraint.
+               // only measured, so clicking it just selects the constraint;
+               // unless at a pose, where what drives it is changed for it.
                (c.PastLimits() != 0) ? 'x' : (measures ? 'g' : 'l'),
                c.h.v,
-               measures ? (&TextWindow::ScreenSelectConstraint)
-                        : (&TextWindow::ScreenEditConstraintValue),
+               (measures && !c.JogsDrivers() && !SS.AppliesAtTickedPoses(&c))
+                   ? (&TextWindow::ScreenSelectConstraint)
+                   : (&TextWindow::ScreenEditConstraintValue),
                (&TextWindow::ScreenHoverConstraint),
                value.c_str(), valuePad.c_str(),
                // Step it down or up.
@@ -1625,6 +1697,25 @@ void TextWindow::ScreenDeleteGroup(int link, uint32_t v) {
     // group if it was removed.
     SS.GW.ClearSuper();
 }
+// Duplicated, with the suffix typed, as _2 at first, where the link is.
+void TextWindow::ScreenDuplicateGroup(int link, uint32_t v) {
+    hGroup hg = { v };
+    if(hg == Group::HGROUP_REFERENCES || !SK.group.FindByIdNoOops(hg)) return;
+    int row = SS.TW.hoveredRow, col = SS.TW.hoveredCol;
+    for(int r = 0; r < SS.TW.rows; r++) {
+        for(int c = 0; c < MAX_COLS; c++) {
+            if(SS.TW.meta[r][c].f != &TextWindow::ScreenDuplicateGroup) continue;
+            row = r;
+            col = c;
+            r = SS.TW.rows;
+            break;
+        }
+    }
+    if(row < 0) return;
+    SS.TW.ShowEditControl(col, SS.DuplicateSuffix(hg), SS.TW.top[row]);
+    SS.TW.edit.meaning = Edit::GROUP_DUPLICATE;
+    SS.TW.edit.group = hg;
+}
 void TextWindow::ShowGroupInfo() {
     Group *g = SK.GetGroup(shown.group);
     const char *s = "???";
@@ -1633,9 +1724,10 @@ void TextWindow::ShowGroupInfo() {
         Printf(true, "%FtGROUP  %E%s", g->DescriptionString().c_str());
         goto list_items;
     } else {
-        Printf(true, "%FtGROUP  %E%s [%Fl%Ll%D%frename%E/%Fl%Ll%D%fdel%E]",
+        Printf(true, "%FtGROUP  %E%s [%Fl%Ll%D%frename%E/%Fl%Ll%D%fdup%E/%Fl%Ll%D%fdel%E]",
             g->DescriptionString().c_str(),
             g->h.v, &TextWindow::ScreenChangeGroupName,
+            g->h.v, &TextWindow::ScreenDuplicateGroup,
             g->h.v, &TextWindow::ScreenDeleteGroup);
     }
 
@@ -2185,6 +2277,14 @@ void TextWindow::EditControlDone(std::string s) {
                 g->name = s;
             }
             break;
+
+        case Edit::GROUP_DUPLICATE: {
+            size_t first = s.find_first_not_of(" 	"), last = s.find_last_not_of(" 	");
+            std::string suffix =
+                (first == std::string::npos) ? "" : s.substr(first, last - first + 1);
+            SS.DuplicateGroup(edit.group, suffix);
+            break;
+        }
 
         case Edit::GROUP_SCALE:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {

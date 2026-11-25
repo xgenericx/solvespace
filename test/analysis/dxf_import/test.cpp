@@ -188,6 +188,52 @@ TEST_CASE(rigid_drawing) {
     RemoveFile(path);
 }
 
+// A rigid drawing's line given a style of its own: drawn in it, through undo
+// and saving and loading; and with that style deleted, in its own again, the
+// style not made again for it.
+TEST_CASE(rigid_drawing_line_styled) {
+    Platform::Path path = helper->GetAssetPath(__FILE__, "styled.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(2)));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    ImportDxf(path, /*rigid=*/true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hGroup hg = SS.GW.activeGroup;
+    hEntity line = {}, other = {};
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || e.type != Entity::Type::LINE_SEGMENT) continue;
+        (line.v ? other : line) = e.h;
+    }
+    CHECK_TRUE(line.v && other.v);
+    hStyle own = Style::ForEntity(line);
+
+    uint32_t hs = Style::CreateCustomStyle(/*rememberForUndo=*/false);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(line);
+    Style::AssignSelectionToStyle(hs);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Style::ForEntity(line).v == hs);
+    CHECK_TRUE(Style::ForEntity(other).v == own.v);
+    SS.UndoUndo();
+    CHECK_TRUE(Style::ForEntity(line).v == own.v);
+    SS.UndoRedo();
+    CHECK_TRUE(Style::ForEntity(line).v == hs);
+
+    Platform::Path linked = SK.GetGroup(hg)->linkFile;
+    Platform::Path saved = helper->GetAssetPath(__FILE__, "styled.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(saved));
+    CHECK_TRUE(SS.LoadFromFile(saved));
+    SS.AfterNewFile();
+    CHECK_TRUE(Style::ForEntity(line).v == hs);
+
+    TextWindow::ScreenDeleteStyle(0, hs);
+    CHECK_TRUE(Style::ForEntity(line).v == own.v);
+    CHECK_TRUE(SK.style.FindByIdNoOops(hStyle{ hs }) == NULL);
+    RemoveFile(saved);
+    RemoveFile(linked);
+    RemoveFile(path);
+}
+
 // A drawing of more lines than a sketch can have requests for, imported as a
 // rigid drawing: put by as it's read, with each point made once, however many
 // lines meet there; and of more entities than one group's handles hold, so
@@ -1039,4 +1085,51 @@ TEST_CASE(rigid_drawing_given) {
     CHECK_TRUE(SK.GetGroup(hg)->IsSolvedOkay());
     RemoveFile(saved);
     RemoveFile(drawing);
+}
+
+// A rigid drawing duplicated, of two groups' worth of handles: a group just
+// after it, linked to the same file, its entities each its own, numbered as
+// the drawing's are, from its own handle, where the drawing's are; a line
+// styled in the drawing styled in the copy. Undone, gone.
+TEST_CASE(rigid_drawing_duplicated) {
+    const int N = 148;
+    Platform::Path path = helper->GetAssetPath(__FILE__, "duplicated.dxf", "out");
+    CHECK_TRUE(WriteFile(path, GridDxf(N)));
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    ImportDxf(path, /*rigid=*/true);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SK.GetGroup(hg)->EntityBlocks() == 2);
+    hEntity far = DrawnAt(hg, Vector::From(N, N, 0)), line = {};
+    for(const Entity &e : SK.entity) {
+        if(e.group == hg && e.type == Entity::Type::LINE_SEGMENT) line = e.h;
+    }
+    uint32_t hs = Style::CreateCustomStyle(/*rememberForUndo=*/false);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(line);
+    Style::AssignSelectionToStyle(hs);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    int groups = SK.group.n, entities = 0;
+    for(const Entity &e : SK.entity) entities += (e.group == hg);
+
+    hGroup dup = SS.DuplicateGroup(hg, "_2");
+    CHECK_TRUE(dup.v != 0 && SS.GW.activeGroup == dup);
+    Group *g = SK.GetGroup(dup);
+    CHECK_TRUE(g->type == Group::Type::LINKED && g->fixedDrawing && g->EntityBlocks() == 2);
+    CHECK_TRUE(g->IsSolvedOkay() && g->solved.dof == 3);
+    int copied = 0;
+    for(const Entity &e : SK.entity) copied += (e.group == dup);
+    CHECK_TRUE(copied == entities);
+    uint32_t by = (dup.v - hg.v) << 16;
+    hEntity farCopy = { far.v + by }, lineCopy = { line.v + by };
+    CHECK_TRUE(SK.GetEntity(farCopy)->group == dup);
+    CHECK_TRUE(At(farCopy).Equals(At(far)));
+    CHECK_TRUE(Style::ForEntity(lineCopy).v == hs);
+
+    SS.UndoUndo();
+    CHECK_TRUE(SK.group.n == groups && !SK.group.FindByIdNoOops(dup));
+    CHECK_TRUE(Style::ForEntity(line).v == hs);
+    RemoveFile(SK.GetGroup(hg)->linkFile);
+    RemoveFile(path);
 }

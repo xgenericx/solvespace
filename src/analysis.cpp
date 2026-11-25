@@ -3,11 +3,68 @@
 // with a page that shows it all. Of each set, the sketch at each pose, as it's
 // viewed, with the values of the dimensions that have aliases, which are
 // tabled too; the paths previewed, as an image and as a drawing; the
-// trajectory and its plots; and what's wrong along its moves.
+// trajectory and its plots; a video of its moves; and what's wrong along them.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "video.h"
 
 namespace SolveSpace {
+
+namespace {
+// Each frame, as rendered, bottom up, put the right way up as the encoder
+// takes it: blue, green, red and one unused, cropped to the video's size, or
+// filled out in black.
+class Mp4VideoWriter : public VideoWriter {
+public:
+    Mp4::Writer         *writer = NULL;
+    unsigned             width = 0, height = 0;
+    std::vector<uint8_t> pixels;
+
+    bool Add(const Pixmap &frame) override {
+        if(!writer) return false;
+        std::fill(pixels.begin(), pixels.end(), 0);
+        size_t w = std::min((size_t)width, frame.width), h = std::min((size_t)height, frame.height);
+        size_t px = (frame.format == Pixmap::Format::RGBA ||
+                     frame.format == Pixmap::Format::BGRA) ? 4 : 3;
+        bool bgr = (frame.format == Pixmap::Format::BGRA || frame.format == Pixmap::Format::BGR);
+        for(size_t y = 0; y < h; y++) {
+            const uint8_t *from = &frame.data[frame.stride * (frame.height - 1 - y)];
+            uint8_t *row = &pixels[y * width * 4];
+            for(size_t x = 0; x < w; x++) {
+                const uint8_t *p = from + x * px;
+                row[4 * x + 0] = bgr ? p[0] : p[2];
+                row[4 * x + 1] = p[1];
+                row[4 * x + 2] = bgr ? p[2] : p[0];
+                row[4 * x + 3] = 255;
+            }
+        }
+        return Mp4::Add(writer, pixels.data());
+    }
+    bool Finish() override {
+        bool ok = Mp4::Finish(writer);
+        writer = NULL;
+        return ok;
+    }
+    ~Mp4VideoWriter() override { Mp4::Close(writer); }
+};
+}
+
+std::unique_ptr<VideoWriter> VideoWriter::Open(const Platform::Path &path, size_t width,
+                                               size_t height, int fps, std::string *why) {
+    std::unique_ptr<Mp4VideoWriter> v(new Mp4VideoWriter());
+    // Of an even size, as H.264 needs.
+    v->width  = (unsigned)width & ~1u;
+    v->height = (unsigned)height & ~1u;
+#if defined(WIN32)
+    std::wstring wide = Platform::Widen(path.raw);
+#else
+    std::wstring wide;
+#endif
+    v->writer = Mp4::Open(wide, v->width, v->height, fps, why);
+    if(!v->writer) return nullptr;
+    v->pixels.assign((size_t)v->width * v->height * 4, 0);
+    return std::move(v);
+}
 
 std::shared_ptr<Pixmap> SolveSpaceUI::RenderView() {
     Camera camera = GW.GetCamera();
@@ -29,6 +86,67 @@ std::shared_ptr<Pixmap> SolveSpaceUI::RenderView() {
     std::shared_ptr<Pixmap> frame = canvas.ReadFrame();
     canvas.Clear();
     return frame;
+}
+
+// The group's moves played through in time, from the first pose to the last,
+// as they play, each frame rendered as the view is: captioned with the motion
+// set, the drive set, the time, and the move it's in. Written as a video, at
+// analysisVideoFps; or kept as frames, if a test asks. Told how far it's got,
+// from 0 to 1; and nothing, if it's made, or why not.
+std::string SolveSpaceUI::ExportMovesVideo(hGroup hg, const Platform::Path &path,
+                                           const std::string &setName,
+                                           const std::string &driven,
+                                           const std::function<void(double)> &progressed) {
+    if(!PoseTimingReady(hg)) return "the moves aren't timed";
+    double total = PoseTimelineLength(hg);
+    int fps = std::max(1, analysisVideoFps);
+    if(!(total > 0)) return "the moves take no time";
+    int frames = (int)ceil(total * fps - 1e-9) + 1;
+    Camera camera = GW.GetCamera();
+    std::unique_ptr<VideoWriter> video;
+    if(!analysisVideoFrames) {
+        std::string why;
+        video = VideoWriter::Open(path, (size_t)camera.width, (size_t)camera.height, fps, &why);
+        if(!video) return why;
+    }
+    std::vector<std::string> captionWas = GW.caption;
+    // Solved as playing solves, the same but sooner.
+    const bool byAD = sys.jacobianByAD, byRigid = sys.placeByRigid;
+    sys.jacobianByAD = true;
+    sys.placeByRigid = poseWalk.byRigid;
+    std::string why;
+    for(int f = 0; f < frames; f++) {
+        double t = std::min(total, (double)f / fps);
+        if(!MovePoseToTime(hg, t)) {
+            why = ssprintf("at %.3f s, where the sketch can't be solved", t);
+            break;
+        }
+        Group *g = SK.GetGroup(hg);
+        double s = g->poseS;
+        int n = g->PoseCount();
+        std::string move = (s >= n - 1 - 1e-9) ? "at " + g->PoseTitle(n - 1)
+                                                : g->PoseMoveName(g->PoseSegment(s));
+        GW.caption = { setName + "  -  " + ssprintf("%.2f s", t) + ", " + move };
+        if(!driven.empty()) GW.caption.push_back("driven by " + driven);
+        std::shared_ptr<Pixmap> frame = RenderView();
+        // The first also as a picture beside it, to show till it's played.
+        if(f == 0 && !analysisVideoFrames) frame->WritePng(path.WithExtension("png"), true);
+        if(analysisVideoFrames) {
+            analysisVideoFrames->push_back(frame);
+        } else if(!video->Add(*frame)) {
+            why = ssprintf("the video couldn't be written, at %.3f s", t);
+            break;
+        }
+        if(progressed && (f % 10 == 0 || f == frames - 1)) progressed((double)(f + 1) / frames);
+    }
+    sys.jacobianByAD = byAD;
+    sys.placeByRigid = byRigid;
+    StopPoseBlend(hg);
+    GW.caption = captionWas;
+    if(video && !video->Finish() && why.empty()) why = "the video couldn't be finished";
+    video.reset();
+    if(!why.empty() && !analysisVideoFrames) Platform::RemoveFile(path);
+    return why;
 }
 
 void SolveSpaceUI::ShowProgress(const std::string &what, double done) {
@@ -201,6 +319,31 @@ std::string CsvOf(const std::string &text) {
     return quoted + "\"";
 }
 
+// Which drive set drives the group's moves, by name: the one, if it drives
+// them all; or move by move, as "A to B" and the set's name, if not. Nothing,
+// with no drive sets; and none drives a move whose dimensions are all free,
+// nor one driven by some of more than one set.
+std::string DrivenBy(const Group *g) {
+    if(g->driveSets.empty()) return "";
+    auto nameOf = [&](int k) {
+        return k > 0 ? g->DriveSetName(k - 1) : k == 0 ? std::string("the free set")
+                                                       : std::string("no one drive set");
+    };
+    int n = g->PoseCount();
+    std::vector<int> sets;
+    for(int to = 1; to < n; to++) sets.push_back(g->MoveDriveSet(to));
+    if(sets.empty()) return "";
+    bool same = true;
+    for(int k : sets) same = same && k == sets[0];
+    if(same) return nameOf(sets[0]);
+    std::string each;
+    for(int to = 1; to < n; to++) {
+        each += ssprintf("%s%s to %s: %s", to > 1 ? "; " : "", g->PoseTitle(to - 1).c_str(),
+                         g->PoseTitle(to).c_str(), nameOf(sets[to - 1]).c_str());
+    }
+    return each;
+}
+
 // What one set came to, for the page.
 struct SetExported {
     std::string                           name, folder;
@@ -212,6 +355,10 @@ struct SetExported {
     // Of each obstacle, its nearest body, how near, when, its clearance and
     // goal, as the page tables them.
     std::vector<std::vector<std::string>> clearances;
+    // Which drive set drives the moves: its name, if one drives them all, or
+    // of each move, by its poses, if not; or nothing, with no drive sets.
+    std::string                           driven;
+    bool                                  video;
 };
 
 }
@@ -225,6 +372,15 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
     Platform::Path folder = page.Parent();
     int sets = g->MotionSetCount(), own = g->motionSets.empty() ? 0 : g->activeMotionSet;
     double ownS = g->poseS;
+    // Of the motion sets, those not left out of it.
+    std::vector<int> chosen;
+    for(int i = 0; i < sets; i++) {
+        if(i >= (int)g->motionSets.size() || !g->motionSets[i].leftOut) chosen.push_back(i);
+    }
+    if(chosen.empty()) {
+        Error(_("Every motion set is left out of the analysis; tick at least one to export."));
+        return false;
+    }
     // Nothing chosen or under the mouse in the images; and the paths previewed,
     // of the points followed, if they weren't already.
     GW.ClearSelection();
@@ -240,14 +396,17 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
     std::vector<SetExported> done;
     // How far it's got: each set an equal share, and of that, each step, of
     // walking its moves, an image at each pose, then the paths, the drawing
-    // of them, and the trajectory.
-    auto step = [&](int i, int k, int of, const std::string &what) {
+    // of them, the trajectory, and the video.
+    int at = 0;
+    auto step = [&](int i, double k, int of, const std::string &what) {
         std::string name = SK.GetGroup(hg)->MotionSetName(i);
-        ShowProgress(ssprintf("Exporting the analysis: set %d of %d, %s: %s", i + 1, sets,
+        int count = (int)chosen.size();
+        ShowProgress(ssprintf("Exporting the analysis: set %d of %d, %s: %s", at + 1, count,
                               name.c_str(), what.c_str()),
-                     (i + (double)k / std::max(1, of)) / sets);
+                     (at + (double)k / std::max(1, of)) / count);
     };
-    for(int i = 0; i < sets; i++) {
+    for(; at < (int)chosen.size(); at++) {
+        int i = chosen[at];
         step(i, 0, 1, "walking its moves");
         if(sets > 1) SwitchMotionSet(hg, i, /*rememberForUndo=*/false);
         UpdatePoseWalk();
@@ -267,6 +426,7 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
             continue;
         }
         set.warnings = PoseWalkWarnings(hg);
+        set.driven = DrivenBy(g);
         std::vector<hConstraint> dims = AliasedDimensions(hg);
         std::vector<std::string> units(dims.size());
         for(hConstraint hc : dims) set.dims.push_back(SK.GetConstraint(hc)->alias);
@@ -279,7 +439,7 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         posePreview.frames.clear();
         posePreview.blendPaths.clear();
         poseEnvelope.shown = false;
-        int n = g->PoseCount(), steps = 1 + n + 3;
+        int n = g->PoseCount(), steps = 1 + n + 4;
         for(int j = 0; j < n; j++) {
             step(i, 1 + j, steps, ssprintf("pose %c", Group::PoseName(j)));
             MovePoseTo(hg, j);
@@ -370,6 +530,7 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         MovePoseTo(hg, 0);
         GW.caption = { set.name + "  -  the paths previewed, " + g->PoseTitle(0) + " to " +
                        g->PoseTitle(n - 1) };
+        if(!set.driven.empty()) GW.caption.push_back("driven by " + set.driven);
         RenderView()->WritePng(dir.Join("paths.png"), /*flip=*/true);
         GW.caption.clear();
         step(i, 2 + n, steps, "the paths, as a drawing");
@@ -387,6 +548,19 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
                          ExportPoseTrajectory(hg, dir.Join("trajectory.csv"),
                                               dir.Join("trajectory.svg"));
         if(!set.trajectory) set.warnings.push_back("no trajectory: the moves don't make one");
+
+        // And a video of the moves, played in time, as viewed, and as the
+        // paths are previewed; each frame captioned with when it is, and in
+        // which move.
+        if(analysisVideo) {
+            step(i, 4 + n, steps, "the video");
+            std::string whyNot = ExportMovesVideo(hg, dir.Join("moves.mp4"), set.name,
+                                                  set.driven, [&](double done) {
+                step(i, 4 + n + done, steps, "the video");
+            });
+            set.video = whyNot.empty();
+            if(!set.video) set.warnings.push_back("no video: " + whyNot);
+        }
         std::string warnings;
         for(const std::string &w : set.warnings) warnings += w + "\n";
         if(warnings.empty()) warnings = "nothing wrong along the moves\n";
@@ -415,6 +589,7 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         "body { font-family: sans-serif; margin: 2em; }\n"
         "figure { display: inline-block; margin: 0 1em 1em 0; }\n"
         "figure img { max-width: 480px; border: 1px solid #ccc; }\n"
+        "figure video { max-width: 960px; border: 1px solid #ccc; }\n"
         "table { border-collapse: collapse; margin: 1em 0; }\n"
         "td, th { border: 1px solid #ccc; padding: .2em .6em; text-align: right; }\n"
         "th:first-child, td:first-child { text-align: left; }\n"
@@ -424,9 +599,17 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         html += "<li><a href=\"#" + LinkOf(set.folder) + "\">" + HtmlOf(set.name) + "</a></li>\n";
     }
     html += "</ul>\n";
+    // And those left out, named, so it's plain they weren't forgotten.
+    std::string leftOut;
+    for(int i = 0; i < sets; i++) {
+        if(std::find(chosen.begin(), chosen.end(), i) != chosen.end()) continue;
+        leftOut += (leftOut.empty() ? "" : ", ") + HtmlOf(SK.GetGroup(hg)->MotionSetName(i));
+    }
+    if(!leftOut.empty()) html += "<p>Left out: " + leftOut + ".</p>\n";
     for(const SetExported &set : done) {
         std::string dir = LinkOf(set.folder) + "/";
         html += "<h2 id=\"" + LinkOf(set.folder) + "\">" + HtmlOf(set.name) + "</h2>\n";
+        if(!set.driven.empty()) html += "<p>Driven by " + HtmlOf(set.driven) + ".</p>\n";
         for(size_t j = 0; j < set.images.size(); j++) {
             html += "<figure><img src=\"" + dir + LinkOf(set.images[j]) + "\" alt=\"" +
                     HtmlOf(set.poses[j]) + "\"><figcaption>" + HtmlOf(set.poses[j]) +
@@ -447,6 +630,15 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
             html += "<figure><a href=\"" + dir + "paths.svg\"><img src=\"" + dir +
                     "paths.png\" alt=\"the paths\"></a><figcaption>the paths previewed "
                     "(<a href=\"" + dir + "paths.svg\">as a drawing</a>)</figcaption></figure>\n";
+        }
+        // Loaded only as it's played, its first frame shown till then: a
+        // browser decodes only so many videos at once, and past that, those
+        // loaded first, when the page opens, are shown broken.
+        if(set.video) {
+            html += "<figure><video controls loop preload=\"none\" poster=\"" + dir +
+                    "moves.png\" src=\"" + dir + "moves.mp4\"></video>"
+                    "<figcaption>the moves, played in time (<a href=\"" + dir +
+                    "moves.mp4\">the video</a>)</figcaption></figure>\n";
         }
         if(!set.clearances.empty()) {
             html += "<table><tr><th>obstacle</th><th>nearest</th><th>least</th><th>when</th>"

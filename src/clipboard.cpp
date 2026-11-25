@@ -69,6 +69,8 @@ void GraphicsWindow::DeleteSelection() {
 
     // A rigid body, all of it, by its label.
     Constraint::TagWholeRigidBodies();
+    // And the overlap rules of whatever of it they keep apart, or inside.
+    SS.TagOverlapRulesOfDeleted();
     SK.constraint.RemoveTagged();
     // Note that this regenerates and clears the selection, to avoid
     // lingering references to the just-deleted items.

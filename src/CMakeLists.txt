@@ -164,7 +164,10 @@ if(ENABLE_GUI OR ENABLE_CLI)
         pins.cpp
         obstacle.cpp
         clearance.cpp
+        video.cpp
         flips.cpp
+        jog.cpp
+        duplicate.cpp
         drivers.cpp
         motiontabs.cpp
         motionsets.cpp

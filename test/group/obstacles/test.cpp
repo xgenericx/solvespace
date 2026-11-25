@@ -2104,7 +2104,7 @@ TEST_CASE(clearances_exported) {
     CHECK_TRUE(html.find("clearances.csv\">clearances</a>") != std::string::npos);
     for(const char *file : { "pose A.png", "pose B.png", "pose C.png", "dimensions.csv",
                              "clearances.csv", "paths.png", "paths.svg", "trajectory.csv",
-                             "trajectory.svg", "warnings.txt" }) {
+                             "trajectory.svg", "warnings.txt", "moves.mp4" }) {
         Platform::RemoveFile(dir.Join(file));
     }
     Platform::RemoveEmptyDirectory(dir);

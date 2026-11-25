@@ -44,6 +44,9 @@ struct Joined {
     std::vector<std::vector<int>>       adj;
     int                                 ground;
     double                              size;
+    // Whether the dimensions taught at the poses join nothing, as those
+    // that a mirror of the poses changes, rather than holds.
+    bool                                posedJoinNothing = false;
 
     int Places() const { return (int)at.size(); }
     int PlaceOf(hEntity hp) const {
@@ -128,6 +131,7 @@ bool Joined::Build(hGroup h, const char **why) {
     std::vector<Of> ofConstraints;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || c.type == Constraint::Type::COMMENT || c.ActsAsReference()) continue;
+        if(posedJoinNothing && c.poseTaught != 0) continue;
         // An overlap rule holds nothing where it is, only apart, or inside,
         // as against a stop; so a flip keeps it, or breaks it, as it's shown.
         if(c.IsOverlapRule()) continue;
@@ -970,6 +974,741 @@ bool SolveSpaceUI::StepBranchArrangement(int direction) {
     while(which < k && !(change & ((uint64_t)1 << which))) which++;
     if(which >= k) return false;
     return MakeBranchFlip(which);
+}
+
+//-----------------------------------------------------------------------------
+// The poses of the motion set mirrored across a line: their dimensions given
+// the values they'd measure, were what moves mirrored, and the group solved
+// with them at each pose, its bodies placed there as they are, none of them
+// mirrored. What moves is what hangs from the points on the line, cut there
+// from the rest, as an arm from its origin, or from that and its tip; or, with
+// nothing cut off, all that's the group's own, as everything on a carriage
+// mirrored across a line square to its track. The dimensions taught at the
+// poses hold nothing as it's found, as what's changed.
+//-----------------------------------------------------------------------------
+namespace {
+
+// Where the points would be, mirrored, to start each pose's solve from: each
+// rigid body, and each arc, turned instead, as near as it can be, since
+// mirrored it would be another shape; of one hung from two places or more, so
+// that those are where mirrored they'd be, and of one hung from just one, so
+// that it points the mirrored way, from it to its middle. And which places
+// are where the mirror has to put them: the joints.
+void MirroredStart(const Joined &J, Vector A, Vector B, const std::vector<char> &in,
+                   const std::vector<char> &hinge,
+                   std::vector<std::pair<hParam, double>> *params, std::vector<int> *checked) {
+    params->clear();
+    checked->clear();
+    std::map<int, Vector> to;
+    for(int x = 0; x < J.ground; x++) {
+        if(in[x]) to[x] = MirroredAcross(J.Where(x), A, B);
+    }
+    auto placesOf = [&](const std::vector<hEntity> &points) {
+        std::vector<int> places;
+        for(hEntity hp : points) {
+            int x = J.PlaceOf(hp);
+            if(x >= 0 && std::find(places.begin(), places.end(), x) == places.end()) {
+                places.push_back(x);
+            }
+        }
+        return places;
+    };
+    std::vector<std::vector<int>> units;
+    std::set<int> ofBodies;
+    for(const SolveSpaceUI::RigidBody &rb : SolveSpaceUI::RigidBodiesOf(J.hg)) {
+        units.push_back(placesOf(rb.points));
+        ofBodies.insert(units.back().begin(), units.back().end());
+    }
+    for(const Entity &e : SK.entity) {
+        if(e.group != J.hg || e.type != Entity::Type::ARC_OF_CIRCLE) continue;
+        std::vector<int> unit = placesOf({ e.point[0], e.point[1], e.point[2] });
+        bool inBody = true;
+        for(int x : unit) inBody = inBody && ofBodies.count(x);
+        if(!inBody) units.push_back(unit);
+    }
+    const double tol = 1e3 * J.Tolerance();
+    for(const std::vector<int> &unit : units) {
+        bool moves = false;
+        for(int x : unit) moves = moves || in[x];
+        if(!moves) continue;
+        std::set<int> of(unit.begin(), unit.end());
+        std::vector<int> joined;
+        for(int x : unit) {
+            bool isJoined = hinge[x] || !in[x];
+            for(int j : J.adj[x]) {
+                for(int y : J.adj[j]) isJoined = isJoined || !of.count(y);
+            }
+            if(isJoined) joined.push_back(x);
+        }
+        // Turned, never mirrored, as near as it can be to where each place it
+        // hangs from has to go: mirrored, if it's of what's mirrored, else
+        // where it is; and, hung from just one, its middle mirrored too, so
+        // that it points the mirrored way. The turn that does that best, by
+        // least squares, about the middles of where they are and go.
+        std::vector<std::pair<Vector, Vector>> pairs;
+        for(int x : joined) pairs.push_back({ J.Where(x), in[x] ? to[x] : J.Where(x) });
+        if(joined.size() < 2) {
+            Vector middle = Vector::From(0, 0, 0);
+            for(int x : unit) middle = middle.Plus(J.Where(x));
+            middle = middle.ScaledBy(1.0 / unit.size());
+            pairs.push_back({ middle, MirroredAcross(middle, A, B) });
+        }
+        Vector from = Vector::From(0, 0, 0), onto = Vector::From(0, 0, 0);
+        for(const auto &pr : pairs) {
+            from = from.Plus(pr.first);
+            onto = onto.Plus(pr.second);
+        }
+        from = from.ScaledBy(1.0 / pairs.size());
+        onto = onto.ScaledBy(1.0 / pairs.size());
+        double sine = 0, cosine = 0;
+        for(const auto &pr : pairs) {
+            Vector a = pr.first.Minus(from), b = pr.second.Minus(onto);
+            sine += a.x * b.y - a.y * b.x;
+            cosine += a.x * b.x + a.y * b.y;
+        }
+        double turn = (fabs(sine) + fabs(cosine) > 0) ? atan2(sine, cosine) : 0;
+        double c = cos(turn), sn = sin(turn);
+        std::function<Vector(Vector)> turned = [from, onto, c, sn](Vector x) {
+            Vector d = x.Minus(from);
+            return onto.Plus(Vector::From(c * d.x - sn * d.y, sn * d.x + c * d.y, 0));
+        };
+        for(int x : unit) {
+            if(in[x]) to[x] = turned(J.Where(x));
+        }
+    }
+    // The joints: places of two lines, bodies or arcs, or of none, each line
+    // of a body as the body.
+    std::map<int, int> of;
+    std::set<uint32_t> inBodies;
+    for(const SolveSpaceUI::RigidBody &rb : SolveSpaceUI::RigidBodiesOf(J.hg)) {
+        for(hEntity hp : rb.points) inBodies.insert(hp.v);
+    }
+    for(const std::vector<int> &unit : units) {
+        for(int x : unit) of[x]++;
+    }
+    for(const Entity &e : SK.entity) {
+        if(e.group != J.hg || e.type != Entity::Type::LINE_SEGMENT) continue;
+        if(inBodies.count(e.point[0].v) && inBodies.count(e.point[1].v)) continue;
+        for(hEntity hp : { e.point[0], e.point[1] }) {
+            int x = J.PlaceOf(hp);
+            if(x >= 0) of[x]++;
+        }
+    }
+    for(const auto &kv : to) {
+        if(of[kv.first] != 1) checked->push_back(kv.first);
+        for(hEntity hp : J.at[kv.first]) {
+            Entity *e = SK.GetEntity(hp);
+            if(e->group != J.hg || e->type != Entity::Type::POINT_IN_2D) continue;
+            params->push_back({ e->param[0], kv.second.x });
+            params->push_back({ e->param[1], kv.second.y });
+        }
+    }
+}
+
+// A dimension's value as it's shown.
+std::string ValueText(const Constraint &c, double v) {
+    if(c.type == Constraint::Type::ANGLE) return SS.DegreeToString(v) + "°";
+    if(c.ValueIsDistance()) return SS.MmToString(v, true);
+    return ssprintf("%.6g", v);
+}
+
+// Which places are held where they are with the dimensions taught at the
+// poses let go of, as those that a mirror changes: by being of another group,
+// dragged there, or placed by what else holds them, as a track's ends by its
+// own lengths; so they're the ground's, and never mirrored.
+std::vector<char> FixedPlaces(const Joined &J) {
+    std::vector<char> fixed(J.ground + 1, 0);
+    fixed[J.ground] = 1;
+    std::vector<Constraint *> released;
+    for(Constraint &c : SK.constraint) {
+        if(c.group != J.hg || !c.poseTaught || !c.HasLabel() || c.reference) continue;
+        c.reference = true;
+        released.push_back(&c);
+    }
+    // Out of pose mode for it, where what's a reference only measures, and
+    // what drives is as its own value, not as the moves have it.
+    Group *g = SK.GetGroup(J.hg);
+    int mode = g->poseMode;
+    g->poseMode = 0;
+    Locks locks;
+    locks.Find(J.hg, {});
+    SK.GetGroup(J.hg)->poseMode = mode;
+    for(Constraint *c : released) c->reference = false;
+    // Of the ways the parameters can go that the equations leave free, as
+    // many as the freedoms: a parameter held is in none of them.
+    int freedoms = locks.n - locks.rank;
+    Eigen::MatrixXd free;
+    if(locks.rank > 0 && freedoms > 0) {
+        Eigen::MatrixXd last = Eigen::MatrixXd::Zero(locks.n, freedoms);
+        for(int k = 0; k < freedoms; k++) last(locks.rank + k, k) = 1;
+        free = locks.qr.matrixQ() * last;
+    }
+    for(int x = 0; x < J.ground; x++) {
+        if(J.held[x]) {
+            fixed[x] = 1;
+            continue;
+        }
+        bool all = true;
+        for(hEntity hp : J.at[x]) {
+            Entity *e = SK.GetEntity(hp);
+            if(e->group != J.hg || e->type != Entity::Type::POINT_IN_2D) continue;
+            for(hParam p : { e->param[0], e->param[1] }) {
+                auto i = locks.column.find(p.v);
+                // Not solved for, so held as it is.
+                if(i == locks.column.end() || freedoms <= 0) continue;
+                if(locks.rank == 0 || free.row(i->second).norm() > 1e-6) all = false;
+            }
+        }
+        fixed[x] = all;
+    }
+    return fixed;
+}
+
+}
+
+bool SolveSpaceUI::MirrorMotionSet(hGroup hg, hEntity hl, std::string *report) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || hg != GW.activeGroup || !g->PoseModeActive()) {
+        *report = _("Turn on pose mode, with at least two poses, to mirror the motion set.");
+        return false;
+    }
+    Entity *line = SK.entity.FindByIdNoOops(hl);
+    if(!line || line->type != Entity::Type::LINE_SEGMENT) {
+        *report = _("Select one line, of any group, to mirror the motion set across.");
+        return false;
+    }
+    StopPosePlay();
+    StopPoseBlend(hg);
+    g = SK.GetGroup(hg);
+    const int n = g->PoseCount();
+    const double sWas = g->poseS;
+    const int editingWas = g->poseEditing;
+
+    // The graph of what's joined to what, but by the dimensions that are
+    // changed.
+    Joined J;
+    J.posedJoinNothing = true;
+    const char *notBuilt = NULL;
+    if(!J.Build(hg, &notBuilt)) {
+        *report = notBuilt;
+        return false;
+    }
+    const std::vector<char> fixed = FixedPlaces(J);
+    UndoRemember();
+    // Refused, with everything as it was: which a mirror never should be,
+    // across a line it can be made across.
+    auto refuse = [&](const std::string &why) {
+        PopOntoCurrentFrom(&undo);
+        UndoEnableMenus();
+        *report = why;
+        return false;
+    };
+    auto inPlane = [&](Vector p) {
+        Vector d = p.Minus(J.origin);
+        return Vector::From(d.Dot(J.u), d.Dot(J.v), 0);
+    };
+    // At a pose, as it was taught there, or found by the moves to it.
+    auto putAtPose = [&](int i, const Group::Config *config) {
+        Group *gi = SK.GetGroup(hg);
+        if(config && !config->empty()) Group::PutConfig(*config);
+        gi->poseEditing = 0;
+        gi->poseBlendAt = 0;
+        gi->poseS = i;
+        bool held = poseWalk.hold;
+        poseWalk.hold = true;
+        MarkGroupDirty(hg);
+        GenerateAll();
+        poseWalk.hold = held;
+        return SK.GetGroup(hg)->IsSolvedOkay();
+    };
+
+    // On the line, as a joint is, or where the mirror puts it: as nearly as
+    // the sketch is solved.
+    const double tol = std::max(10 * J.Tolerance(), 1e-6);
+    // Each line's places, and each rigid body's.
+    std::vector<std::set<int>> units;
+    for(const Entity &e : SK.entity) {
+        if(e.group != hg || ConstraintBase::CurvePoints(&e) < 2) continue;
+        std::set<int> unit;
+        for(int k = 0; k < ConstraintBase::CurvePoints(&e); k++) unit.insert(J.PlaceOf(e.point[k]));
+        units.push_back(unit);
+    }
+    for(const RigidBody &rb : RigidBodiesOf(hg)) {
+        std::set<int> unit;
+        for(hEntity hp : rb.points) unit.insert(J.PlaceOf(hp));
+        units.push_back(unit);
+    }
+    // The points on the line at every pose, each a hinge: not those it passes
+    // through at only some, as an arm's elbow and wrist when it's folded flat
+    // along it, which the mirror leaves where they are, as it's mirrored.
+    std::vector<char> hinges(J.ground + 1, 1);
+    hinges[J.ground] = 0;
+    for(int i = 0; i < n; i++) {
+        g = SK.GetGroup(hg);
+        if(g->PoseRoot(i) != i) continue;
+        if(!putAtPose(i, &g->poseConfig[i])) {
+            return refuse(ssprintf(_("Pose %s can't be solved as it was taught, to be "
+                                     "mirrored; nothing was changed."),
+                                   SK.GetGroup(hg)->PoseTitle(i).c_str()));
+        }
+        line = SK.GetEntity(hl);
+        Vector A = inPlane(SK.GetEntity(line->point[0])->PointGetNum()),
+               B = inPlane(SK.GetEntity(line->point[1])->PointGetNum());
+        if(B.Minus(A).Magnitude() < tol) {
+            return refuse(_("The line to mirror across has no length."));
+        }
+        Vector d = B.Minus(A).WithMagnitude(1);
+        for(int x = 0; x < J.ground; x++) {
+            double off = fabs(J.Where(x).Minus(A).Dot(Vector::From(-d.y, d.x, 0)));
+            if(off > tol) hinges[x] = 0;
+        }
+    }
+    std::vector<char> in, hingeFirst;
+    std::map<uint32_t, std::vector<double>> values;
+    std::map<uint32_t, double> turn;
+    std::map<uint32_t, int> senses;
+    std::vector<Vector> lineA(n), lineB(n);
+    std::vector<std::vector<std::pair<hParam, double>>> starts(n);
+    std::vector<std::vector<int>> checked(n);
+    std::vector<std::map<int, Vector>> targets(n);
+    int mirroredDims = 0;
+    for(int i = 0; i < n; i++) {
+        g = SK.GetGroup(hg);
+        if(g->PoseRoot(i) != i) continue;
+        std::string title = g->PoseTitle(i);
+        if(!putAtPose(i, &g->poseConfig[i])) {
+            return refuse(ssprintf(_("Pose %s can't be solved as it was taught, to be "
+                                     "mirrored; nothing was changed."), title.c_str()));
+        }
+        g = SK.GetGroup(hg);
+        if(g->poseConfig[i].empty()) g->KeepConfig(&g->poseConfig[i]);
+        line = SK.GetEntity(hl);
+        Vector A = inPlane(SK.GetEntity(line->point[0])->PointGetNum()),
+               B = inPlane(SK.GetEntity(line->point[1])->PointGetNum());
+        if(B.Minus(A).Magnitude() < tol) {
+            return refuse(_("The line to mirror across has no length."));
+        }
+        lineA[i] = A;
+        lineB[i] = B;
+
+        // What's cut off from the ground by the hinges, and hangs from them.
+        // Or, with nothing, all that's the group's own.
+        const std::vector<char> &hinge = hinges;
+        std::vector<char> reached(J.adj.size(), 0);
+        std::vector<int> stack;
+        for(int x = 0; x <= J.ground; x++) {
+            if(!fixed[x] || hinge[x]) continue;
+            reached[x] = 1;
+            stack.push_back(x);
+        }
+        while(!stack.empty()) {
+            int k = stack.back();
+            stack.pop_back();
+            for(int m : J.adj[k]) {
+                if(reached[m] || (m < J.ground && hinge[m])) continue;
+                reached[m] = 1;
+                stack.push_back(m);
+            }
+        }
+        std::vector<char> here(J.ground + 1, 0);
+        for(int x = 0; x < J.ground; x++) {
+            if(!hinge[x]) continue;
+            // From each hinge, what isn't reached from the ground.
+            std::vector<int> from = { x };
+            std::vector<char> seen(J.adj.size(), 0);
+            seen[x] = 1;
+            while(!from.empty()) {
+                int k = from.back();
+                from.pop_back();
+                for(int m : J.adj[k]) {
+                    if(seen[m] || reached[m]) continue;
+                    if(m < J.ground && hinge[m]) continue;
+                    seen[m] = 1;
+                    if(m < J.ground) here[m] = 1;
+                    from.push_back(m);
+                }
+            }
+        }
+        bool any = false;
+        for(int x = 0; x < J.ground; x++) any = any || here[x];
+        // And the points on the line that move, which the mirror leaves
+        // where they are; so whichever of them a pose has on it, as a tip
+        // passing over it, what's mirrored is the same.
+        std::vector<char> on(J.ground + 1, 0);
+        for(int x = 0; x < J.ground; x++) {
+            if(!any) here[x] = !fixed[x] && !hinge[x];
+            on[x] = hinge[x] && !fixed[x];
+        }
+        for(int x = 0; x < J.ground; x++) {
+            if(!on[x]) continue;
+            for(int j : J.adj[x]) {
+                for(int y : J.adj[j]) {
+                    if(y < J.ground && here[y] && !on[y]) {
+                        here[x] = 2;
+                        break;
+                    }
+                }
+                if(here[x]) break;
+            }
+        }
+        for(int x = 0; x < J.ground; x++) here[x] = (here[x] != 0);
+        if(in.empty()) {
+            in = here;
+            hingeFirst = hinge;
+        } else if(in != here) {
+            return refuse(ssprintf(_("At pose %s, the line passes through other joints of "
+                                     "the mechanism than at pose %s, so what it would mirror "
+                                     "isn't the same. Nothing was changed."),
+                                   title.c_str(), g->PoseTitle(0).c_str()));
+        }
+
+        // Where the start of the solve puts them, and where they must be.
+        MirroredStart(J, A, B, in, hinge, &starts[i], &checked[i]);
+        for(int x : checked[i]) targets[i][x] = MirroredAcross(J.Where(x), A, B);
+
+        // What each dimension measures, with them mirrored.
+        std::vector<std::pair<Param *, double>> was;
+        for(int x = 0; x < J.ground; x++) {
+            if(!in[x]) continue;
+            Vector m = MirroredAcross(J.Where(x), A, B);
+            for(hEntity hp : J.at[x]) {
+                Entity *e = SK.GetEntity(hp);
+                if(e->group != hg || e->type != Entity::Type::POINT_IN_2D) continue;
+                Param *pu = SK.GetParam(e->param[0]), *pv = SK.GetParam(e->param[1]);
+                was.push_back({ pu, pu->val });
+                was.push_back({ pv, pv->val });
+                pu->val = m.x;
+                pv->val = m.y;
+            }
+        }
+        auto touches = [&](const Constraint &c) {
+            for(hEntity he : { c.ptA, c.ptB, c.entityA, c.entityB, c.entityC, c.entityD }) {
+                Entity *e = he.v ? SK.entity.FindByIdNoOops(he) : NULL;
+                if(!e) continue;
+                std::vector<hEntity> points;
+                if(e->IsPoint()) {
+                    points.push_back(he);
+                } else {
+                    for(int k = 0; k < ConstraintBase::CurvePoints(e); k++) {
+                        points.push_back(e->point[k]);
+                    }
+                }
+                for(hEntity hp : points) {
+                    int x = J.PlaceOf(hp);
+                    if(x >= 0 && x < J.ground && in[x]) return true;
+                }
+            }
+            return false;
+        };
+        // The group's own places that a constraint is of; and whether it's of
+        // anything else too.
+        auto placesOf = [&](const Constraint &c, bool *beyond) {
+            std::set<int> of;
+            auto add = [&](hEntity hp) {
+                int x = J.PlaceOf(hp);
+                if(x >= 0 && x < J.ground && !J.held[x]) {
+                    of.insert(x);
+                } else {
+                    *beyond = true;
+                }
+            };
+            for(hEntity he : { c.ptA, c.ptB, c.entityA, c.entityB, c.entityC, c.entityD }) {
+                Entity *e = he.v ? SK.entity.FindByIdNoOops(he) : NULL;
+                if(!e) continue;
+                if(e->IsPoint()) {
+                    add(he);
+                    continue;
+                }
+                int points = ConstraintBase::CurvePoints(e);
+                if(points < 1) *beyond = true;
+                for(int k = 0; k < points; k++) add(e->point[k]);
+            }
+            return of;
+        };
+        // Whether a line is mirrored: all of it that's anywhere, and some.
+        auto mirrors = [&](hEntity he) {
+            Entity *e = SK.entity.FindByIdNoOops(he);
+            if(!e || ConstraintBase::CurvePoints(e) < 1) return false;
+            bool all = true, some = false;
+            for(int k = 0; k < ConstraintBase::CurvePoints(e); k++) {
+                int x = J.PlaceOf(e->point[k]);
+                bool on = x >= 0 && x < J.ground;
+                all = all && on && (in[x] || hinge[x]);
+                some = some || (on && in[x]);
+            }
+            return all && some;
+        };
+        // Whether it's of one line, or one rigid body, alone, as a length is,
+        // which a mirror never changes.
+        auto ofOneBody = [&](const Constraint &c) {
+            bool beyond = false;
+            std::set<int> of = placesOf(c, &beyond);
+            if(beyond || of.size() < 2) return false;
+            for(const std::set<int> &unit : units) {
+                bool all = true;
+                for(int x : of) all = all && unit.count(x);
+                if(all) return true;
+            }
+            return false;
+        };
+        int bit = 1 << i;
+        for(Constraint &c : SK.constraint) {
+            if(c.group != hg) continue;
+            // Which way round, as the mirror has it, of what it turns.
+            if(c.KeepsSense() && !senses.count(c.h.v) && touches(c)) senses[c.h.v] = c.SenseNow();
+            if(!(c.poseTaught & bit) || c.FollowsCurve() || c.JointLeader()) continue;
+            if(!c.HasLabel() || !touches(c)) continue;
+            double value, v = c.poseValue[i];
+            if(c.IsJointAngle()) {
+                // Turned the other way, its turns and all: between two lines
+                // both mirrored, just that; against one that isn't, about the
+                // way the mirror's line goes against it, k, the nearest that
+                // to where it was, then on from that, as it goes.
+                double k = 0;
+                if(!mirrors(c.entityA) || !mirrors(c.entityB)) {
+                    k = c.JointAngleMeasured() + v;
+                    auto kept = turn.find(c.h.v);
+                    double near = (kept != turn.end()) ? kept->second : 2 * v;
+                    k += 360 * round((near - k) / 360);
+                    turn[c.h.v] = k;
+                }
+                value = k - v;
+            } else {
+                value = c.MeasuredValue();
+            }
+            if(ofOneBody(c) && fabs(value - v) > 1e-6 * std::max(1.0, fabs(v))) {
+                for(auto &w : was) w.first->val = w.second;
+                return refuse(ssprintf(_("Mirrored across that line, %s would be %s at pose %s, "
+                                         "not %s, which a mirror never changes: what holds "
+                                         "the mechanism isn't on the line, as the joint an arm "
+                                         "hangs from is, or a track square to it. Nothing was "
+                                         "changed."),
+                                       c.DescriptionString().c_str(),
+                                       ValueText(c, value).c_str(), title.c_str(),
+                                       ValueText(c, v).c_str()));
+            }
+            std::vector<double> &of = values[c.h.v];
+            of.resize(n, NAN);
+            of[i] = value;
+        }
+        for(auto &w : was) w.first->val = w.second;
+    }
+
+    // With nothing to change, as across the line a body hangs on alone,
+    // nothing is, nor remembered to be undone.
+    bool anything = false;
+    for(const Constraint &c : SK.constraint) {
+        auto v = values.find(c.h.v);
+        if(v == values.end()) continue;
+        for(int i = 0; i < n; i++) {
+            double was = c.poseValue[i];
+            if(!std::isnan(v->second[i]) &&
+               fabs(v->second[i] - was) > 1e-9 * std::max(1.0, fabs(was))) {
+                anything = true;
+            }
+        }
+    }
+    if(!anything) {
+        PopOntoCurrentFrom(&undo);
+        UndoEnableMenus();
+        *report = _("Mirrored across that line, every pose would be just as it is: nothing "
+                    "hangs from it that it would turn. Nothing was changed.");
+        return true;
+    }
+
+    // The new values, and which way round, and the pins. And of what's held
+    // through a move at its own value, as where a support is: that, mirrored,
+    // which has to be the same at every pose, as it's held at just one.
+    g = SK.GetGroup(hg);
+    for(Constraint &c : SK.constraint) {
+        if(c.group != hg) continue;
+        auto v = values.find(c.h.v);
+        bool held = false;
+        for(int to = 1; to < n; to++) {
+            held = held || c.PoseStateIn(to) == Constraint::POSE_HELD;
+        }
+        bool changed = false;
+        if(v != values.end()) {
+            for(int i = 0; i < n; i++) {
+                double w = v->second[i], was = c.poseValue[i];
+                if(g->PoseRoot(i) != i || std::isnan(w)) continue;
+                changed = changed || fabs(w - was) > 1e-9 * std::max(1.0, fabs(was));
+            }
+        }
+        if(changed && held && !c.reference) {
+            double at = NAN;
+            int atPose = 0;
+            for(int i = 0; i < n; i++) {
+                double w = v->second[i];
+                if(g->PoseRoot(i) != i || std::isnan(w)) continue;
+                if(std::isnan(at)) {
+                    at = w;
+                    atPose = i;
+                } else if(fabs(w - at) > 1e-6 * std::max(1.0, fabs(at))) {
+                    return refuse(ssprintf(_("Mirrored across that line, %s, held through the "
+                                             "moves at its own value, would be %s at pose %s "
+                                             "but %s at pose %s, and it can be held at only "
+                                             "one. Nothing was changed."),
+                                           c.DescriptionString().c_str(),
+                                           ValueText(c, at).c_str(), g->PoseTitle(atPose).c_str(),
+                                           ValueText(c, w).c_str(), g->PoseTitle(i).c_str()));
+                }
+            }
+            if(!std::isnan(at)) c.valA = at;
+        }
+        if(v != values.end()) {
+            bool changes = false;
+            for(int i = 0; i < n; i++) {
+                if(g->PoseRoot(i) != i || std::isnan(v->second[i])) continue;
+                double was = c.poseValue[i];
+                changes = changes || fabs(v->second[i] - was) > 1e-9 * std::max(1.0, fabs(was));
+                for(int k : g->PoseLinked(i)) c.poseValue[k] = v->second[i];
+            }
+            if(changes) mirroredDims++;
+        }
+        auto s = senses.find(c.h.v);
+        if(s != senses.end() && s->second != 0) c.sense = s->second;
+    }
+    for(Group::PosePin &pin : g->posePins) {
+        int i = g->PoseIndexOfId(pin.poseId);
+        if(i < 0 || i >= n) continue;
+        i = g->PoseRoot(i);
+        Entity *e = SK.entity.FindByIdNoOops(pin.entity);
+        if(!e) continue;
+        std::vector<hEntity> points;
+        if(e->IsPoint()) {
+            points.push_back(pin.entity);
+        } else {
+            points = { e->point[0], e->point[1] };
+        }
+        bool moves = true;
+        for(hEntity hp : points) {
+            int x = J.PlaceOf(hp);
+            moves = moves && x >= 0 && x < J.ground && (in[x] || hingeFirst[x]);
+        }
+        if(!moves) continue;
+        Vector nrm = J.u.Cross(J.v);
+        Vector at = inPlane(pin.at), m = MirroredAcross(at, lineA[i], lineB[i]);
+        double out = pin.at.Minus(J.origin).Dot(nrm);
+        pin.at = J.origin.Plus(J.u.ScaledBy(m.x)).Plus(J.v.ScaledBy(m.y)).Plus(nrm.ScaledBy(out));
+        if(!e->IsPoint() || pin.onLine) {
+            Vector d = Vector::From(pin.dir.Dot(J.u), pin.dir.Dot(J.v), 0);
+            Vector l = lineB[i].Minus(lineA[i]).WithMagnitude(1);
+            Vector r = l.ScaledBy(2 * d.Dot(l)).Minus(d);
+            pin.dir = J.u.ScaledBy(r.x).Plus(J.v.ScaledBy(r.y)).WithMagnitude(1);
+        }
+    }
+
+    // How big the mechanism is, across all its places; and how near, at
+    // worst, each point comes to its mirror image.
+    double extent = 0, nearest = 0;
+    if(J.ground > 0) {
+        Vector lo = J.Where(0), hi = lo;
+        for(int x = 1; x < J.ground; x++) {
+            Vector p = J.Where(x);
+            lo = Vector::From(std::min(lo.x, p.x), std::min(lo.y, p.y), 0);
+            hi = Vector::From(std::max(hi.x, p.x), std::max(hi.y, p.y), 0);
+        }
+        extent = hi.Minus(lo).Magnitude();
+    }
+    // Each pose solved with them, from about where it'll be, and taught
+    // there; and refused if anything isn't where the mirror puts it.
+    for(int i = 0; i < n; i++) {
+        g = SK.GetGroup(hg);
+        if(g->PoseRoot(i) != i) continue;
+        std::string title = g->PoseTitle(i);
+        Group::Config config = g->poseConfig[i];
+        std::map<uint32_t, double> start;
+        for(const auto &p : starts[i]) start[p.first.v] = p.second;
+        for(const Constraint &c : SK.constraint) {
+            if(c.group == hg && c.IsJointAngle() && c.JointAngleHasParam() && c.valP.v &&
+               (c.poseTaught & (1 << i))) {
+                start[c.valP.v] = c.poseValue[i];
+            }
+        }
+        for(auto &p : config) {
+            auto it = start.find(p.first);
+            if(it != start.end()) p.second = it->second;
+        }
+        // Kept as the pose's, which it's solved from there: first as what
+        // defines the pose has it, the joint angles, which put each part
+        // just where the mirror does, whatever drives the moves, and then as
+        // they do, from there, so by the tip's position, its elbow as it is.
+        for(int k : g->PoseLinked(i)) g->poseConfig[k] = config;
+        {
+            Group::PutConfig(config);
+            Group *gd = SK.GetGroup(hg);
+            bool redundantWas = gd->allowRedundant;
+            gd->allowRedundant = true;
+            gd->poseDefinitionCheck = i + 1;
+            gd->poseSegmentOverride = 0;
+            gd->poseEditing = 0;
+            gd->poseBlendAt = 0;
+            gd->poseS = i;
+            SolveGroup(hg, /*andFindFree=*/false);
+            gd = SK.GetGroup(hg);
+            gd->poseDefinitionCheck = 0;
+            gd->allowRedundant = redundantWas;
+            gd->KeepConfig(&config);
+        }
+        if(!putAtPose(i, &config)) {
+            return refuse(ssprintf(_("Mirrored, pose %s can't be solved: the line passes "
+                                     "through no joint that what it mirrors hangs from, as "
+                                     "a line through an arm's origin or elbow does. Nothing "
+                                     "was changed."), title.c_str()));
+        }
+        double worst = 0;
+        int worstAt = -1;
+        for(const auto &t : targets[i]) {
+            double off = J.Where(t.first).Minus(t.second).Magnitude();
+            if(off > worst) {
+                worst = off;
+                worstAt = t.first;
+            }
+        }
+        // As nearly as what holds it is symmetric: a drawing it's on drawn
+        // a few microns off the line, say, a few millionths of the mechanism.
+        if(worst > std::max(tol, 1e-5 * extent)) {
+            Vector p = J.Where(worstAt);
+            return refuse(ssprintf(_("Mirrored, at pose %s, the point at (%s, %s) comes out "
+                                     "%s from where the mirror puts it: the line can't be "
+                                     "mirrored across there, since what holds that point "
+                                     "isn't symmetric about it, as a track at a slant to it "
+                                     "isn't; a line through a joint of the arm mirrors what "
+                                     "hangs from it. Nothing was changed."),
+                                   title.c_str(), MmToString(p.x).c_str(),
+                                   MmToString(p.y).c_str(), MmToString(worst).c_str()));
+        }
+        nearest = std::max(nearest, worst);
+        RecordPose(hg, i, 0);
+    }
+
+    // And back where it was.
+    g = SK.GetGroup(hg);
+    if(editingWas > 0) {
+        putAtPose(editingWas - 1, &g->poseConfig[g->PoseRoot(editingWas - 1)]);
+        SK.GetGroup(hg)->poseEditing = editingWas;
+    } else {
+        int near = std::max(0, std::min(n - 1, (int)round(sWas)));
+        putAtPose(near, &g->poseConfig[g->PoseRoot(near)]);
+        if(fabs(sWas - near) > 1e-12) MovePoseTo(hg, sWas);
+    }
+    ForgetPoseWalkCache();
+    poseWalk.dirty = true;
+    poseWalk.posesChanged = true;
+    MarkGroupDirty(hg);
+    GenerateAll();
+    ScheduleShowTW();
+    ScheduleShowMW();
+    GW.Invalidate();
+    *report = ssprintf(_("Mirrored %d dimension%s, at every pose."), mirroredDims,
+                       mirroredDims == 1 ? "" : "s");
+    if(nearest > tol) {
+        *report += ssprintf(_(" Each point is within %s of its mirror image, as what holds the "
+                              "mechanism is that near symmetric about the line."),
+                            MmToString(nearest, true).c_str());
+    }
+    return true;
 }
 
 } // namespace SolveSpace

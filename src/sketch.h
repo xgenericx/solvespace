@@ -251,6 +251,10 @@ public:
     // where it was drawn; and never made into loops, however much of it there
     // is, since it's only to draw and measure against.
     int         fixedDrawing;
+    // Of what's linked in, as a rigid drawing's lines, the style each is
+    // given here, by its handle here, instead of its own; without one, or
+    // with its style deleted, it has its own again.
+    std::map<uint32_t, uint32_t> linkedStyle;
     // Its three points of its own, written last: its origin, and a way along
     // each of its axes; or none, if it isn't one.
     hEntity DrawingDatum(int i);
@@ -360,20 +364,35 @@ public:
     // line where it starts and the way it points, which a prod keeps it to,
     // and which, dragged, pulls the pose after it. Where the point is, or the
     // line's first; and the way the line points, from its first point to
-    // its other, as a unit vector, or none for a point.
+    // its other, as a unit vector, or none for a point. Or a point held on a
+    // line, anywhere along it, but not off it: the line through at, the way
+    // dir points, as that line was where the point was pinned to it.
     struct PosePin {
         int     poseId;
         hEntity entity;
         Vector  at;
         Vector  dir;
+        bool    onLine;
+        hEntity line;
     };
     std::vector<PosePin> posePins;
+    // Not saved: the poses ticked, by their numbers, which what's typed into
+    // a dimension, or stepped, is changed at, each; one linked with another
+    // ticked with it. Those of the poses there are, at most one of each set
+    // linked, in order.
+    std::vector<int> poseTicked;
+    bool PoseTicked(int index) const;
+    void TickPose(int index, bool ticked);
+    std::vector<int> TickedPoses() const;
     // Of that entity, at the pose at index, or one linked with it: its place
     // among the pins, or -1.
     int PosePinOf(hEntity he, int index) const;
     // Where pins are measured: in the group's workplane, if it has one, by
     // its origin, its two ways, and the way square to it, true; or in 3d.
     bool PosePinPlane(Vector *origin, Vector *u, Vector *v, Vector *n) const;
+    // The pose that the group is at, exactly, or is being edited; or -1, as
+    // between two, or shaping the next.
+    int PoseHere() const;
     // Not saved: while held where two moves are blended, the pose between
     // them, and the time there, and the values that the joints are driven to.
     int         poseBlendAt;
@@ -399,7 +418,7 @@ public:
     // its handle, and what it is.
     typedef std::vector<std::pair<uint32_t, double>> Config;
     void KeepConfig(Config *config) const;
-    static void PutConfig(const Config &config);
+    static void PutConfig(const Config &config, int pose = -1);
     // That at each pose, as it was taught or last shaped there: what the moves
     // start from, at the first, so that they're the same however the group
     // got to where it is; and what a pose is edited from. Of one linked to
@@ -444,6 +463,9 @@ public:
         // And which way round each parallel, perpendicular or angle that's
         // kept so is, in this set: as one set can be another's mirror image.
         std::vector<std::pair<uint32_t, int>> senses;
+        // And whether it's left out of the analysis exported, as one not
+        // worth showing, like a throwaway.
+        bool                            leftOut;
     };
     // All of them, the group's one, at activeMotionSet, as it was last kept.
     std::vector<MotionSet> motionSets;
@@ -1550,9 +1572,12 @@ public:
     bool ValueCanBeNegative() const;
     std::string EditValueString() const;
     void SetValueFromExpr(Expr *e);
-    bool ApplyEditedValue(const std::string &s);
+    bool ApplyEditedValue(const std::string &typed);
+    double TypedValueNow(double *step) const;
+    std::string NudgedText(double direction) const;
     bool CanNudge() const;
-    bool Nudge(int direction);
+    bool Nudge(double direction);
+    bool JogsDrivers() const;
     double MeasuredValue() const;
 
     enum class DrawAs { DEFAULT, HOVERED, SELECTED };

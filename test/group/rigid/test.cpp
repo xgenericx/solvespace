@@ -555,12 +555,13 @@ TEST_CASE(fully_dimensioned) {
 // two more lines and an arc, all one rigid body with it: made so before its
 // poses are taught, or after, in pose mode, when the poses have the bracket,
 // lines and arc where they were drawn, not on the link. The tip's path
-// previewed.
+// previewed. And with a hand, a body of its own, hung from the end of the
+// link's tab, free to swing there.
 struct RigidArm {
-    hRequest    base, link1, link2, arc, bracket, side, tab;
+    hRequest    base, link1, link2, arc, bracket, side, tab, hand, finger;
     hConstraint shoulder, elbow;
 };
-static RigidArm MakeRigidArm(bool rigidFirst) {
+static RigidArm MakeRigidArm(bool rigidFirst, bool withHand = false) {
     StubUndoMenus();
     Clear();
     RigidArm a;
@@ -600,6 +601,14 @@ static RigidArm MakeRigidArm(bool rigidFirst) {
     std::vector<hEntity> body = { a.link1.entity(0), bracket.entity(0), side.entity(0),
                                   tab.entity(0), a.arc.entity(0) };
     if(rigidFirst) SS.MakeRigid(body);
+    if(withHand) {
+        a.hand = AddLine(Vector::From(8, -1, 0), Vector::From(8, -9, 0));
+        a.finger = AddLine(Vector::From(9, -5, 0), Vector::From(9.5, -6, 0));
+        Constraint::ConstrainCoincident(a.tab.entity(2), a.hand.entity(1));
+        Regenerate();
+        SS.MakeRigid({ a.hand.entity(0), a.finger.entity(0) });
+        Regenerate();
+    }
     double shoulder[3] = { 10, 60, 120 }, elbow[3] = { 20, 40, 60 };
     for(int i = 0; i < 3; i++) {
         SetValue(a.shoulder, shoulder[i]);
@@ -832,6 +841,62 @@ TEST_CASE(solved_from_out_of_its_shape_then_placed) {
     CHECK_TRUE(Solved());
     CHECK_TRUE(SS.sys.placed.size() == 2 * 9);
     CHECK_TRUE(PointAt(end).Minus(was).Magnitude() < 1e-8);
+}
+
+// The points of the arm's bodies off where their frames put them, as guessing
+// on from the last two steps along a move leaves bodies that turn, each point
+// straight on rather than round: solved as they are, not placed, and then
+// again. But put back where their frames put them first, solved placed, at
+// once; the hand too, its frame hung from a point of the link's body, which
+// the link's frame puts, and the hand's frame then goes with.
+TEST_CASE(put_back_in_shape_after_guessing_on) {
+    CHECK_LOAD("workplane.slvs");
+    RigidArm a = MakeRigidArm(/*rigidFirst=*/true, /*withHand=*/true);
+    CHECK_TRUE(Solved());
+    hGroup hg = SS.GW.activeGroup;
+    // Each point turned on about the shoulder, straight on along where it
+    // would go, as far as a tenth of a radian round.
+    Entity *shoulder = SK.GetEntity(a.link1.entity(1));
+    double pu = SK.GetParam(shoulder->param[0])->val, pv = SK.GetParam(shoulder->param[1])->val;
+    for(Entity &e : SK.entity) {
+        if(e.group != hg || e.type != Entity::Type::POINT_IN_2D) continue;
+        Param *u = SK.GetParam(e.param[0]), *v = SK.GetParam(e.param[1]);
+        double du = u->val - pu, dv = v->val - pv;
+        u->val -= 0.1 * dv;
+        v->val += 0.1 * du;
+    }
+    std::vector<double> guessed;
+    for(const Param &p : SK.param) guessed.push_back(p.val);
+    auto put = [&]() {
+        size_t i = 0;
+        for(Param &p : SK.param) p.val = guessed[i++];
+    };
+    auto solve = [&]() {
+        SS.WriteEqSystemForGroup(hg);
+        SS.sys.placeByRigid = true;
+        int dof;
+        List<hConstraint> bad = {};
+        SolveResult how = SS.sys.Solve(G(), &dof, &bad, /*andFindBad=*/false,
+                                       /*andFindFree=*/false, /*forceDofCheck=*/false);
+        SS.sys.placeByRigid = false;
+        bad.Clear();
+        Platform::FreeAllTemporary();
+        return how == SolveResult::OKAY;
+    };
+    CHECK_TRUE(solve());
+    CHECK_FALSE(SS.sys.unshaped.empty());
+    CHECK_TRUE(SS.sys.placeAgain);
+
+    put();
+    SolveSpaceUI::PutRigidPointsInShape(hg);
+    // The hand still hung from the tab.
+    CHECK_TRUE(PointAt(a.hand.entity(1)).Equals(PointAt(a.tab.entity(2)), LENGTH_EPS));
+    CHECK_TRUE(solve());
+    CHECK_TRUE(SS.sys.unshaped.empty());
+    CHECK_FALSE(SS.sys.placeAgain);
+    // Of the link's body, its nine points but its frame's, and but the tab's
+    // end, which is the hand's frame's; and the hand's finger.
+    CHECK_TRUE(SS.sys.placed.size() == 2 * (8 + 2));
 }
 
 // The moves walked from a first pose taught with the body out of the shape it

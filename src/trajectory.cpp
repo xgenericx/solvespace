@@ -1282,20 +1282,28 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
         // the rest that it finds, and where each point is at the pose; and
         // what's previewed.
         const PoseBlendFrom *from = (at < (int)walked.size()) ? &walked[at] : NULL;
-        std::vector<double> key;
+        // And of that, what the walk found, as it does again, only to within
+        // how closely it's solved: as when it's walked again, all of it, once
+        // a pose is done with, found just as it was.
+        std::vector<double> key, found;
         if(from) {
             key = from->key;
             auto add = [&](double v) { key.push_back(v); };
+            auto addFound = [&](double v) { found.push_back(v); };
+            found = from->values;
+            if(from->start) found.insert(found.end(), from->start->begin(), from->start->end());
             add(at); add(n); add(steps); add(sys.jacobianByAD); add(poseWalk.quickly);
             for(int k : { at - 1, at }) {
                 const PoseMoveTiming &m = tm.moves[k];
-                add(m.time); add(m.accel); add(m.jerk); add(m.law);
-                add(tm.start[k]);
+                addFound(m.time); addFound(m.accel); addFound(m.jerk); add(m.law);
+                addFound(tm.start[k]);
             }
             // And of the move after, which the last step of the blend may
             // be found just into, as it's rounded.
-            for(int k = at - 1; k <= at + 1; k++) add((k < (int)tm.blend.size()) ? tm.blend[k] : -1);
-            add((at + 1 < (int)tm.start.size()) ? tm.start[at + 1] : -1);
+            for(int k = at - 1; k <= at + 1; k++) {
+                addFound((k < (int)tm.blend.size()) ? tm.blend[k] : -1);
+            }
+            addFound((at + 1 < (int)tm.start.size()) ? tm.start[at + 1] : -1);
             for(const std::vector<hConstraint> *list : { &tm.dims, &tm.joints }) {
                 add((double)list->size());
                 for(hConstraint hc : *list) add(hc.v);
@@ -1306,23 +1314,26 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
                 for(hEntity he : *list) add(he.v);
             }
             for(const std::vector<double> &y : tm.values) {
+                add((double)y.size());
                 for(int k = (at - 1) * steps; k <= (at + 1) * steps; k++) {
-                    add((k < (int)y.size()) ? y[k] : -1);
+                    addFound((k < (int)y.size()) ? y[k] : -1);
                 }
             }
             for(const std::vector<Vector> &y : tm.pointValues) {
                 Vector v = (at * steps < (int)y.size()) ? y[at * steps] : Vector::From(-1, -1, -1);
-                add(v.x); add(v.y); add(v.z);
+                addFound(v.x); addFound(v.y); addFound(v.z);
             }
         }
         PoseBlendSolved once, *kept = from ? &poseBlendsSolved[at] : &once;
-        if(!from || kept->key.empty() || !SameValues(kept->key, key)) {
+        if(!from || kept->key.empty() || !SameValues(kept->key, key) ||
+           !NearlySameValues(kept->found, found)) {
             if(putOff) {
                 putOffAny = true;
                 continue;
             }
             PoseBlendSolved solved = {};
             solved.key = key;
+            solved.found = found;
             poseWalk.blendsSolved++;
             // Each move from the pose, as the walk found everything there.
             auto startAt = [&]() {
@@ -1371,6 +1382,48 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
             bw.beforeTo = 1;
             bw.afterFrom = 0;
             bw.afterTo = PoseSAlong(at, T) - at;
+            // Which joints are blended: those that drive the move to the
+            // pose, which are as many as it takes; and of the rest, if any,
+            // each that takes a freedom that those before it don't, at the
+            // pose, as the walk found it there.
+            startAt();
+            bw.blended.assign(tm.joints.size(), 1);
+            std::vector<size_t> into, rest;
+            for(size_t ji = 0; ji < tm.joints.size(); ji++) {
+                bool drives = SK.GetConstraint(tm.joints[ji])->TimedStateIn(at) ==
+                              Constraint::POSE_DRIVES;
+                (drives ? into : rest).push_back(ji);
+            }
+            if(!rest.empty()) {
+                Group *gg = SK.GetGroup(hg);
+                gg->poseS = at;
+                gg->poseBlendAt = at;
+                gg->poseBlendJoints.clear();
+                for(size_t ji : into) {
+                    hConstraint hc = tm.joints[ji];
+                    gg->poseBlendJoints.push_back({ hc, SK.GetConstraint(hc)->MeasuredValue() });
+                }
+                int rank = 0;
+                SolveResult was = TestRankForGroup(hg, &rank);
+                for(size_t ji : rest) {
+                    hConstraint hc = tm.joints[ji];
+                    gg = SK.GetGroup(hg);
+                    gg->poseBlendJoints.push_back({ hc, SK.GetConstraint(hc)->MeasuredValue() });
+                    int after = 0;
+                    SolveResult result = TestRankForGroup(hg, &after);
+                    if(result == SolveResult::REDUNDANT_OKAY &&
+                       (was == SolveResult::OKAY || after == rank)) {
+                        SK.GetGroup(hg)->poseBlendJoints.pop_back();
+                        bw.blended[ji] = 0;
+                        continue;
+                    }
+                    was = result;
+                    rank = after;
+                }
+                gg = SK.GetGroup(hg);
+                gg->poseBlendAt = 0;
+                gg->poseBlendJoints.clear();
+            }
             startAt();
             along(at, bw.afterFrom, bw.afterTo, /*fromEnd=*/false, &bw.after);
             startAt();
@@ -1428,6 +1481,7 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
                 // Of the joints, just as they're blended, at finer steps still.
                 std::vector<size_t> jointOf(dims, (size_t)-1);
                 for(size_t ji = 0; ji < tm.joints.size(); ji++) {
+                    if(!bw.blended[ji]) continue;
                     size_t d = std::find(tm.dims.begin(), tm.dims.end(), tm.joints[ji]) - tm.dims.begin();
                     if(d < dims) jointOf[d] = ji;
                 }
@@ -1579,7 +1633,13 @@ bool SolveSpaceUI::PoseBlendedJoints(hGroup hg, const PoseWhen &w,
     if(w.next < 0 || poseTiming.group != hg) return false;
     std::vector<double> value, speed, accel;
     if(!BlendedJoints(w, &value, &speed, &accel)) return false;
+    // But those that only measure here, as they follow the rest.
+    const std::vector<char> *blended = NULL;
+    if(w.next < (int)poseTiming.blendWindows.size()) {
+        blended = &poseTiming.blendWindows[w.next].blended;
+    }
     for(size_t ji = 0; ji < value.size(); ji++) {
+        if(blended && ji < blended->size() && !(*blended)[ji]) continue;
         joints->push_back({ poseTiming.joints[ji], value[ji] });
     }
     return true;

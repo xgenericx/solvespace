@@ -1265,6 +1265,21 @@ void MotionWindow::ScreenExportAnalysis(int link, uint32_t v) {
     }
 }
 
+// A motion set put in the analysis, or left out of it.
+void MotionWindow::ScreenAnalysisSet(int link, uint32_t v) {
+    Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(!g || v >= g->motionSets.size()) return;
+    SS.UndoRemember();
+    g = SK.GetGroup(SS.GW.activeGroup);
+    g->motionSets[v].leftOut = !g->motionSets[v].leftOut;
+    SS.ScheduleShowMW();
+}
+
+void MotionWindow::ScreenAnalysisVideo(int link, uint32_t v) {
+    SS.analysisVideo = !SS.analysisVideo;
+    SS.ScheduleShowMW();
+}
+
 // How much faster than real time the moves play.
 bool MotionWindow::EditPlaySpeed(const std::string &s) {
     Expr *e = Expr::From(s, /*popUpError=*/true);
