@@ -649,10 +649,27 @@ public:
     // does to the line a tool has begun; and forgotten as the batch ends.
     bool        batching  = false;
     int         batchUndo = 0;
+    // How many of the oldest steps the undo history, full, has let go of since
+    // the batch began: if as many as were before it, the step remembered as
+    // it began is gone too.
+    int         batchLost = 0;
     // Asked by a tool to stop, headless.
     bool        quit      = false;
     // When a tool last connected or sent anything.
     int64_t     lastHeard = 0;
+
+    // What a wait watches, and till when: answered by Poll once any of it
+    // changes, or then; and what its tool asks after it, after it.
+    enum { WATCH_SELECTION = 1, WATCH_SKETCH = 2, WATCH_VIEW = 4, WATCH_SCREEN = 8,
+           WATCHES = 4 };
+    struct Watch {
+        unsigned    watched;
+        int64_t     until;
+        uint64_t    seen[WATCHES];
+    };
+    // Asked for by the request being answered, for Poll to keep.
+    bool        parking   = false;
+    Watch       parked    = {};
 
     void Init();
     void Start();
@@ -667,8 +684,9 @@ public:
     // than shown; false when none is being answered.
     bool Capture(const std::string &text, bool isError);
     // What's been remembered since the batch began forgotten, so that it's
-    // undone in one step.
-    void EndBatch();
+    // undone in one step; how many steps that was, and whether the history
+    // had let go of where the batch began, so that only the last of them are.
+    int EndBatch(bool *overflowed = NULL);
     // The answer to a request, for a tool that's said hello.
     std::string Answer(const std::string &line);
 
@@ -678,6 +696,11 @@ private:
         std::string got;
         std::string pending;
         bool        greeted;
+        // A wait it's asked for, and its id: until it's answered, what the
+        // tool asks after it is kept, in got.
+        bool        waiting;
+        std::string waitId;
+        Watch       wait;
     };
     struct Captured {
         bool        isError;
@@ -689,9 +712,22 @@ private:
     Platform::Path        infoFile;
     Platform::TimerRef    tick;
     bool                  answering = false;
+    // Answering a tool's request, which may wait; not one from a test. And
+    // the id of the one that's waiting, if it's to.
+    bool                  fromTool  = false;
+    std::string           parkedId;
     std::vector<Captured> captured;
+    // The undo history as last seen, for what it's let go of in a batch.
+    int                   undoCnt   = 0;
+    int                   undoWrite = 0;
 
     void WriteInfo();
+    void NoteUndo();
+    // An answer, with what was captured while it was worked out.
+    std::string Reply(const std::string &id, bool ok, const std::string &result,
+                      std::string why);
+    // A wait that's done: what changed, and the state.
+    std::string Waited(const std::string &id, unsigned changed);
 };
 
 class SolveSpaceUI {

@@ -102,6 +102,13 @@ bool ParsePoint(const Args &args, size_t i, Vector *p);
 void MouseTo(Vector p, bool leftDown, bool shift, bool ctrl);
 bool Reachable(Vector p);
 std::string MouseResult(const Vector *p);
+// watch
+// What a wait watches, as it is: each a number that changes whenever it does.
+void Watched(unsigned watched, uint64_t *seen);
+// A wait's answer: what of it changed, and the state.
+std::string WaitResult(unsigned changed);
+// The fingerprint of what's just been saved there, as an autosave is.
+bool FingerprintSaved(const Platform::Path &saved, std::string *hash);
 
 }
 }

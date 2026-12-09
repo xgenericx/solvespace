@@ -228,8 +228,15 @@ bool VerbBatchBegin(const Args &, std::string *result, std::string *why) {
 }
 
 bool VerbBatchEnd(const Args &, std::string *result, std::string *) {
-    SS.bridge.EndBatch();
-    *result = Quote("done");
+    bool overflowed;
+    int folded = SS.bridge.EndBatch(&overflowed);
+    if(overflowed) {
+        SS.bridge.Capture(ssprintf("the undo history holds %d steps, fewer than the batch "
+                                   "remembered: undone, it goes back only part of the way, "
+                                   "not to before it began", (int)SolveSpaceUI::MAX_UNDO),
+                          /*isError=*/false);
+    }
+    *result = Object().Add("folded", Number(folded)).Done();
     return true;
 }
 
