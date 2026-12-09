@@ -6,6 +6,7 @@
 #if defined(WIN32)
 #   include <process.h>
 #else
+#   include <sys/stat.h>
 #   include <unistd.h>
 #endif
 
@@ -523,16 +524,26 @@ Platform::Path InfoDirectory() {
         Platform::MakeDirectory(dir);
         dir = dir.Join("bridge");
     }
+    if(!dir.IsEmpty()) Platform::MakeDirectory(dir);
 #else
+    // For this user only, as the tokens in it are theirs: made so, and one
+    // of its own that's there already made so too.
+    bool own = false;
     if(const char *given = getenv("SLVS_BRIDGE_DIR")) {
         dir = Platform::Path::From(given);
     } else if(const char *runtime = getenv("XDG_RUNTIME_DIR")) {
         dir = Platform::Path::From(runtime).Join("solvespace-bridge");
+        own = true;
     } else if(const char *home = getenv("HOME")) {
         dir = Platform::Path::From(home).Join(".solvespace-bridge");
+        own = true;
+    }
+    struct stat st;
+    if(!dir.IsEmpty() && mkdir(dir.raw.c_str(), 0700) != 0 && own &&
+       lstat(dir.raw.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid()) {
+        chmod(dir.raw.c_str(), 0700);
     }
 #endif
-    if(!dir.IsEmpty()) Platform::MakeDirectory(dir);
     return dir;
 }
 

@@ -52,13 +52,15 @@ TCP, newline-delimited UTF-8. The first line a tool sends must be
 and is answered like any other request (with id 0). Anything else first, or a
 wrong token, is answered with an error, and the connection is closed. (That
 also keeps a web page from driving it: a browser's request starts `GET` or
-`POST`.)
+`POST`.) A connection that hasn't said hello within 5 seconds is closed; and
+at most 16 are open at once, another being answered with an error and closed.
 
 Each request is one line:
 
     <id> <verb> [arg ...]
 
-`<id>` is a number the tool chooses, echoed in the answer. Arguments are
+`<id>` is a number the tool chooses, echoed in the answer: digits, without a
+sign or a 0 before them (but `0` itself), at most 18 of them. Arguments are
 separated by spaces; an argument with spaces is put in double quotes, with `\"`
 and `\\` inside them for a quote and a backslash. Any other backslash is
 itself, so that a Windows path can be quoted as it is.
@@ -106,7 +108,10 @@ An item is the short form: `{"h", "kind", "type", "desc", "group"}`.
 ### Changing
 
 Each change can be undone in SolveSpace, as a change of the user's can.
-Changes are refused while a dialog is up or something is being dragged.
+Changes are refused while something is being dragged, and while another
+tool's batch is open; and every request but `ping` and `state` while a dialog,
+or the menu the user's right button opens, is up. The bridge's own setting and
+port, on the configuration page, are left to the user.
 
 | verb | does |
 |---|---|
@@ -119,7 +124,7 @@ Changes are refused while a dialog is up or something is being dragged.
 | `move <e:h> <x> <y> <z>` | drags the point to there (mm), as the mouse would, solving as it goes |
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
-| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further |
+| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further. A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects |
 | `snapshot <path>` | `{"path", "hash"}`: the sketch saved as a copy there; what's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
@@ -144,7 +149,7 @@ being what it was opened with.
 | `click <window> <text> [<n>]` | clicks the link with that text (the `n`th, if there are several); answers `{"clicked": {"text", "n", "row", "col"}, "textwindow": ...}`, the window as it is afterwards |
 | `click <window> @<row>:<col>` | clicks what's there, answered the same |
 | `type <window> <text>` | types the text into the window's open edit box, and presses Enter; or, as `type sketch <value>`, into the box on the sketch for a dimension's value, which opens as one's made (if *edit newly added dimensions* is on) or double-clicked: `state`, `command` and the mouse's answers say which, as `"editing": "c:2"` |
-| `answer-next yes\|no\|ok\|cancel` | the dialogs that would wait for the user during the next request are answered so, where they can be |
+| `answer-next yes\|no\|ok\|cancel` | the dialogs that would wait for the user during the same tool's next request are answered so, where they can be |
 | `home` | as the user would start: nothing selected, nothing pending, the Property Browser at its home screen, and the motion window on its first tab |
 
 A dialog that would wait for the user during any request, as a link's asking

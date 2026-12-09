@@ -10,6 +10,7 @@
 #if defined(WIN32)
 #   include <process.h>
 #else
+#   include <fcntl.h>
 #   include <unistd.h>
 #endif
 
@@ -23,6 +24,14 @@ namespace {
 
 const Verbs *parts[] = { &seeVerbs, &changeVerbs, &windowsVerbs, &mouseVerbs, &viewVerbs,
                          &menuVerbs, &watchVerbs, &timersVerbs, &actionsVerbs };
+
+// An id as a tool may give it: digits, without a sign or a 0 before them,
+// as few as JSON's numbers hold exactly, so that it's echoed as it's given.
+bool IsId(const std::string &s) {
+    return !s.empty() && s.size() <= 18 &&
+           s.find_first_not_of("0123456789") == std::string::npos &&
+           (s[0] != '0' || s.size() == 1);
+}
 
 std::string Hello() {
     return Object()
@@ -71,12 +80,18 @@ void Bridge::WriteInfo() {
         .Done();
     // Whole, or not at all, for a tool that reads it as it's written.
     Platform::Path part = infoFile.WithExtension("part");
-    bool written = Platform::WriteFile(part, info + "\n");
+    info += "\n";
 #if defined(WIN32)
+    bool written = Platform::WriteFile(part, info);
     written = written && MoveFileExW(Platform::Widen(part.raw).c_str(),
                                      Platform::Widen(infoFile.raw).c_str(),
                                      MOVEFILE_REPLACE_EXISTING);
 #else
+    // Made anew, for this user only to read, as the token is theirs.
+    unlink(part.raw.c_str());
+    int fd = open(part.raw.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    bool written = fd >= 0 && write(fd, info.data(), info.size()) == (ssize_t)info.size();
+    if(fd >= 0) written = (close(fd) == 0) && written;
     written = written && rename(part.raw.c_str(), infoFile.raw.c_str()) == 0;
 #endif
     if(!written) error = "couldn't write " + infoFile.raw;
@@ -84,6 +99,7 @@ void Bridge::WriteInfo() {
 
 void Bridge::Start() {
     Stop();
+    generation++;
     error = "";
 #if defined(__EMSCRIPTEN__)
     error = "not in a browser";
@@ -108,13 +124,23 @@ void Bridge::Stop() {
     if(listener != -1) LocalSocket::Close(listener);
 #endif
     tools.clear();
+    generation++;
     listener  = -1;
     listening = 0;
-    batching  = false;
+    // A batch is ended by its tool's going, as all of them do.
+    EndBatch();
     if(!infoFile.IsEmpty()) {
         Platform::RemoveFile(infoFile);
         infoFile.Clear();
     }
+}
+
+int Bridge::Tools() const {
+    int n = 0;
+    for(const Tool &t : tools) {
+        if(t.greeted) n++;
+    }
+    return n;
 }
 
 int Bridge::EndBatch(bool *overflowed) {
@@ -204,14 +230,13 @@ std::string Bridge::Answer(const std::string &line) {
     // What answer-next asked for is for this request only, whatever it is.
     std::vector<std::string> nextAnswers = answersNext;
     answersNext.clear();
+    bool asked = false;
     if(!Split(line, &args)) {
         why = "a quote isn't closed";
     } else if(args.size() < 2) {
         why = "a request is <id> <verb> [arg ...]";
     } else {
-        char *end;
-        strtol(args[0].c_str(), &end, 10);
-        if(*end == '\0') id = args[0];
+        if(IsId(args[0])) id = args[0];
         std::string verb = args[1];
         args.erase(args.begin(), args.begin() + 2);
         const Verb *found = NULL;
@@ -221,16 +246,21 @@ std::string Bridge::Answer(const std::string &line) {
             }
         }
         if(id == "null") {
-            why = "the id is a number";
+            why = "the id is a number, of digits, as 7 or 0, up to 18 of them";
         } else if(!found) {
             why = "there's no verb " + verb;
         } else if(found->headless && !headless) {
             why = verb + " is only for a SolveSpace with no window; the user saves this one";
         } else if(Platform::dialogsUp > 0 && verb != "ping" && verb != "state") {
             why = "a dialog is up, waiting for the user";
+        } else if(SS.GW.context.active && verb != "ping" && verb != "state") {
+            why = "a menu is open, waiting for the user";
         } else if(found->changes && Dragging()) {
             why = "the user is dragging something";
+        } else if(found->changes && batching && batchBy != asking) {
+            why = "another tool's batch is open; till it ends, only that tool changes anything";
         } else {
+            asked = true;
             answering = true;
             // A dialog that would wait for the user answered, as the request
             // before asked, if it was answer-next; or cancelled.
@@ -255,6 +285,9 @@ std::string Bridge::Answer(const std::string &line) {
             answering = false;
         }
     }
+    // What answer-next asked for, said not to have been taken, if what it was
+    // for wasn't done.
+    if(!asked) Platform::dialogsForTool.answers = nextAnswers;
     // A wait, kept for Poll to answer when it's done; or, asked by other
     // than a tool, as by a test, answered at once, as if its time were up.
     if(parking && ok && fromTool) {
@@ -278,8 +311,8 @@ std::string Bridge::Waited(const std::string &id, unsigned changed) {
     Platform::dialogsForTool.said.clear();
     Platform::dialogsForTool.codes.clear();
     // As before any request, what's waiting to be done, done; but not while
-    // a dialog waits for the user.
-    if(Platform::dialogsUp == 0) SS.Refresh();
+    // a dialog or a menu waits for the user.
+    if(Platform::dialogsUp == 0 && !SS.GW.context.active) SS.Refresh();
     std::string result = WaitResult(changed);
     Platform::dialogsForTool.active = false;
     answering = false;
@@ -294,10 +327,20 @@ void Bridge::Poll() {
     for(;;) {
         intptr_t s = LocalSocket::Accept(listener);
         if(s == -1) break;
+        if((int)tools.size() >= MOST_TOOLS) {
+            // Said, and then let go.
+            std::string refused = "{\"id\": 0, \"ok\": false, \"error\": "
+                "\"as many tools are connected as may be\", \"messages\": []}\n";
+            send(s, refused.data(), (int)refused.size(), LocalSocket::SEND_FLAGS);
+            LocalSocket::Close(s);
+            continue;
+        }
         Tool t = {};
         t.socket = s;
+        t.serial = ++serials;
+        if(t.serial == 0) t.serial = ++serials;
+        t.since  = now;
         tools.push_back(t);
-        lastHeard = now;
     }
     NoteUndo();
     // What the waits watch, as it is now, seen once for all of them.
@@ -308,11 +351,19 @@ void Bridge::Poll() {
     uint64_t seen[WATCHES] = {};
     if(watching) Watched(watching, seen);
     bool changed = false;
+    // Answering may stop it, or start it again, and the tools with it; then
+    // what was being gone through is gone.
+    unsigned began = generation;
     for(size_t i = 0; i < tools.size(); i++) {
-        Tool &t = tools[i];
-        bool alive = LocalSocket::Receive(t.socket, &t.got);
+        // What it's sent, as much as is read at once; and whether it's said
+        // all it will, though what it said before that is still answered.
+        bool open = LocalSocket::Receive(tools[i].socket, &tools[i].got, MOST_READ);
+        bool alive = true;
+        // A tool that doesn't say hello soon is let go.
+        if(!tools[i].greeted && now - tools[i].since > HELLO_MS) alive = false;
         // A wait that's done answered, and then what was asked after it.
-        if(alive && t.waiting) {
+        if(alive && open && tools[i].waiting) {
+            const Tool &t = tools[i];
             unsigned changes = 0;
             for(int k = 0; k < WATCHES; k++) {
                 unsigned bit = 1u << k;
@@ -320,22 +371,35 @@ void Bridge::Poll() {
             }
             if(changes || now >= t.wait.until) {
                 std::string answer = Waited(t.waitId, changes);
+                if(generation != began) return;
                 tools[i].waiting = false;
                 tools[i].pending += answer + "\n";
             }
         }
         size_t end;
-        while(alive && !tools[i].waiting && (end = t.got.find('\n')) != std::string::npos) {
+        while(alive && !tools[i].waiting &&
+              (end = tools[i].got.find('\n')) != std::string::npos) {
+            Tool &t = tools[i];
             std::string line = t.got.substr(0, end);
             t.got.erase(0, end + 1);
             if(!line.empty() && line.back() == '\r') line.pop_back();
-            lastHeard = now;
             if(t.greeted) {
+                lastHeard = now;
+                // As this tool asked; what's asked directly, as by a test,
+                // kept as it is.
+                std::vector<std::string> direct = answersNext;
+                answersNext = t.answersNext;
                 fromTool = true;
+                asking   = t.serial;
                 std::string answer = Answer(line);
                 fromTool = false;
-                // Answer may have stopped it, and the tools with it.
-                if(listener == -1) return;
+                asking   = 0;
+                if(generation != began) {
+                    answersNext = direct;
+                    return;
+                }
+                tools[i].answersNext = answersNext;
+                answersNext = direct;
                 if(answer.empty()) {
                     tools[i].waiting = true;
                     tools[i].waitId  = parkedId;
@@ -349,6 +413,7 @@ void Bridge::Poll() {
             Args args;
             if(Split(line, &args) && args.size() == 2 && args[0] == "hello" &&
                args[1] == token) {
+                lastHeard = now;
                 t.greeted = true;
                 t.pending += "{\"id\": 0, \"ok\": true, \"result\": " + Hello() +
                              ", \"messages\": []}\n";
@@ -368,20 +433,19 @@ void Bridge::Poll() {
             size_t partial = (nl == std::string::npos) ? u.got.size() : u.got.size() - nl - 1;
             if(partial > MOST_LINE || u.got.size() > 16 * MOST_LINE) alive = false;
         }
-        if(alive) alive = LocalSocket::Send(u.socket, &u.pending);
+        if(alive) alive = LocalSocket::Send(u.socket, &u.pending) && open;
         if(!alive) {
-            // And a wait it's asked for, with it.
+            // And a wait it's asked for, with it; and a batch it began,
+            // ended, whatever it was in the middle of.
+            if(batching && batchBy == u.serial) EndBatch();
             LocalSocket::Close(u.socket);
             u.socket = -1;
             changed = true;
         }
     }
-    size_t was = tools.size();
     tools.erase(std::remove_if(tools.begin(), tools.end(),
                                [](const Tool &t) { return t.socket == -1; }),
                 tools.end());
-    // A batch is ended by its tool's going, whatever it was in the middle of.
-    if(tools.size() != was && tools.empty()) EndBatch();
     if(changed && !headless) SS.ScheduleShowTW();
 #endif
 }
@@ -389,20 +453,36 @@ void Bridge::Poll() {
 void Bridge::Wait(int milliseconds) {
 #if !defined(__EMSCRIPTEN__)
     if(listener == -1) return;
-    fd_set readable;
+    // Till what's sent arrives, or a tool can be sent more of what's waiting
+    // for it.
+    fd_set readable, writable;
     FD_ZERO(&readable);
-    intptr_t most = listener;
-    FD_SET(listener, &readable);
+    FD_ZERO(&writable);
+    int inReadable = 0, inWritable = 0;
+    intptr_t most = -1;
+    // As many as a set holds: on Windows, so many of them; elsewhere, those
+    // numbered below it.
+    auto add = [&](intptr_t s, fd_set *set, int *n) {
+#   if defined(WIN32)
+        if(*n >= FD_SETSIZE) return;
+#   else
+        if(s < 0 || s >= FD_SETSIZE) return;
+#   endif
+        (*n)++;
+        FD_SET(s, set);
+        most = std::max(most, s);
+    };
+    add(listener, &readable, &inReadable);
     for(const Tool &t : tools) {
-        FD_SET(t.socket, &readable);
-        most = std::max(most, t.socket);
+        add(t.socket, &readable, &inReadable);
+        if(!t.pending.empty()) add(t.socket, &writable, &inWritable);
         // And no longer than till a wait's looked at again.
         if(t.waiting) milliseconds = std::min(milliseconds, (int)POLL_MS);
     }
     timeval in = {};
     in.tv_sec  = milliseconds / 1000;
     in.tv_usec = (milliseconds % 1000) * 1000;
-    select((int)most + 1, &readable, NULL, NULL, &in);
+    select((int)most + 1, &readable, inWritable ? &writable : NULL, NULL, &in);
 #endif
 }
 

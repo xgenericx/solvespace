@@ -1090,7 +1090,11 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
             []() { MenuView(Command::ZOOM_TO_FIT); });
     }
 
-    menu->PopUp();
+    {
+        // As a dialog is: its items hold what's in the sketch as it is now.
+        Platform::DialogUp up;
+        menu->PopUp();
+    }
 
     context.active = false;
     SS.ScheduleShowTW();

@@ -634,6 +634,12 @@ public:
     static const int POLL_MS      = 20;
     // As much as a tool may send in a line.
     static const size_t MOST_LINE = 1024 * 1024;
+    // As much as is read from a tool each time it's polled.
+    static const size_t MOST_READ = MOST_LINE + 4096;
+    // As many tools as may be connected at once; and how long one has to say
+    // hello, before it's let go.
+    static const int    MOST_TOOLS = 16;
+    static const int    HELLO_MS   = 5000;
 
     bool        enabled   = false;
     int         port      = DEFAULT_PORT;
@@ -649,6 +655,9 @@ public:
     // does to the line a tool has begun; and forgotten as the batch ends.
     bool        batching  = false;
     int         batchUndo = 0;
+    // Which tool began it, as Asking() says; only that one changes anything
+    // till it's ended, as it is when that tool goes.
+    unsigned    batchBy   = 0;
     // How many of the oldest steps the undo history, full, has let go of since
     // the batch began: if as many as were before it, the step remembered as
     // it began is gone too.
@@ -679,7 +688,11 @@ public:
     void Poll();
     // Headless: until a tool sends something or connects, or that long.
     void Wait(int milliseconds);
-    int Tools() const { return (int)tools.size(); }
+    // The tools that have said hello.
+    int Tools() const;
+    // Which tool's request is being answered: a number for each connection,
+    // and 0 for one asked by other than a tool, as by a test.
+    unsigned Asking() const { return asking; }
     // While a request is answered: a message, kept for the answer, rather
     // than shown; false when none is being answered.
     bool Capture(const std::string &text, bool isError, const std::string &code = "");
@@ -693,9 +706,14 @@ public:
 private:
     struct Tool {
         intptr_t    socket;
+        unsigned    serial;
+        // When it connected.
+        int64_t     since;
         std::string got;
         std::string pending;
         bool        greeted;
+        // What its answer-next asked for, for its next request.
+        std::vector<std::string> answersNext;
         // A wait it's asked for, and its id: until it's answered, what the
         // tool asks after it is kept, in got.
         bool        waiting;
@@ -717,6 +735,11 @@ private:
     // the id of the one that's waiting, if it's to.
     bool                  fromTool  = false;
     std::string           parkedId;
+    unsigned              asking    = 0;
+    unsigned              serials   = 0;
+    // Changed by each Start and Stop, so that Poll knows, once a request's
+    // answered, whether the tools it was going through are still there.
+    unsigned              generation = 0;
     std::vector<Captured> captured;
     // The undo history as last seen, for what it's let go of in a batch.
     int                   undoCnt   = 0;

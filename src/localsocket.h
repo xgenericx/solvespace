@@ -97,12 +97,24 @@ inline intptr_t Listen(int port, int *listening, std::string *error) {
     return s;
 }
 
+// Where there's no MSG_NOSIGNAL, as on macOS: a send to a tool that's gone
+// fails, rather than stopping SolveSpace.
+inline void NoSignal(intptr_t s) {
+#   if defined(SO_NOSIGPIPE)
+    int on = 1;
+    setsockopt((int)s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#   endif
+}
+
 // A tool that's connected, taken; or -1 if none has.
 inline intptr_t Accept(intptr_t listener) {
     for(;;) {
         intptr_t s = (intptr_t)accept(listener, NULL, NULL);
         if(IsInvalid(s)) return -1;
-        if(MakeNonBlocking(s)) return s;
+        if(MakeNonBlocking(s)) {
+            NoSignal(s);
+            return s;
+        }
         Close(s);
     }
 }
@@ -117,17 +129,20 @@ inline bool Send(intptr_t s, std::string *pending) {
     return true;
 }
 
-// What's arrived, added; false if the tool's gone.
-inline bool Receive(intptr_t s, std::string *got) {
+// What's arrived, added, but no more than most of it; false if the tool's
+// gone, or has said all it will.
+inline bool Receive(intptr_t s, std::string *got, size_t most) {
     char buf[4096];
-    for(;;) {
-        int n = recv(s, buf, sizeof(buf), 0);
+    for(size_t taken = 0; taken < most;) {
+        int n = recv(s, buf, (int)std::min(sizeof(buf), most - taken), 0);
         if(n > 0) {
             got->append(buf, n);
+            taken += n;
             continue;
         }
         return n < 0 && WouldBlock();
     }
+    return true;
 }
 #endif
 

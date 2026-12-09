@@ -151,16 +151,27 @@ bool VerbMove(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     SS.UndoRemember();
-    // A little at a time, as by the mouse, and then where it's let go.
+    // A little at a time, as by the mouse, and then where it's let go; with
+    // only it dragged, and what the user's in the middle of, as the line
+    // they're drawing, put back after.
+    auto &pending = SS.GW.pending;
+    hEntity point = pending.point, circle = pending.circle, normal = pending.normal;
+    List<hEntity> points = pending.points;
+    pending.points = {};
+    pending.circle = {};
+    pending.normal = {};
     Vector from = e->PointGetNum();
-    SS.GW.pending.point = he;
+    pending.point = he;
     for(int i = 1; i <= 30; i++) {
         double t = std::min(1.0, i / 20.0);
         SK.GetEntity(he)->PointForceTo(from.Plus(to.Minus(from).ScaledBy(t)));
         SS.MarkGroupDirtyByEntity(he);
         SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
     }
-    SS.GW.pending.point = {};
+    pending.point  = point;
+    pending.points = points;
+    pending.circle = circle;
+    pending.normal = normal;
     SS.MarkGroupDirtyByEntity(he);
     SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
     SS.ScheduleShowTW();
@@ -225,11 +236,16 @@ bool VerbBatchBegin(const Args &, std::string *result, std::string *why) {
     SS.UndoRemember();
     SS.bridge.batching  = true;
     SS.bridge.batchUndo = SS.undo.cnt;
+    SS.bridge.batchBy   = SS.bridge.Asking();
     *result = Quote("batching");
     return true;
 }
 
-bool VerbBatchEnd(const Args &, std::string *result, std::string *) {
+bool VerbBatchEnd(const Args &, std::string *result, std::string *why) {
+    if(SS.bridge.batching && SS.bridge.batchBy != SS.bridge.Asking()) {
+        *why = "another tool's batch is open; only that tool ends it";
+        return false;
+    }
     bool overflowed;
     int folded = SS.bridge.EndBatch(&overflowed);
     if(overflowed) {

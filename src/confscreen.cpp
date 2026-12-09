@@ -229,7 +229,14 @@ void TextWindow::ScreenChangeStreamPort(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::STREAM_PORT;
 }
 
+// The bridge, turned on and off and moved by the user only: not by a tool,
+// whose connection it would end.
+static bool BridgeLeftToUser() {
+    return SS.bridge.Capture("the bridge itself is left to the user", /*isError=*/true);
+}
+
 void TextWindow::ScreenChangeBridge(int link, uint32_t v) {
+    if(BridgeLeftToUser()) return;
     SS.bridge.enabled = !SS.bridge.enabled;
     if(SS.bridge.enabled) {
         SS.bridge.Start();
@@ -239,6 +246,7 @@ void TextWindow::ScreenChangeBridge(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenChangeBridgePort(int link, uint32_t v) {
+    if(BridgeLeftToUser()) return;
     SS.TW.ShowEditControl(3, std::to_string(SS.bridge.port));
     SS.TW.edit.meaning = Edit::BRIDGE_PORT;
 }
@@ -656,6 +664,7 @@ bool TextWindow::EditControlDoneForConfiguration(const std::string &s) {
             break;
         }
         case Edit::BRIDGE_PORT: {
+            if(BridgeLeftToUser()) break;
             int port = atoi(s.c_str());
             if(port >= 1 && port <= 65535) {
                 SS.bridge.port = port;

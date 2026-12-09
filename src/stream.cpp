@@ -123,6 +123,7 @@ void DimensionStream::Poll() {
             CloseSocket(s);
             continue;
         }
+        LocalSocket::NoSignal(s);
         readers.push_back({ s, "" });
     }
     bool joined = readers.size() > before;

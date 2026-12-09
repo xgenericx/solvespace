@@ -113,6 +113,7 @@ public:
     }
 
     Response RunModal() {
+        DialogUp up;
         switch (messageBoxQ.exec())
         {
         case QMessageBox::StandardButton::Cancel:
@@ -240,6 +241,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         updateFilters();
         return fileDialogQ.exec();
     }

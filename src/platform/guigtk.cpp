@@ -1383,6 +1383,7 @@ public:
     }
 
     Response RunModal() override {
+        DialogUp up;
         return ProcessResponse(gtkDialog.run());
     }
 };
@@ -1529,6 +1530,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         CheckForUntitledFile();
         if(gtkDialog.run() == Gtk::RESPONSE_OK) {
             return true;
@@ -1566,6 +1568,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         CheckForUntitledFile();
         if(gtkNative->run() == Gtk::RESPONSE_ACCEPT) {
             return true;

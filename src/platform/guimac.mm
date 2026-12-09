@@ -1353,6 +1353,7 @@ public:
     }
 
     Response RunModal() override {
+        DialogUp up;
         // FIXME(platform/gui): figure out a way to run the alert as a sheet
         NSModalResponse nsResponse = [nsAlert runModal];
         ssassert(nsResponse >= NSAlertFirstButtonReturn &&
@@ -1443,6 +1444,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         if([nsPanel runModal] == NSModalResponseOK) {
             return true;
         } else {
