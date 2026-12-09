@@ -161,6 +161,14 @@ if(ENABLE_GUI OR ENABLE_CLI)
         rigid.cpp
         stream.cpp
         bridge.cpp
+        bridgeparts.cpp
+        bridgesee.cpp
+        bridgechange.cpp
+        bridgewindows.cpp
+        bridgemouse.cpp
+        bridgeview.cpp
+        bridgemenu.cpp
+        bridgewatch.cpp
         bridge.cpp
         prod.cpp
         pins.cpp

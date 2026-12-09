@@ -401,11 +401,13 @@ typedef std::shared_ptr<FileDialog> FileDialogRef;
 // While a tool's request is answered, through the bridge, a dialog that would
 // wait for the user isn't shown: it's answered as the tool asked, or else
 // cancelled (or answered no, or ok, whichever it offers); and what it said,
-// and how it was answered, are kept for the tool. A file dialog is cancelled.
+// and how it was answered, are kept for the tool. A file dialog is given the
+// file the tool asked for, or cancelled.
 struct DialogsForTool {
     bool                     active = false;
-    // "yes", "no", "ok" or "cancel"; or empty, for cancelled.
-    std::string              answer;
+    // In order, each taken by the first dialog it can answer: "yes", "no",
+    // "ok" or "cancel", for a message; or "file:" and a path, for a file.
+    std::vector<std::string> answers;
     std::vector<std::string> said;
 };
 extern DialogsForTool dialogsForTool;

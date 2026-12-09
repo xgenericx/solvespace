@@ -34,12 +34,21 @@ public:
         auto offers = [&](Response r) {
             return std::find(offered.begin(), offered.end(), r) != offered.end();
         };
-        const std::string &asked = dialogsForTool.answer;
+        // The first answer asked for that it offers, taken.
+        const std::pair<const char *, Response> named[] = {
+            { "yes", Response::YES }, { "no", Response::NO },
+            { "ok", Response::OK }, { "cancel", Response::CANCEL } };
         Response r = Response::NONE;
-        if(asked == "yes" && offers(Response::YES))         r = Response::YES;
-        if(asked == "no" && offers(Response::NO))           r = Response::NO;
-        if(asked == "ok" && offers(Response::OK))           r = Response::OK;
-        if(asked == "cancel" && offers(Response::CANCEL))   r = Response::CANCEL;
+        auto &answers = dialogsForTool.answers;
+        for(auto it = answers.begin(); it != answers.end(); it++) {
+            for(const auto &n : named) {
+                if(*it == n.first && offers(n.second)) r = n.second;
+            }
+            if(r != Response::NONE) {
+                answers.erase(it);
+                break;
+            }
+        }
         if(r == Response::NONE) {
             r = offers(Response::CANCEL) ? Response::CANCEL :
                 offers(Response::NO)     ? Response::NO     : Response::OK;
@@ -67,9 +76,17 @@ public:
     void ThawChoices(SettingsRef settings, const std::string &key) override {}
 
     bool RunModal() override {
-        dialogsForTool.said.push_back("dialog: choose a file" +
-                                      (title.empty() ? "" : " (" + title + ")") +
-                                      " -> cancel");
+        std::string what = "dialog: choose a file" + (title.empty() ? "" : " (" + title + ")");
+        // The first file asked for, taken.
+        auto &answers = dialogsForTool.answers;
+        for(auto it = answers.begin(); it != answers.end(); it++) {
+            if(it->compare(0, 5, "file:") != 0) continue;
+            path = Path::From(it->substr(5));
+            answers.erase(it);
+            dialogsForTool.said.push_back(what + " -> " + path.raw);
+            return true;
+        }
+        dialogsForTool.said.push_back(what + " -> cancel");
         return false;
     }
 };

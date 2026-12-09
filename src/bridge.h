@@ -1,0 +1,109 @@
+//-----------------------------------------------------------------------------
+// The bridge: what its parts share. See developer_docs/bridge-protocol.md.
+//-----------------------------------------------------------------------------
+#ifndef SOLVESPACE_BRIDGE_H
+#define SOLVESPACE_BRIDGE_H
+
+namespace SolveSpace {
+namespace ForTool {
+
+std::string Quote(const std::string &s);
+
+// An object, its members added in order, each already written as JSON.
+class Object {
+public:
+    Object &Add(const char *key, const std::string &json) {
+        if(text.size() > 1) text += ", ";
+        text += Quote(key) + ": " + json;
+        return *this;
+    }
+    std::string Done() const { return text + "}"; }
+private:
+    std::string text = "{";
+};
+
+typedef std::vector<std::string> Args;
+
+struct Verb {
+    const char *name;
+    // Changes the sketch, or what's selected; refused while it mustn't be.
+    bool        changes;
+    // Headless only.
+    bool        headless;
+    bool      (*fn)(const Args &args, std::string *result, std::string *why);
+};
+
+
+// A part's verbs.
+struct Verbs {
+    const Verb *verb;
+    size_t      n;
+};
+extern const Verbs seeVerbs, changeVerbs, windowsVerbs, mouseVerbs, viewVerbs, menuVerbs,
+                   watchVerbs;
+
+// parts
+std::string Quote(const std::string &s);
+std::string Number(double v);
+inline std::string Boolean(bool b) { return b ? "true" : "false"; }
+std::string Point(Vector v);
+std::string Array(const std::vector<std::string> &items);
+void AppendUtf8(std::string *out, uint32_t c);
+bool Split(const std::string &line, std::vector<std::string> *args);
+inline std::string Handle(char kind, uint32_t v) { return Quote(ssprintf("%c:%x", kind, v)); }
+inline std::string Handle(hEntity h)     { return Handle('e', h.v); }
+inline std::string Handle(hConstraint h) { return Handle('c', h.v); }
+inline std::string Handle(hGroup h)      { return Handle('g', h.v); }
+inline std::string Handle(hRequest h)    { return Handle('r', h.v); }
+inline std::string Handle(hParam h)      { return Handle('p', h.v); }
+
+bool ParseHandle(const std::string &s, char *kind, uint32_t *v);
+const char *SolveName(SolveResult how);
+std::string CommandName(const char *label);
+bool CommandRefused(Command id);
+std::string Item(Entity *e);
+std::string Item(Constraint *c);
+std::string Item(Request *r);
+std::string Item(const GraphicsWindow::Selection &s);
+std::string Workplane(hEntity wrkpl);
+std::string Describe(Entity *e);
+std::string Describe(Constraint *c);
+std::string Describe(Group *g);
+std::string Describe(Request *r);
+bool Describe(const std::string &name, std::string *json, std::string *why);
+bool Screenshot(const Platform::Path &path, int width, int height, bool fit);
+int ProcessId();
+Platform::Path InfoDirectory();
+bool Fingerprint(std::string *hash);
+std::string SketchEditing();
+bool Dragging();
+// see
+bool VerbState(const Args &, std::string *result, std::string *why);
+bool VerbSelection(const Args &, std::string *result, std::string *why);
+Platform::Path AbsolutePath(const std::string &path);
+std::string Plain(const Platform::Path &path);
+// windows
+void CloseEditBoxes();
+TextGridWindow *WindowNamed(const std::string &name);
+std::string TextOf(TextGridWindow *w, int r, int c0, int c1);
+std::string Trimmed(const std::string &s);
+std::string Window(const std::string &name);
+bool WindowArg(const Args &args, size_t i, std::string *name, std::string *why);
+void ShowAgain(TextGridWindow *w);
+// change
+bool Selectable(const Args &args, std::vector<GraphicsWindow::Selection> *list,
+                std::string *why);
+void SelectionChanged();
+bool Select(const Args &args, std::string *result, std::string *why, bool only, bool add);
+// What answer-next has asked for, for the request after it.
+extern std::vector<std::string> answersNext;
+// mouse
+bool ParsePoint(const Args &args, size_t i, Vector *p);
+void MouseTo(Vector p, bool leftDown, bool shift, bool ctrl);
+bool Reachable(Vector p);
+std::string MouseResult(const Vector *p);
+
+}
+}
+
+#endif

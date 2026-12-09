@@ -145,8 +145,19 @@ being what it was opened with.
 A dialog that would wait for the user during any request, as a link's asking
 whether to go on, isn't shown: it's answered as `answer-next` said, or
 otherwise cancelled (or answered no, or ok, whichever it has), and its text is
-added to `messages`, as `dialog: <text> -> <answer>`. A file dialog is always
-cancelled.
+added to `messages`, as `dialog: <text> -> <answer>`.
+
+`answer-next` takes as many answers as there'll be dialogs, in order: `yes`,
+`no`, `ok` and `cancel` for a message, and `file <path>` for a file dialog,
+which is then given that file, as if the user had chosen it there (a relative
+path is taken from where SolveSpace was started; give it whole). Each dialog
+takes the first answer it can. `answer-next file C:\out\part.step` then
+`command export-surfaces` exports there; `answer-next yes file C:\x.slvs` then
+`command save-as` answers a question and then the file dialog. An answer no
+dialog takes is said in `messages`, as `answer-next: not taken: yes`. Without a
+file answer, a file dialog is cancelled, as before, and the command does
+nothing more. Only Exit, and New and Open (which would put away what the user
+has open) are left to the user; headless, New and Open are done too.
 
 ### The mouse and the keys, over the sketch
 
@@ -181,6 +192,72 @@ as Esc would, rather than doing only that, as the user's click would; and
 with the box on the sketch open, `key esc` closes it, and other keys are
 refused, since they'd be typed into it.
 
+### Being built: the rest
+
+Each of these is being added in its own source file (`src/bridgemenu.cpp`,
+`src/bridgeview.cpp`, `src/bridgewatch.cpp`, and for the windows,
+`src/bridgewindows.cpp`), as described here; what's described is what a tool
+can rely on, once it's there.
+
+**Timers, headless.** In `solvespace-cli serve`, what SolveSpace schedules to
+be done later is done when it's due, between requests, as in the GUI: playing
+poses, a walk through the moves done a slice at a time, a drag's slices. A
+headless-only verb waits for it:
+
+| verb | does |
+|---|---|
+| `settle [<ms>]` | headless only: does what's scheduled, as it comes due, until nothing is due within 50 ms, or for `<ms>` (5000 if not given, 600000 at most); answers `{"settled": true or false, "ms": how long it took}` |
+
+**The menu the right button opens.**
+
+| verb | does |
+|---|---|
+| `context-menu <x> <y> <z>` | as the right button pressed and let go there (in mm, in the sketch, put in reach as the mouse's points are): the menu it would open, `{"items": [{"label", "enabled", "checked"}, ...]}`, a separator as `{"label": null}`, and nothing chosen from it |
+| `context-menu <x> <y> <z> choose <label>` | the same, and that item chosen, as if clicked; answers the items and `"chosen"` |
+
+A label is matched as it's shown, with any `&` taken out. What the press
+selects, as the right button may, is as it would be.
+
+**The view.** Changing it changes the user's view, as their mouse would; it
+isn't undone, and isn't recorded in a sandbox.
+
+| verb | does |
+|---|---|
+| `view` | `{"projRight", "projUp", "offset", "scale", "perspective", "width", "height"}`: the view as it is, and the window's size in pixels |
+| `view set [projRight <x> <y> <z>] [projUp <x> <y> <z>] [offset <x> <y> <z>] [scale <s>]` | sets those; `projRight` and `projUp` made square to each other, and unit |
+| `view fit` | as Zoom to Fit |
+| `view top\|bottom\|left\|right\|front\|back\|iso` | looking along those, the sketch's middle kept in the middle |
+| `view rotate <degrees about up> <degrees about right>` | as dragging with the middle button would |
+| `view zoom <factor>` | 2 is in, twice as close |
+| `view center <x> <y> <z>` | that point in the middle of the window |
+| `resize <width>x<height>` | headless only: the size of the window that isn't there, as `serve --size <width>x<height>` sets it at the start (800x600) |
+
+**The motion window's plots, the tips, the icons, the colours.**
+
+| verb | does |
+|---|---|
+| `scrub <seconds>` | as the user dragging along the motion window's timing plots to that time, through the moves, from the first pose; answers the motion window, as `textwindow motion` does |
+| `tips <window>` | what's said when the mouse is over things: `[{"row", "col0", "col1", "text"}, ...]` |
+| `hover <window> <text> [<n>]` | the mouse over that link, without a click, as the user's would be: what it shows in the sketch is hovered |
+| `icons` | the Property Browser's icons along its top: `[{"name", "on"}, ...]` |
+| `click-icon <name>` | as if it were clicked |
+
+An edit box opened with a colour picker, as for a style's colour, shows in
+`textwindow`'s `edit` with `"colour": "#rrggbb"`, and `type property` takes a
+colour as `#rrggbb` or as three numbers from 0 to 255.
+
+**Waiting for what changes, and large sketches.**
+
+| verb | does |
+|---|---|
+| `wait <ms> [selection] [sketch] [view] [screen] [any]` | answered once any of those changes (all of them, if none's named): what's selected or hovered, the sketch itself, the view, what the Property Browser shows; or after `<ms>` (600000 at most). Answers `{"changed": ["selection", ...], "state": ...}`, `changed` empty if nothing did. Requests after it, on the same connection, wait for it; others are answered meanwhile |
+| `count entities\|constraints\|requests [g:<h>]` | `{"n"}`, without listing them |
+| `list ... [offset <n>]` | as before, from the `n`th on |
+
+`batch-end` answers `{"folded": <steps>}`; if the undo history couldn't hold
+all that was remembered in the batch, `messages` says so, as only the last of
+it can then be undone in one step.
+
 ## Doing it to a copy first
 
 `slvs-ctl sandbox new <name>` saves a snapshot of the SolveSpace the user has
@@ -195,4 +272,12 @@ link in each: a sandbox is sent `home` when it's made, and the one the user has
 open is sent `home` before what was recorded is done to it. The mouse's points
 are in the sketch, not the window, so that they land on the same things,
 though the views differ; but what's picked within a few pixels of a point
-depends on how far the view is zoomed, so give points on what's meant.
+depends on how far the view is zoomed, so give points on what's meant. So that
+it's the same, a sandbox is made with the window's size and the view of the
+SolveSpace it's copied from (`serve --size`, then `view set`).
+
+What's recorded in a sandbox, and done again by apply: `select`, `select-add`,
+`unselect`, `clear-selection`, `command`, `set`, `move`, `activate`, `undo`,
+`redo`, `click`, `type`, `answer-next`, `mouse`, `key`, `home`,
+`context-menu ... choose`, `scrub` and `click-icon`. Not: what only looks, the
+view, `resize`, `settle`, `wait`.
