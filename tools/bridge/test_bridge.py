@@ -122,6 +122,7 @@ class FakeBridge:
         self.argv: list[str] = []  # a fake serve's command line
         self.batch_overflow = False  # batch-end says the undo history overflowed
         self.batch_mark = 0
+        self.batching = False  # between batch-begin and batch-end
         self.change_log: list[str] = []  # what each change changed, for `wait`
         self.selection: list[str] = []
         self.undo_stack: list[str] = []
@@ -325,6 +326,9 @@ class FakeBridge:
 
     def do(self, verb: str, args: list[str]):
         if verb == "answer-next":
+            # As every request does, it drops the answers given before it,
+            # whether it then succeeds or not.
+            self.answers = None
             return self._do(verb, args)
         self.answers, self.pending = None, self.answers or []  # used up by this request
         result, msgs = self._do(verb, args)
@@ -422,7 +426,8 @@ class FakeBridge:
         if verb == "state":
             return {"file": self.file, "unsaved": bool(self.undo_stack), "active_group": s["active"],
                     "constraints": len(s["dims"]), "undo": len(self.undo_stack),
-                    "redo": len(self.redo_stack), "dialog": False}, []
+                    "redo": len(self.redo_stack), "dialog": False,
+                    "batching": self.batching, "pending": 1 if self.tool else 0}, []
         if verb == "selection":
             return {"selected": [self._item(h) for h in self.selection], "hover": None}, []
         if verb in ("select", "select-add", "unselect"):
@@ -485,10 +490,20 @@ class FakeBridge:
             return {"settled": True, "ms": 0}, []
         if verb == "context-menu":
             pos = [float(x) for x in args[0:3]]
-            out = {"items": copy.deepcopy(self.MENU)}
-            if len(args) > 3:
-                if args[3] != "choose" or len(args) != 5:
-                    raise FakeFail("context-menu <x> <y> <z> [choose <label>]")
+            if len(args) not in (3, 5) or (len(args) == 5 and args[3] != "choose"):
+                raise FakeFail("context-menu <x> <y> <z> [choose <label>]")
+            # The press itself, choice or none, as the real one: while a line
+            # is being drawn it ends it, and no menu opens; otherwise, with
+            # nothing selected, it selects the point under the mouse.
+            if self.tool == "line":
+                self.tool, self.chain = None, []
+                if len(args) == 5:
+                    raise FakeFail("the right button opened no menu there")
+                return {"items": [], "chosen": None, "pos": pos}, []
+            if not self.selection:
+                self.selection = [h for h, p in sorted(s["points"].items()) if p == pos]
+            out = {"items": copy.deepcopy(self.MENU), "chosen": None}
+            if len(args) == 5:
                 hit = [i for i in self.MENU if i["label"] == args[4]]
                 if not hit or not hit[0]["enabled"]:
                     raise FakeFail("there's no item %s to choose" % args[4])
@@ -615,6 +630,13 @@ class FakeBridge:
                                code="bad-selection-for-command")
             if args[0] == "warn":
                 return None, [("a-note", "a note from SolveSpace")]
+            if args[0] == "half-fail":  # refused, but after it had changed the sketch
+                self._push_undo()
+                s["dims"]["c:1"] += 1
+                raise FakeFail("went wrong half way")
+            if args[0] == "slow":  # answered after a while (the lock held, as the GUI is)
+                time.sleep(float(args[1]) if len(args) > 1 else 1.0)
+                return None, []
             if args[0] == "export-step":  # a file dialog, then written there
                 path = self._take("file")
                 if path is None:
@@ -654,6 +676,10 @@ class FakeBridge:
             s["active"] = args[0]
             return None, []
         if verb == "undo":
+            # In a batch, back as far as where it began and no further, as
+            # the real one (its error says so in these words).
+            if self.batching and len(self.undo_stack) <= self.batch_mark:
+                raise FakeFail("not back past where the batch began")
             if not self.undo_stack:
                 raise FakeFail("nothing to undo")
             self.redo_stack.append(json.dumps(s))
@@ -666,9 +692,14 @@ class FakeBridge:
             self.sketch = json.loads(self.redo_stack.pop())
             return None, []
         if verb == "batch-begin":
-            self.batch_mark = len(self.undo_stack)
-            return None, []
+            if self.batching:
+                raise FakeFail("a batch has begun already")
+            # As the real one: what could be redone before is let go of.
+            self.batching, self.batch_mark = True, len(self.undo_stack)
+            self.redo_stack.clear()
+            return "batching", []
         if verb == "batch-end":
+            self.batching = False
             if self.old:
                 return "done", []
             msgs = (["The undo history couldn't hold all of the batch: only the last of it "
@@ -748,10 +779,14 @@ class BridgeTestCase(unittest.TestCase):
         return fb
 
     def inproc_sandbox(self, name: str, live: FakeBridge, **kw) -> FakeBridge:
-        """A sandbox whose 'serve' is a fake in this process, with a copy of live's sketch."""
-        box = self.fake(token="tok-" + name, headless=True, discovery=False,
+        """A sandbox whose 'serve' is a fake in this process, with a copy of live's sketch.
+        Its record names this process, by pid and start time; it has no discovery
+        file unless asked for one (then under `pid`, for this process may have one)."""
+        kw.setdefault("discovery", False)
+        box = self.fake(token="tok-" + name, headless=True,
                         sketch=copy.deepcopy(live.sketch), **kw)
-        sb._save_sandbox({"name": name, "pid": os.getpid(), "port": box.port,
+        sb._save_sandbox({"name": name, "pid": os.getpid(),
+                          "started": sb.process_start_time(os.getpid()), "port": box.port,
                           "token": box.token, "base_hash": sketch_hash(live.sketch),
                           "live_pid": live.pid, "file": str(self.tmp / "copy.slvs"),
                           "journal": []})
@@ -775,6 +810,26 @@ class TestQuoting(BridgeTestCase):
         self.assertEqual(sb.format_request(3, "set", ["c:1", "+=2"]), "3 set c:1 +=2")
         with self.assertRaises(ValueError):
             sb.quote_arg("two\nlines")
+
+    def test_floats_keep_their_precision(self):
+        # Fixed notation where that's the value to within 1e-12 of it...
+        for v, text in [(1.5, "1.5"), (1e-6, "0.000001"), (-3.25, "-3.25"), (123.456, "123.456"),
+                        (1e22, "10000000000000000000000"), (0.0, "0"), (-0.0, "0")]:
+            self.assertEqual(sb.format_arg(v), text)
+        # ...else every bit, as sscanf %lf takes it.
+        for v in (1e-20, 1.2345678901234e-7, 1 / 3, 2 / 3 * 1e-5, -7.25e-13, 5e-324):
+            text = sb.format_arg(v)
+            self.assertEqual(float(text), v, text)
+        self.assertEqual(sb.format_arg(1e-20), "9.9999999999999995e-21")
+        # For the expression parser: fixed always, every digit.
+        for v, text in [(1e-20, "0.00000000000000000001"), (-2.5e-7, "-0.00000025"),
+                        (1e22, "10000000000000000000000"), (1 / 3, "0.3333333333333333"),
+                        (2.0, "2"), (-0.0, "0"), (12.5, "12.5")]:
+            self.assertEqual(sb.expression_number(v), text)
+            self.assertNotIn("e", sb.expression_number(v))
+            self.assertEqual(float(sb.expression_number(v)), v)
+        with self.assertRaises(ValueError):
+            sb.expression_number(float("inf"))
 
     def test_round_trip_parse(self):
         line = sb.format_request(9, "echo", self.TRICKY)
@@ -914,6 +969,47 @@ class TestDiscovery(BridgeTestCase):
         self.assertEqual([i["pid"] for i in found], [fb.pid])
         self.assertFalse(stale.exists())
         self.assertTrue(garbage.exists())  # unreadable ones are left alone
+
+    def test_file_written_before_its_process_started_is_stale(self):
+        # Left by a SolveSpace that stopped; its pid (here this process's) has
+        # been given since to a process that started after it was written.
+        fb = self.fake()
+        old = sb.process_start_time(os.getpid()) - 3600
+        os.utime(fb.discovery_path, (old, old))
+        self.assertEqual(sb.list_instances(clean=False), [])
+        self.assertTrue(fb.discovery_path.exists())
+        self.assertIsNone(sb.find_instance(os.getpid()))  # and cleaned
+        self.assertFalse(fb.discovery_path.exists())
+        with self.assertRaises(sb.BridgeError):
+            sb.connect()
+        # Written since it started: it's real.
+        fresh = self.fake(token="tok-fresh", pid=os.getppid())
+        self.assertEqual([i["token"] for i in sb.list_instances()], [fresh.token])
+
+    def test_wait_for_discovery_takes_only_the_spawned_ones(self):
+        class Proc:  # stands for a serve just spawned, that's still running
+            pid = 0x7FFFFF00
+            killed = False
+
+            def poll(self):
+                return None
+
+            def kill(self):
+                self.killed = True
+        proc, log = Proc(), self.tmp / "serve.log"
+        path = self.bdir / ("bridge-%d.json" % proc.pid)
+        spawned = time.time()
+        good = {"pid": proc.pid, "port": 1234, "token": "t"}
+        path.write_text(json.dumps(good))  # left by an earlier process with that pid
+        os.utime(path, (spawned - 3600, spawned - 3600))
+        with self.assertRaises(sb.SandboxError):
+            sb._wait_for_discovery(proc, 0.3, log, not_before=spawned)
+        self.assertTrue(proc.killed)
+        path.write_text(json.dumps(dict(good, pid=proc.pid + 1)))  # another's
+        with self.assertRaises(sb.SandboxError):
+            sb._wait_for_discovery(proc, 0.3, log, not_before=spawned)
+        path.write_text(json.dumps(good))
+        self.assertEqual(sb._wait_for_discovery(proc, 0.3, log, not_before=spawned), good)
 
     def test_pid_alive(self):
         self.assertTrue(sb.pid_alive(os.getpid()))
@@ -1068,6 +1164,7 @@ class TestSandbox(BridgeTestCase):
                              (1234, 567, [1.5, -2.0, 3.0], 2.5))
         self.assertEqual(sb.load_sandbox("spawned")["journal"], [])
         rec = sb.load_sandbox("spawned")
+        self.assertTrue(sb.process_is(pid, rec["started"]))  # its start time, recorded
         self.assertEqual(Path(rec["file"]).name, "my part.slvs")
         self.assertEqual(rec["live_pid"], live.pid)
         self.assertEqual(rec["base_hash"], sketch_hash(live.sketch))
@@ -1081,10 +1178,16 @@ class TestSandbox(BridgeTestCase):
         with sb.connect("spawned") as c:
             c.call("set", "c:1", "33")
             self.assertTrue(c.hello["headless"])
+        with sb.connect("pid:%d" % pid) as c:  # by its pid: the sandbox, recorded
+            self.assertIsInstance(c, sb.SandboxConnection)
+            c.call("set", "c:2", "+=1")
+        self.assertEqual(sb.sandbox_journal("spawned")["journal"],
+                         [["set", "c:1", "33"], ["set", "c:2", "+=1"]])
         self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
         applied = sb.sandbox_apply("spawned")
         self.assertTrue(applied["match"])
-        self.assertEqual(live.sketch["dims"]["c:1"], 33.0)
+        self.assertTrue(applied["sandbox_home"])
+        self.assertEqual(live.sketch["dims"], {"c:1": 33.0, "c:2": 6.0})
 
         closed = sb.sandbox_close("spawned")
         self.assertTrue(closed["was_running"])
@@ -1127,6 +1230,16 @@ class TestSandbox(BridgeTestCase):
         with sb._connect_sandbox("noview", journal=False) as c:
             self.assertNotIn("--size", c.call("argv"))
             self.assertEqual([r[0] for r in c.call("received")][:2], ["home", "fingerprint"])
+        # Diverged: refused until it's reset, which stops it and copies again.
+        sb._mark_diverged("noview", "for the test")
+        with self.assertRaises(sb.SandboxError):
+            sb.sandbox_apply("noview", live="pid:%d" % old.pid)
+        out = sb.sandbox_reset("noview", "pid:%d" % old.pid,
+                               serve_prefix=[sys.executable, THIS_FILE], wait=20)
+        self.spawned.append(out["pid"])
+        self.assertNotIn("diverged", sb.load_sandbox("noview"))
+        self.assertFalse(sb.pid_alive(self.spawned[-2]))  # the one before, stopped
+        self.assertTrue(sb.sandbox_apply("noview", live="pid:%d" % old.pid)["match"])
         sb.sandbox_close("noview")
 
     def test_new_verbs_journaled_or_not(self):
@@ -1151,10 +1264,11 @@ class TestSandbox(BridgeTestCase):
             c.call("scrub", 1.5)
             c.call("click-icon", "workplanes")
         self.assertEqual(sb.sandbox_journal("sb1")["journal"],
-                         [["context-menu", "1", "2", "0", "choose", "Toggle Construction"],
+                         [["context-menu", "1", "2", "0"],
+                          ["context-menu", "1", "2", "0", "choose", "Toggle Construction"],
                           ["scrub", "1.5"], ["click-icon", "workplanes"]])
         self.assertTrue(sb.is_journaled("context-menu", ["0", "0", "0", "choose", "x"]))
-        self.assertFalse(sb.is_journaled("context-menu", ["0", "0", "0"]))
+        self.assertTrue(sb.is_journaled("context-menu", ["0", "0", "0"]))
         self.assertFalse(sb.is_journaled("resize", ["640x480"]))
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"])
@@ -1345,6 +1459,32 @@ class TestSandbox(BridgeTestCase):
         for bad in ("", "live", "../x", "a b", ".hidden"):
             with self.assertRaises(sb.SandboxError):
                 sb.load_sandbox(bad)
+        for bad, why in [("a.", "end with '.'"), ("x.", "end with '.'"), ("a/b", "separator"),
+                         ("a\\b", "separator"), ("con", "device"), ("CON", "device"),
+                         ("nul.txt", "device"), ("Aux", "device"), ("prn", "device"),
+                         ("com1", "device"), ("LPT9", "device"), ("LIVE", "'live'"),
+                         ("a:b", "not a usable"), (None, "needs a name")]:
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb.sandbox_name(bad)
+            self.assertIn(why, cm.exception.error, bad)
+            with self.assertRaises(sb.SandboxError):
+                sb.sandbox_new(bad, serve_prefix=["never-run"])
+        for ok in ("com10", "console", "lpt", "a.b", "nul_", "com1x"):
+            self.assertEqual(sb.sandbox_name(ok), ok)
+        self.assertEqual(sb.sandbox_name("Try1"), "try1")
+
+    def test_names_kept_in_lower_case(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("SB1") as c:
+            self.assertEqual(c.sandbox_name, "sb1")
+            c.call("set", "c:1", "20")
+        self.assertEqual(sb.sandbox_journal("Sb1"),
+                         {"name": "sb1", "base_hash": sketch_hash(live.sketch),
+                          "live_pid": live.pid, "journal": [["set", "c:1", "20"]]})
+        self.assertEqual([s["name"] for s in sb.sandbox_list()], ["sb1"])
+        self.assertTrue(sb.sandbox_apply("sB1")["match"])
+        self.assertTrue(sb.sandbox_close("SB1")["removed"])
 
     def test_close_tolerates_gone(self):
         live = self.fake()
@@ -1356,6 +1496,216 @@ class TestSandbox(BridgeTestCase):
         out = sb.sandbox_close("sb1")
         self.assertFalse(out["was_running"])
         self.assertTrue(out["removed"])
+
+    def test_undo_and_redo_replay_inside_the_batch(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+            c.call("undo")
+            c.call("set", "c:2", "7")
+            c.call("set", "c:1", "30")
+            c.call("undo")
+            c.call("redo")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["set", "c:1", "20"], ["undo"], ["set", "c:2", "7"],
+                          ["set", "c:1", "30"], ["undo"], ["redo"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(out["folded"], 2)
+        self.assertEqual(live.sketch["dims"], {"c:1": 30.0, "c:2": 7.0})
+        self.assertFalse(live.batching)
+        # Undone in the sandbox, after it was applied: on the live one that
+        # goes back past where the batch began, which the server refuses.
+        with sb.connect("sb1") as c:
+            c.call("undo")
+        self.assertEqual(box.sketch["dims"], {"c:1": 10.0, "c:2": 7.0})
+        with self.assertRaises(sb.ApplyError) as cm:
+            sb.sandbox_apply("sb1")
+        self.assertIn("where the batch began", cm.exception.error)
+        self.assertEqual((cm.exception.step, cm.exception.applied), (1, 0))
+        self.assertEqual(live.sketch["dims"], {"c:1": 30.0, "c:2": 7.0})
+
+    def test_context_menu_without_choose_is_recorded(self):
+        # The right button's press ends a line being drawn, with no menu: so
+        # what's drawn after it is drawn the same on replay.
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("command", "line-segment")
+            c.call("mouse", "click", 0.0, 0.0, 0.0)
+            c.call("mouse", "click", 10.0, 5.0, 0.0)
+            self.assertEqual(c.call("context-menu", 10.0, 5.0, 0.0)["items"], [])
+            c.call("mouse", "click", 20.0, 0.0, 0.0)
+            c.call("mouse", "click", 30.0, 0.0, 0.0)
+            # And a press with nothing selected selects what's there.
+            c.call("context-menu", 0.0, 0.0, 0.0)
+            self.assertEqual(c.call("selection")["selected"][0]["h"], "e:30004")
+        self.assertEqual(box.sketch["lines"], [[[0.0, 0.0, 0.0], [10.0, 5.0, 0.0]]])
+        self.assertIn(["context-menu", "10", "5", "0"], sb.sandbox_journal("sb1")["journal"])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["lines"], [[[0.0, 0.0, 0.0], [10.0, 5.0, 0.0]]])
+        self.assertIn(["context-menu", "0", "0", "0"], live.received)
+
+    def test_sandbox_sent_home_after_apply(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("select", "e:30004")
+            c.call("click", "property", "edit", 1)  # opens an edit box
+        self.assertEqual((box.selection, box.edit is None), (["e:30004"], False))
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertTrue(out["sandbox_home"])
+        self.assertNotIn("warnings", out)
+        # Both at home now, as the next apply starts the live one: not recorded.
+        self.assertEqual(box.received[-1], ["home"])
+        self.assertEqual((box.selection, box.edit), ([], None))
+        self.assertEqual(sb.load_sandbox("sb1")["journal"], [])
+        # From a sandbox too old to know `home`: a warning, and False.
+        old_live = self.fake(token="tok-old-live", old=True, pid=os.getppid())
+        self.inproc_sandbox("sb2", old_live, old=True)
+        with sb.connect("sb2") as c:
+            c.call("set", "c:1", "3")
+        out = sb.sandbox_apply("sb2", live="pid:%d" % old_live.pid)
+        self.assertFalse(out["sandbox_home"])
+        self.assertEqual(len(out["warnings"]), 2)  # the live one's and the sandbox's
+
+    def test_failed_answer_next_drops_the_one_before(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("answer-next", "yes")
+            with self.assertRaises(sb.BridgeError):
+                c.call("answer-next", "maybe")  # refused, and the yes is gone with it
+            self.assertEqual(sb.sandbox_journal("sb1")["journal"], [])
+            c.call("click", "property", "delete")
+            self.assertIn("dialog: Delete it? -> cancel", c.last_messages)
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["click", "property", "id:delete-last-constraint"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertIn("c:2", live.sketch["dims"])  # not deleted here either
+
+    def test_diverged_when_unanswered_or_refused_after_a_change(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+            with self.assertRaises(sb.BridgeError):
+                c.call("set", "c:99", "1")  # refused, and nothing changed: fine
+            self.assertNotIn("diverged", sb.load_sandbox("sb1"))
+            with self.assertRaises(sb.ConnectionLost) as cm:
+                c.call("command", "slow", "0.6", timeout=0.2)
+            self.assertIn("within 0.2 s", cm.exception.error)
+        rec = sb.load_sandbox("sb1")
+        self.assertIn("command got no answer", rec["diverged"])
+        self.assertTrue(sb.sandbox_list()[0]["diverged"])
+        self.assertIn("diverged", sb.sandbox_journal("sb1"))
+        for force in (False, True):
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb.sandbox_apply("sb1", force=force)
+            self.assertIn("sandbox reset sb1", cm.exception.error)
+            self.assertIn("nothing was applied", cm.exception.error)
+        self.assertEqual(live.received, [])  # refused before the live one was asked
+
+        # Refused, but the undo depth changed: diverged too.
+        self.inproc_sandbox("sb2", live)
+        with sb.connect("sb2") as c:
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("command", "half-fail")
+            self.assertEqual(cm.exception.error, "went wrong half way")
+            self.assertEqual(c.last_messages, [])  # not the depth check's
+        self.assertIn("undo/redo depth from (0, 0) to (1, 0)",
+                      sb.load_sandbox("sb2")["diverged"])
+        self.assertEqual(sb.load_sandbox("sb2")["journal"], [])
+        with self.assertRaises(sb.SandboxError):
+            sb.sandbox_apply("sb2")
+
+        # The depths before a request that follows an answer-next aren't
+        # asked for between the two (that would use up the answers).
+        box3 = self.inproc_sandbox("sb3", live)
+        with sb.connect("sb3") as c:
+            c.call("answer-next", "yes")
+            sent = len(box3.received)
+            c.call("click", "property", "delete")
+            self.assertIn("dialog: Delete it? -> yes", c.last_messages)
+            self.assertEqual([r[0] for r in box3.received[sent:]], ["click"])
+        self.assertNotIn("diverged", sb.load_sandbox("sb3"))
+
+    def test_pid_of_a_sandbox_is_the_sandbox(self):
+        live = self.fake()
+        # A sandbox listening as another process does (its discovery file
+        # under the parent's pid), as a spawned serve would.
+        box = self.inproc_sandbox("sb1", live, discovery=True, pid=os.getppid())
+        for how in ({"target": "pid:%d" % os.getppid()}, {"pid": os.getppid()}):
+            with sb.connect(**how) as c:
+                self.assertIsInstance(c, sb.SandboxConnection)
+                self.assertEqual(c.sandbox_name, "sb1")
+                c.call("set", "c:1", "+=1")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["set", "c:1", "+=1"], ["set", "c:1", "+=1"]])
+        self.assertEqual((box.sketch["dims"]["c:1"], live.received), (12.0, []))
+        for target in ("pid:%d" % os.getppid(), os.getppid()):
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb.sandbox_apply("sb1", live=target)
+            self.assertIn("is sandbox 'sb1'", cm.exception.error)
+        self.assertTrue(sb.sandbox_apply("sb1")["match"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 12.0)
+
+    def test_close_never_kills_another_process(self):
+        # A sandbox whose serve has gone, its pid given since to another
+        # process (here a child that sleeps), and a discovery file left with
+        # the sandbox's token: that process isn't the sandbox, and stays.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        try:
+            started = sb.process_start_time(child.pid)
+            self.assertIsNotNone(started)
+            self.assertTrue(sb.process_is(child.pid, started))
+            self.assertFalse(sb.process_is(child.pid, started - 100))
+            dead = socket.socket()
+            dead.bind(("127.0.0.1", 0))
+            port = dead.getsockname()[1]
+            dead.close()
+            sb._save_sandbox({"name": "gone", "pid": child.pid, "started": started - 100,
+                              "port": port, "token": "tok-gone", "base_hash": "x",
+                              "live_pid": None, "file": "x.slvs", "journal": []})
+            (self.bdir / ("bridge-%d.json" % child.pid)).write_text(json.dumps(
+                {"pid": child.pid, "port": port, "token": "tok-gone", "headless": True}))
+            self.assertFalse(sb.sandbox_list()[0]["running"])
+            with self.assertRaises(sb.SandboxError):
+                sb.connect("gone")
+            t0 = time.monotonic()
+            out = sb.sandbox_close("gone")
+            self.assertLess(time.monotonic() - t0, 3)  # not waited for, either
+            self.assertFalse(out["was_running"])
+            self.assertTrue(out["removed"])
+            self.assertIsNone(child.poll())
+            # Killed only by its own start time.
+            self.assertFalse(sb._terminate(child.pid, started - 100))
+            self.assertFalse(sb._terminate(child.pid, None))
+            self.assertIsNone(child.poll())
+            self.assertTrue(sb._terminate(child.pid, started))
+            child.wait(10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(10)
+
+    def test_process_start_time(self):
+        me = sb.process_start_time(os.getpid())
+        self.assertIsNotNone(me)
+        self.assertLessEqual(me, time.time())
+        self.assertGreater(me, time.time() - 3600)
+        self.assertTrue(sb.same_start(me, sb.process_start_time(os.getpid())))
+        self.assertTrue(sb.process_is(os.getpid(), me))
+        for nobody in (0x7FFFFFF0, 0, -1, None, "x"):
+            self.assertIsNone(sb.process_start_time(nobody))
+            self.assertFalse(sb.process_is(nobody, me))
+        self.assertFalse(sb.same_start(None, None))
 
 
 class TestCtl(BridgeTestCase):
@@ -1384,6 +1734,16 @@ class TestCtl(BridgeTestCase):
         code, out, err = self.run_ctl("--sandbox", "nope", "ping")
         self.assertEqual(code, 1)
         self.assertEqual(self.run_ctl()[0], 2)
+        # What can't be sent, or done here, is said in one line, not a traceback.
+        sent = len(live.raw)
+        code, out, err = self.run_ctl("set", "c:1", "1\n2")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(err.startswith("error: a bridge argument can't hold a line break"), err)
+        code, out, err = self.run_ctl("sandbox", "journal", "con")
+        self.assertEqual(code, 1)
+        self.assertIn("device", err)
+        self.assertEqual(len(live.raw), sent)
 
     def test_screenshot_path_made_absolute(self):
         live = self.fake()
@@ -1557,6 +1917,10 @@ class TestMcp(BridgeTestCase):
 
         self.tool("solvespace_set_dimension", constraint="c:1", value="12")
         self.assertEqual(live.sketch["dims"]["c:1"], 12.0)
+        self.tool("solvespace_set_dimension", constraint="c:1", value=2.5e-7)
+        self.assertEqual(live.raw[-1], "set c:1 0.00000025")  # fixed, for the expression parser
+        self.tool("solvespace_set_dimension", constraint="c:1", value=12)
+        self.assertIn("solvespace_sandbox_reset", tools)
 
         bad = self.tool("solvespace_set_dimension", constraint="c:99", value="1")
         self.assertTrue(bad["isError"])
@@ -1602,6 +1966,11 @@ class TestMcp(BridgeTestCase):
         self.assertEqual(r["clicked"]["n"], 2)
         ok("solvespace_type", "type property 3.5", text="3.5")
         self.assertEqual(live.sketch["dims"]["c:2"], 3.5)
+        # Nothing typed (clearing a box) is sent, not refused here; the fake
+        # has no box open now, so it's SolveSpace's refusal that comes back.
+        r = self.tool("solvespace_type", window="sketch", text="")
+        self.assertEqual(live.raw[-1], 'type sketch ""')
+        self.assertNotIn("bad arguments", r["content"][0]["text"])
         ok("solvespace_click_link", 'click property "teach pose"', text="teach pose")
         ok("solvespace_click_link", "click motion tab2 1", window="motion", text="tab2", n=1)
         ok("solvespace_answer_next", "answer-next yes", answer="yes")

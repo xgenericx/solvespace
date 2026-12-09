@@ -83,8 +83,11 @@ pass its name as `target` to the other tools; check the result (solvespace_state
 solvespace_screenshot); then solvespace_sandbox_apply replays what you did onto the user's \
 sketch as one undoable step. That includes actions (act and edit), clicks on links \
 (replayed by their id, or by their text and n where SolveSpace gives no id), typing, \
-answers, the mouse and keys, context-menu choices, scrubs and icon clicks; both \
-start from home, so links are found the same in each. A sandbox has no timers running \
+answers, the mouse and keys, the right button's presses (with a choice or without), undo \
+and redo, scrubs and icon clicks; both start from home, so links are found the same in \
+each. If a change sent to a sandbox gets no answer, or is refused but changes it anyway, \
+the sandbox is marked diverged and won't apply until solvespace_sandbox_reset copies \
+what's open again. A sandbox has no timers running \
 between calls: after something that plays out over time (playing poses, a walk through \
 the moves, a drag), call solvespace_settle before checking the result.
 """
@@ -359,7 +362,7 @@ def _command(args: dict, ctx: Ctx) -> Any:
 def _set_dimension(args: dict, ctx: Ctx) -> Any:
     value = args.get("value")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        value = sb.format_arg(float(value))
+        value = sb.expression_number(value)  # fixed notation, every digit
     if not isinstance(value, str) or not value:
         raise ToolInputError("value must be a non-empty string")
     return ctx.call(args, "set", _str(args, "constraint"), value)
@@ -470,17 +473,21 @@ def _click_link(args: dict, ctx: Ctx) -> Any:
       "made with solvespace_command (its answer, and solvespace_state, say editing: c:N) "
       "or double-clicked. While the sketch's box is open the mouse does nothing over the "
       "sketch: type its value, or solvespace_key esc to close it; a click or mouse "
-      "action closes it first.",
+      "action closes it first. text may be empty, to clear the box.",
       {"window": {"type": "string", "enum": ["property", "motion", "sketch"],
                   "default": "property",
                   "description": "property: the Property Browser; motion: the motion "
                                  "window; sketch: a dimension's value box on the sketch."},
-       "text": {"type": "string"}}, required=("text",))
+       "text": {"type": "string", "description": "What's typed; \"\" types nothing."}},
+      required=("text",), may_be_empty=("text",))
 def _type(args: dict, ctx: Ctx) -> Any:
     w = args.get("window") or "property"
     if w not in ("property", "motion", "sketch"):
         raise ToolInputError("window must be property, motion or sketch")
-    return ctx.call(args, "type", w, _str(args, "text"))
+    text = args.get("text")
+    if not isinstance(text, str):
+        raise ToolInputError("text must be a string")
+    return ctx.call(args, "type", w, text)
 
 
 _ANSWER_WORDS = ("yes", "no", "ok", "cancel")
@@ -599,13 +606,16 @@ def _scrub(args: dict, ctx: Ctx) -> Any:
 
 def _arg_text(v: Any, what: str) -> str:
     """One argument of act or edit, as a string: strings as they are, numbers
-    written out (a float in fixed notation)."""
+    written out (a float in fixed notation, every digit, as the expression
+    parser reads it)."""
     if isinstance(v, str):
         return v
     if isinstance(v, int) and not isinstance(v, bool):
         return str(v)
     if isinstance(v, float):
-        return sb.format_arg(v)
+        if v != v or v in (float("inf"), float("-inf")):
+            raise ToolInputError("%s must be finite numbers, not %r" % (what, v))
+        return sb.expression_number(v)
     raise ToolInputError("%s must be strings (handles as kind:hex, values as text), "
                          "not %r" % (what, v))
 
@@ -751,9 +761,11 @@ def _key(args: dict, ctx: Ctx) -> Any:
 @tool("solvespace_context_menu",
       "The menu the right mouse button opens at a point of the sketch ([x, y, z] in mm, "
       "as solvespace_mouse takes): {items: [{label, enabled, checked}], a separator being "
-      "label null}. Without choose, nothing is chosen (it only looks, though the press "
-      "may select what's there, as the right button does). With choose, that item (its "
-      "label as listed) is chosen, as if clicked; the answer adds chosen.",
+      "label null}. Without choose, nothing is chosen from it, but the press still does "
+      "what the right button does: it may select what's there, and while a line is being "
+      "drawn it ends it (and no menu opens). With choose, that item (its label as listed) "
+      "is chosen, as if clicked; the answer adds chosen. In a sandbox it's recorded and "
+      "replayed either way.",
       {"point": _POINT_PROP,
        "choose": {"type": "string", "description": "The label of the item to choose."}},
       required=("point",))
@@ -879,7 +891,9 @@ def _wait(args: dict, ctx: Ctx) -> Any:
 
 # --- sandboxes ----------------------------------------------------------------
 
-_NAME_PROP = {"type": "string", "description": "Sandbox name: letters, digits, _ . -"}
+_NAME_PROP = {"type": "string",
+              "description": ("Sandbox name: letters, digits, _ . - (kept in lower case; not "
+                              "ending in '.', and not a Windows device name as con or nul)")}
 
 
 @tool("solvespace_sandbox_new",
@@ -919,6 +933,16 @@ def _sandbox_list(args: dict, ctx: Ctx) -> Any:
       {"name": _NAME_PROP}, required=("name",), target=False)
 def _sandbox_close(args: dict, ctx: Ctx) -> Any:
     return sb.sandbox_close(_str(args, "name"))
+
+
+@tool("solvespace_sandbox_reset",
+      "Stop a sandbox, drop what was recorded in it, and copy what's open in SolveSpace "
+      "into it again, as solvespace_sandbox_new does. The way to go on with a sandbox that "
+      "apply refuses as diverged, or after the user's sketch has changed. `target` is "
+      "which SolveSpace to copy (default: the one it was copied from).",
+      {"name": _NAME_PROP}, required=("name",))
+def _sandbox_reset(args: dict, ctx: Ctx) -> Any:
+    return sb.sandbox_reset(_str(args, "name"), args.get("target") or None)
 
 
 @tool("solvespace_sandbox_journal",

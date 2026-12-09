@@ -116,6 +116,11 @@ def main(argv: list[str]) -> int:
         print("error: " + e.coded_error, file=sys.stderr)
         _print_messages(e.messages, e.codes)
         return 1
+    except (OSError, ValueError) as e:
+        # An argument that can't be sent (a line break in it), a file that
+        # can't be written...: said in a line, not as a traceback.
+        print("error: " + " ".join(str(e).split()), file=sys.stderr)
+        return 1
     print(json.dumps(result, indent=2))
     return 0
 

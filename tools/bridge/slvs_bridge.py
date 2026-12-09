@@ -13,7 +13,9 @@ Standard library only.
 """
 from __future__ import annotations
 
+import decimal
 import json
+import math
 import os
 import re
 import shutil
@@ -41,15 +43,18 @@ IDLE_EXIT_MINUTES = 60
 # recorded as sent (its file paths made absolute): it applies to the request
 # after it, and replaying in order keeps the two adjacent.
 #
-# `context-menu` is recorded only when it chooses an item (see is_journaled):
-# without `choose` it only looks. Not recorded: what only looks, the view
-# verbs, `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`,
-# `actions`.
+# `context-menu` is recorded whether it chooses an item or not: the right
+# button's press itself does what it does, choice or none, selecting what's
+# under the mouse and, while a line is being drawn, ending it (which may add a
+# constraint). `undo` and `redo` are recorded too: apply replays them inside
+# its batch, where the server takes them as long as `undo` doesn't go back past
+# where the batch began. Not recorded: what only looks, the view verbs,
+# `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`, `actions`.
 JOURNALED_VERBS = frozenset({
     "select", "select-add", "unselect", "clear-selection", "command", "set",
     "move", "activate", "undo", "redo",
     "click", "type", "answer-next", "mouse", "key", "home",
-    "scrub", "click-icon", "act", "edit",
+    "context-menu", "scrub", "click-icon", "act", "edit",
 })
 
 # Verbs given a time in ms, which may be answered only once it's up: the read
@@ -59,11 +64,8 @@ _LONG_VERBS = {"wait": None, "settle": 5000}
 MAX_WAIT_MS = 600000
 
 
-def is_journaled(verb: str, args: Sequence[Any]) -> bool:
+def is_journaled(verb: str, args: Sequence[Any] = ()) -> bool:
     """Whether a request that succeeded in a sandbox is recorded in its journal."""
-    if verb == "context-menu":
-        # context-menu <x> <y> <z> choose <label>
-        return len(args) >= 5 and format_arg(args[3]) == "choose"
     return verb in JOURNALED_VERBS
 
 
@@ -99,6 +101,11 @@ class BridgeError(Exception):
         if not self.messages:
             return self.coded_error
         return self.coded_error + "\n" + "\n".join("  " + m for m in self.coded_messages)
+
+
+class ConnectionLost(BridgeError):
+    """A request was sent, but no answer came: it timed out, or the connection
+    was lost or went out of step. Whether the request was done is unknown."""
 
 
 class SandboxError(BridgeError):
@@ -145,12 +152,39 @@ _NEEDS_QUOTES = re.compile(r'[\s"\\]')
 
 
 def format_arg(arg: Any) -> str:
-    """The text of one argument, before quoting."""
+    """The text of one argument, before quoting.
+
+    A float is in fixed notation, to 10 places, when that's the value to
+    within 1e-12 of it; otherwise (very small or finely divided values) as
+    '%.17g', which keeps every bit but may have an exponent, as `1e-20`. The
+    server reads the mouse's and the view's numbers with sscanf %lf / strtod,
+    which take that; for what goes to SolveSpace's expression parser (a
+    dimension's value, an action's), which takes no signed exponent, use
+    expression_number.
+    """
     if isinstance(arg, float):
-        # Fixed notation: SolveSpace's expression parser is sure to read it.
+        if not math.isfinite(arg):
+            return "%.17g" % arg
         text = format(arg, ".10f").rstrip("0").rstrip(".")
-        return "0" if text in ("", "-0") else text
+        if text in ("", "-0"):
+            text = "0"
+        if abs(float(text) - arg) <= 1e-12 * abs(arg):
+            return text
+        return "%.17g" % arg
     return str(arg)
+
+
+def expression_number(value: float) -> str:
+    """A number as SolveSpace's expression parser reads it: in fixed notation
+    always (it takes no exponent with a sign), with all the digits of the
+    float's shortest exact form, so that nothing is lost."""
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("not a finite number: %r" % value)
+    text = format(decimal.Decimal(repr(value)), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
 
 
 def quote_arg(arg: Any) -> str:
@@ -212,17 +246,24 @@ def bridge_dir() -> Path:
     return Path.home() / ".solvespace-bridge"
 
 
-def pid_alive(pid: Any) -> bool:
-    """Whether a process with this pid is running."""
+def _as_pid(pid: Any) -> int | None:
     try:
         pid = int(pid)
     except (TypeError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        if pid > 0xFFFFFFFF:
-            return False
+        return None
+    if pid <= 0 or (os.name == "nt" and pid > 0xFFFFFFFF):
+        return None
+    return pid
+
+
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_k32 = None
+
+
+def _kernel32() -> Any:
+    global _k32
+    if _k32 is None:
         import ctypes
         from ctypes import wintypes
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -230,10 +271,114 @@ def pid_alive(pid: Any) -> bool:
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        k32.GetProcessTimes.restype = wintypes.BOOL
+        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.TerminateProcess.restype = wintypes.BOOL
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        _k32 = k32
+    return _k32
+
+
+def _handle_start_time(k32: Any, handle: Any) -> float | None:
+    """When the process of a Windows handle was created, in seconds since 1970."""
+    import ctypes
+    from ctypes import wintypes
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+        return None
+    ft = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    if not ft:
+        return None
+    return ft / 1e7 - 11644473600.0  # from 100 ns since 1601
+
+
+def process_start_time(pid: Any) -> float | None:
+    """When the process with this pid was started, in seconds since 1970, or
+    None if that can't be told (no such process, someone else's, or a system
+    that doesn't say). Two processes that have had the same pid, one after the
+    other, have different start times: so a pid and its start time name one
+    process, as a pid alone doesn't."""
+    pid = _as_pid(pid)
+    if pid is None:
+        return None
+    if os.name == "nt":
+        k32 = _kernel32()
+        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            return _handle_start_time(k32, handle)
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            stat = f.read().decode("ascii", "replace")
+        with open("/proc/stat", "rb") as f:
+            btime = next(int(line.split()[1]) for line in f.read().decode().splitlines()
+                         if line.startswith("btime "))
+        # The fields after the name, which is in parentheses and may hold
+        # anything: the 22nd field of all, its start, in clock ticks since boot.
+        ticks = int(stat[stat.rindex(")") + 2:].split()[19])
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def same_start(a: Any, b: Any) -> bool:
+    """Whether two start times, as process_start_time gives them, are the same one."""
+    return _num(a) and _num(b) and abs(float(a) - float(b)) < 1e-3
+
+
+def process_is(pid: Any, started: Any) -> bool:
+    """Whether the process `pid` is running, and is the one that was started
+    at `started` (as process_start_time said then), not a later one that has
+    been given the same pid."""
+    return pid_alive(pid) and same_start(process_start_time(pid), started)
+
+
+def _terminate(pid: Any, started: Any) -> bool:
+    """Stop the process `pid`, but only if it's the one started at `started`;
+    whether it was told to stop. Where the start time can't be told, nothing is
+    stopped."""
+    pid = _as_pid(pid)
+    if pid is None or not _num(started) or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        # Checked and stopped through the same handle: the pid can't be given
+        # to another process between the two.
+        k32 = _kernel32()
+        handle = k32.OpenProcess(_PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION,
+                                 False, pid)
+        if not handle:
+            return False
+        try:
+            if not same_start(_handle_start_time(k32, handle), started):
+                return False
+            return bool(k32.TerminateProcess(handle, 1))
+        finally:
+            k32.CloseHandle(handle)
+    if not process_is(pid, started):
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return False
+    return True
+
+
+def pid_alive(pid: Any) -> bool:
+    """Whether a process with this pid is running (whichever process it is:
+    see process_is)."""
+    pid = _as_pid(pid)
+    if pid is None:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        k32 = _kernel32()
         STILL_ACTIVE = 259
-        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             # Access denied means it exists but belongs to someone else.
             return ctypes.get_last_error() == 5
@@ -254,13 +399,25 @@ def pid_alive(pid: Any) -> bool:
 
 
 _DISCOVERY_RE = re.compile(r"^bridge-(\d+)\.json$")
+# How much earlier than its process's start a discovery file's time may be
+# and still be taken as written by it: what a file system's times may be off
+# by (FAT keeps them to 2 s).
+_MTIME_SLACK = 2.0
+
+
+def _written_before(started: float | None, mtime: float) -> bool:
+    """Whether a file with this mtime was written before a process started then
+    existed, and so isn't that process's."""
+    return started is not None and mtime < started - _MTIME_SLACK
 
 
 def list_instances(clean: bool = True) -> list[dict]:
     """Every SolveSpace listening on the bridge, from the discovery files.
 
     Files naming a pid that's no longer running are skipped, and deleted if
-    `clean`. Each dict is the file's contents plus "discovery": its path.
+    `clean`; so are those written before the process now with that pid
+    started, which a SolveSpace that has stopped left, its pid since given to
+    another process. Each dict is the file's contents plus "discovery": its path.
     """
     d = bridge_dir()
     found = []
@@ -274,16 +431,23 @@ def list_instances(clean: bool = True) -> list[dict]:
             continue
         path = d / name
         try:
+            before = path.stat()
             info = json.loads(path.read_text(encoding="utf-8"))
+            after = path.stat()
         except (OSError, ValueError):
             continue  # being written, or unreadable; leave it alone
+        if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+            continue  # written again as it was read
         if not isinstance(info, dict):
             continue
         pid = info.get("pid", int(m.group(1)))
-        if not pid_alive(pid):
+        if not pid_alive(pid) or _written_before(process_start_time(pid), after.st_mtime):
             if clean:
                 try:
-                    path.unlink()
+                    # Unless it's been written again since (by a SolveSpace
+                    # that has the pid now).
+                    if path.stat().st_mtime_ns == after.st_mtime_ns:
+                        path.unlink()
                 except OSError:
                     pass
             continue
@@ -384,21 +548,25 @@ class Connection:
             while True:
                 raw = self._rfile.readline()
                 if not raw:
-                    raise BridgeError("SolveSpace closed the connection (during %s)" % verb)
+                    self.close()
+                    raise ConnectionLost("SolveSpace closed the connection (during %s)" % verb)
                 try:
                     answer = json.loads(raw.decode("utf-8"))
                 except ValueError:
-                    raise BridgeError("SolveSpace sent something that isn't JSON: %r" % raw[:200])
+                    self.close()  # out of step: what's next can't be trusted
+                    raise ConnectionLost("SolveSpace sent something that isn't JSON (during "
+                                         "%s): %r" % (verb, raw[:200]))
                 if isinstance(answer, dict) and answer.get("id") == req_id:
                     break
                 # An answer to something else (an earlier request that timed
                 # out, say): not ours, skip it.
         except socket.timeout:
             self.close()  # the stream is out of step now
-            raise BridgeError("no answer from SolveSpace to %s within %g s" % (verb, timeout))
+            raise ConnectionLost("no answer from SolveSpace to %s within %g s" % (verb, timeout))
         except OSError as e:
             self.close()
-            raise BridgeError("lost the connection to SolveSpace (during %s): %s" % (verb, e)) from e
+            raise ConnectionLost("lost the connection to SolveSpace (during %s): %s"
+                                 % (verb, e)) from e
         self.last_messages = [message_text(m) for m in (answer.get("messages") or [])]
         self.last_codes = aligned_codes(answer.get("codes"), len(self.last_messages))
         if answer.get("ok"):
@@ -408,23 +576,73 @@ class Connection:
 
 
 class SandboxConnection(Connection):
-    """A connection to a sandbox: changes that succeed are added to its journal."""
+    """A connection to a sandbox: changes that succeed are added to its journal.
+
+    A change that may have been done without being recorded marks the sandbox
+    "diverged", and apply refuses it until it's reset: one sent that got no
+    answer (timed out, or the connection was lost), and one refused (ok:false)
+    that changed the undo or redo depth all the same, as `state` says them
+    just before and just after.
+    """
 
     sandbox_name: str = ""
 
     def call(self, verb: str, *args: Any, timeout: float | None = None) -> Any:
         args = tuple(absolute_paths(verb, args))  # and recorded so: absolute
+        name = self.sandbox_name
+        recorded = is_journaled(verb, args)
+        before = self._depths_before() if recorded else None
         try:
             result = super().call(verb, *args, timeout=timeout)
-        except BridgeError:
-            if verb != "answer-next":
-                _drop_trailing_answer(self.sandbox_name)
+        except ConnectionLost as e:
+            # Every request drops the answers given by answer-next before it,
+            # whether it succeeds or not; so a trailing answer-next is gone.
+            _drop_trailing_answer(name)
+            if recorded:
+                _mark_diverged(name, "%s got no answer: %s" % (verb, e.error))
             raise
-        if is_journaled(verb, args):
-            _append_journal(self.sandbox_name, journal_step(verb, args, result))
-        elif verb != "answer-next":
-            _drop_trailing_answer(self.sandbox_name)
+        except BridgeError as e:
+            _drop_trailing_answer(name)
+            if before is not None:
+                after = self._depths()
+                if after is not None and after != before:
+                    _mark_diverged(name, "%s was refused (%s), but changed the undo/redo "
+                                         "depth from %s to %s" % (verb, e.error, before, after))
+            raise
+        if recorded:
+            fields = {"answer_depths": list(before)} if verb == "answer-next" and before else {}
+            _append_journal(name, journal_step(verb, args, result), **fields)
+        else:
+            _drop_trailing_answer(name)
         return result
+
+    def _depths(self) -> tuple[int, int] | None:
+        """(undo, redo) as `state` says them now, or None if it can't."""
+        kept = (self.last_messages, self.last_codes)
+        try:
+            st = Connection.call(self, "state")
+        except BridgeError:
+            return None
+        finally:
+            self.last_messages, self.last_codes = kept
+        if isinstance(st, dict) and _num(st.get("undo")) and _num(st.get("redo")):
+            return int(st["undo"]), int(st["redo"])
+        return None
+
+    def _depths_before(self) -> tuple[int, int] | None:
+        """The undo and redo depths before a recorded request. Not asked for
+        between an answer-next and the request after it, since asking would use
+        up the answers: then they're those asked for just before the answer-next."""
+        try:
+            rec = load_sandbox(self.sandbox_name)
+        except SandboxError:
+            return None
+        if rec["journal"] and rec["journal"][-1][:1] == ["answer-next"]:
+            d = rec.get("answer_depths")
+            if isinstance(d, list) and len(d) == 2 and all(_num(x) for x in d):
+                return int(d[0]), int(d[1])
+            return None
+        return self._depths()
 
 
 def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
@@ -468,7 +686,8 @@ def connect(target: str | None = None, pid: int | None = None,
 
     target None or "live": the one SolveSpace with a window that's listening
     (unless `pid` picks one); "pid:<n>": that one; anything else: the sandbox
-    of that name, whose changes are journalled.
+    of that name, whose changes are journalled. A pid that's a sandbox's is
+    connected to as that sandbox, journalled.
     """
     kind, value = parse_target(target)
     if kind == "pid":
@@ -482,6 +701,9 @@ def connect(target: str | None = None, pid: int | None = None,
         inst = find_instance(pid)
         if inst is None:
             raise BridgeError("no SolveSpace with pid %s is listening on the bridge" % pid)
+        name = _sandbox_of(inst)
+        if name is not None:
+            return _connect_sandbox(name, timeout)
     else:
         live = [i for i in list_instances() if not i.get("headless")]
         if not live:
@@ -502,7 +724,11 @@ def connect(target: str | None = None, pid: int | None = None,
 # ---------------------------------------------------------------------------
 # Sandboxes
 
-_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+# Names Windows keeps for devices, with or without an extension.
+_RESERVED_NAMES = frozenset(["con", "prn", "aux", "nul"] +
+                            ["com%d" % i for i in range(1, 10)] +
+                            ["lpt%d" % i for i in range(1, 10)])
 _children: list[subprocess.Popen] = []  # keeps spawned Popen objects from being collected
 
 
@@ -510,14 +736,68 @@ def sandboxes_dir() -> Path:
     return bridge_dir() / "sandboxes"
 
 
+def sandbox_name(name: Any) -> str:
+    """A sandbox's name as it's kept: in lower case, since on Windows `Try1`
+    and `try1` would be the same directory. Refused, with why: a path
+    separator, a trailing '.' (which Windows drops), a name Windows keeps for
+    a device (con, prn, aux, nul, com1-9, lpt1-9, with or without an
+    extension), 'live', and anything but letters, digits, _ . - (starting with
+    a letter or digit, at most 64)."""
+    if not isinstance(name, str) or not name:
+        raise SandboxError("a sandbox needs a name")
+    if "/" in name or "\\" in name:
+        raise SandboxError("a sandbox's name can't hold a path separator: %r" % name)
+    if name.endswith("."):
+        raise SandboxError("a sandbox's name can't end with '.' (Windows would drop it): %r"
+                           % name)
+    low = name.lower()
+    if low.split(".")[0] in _RESERVED_NAMES:
+        raise SandboxError("%r can't be a sandbox's name: Windows keeps it for a device "
+                           "(con, prn, aux, nul, com1-com9, lpt1-lpt9)" % name)
+    if low == "live":
+        raise SandboxError("'live' can't be a sandbox's name: it's the SolveSpace the user "
+                           "has open")
+    if not _NAME_RE.match(low):
+        raise SandboxError("not a usable sandbox name: %r (letters, digits, _ . -, starting "
+                           "with a letter or digit, at most 64)" % name)
+    return low
+
+
 def _sandbox_dir(name: str) -> Path:
-    if not isinstance(name, str) or not _NAME_RE.match(name) or name in ("live",):
-        raise SandboxError("not a usable sandbox name: %r (letters, digits, _ . -; "
-                           "not 'live')" % (name,))
-    return sandboxes_dir() / name
+    return sandboxes_dir() / sandbox_name(name)
+
+
+def _sandbox_running(rec: dict) -> bool:
+    """Whether a sandbox's serve is still running: its pid, and the start time
+    recorded when it was started, if one was (one from an older slvs_bridge
+    has none, and is told by its pid only)."""
+    if rec.get("started") is None:
+        return pid_alive(rec.get("pid"))
+    return process_is(rec.get("pid"), rec.get("started"))
+
+
+def _sandbox_of(inst: dict) -> str | None:
+    """The name of the sandbox a listening SolveSpace is, or None: the one
+    whose serve gave that token, and is running."""
+    token = inst.get("token")
+    if not token:
+        return None
+    try:
+        names = sorted(os.listdir(sandboxes_dir()))
+    except OSError:
+        return None
+    for n in names:
+        try:
+            rec = load_sandbox(n)
+        except SandboxError:
+            continue
+        if rec.get("token") == token and _sandbox_running(rec):
+            return rec["name"]
+    return None
 
 
 def load_sandbox(name: str) -> dict:
+    name = sandbox_name(name)
     path = _sandbox_dir(name) / "sandbox.json"
     try:
         rec = json.loads(path.read_text(encoding="utf-8"))
@@ -539,16 +819,30 @@ def _save_sandbox(rec: dict) -> None:
     os.replace(tmp, d / "sandbox.json")
 
 
-def _append_journal(name: str, step: list[str]) -> None:
+def _append_journal(name: str, step: list[str], **fields: Any) -> None:
     rec = load_sandbox(name)
     rec["journal"].append(step)
+    rec.update(fields)
     _save_sandbox(rec)
+
+
+def _mark_diverged(name: str, why: str) -> None:
+    """The sandbox may have been changed by what isn't in its journal: apply
+    refuses it until it's reset. The first reason is kept."""
+    try:
+        rec = load_sandbox(name)
+    except SandboxError:
+        return
+    if not rec.get("diverged"):
+        rec["diverged"] = why
+        _save_sandbox(rec)
 
 
 def _drop_trailing_answer(name: str) -> None:
     """An `answer-next` last in the journal was used up by a request that isn't
-    recorded (one that failed, or only looked): drop it, or on replay it would
-    answer the next recorded step's dialogs instead."""
+    recorded (one that failed, even another answer-next, or only looked): the
+    server drops the answers at the start of every request. Drop it, or on
+    replay it would answer the next recorded step's dialogs instead."""
     try:
         rec = load_sandbox(name)
     except SandboxError:
@@ -575,16 +869,17 @@ def _send_home(conn: Connection) -> str | None:
 
 
 def _public_sandbox(rec: dict) -> dict:
-    out = {k: v for k, v in rec.items() if k not in ("token", "journal")}
+    out = {k: v for k, v in rec.items() if k not in ("token", "journal", "answer_depths")}
     out["steps"] = len(rec.get("journal") or [])
-    out["running"] = pid_alive(rec.get("pid"))
+    out["running"] = _sandbox_running(rec)
     return out
 
 
 def _connect_sandbox(name: str, timeout: float = DEFAULT_TIMEOUT,
                      journal: bool = True) -> Connection:
+    name = sandbox_name(name)
     rec = load_sandbox(name)
-    if not pid_alive(rec.get("pid")):
+    if not _sandbox_running(rec):
         raise SandboxError(
             "sandbox %r isn't running any more (it stops after %d idle minutes); "
             "`sandbox reset %s` copies what's open again" % (name, IDLE_EXIT_MINUTES, name))
@@ -601,10 +896,17 @@ def _live_connection(live: Any, timeout: float) -> tuple[Connection, bool]:
     if isinstance(live, Connection):
         return live, False
     if isinstance(live, int):
-        return connect(pid=live, timeout=timeout), True
-    if parse_target(live)[0] == "sandbox":
+        conn = connect(pid=live, timeout=timeout)
+    elif parse_target(live)[0] == "sandbox":
         raise SandboxError("%r is a sandbox, not a SolveSpace the user has open" % live)
-    return connect(live, timeout=timeout), True
+    else:
+        conn = connect(live, timeout=timeout)
+    if isinstance(conn, SandboxConnection):
+        conn.close()
+        given = "pid %s" % live if isinstance(live, int) else str(live)
+        raise SandboxError("%s is sandbox %r, not a SolveSpace the user has open"
+                           % (given, conn.sandbox_name))
+    return conn, True
 
 
 def _spawn_detached(argv: list[str], log_path: Path) -> subprocess.Popen:
@@ -631,6 +933,9 @@ def _spawn_detached(argv: list[str], log_path: Path) -> subprocess.Popen:
     finally:
         log.close()
     _children.append(proc)
+    # Taken while this process holds it, so the pid is still its: with the
+    # pid, it names this process and no later one given the same pid.
+    proc.started = process_start_time(proc.pid)  # type: ignore[attr-defined]
     return proc
 
 
@@ -643,17 +948,22 @@ def _log_tail(path: Path, lines: int = 15) -> str:
     return ("\n" + "\n".join(tail)) if tail else ""
 
 
-def _wait_for_discovery(proc: subprocess.Popen, wait: float, log_path: Path) -> dict:
+def _wait_for_discovery(proc: Any, wait: float, log_path: Path,
+                        not_before: float | None = None) -> dict:
+    """The discovery file of the serve just started: one naming its pid, and,
+    if `not_before` (time.time() as it was started) is given, not written
+    before then; one left by an earlier process given the same pid is not it."""
     path = bridge_dir() / ("bridge-%d.json" % proc.pid)
     deadline = time.monotonic() + wait
     while True:
-        if path.exists():
-            try:
+        try:
+            if not_before is None or not _written_before(not_before, path.stat().st_mtime):
                 info = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(info, dict) and info.get("port") and info.get("token"):
+                if (isinstance(info, dict) and info.get("pid") == proc.pid and
+                        info.get("port") and info.get("token")):
                     return info
-            except (OSError, ValueError):
-                pass  # half-written; look again
+        except (OSError, ValueError):
+            pass  # not there yet, or half-written; look again
         code = proc.poll()
         if code is not None:
             raise SandboxError("solvespace-cli serve stopped (exit code %s) before it was "
@@ -676,12 +986,13 @@ def _start_serve(argv: list[str], wait: float, log_path: Path,
         start = log_path.stat().st_size
     except OSError:
         start = 0
+    spawned_at = time.time()
     try:
         proc = _spawn_detached(argv, log_path)
     except OSError as e:
         raise SandboxError("can't start %s: %s" % (argv[0], e)) from e
     try:
-        return proc, _wait_for_discovery(proc, wait, log_path)
+        return proc, _wait_for_discovery(proc, wait, log_path, not_before=spawned_at)
     except SandboxError:
         if unknown_option and proc.poll() is not None:
             try:
@@ -744,12 +1055,13 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
 
     `live` is a Connection, a target ("live", "pid:<n>") or None. `serve_prefix`
     replaces [<live's solvespace-cli>] at the front of the serve command (tests
-    use it to run a fake).
+    use it to run a fake). The name is kept in lower case (see sandbox_name).
     """
+    name = sandbox_name(name)
     d = _sandbox_dir(name)
     if (d / "sandbox.json").exists():
         old = load_sandbox(name)
-        if pid_alive(old.get("pid")):
+        if _sandbox_running(old):
             raise SandboxError("sandbox %r already exists (pid %s); close or reset it first"
                                % (name, old.get("pid")))
         _remove_dir(d)  # left by one that's stopped
@@ -809,7 +1121,8 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
     if proc is None:
         proc, info = _start_serve(argv, wait, log_path)
 
-    rec = {"name": name, "pid": proc.pid, "port": info["port"], "token": info["token"],
+    rec = {"name": name, "pid": proc.pid, "started": getattr(proc, "started", None),
+           "port": info["port"], "token": info["token"],
            "base_hash": base_hash, "live_pid": live_pid, "file": str(copy),
            "size": size, "journal": []}
     _save_sandbox(rec)
@@ -850,9 +1163,20 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     """Replay a sandbox's journal onto the user's SolveSpace, as one undoable step.
 
     Refused if the user's sketch has changed since it was copied, unless
-    `force`. Raises ApplyError at the first step that fails there.
+    `force`; and, whatever `force` is, if the sandbox has diverged (a change
+    sent to it got no answer, or was refused but changed it all the same), as
+    then it may not be what its journal says. Raises ApplyError at the first
+    step that fails there. Afterwards the sandbox is sent `home` too (not
+    recorded), so that what's recorded next starts where the next apply will
+    start the live one; `sandbox_home` in the result says whether it went.
     """
+    name = sandbox_name(name)
     rec = load_sandbox(name)
+    if rec.get("diverged"):
+        raise SandboxError(
+            "sandbox %r may no longer be what its journal says (%s), so it can't be applied; "
+            "nothing was applied. `sandbox reset %s` copies what's open again (and drops "
+            "what was recorded)." % (name, rec["diverged"], name))
     journal = rec.get("journal") or []
     if live is None:
         lp = rec.get("live_pid")
@@ -934,11 +1258,24 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         if ours:
             conn.close()
 
+    # The sandbox to its home too, as the live one is sent before the next
+    # apply: so that what's recorded next is recorded from where it will be
+    # replayed from. Not recorded; it changes no sketch, so after the fingerprint.
     sandbox_hash = None
+    sandbox_home = False
     note = None
     try:
         with _connect_sandbox(name, timeout, journal=False) as s:
             sandbox_hash = s.call("fingerprint")["hash"]
+            try:
+                w = _send_home(s)
+            except BridgeError as e:
+                w = "couldn't send the sandbox home after applying (%s); what's recorded " \
+                    "next may not replay as it was done" % e.error
+            if w:
+                warnings.append(w)
+            else:
+                sandbox_home = True
     except BridgeError as e:
         note = "couldn't fingerprint the sandbox: %s" % e
 
@@ -952,6 +1289,7 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
            "forced": bool(changed and force), "live_hash": new_hash,
            "sandbox_hash": sandbox_hash,
            "match": sandbox_hash is not None and sandbox_hash == new_hash,
+           "sandbox_home": sandbox_home,
            "messages": messages, "codes": codes}
     if folded is not None:
         out["folded"] = folded
@@ -978,22 +1316,33 @@ def sandbox_list() -> list[dict]:
         try:
             out.append(_public_sandbox(load_sandbox(n)))
         except SandboxError:
-            continue
+            continue  # not a sandbox's (or a name that isn't usable any more)
     return out
 
 
 def sandbox_journal(name: str) -> dict:
+    name = sandbox_name(name)
     rec = load_sandbox(name)
-    return {"name": name, "base_hash": rec.get("base_hash"), "live_pid": rec.get("live_pid"),
-            "journal": rec["journal"]}
+    out = {"name": name, "base_hash": rec.get("base_hash"), "live_pid": rec.get("live_pid"),
+           "journal": rec["journal"]}
+    if rec.get("diverged"):
+        out["diverged"] = rec["diverged"]
+    return out
 
 
 def sandbox_close(name: str) -> dict:
-    """Stop a sandbox's serve (if it's still running) and delete its directory."""
+    """Stop a sandbox's serve (if it's still running) and delete its directory.
+
+    It's stopped only if it's still the process that was started: the pid and
+    its start time, as recorded then, must both be its, so that a process
+    given the pid since is never stopped. (Where the start time couldn't be
+    told, it's asked to quit, but never killed.)
+    """
+    name = sandbox_name(name)
     d = _sandbox_dir(name)
     rec = load_sandbox(name)
     pid = rec.get("pid")
-    was_running = pid_alive(pid)
+    was_running = _sandbox_running(rec)
     if was_running:
         try:
             with Connection(rec["port"], rec["token"], timeout=10) as c:
@@ -1002,18 +1351,12 @@ def sandbox_close(name: str) -> dict:
             pass  # already going, or not ours to talk to
         if pid != os.getpid():
             deadline = time.monotonic() + 5.0
-            while pid_alive(pid) and time.monotonic() < deadline:
+            while _sandbox_running(rec) and time.monotonic() < deadline:
                 time.sleep(0.2)
-            # Still there: kill it, but only if its discovery file proves the
-            # pid is still our serve and not a new process that reused it.
-            disc = bridge_dir() / ("bridge-%s.json" % pid)
-            if pid_alive(pid) and disc.exists():
-                try:
-                    info = json.loads(disc.read_text(encoding="utf-8"))
-                    if info.get("token") == rec.get("token"):
-                        os.kill(int(pid), signal.SIGTERM)
-                except (OSError, ValueError):
-                    pass
+            # Still there: kill it, if it's still the process that was
+            # started (by its start time), not one given its pid since.
+            if _sandbox_running(rec):
+                _terminate(pid, rec.get("started"))
     # If this process started it, collect its exit status.
     for p in [p for p in _children if p.pid == pid]:
         if p.poll() is not None:
@@ -1026,7 +1369,9 @@ def sandbox_close(name: str) -> dict:
 
 
 def sandbox_reset(name: str, live: Any = None, **kw: Any) -> dict:
-    """Close the sandbox (if there is one) and copy what's open again."""
+    """Close the sandbox (if there is one) and copy what's open again: which
+    is also how one that has diverged is made usable again."""
+    name = sandbox_name(name)
     try:
         rec = load_sandbox(name)
     except SandboxError:

@@ -19,7 +19,11 @@ is in `developer_docs/bridge-protocol.md`.
 
 Each SolveSpace that's listening writes `bridge-<pid>.json` in
 `%LOCALAPPDATA%\SolveSpace\bridge` (Windows), `$XDG_RUNTIME_DIR/solvespace-bridge`
-or `~/.solvespace-bridge`. Set `SLVS_BRIDGE_DIR` to look somewhere else.
+or `~/.solvespace-bridge`. `SLVS_BRIDGE_DIR` puts it somewhere else: both
+sides honour it, SolveSpace (and `solvespace-cli serve`) writing its file there,
+and these tools looking there, so give both the same. A file left by a
+SolveSpace that has stopped is ignored, and deleted: one naming a pid that
+isn't running, or one written before the process that now has its pid started.
 
 ## slvs_ctl
 
@@ -47,8 +51,38 @@ Trying things on a copy first:
     python slvs_ctl.py sandbox close try1
 
 The result goes to stdout as JSON; messages SolveSpace would have shown go to
-stderr; the exit status is 1 on an error. Sandbox state is kept in
+stderr; the exit status is 1 on an error, said in one line (as for an argument
+with a line break in it, which can't be sent). Sandbox state is kept in
 `<bridge dir>/sandboxes/<name>/`.
+
+A sandbox's name is kept in lower case (`Try1` is `try1`, as Windows would
+have the directory); a path separator, a trailing `.`, `live` and the names
+Windows keeps for devices (`con`, `prn`, `aux`, `nul`, `com1`-`com9`,
+`lpt1`-`lpt9`, with or without an extension) are refused. `--pid <n>` (or
+`pid:<n>` as a target) naming a sandbox's serve is that sandbox, recorded as
+`--sandbox <name>` is; `sandbox apply` won't take one as the live SolveSpace.
+
+`undo` and `redo` are recorded and replayed too, inside apply's batch: there
+SolveSpace takes an `undo` only as far back as where the batch began, so one
+that undoes what an earlier apply did (or more) fails apply, at that step.
+
+After an apply, the sandbox is sent `home` too (not recorded), as the live one
+is before the next apply, so that what's recorded next is recorded from where
+it will be replayed from; `sandbox_home` in the result says it went.
+
+A sandbox is marked `diverged`, and apply refuses it (with `--force` too) until
+`sandbox reset`, when it may have been changed by what isn't in its journal: a
+recorded request that got no answer (timed out, or the connection was lost), or
+one refused that changed the undo or redo depth all the same (`state`'s, asked
+just before and after; not between an `answer-next` and the request after it,
+which would use up the answers). `sandbox list` and `sandbox journal` show it,
+with why.
+
+`sandbox close` stops the sandbox's serve: asked to quit, and, if it's still
+there after 5 s, killed, but only if the pid's process started when the one
+that was spawned did (its start time is kept in `sandbox.json`), so that a
+process given the pid since is never killed. Where the start time can't be
+told, it's never killed.
 
 ### Links, edit boxes, the mouse and keys
 
@@ -67,7 +101,9 @@ clicked as the user clicks them, and the sketch used with the mouse and keys:
 
 A question that would wait for the user is cancelled (or answered no, or ok)
 and reported among the messages as `dialog: <text> -> <answer>`, unless
-`answer-next` came just before. The right mouse button isn't offered.
+`answer-next` came just before. The right mouse button is `context-menu`
+(below). A request that fails, even another `answer-next`, uses the answers up
+as one that succeeds does, so a sandbox's journal then drops them too.
 
 In a sandbox these are recorded and replayed too. A click is recorded by the
 link it hit (its id, or, from an older SolveSpace, its text and `n`), however
@@ -115,8 +151,10 @@ when the command's done there, and again by apply.
     python slvs_ctl.py context-menu 10 5 0                       # what it would offer there
     python slvs_ctl.py context-menu 10 5 0 choose "Toggle Construction"
 
-Without `choose` it only looks, and isn't recorded in a sandbox; with it, it's
-recorded and replayed.
+Without `choose` nothing is chosen from the menu, but the press itself does
+what the right button does: it may select what's under the mouse, and, while a
+line is being drawn, it ends it (which may add a constraint), and no menu
+opens. So in a sandbox it's recorded and replayed either way.
 
 ### The view, timers, the windows' other parts
 
@@ -132,7 +170,12 @@ recorded and replayed.
 
 Changing the view moves the user's view; it isn't undone, and isn't recorded
 in a sandbox (nor are `settle`, `resize`, `tips`, `icons`, `hover`, `wait`,
-`count`). `scrub` and `click-icon` are recorded.
+`count`). `scrub`, `click-icon` and `context-menu` are recorded.
+
+What's recorded in a sandbox, all told: `select`, `select-add`, `unselect`,
+`clear-selection`, `command`, `set`, `move`, `activate`, `undo`, `redo`,
+`click`, `type`, `answer-next`, `mouse`, `key`, `home`, `context-menu` (with
+`choose` or without), `scrub`, `click-icon`, `act` and `edit`.
 
 ### Following the user; big sketches
 
@@ -203,7 +246,7 @@ The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
 `solvespace_screenshot`, `solvespace_set_dimension`, `solvespace_click_link`,
 `solvespace_type`, `solvespace_mouse`, `solvespace_key`, `solvespace_context_menu`,
 `solvespace_view`, `solvespace_wait`, `solvespace_actions`, `solvespace_act`,
-`solvespace_edit`, `solvespace_sandbox_new`, and so on
+`solvespace_edit`, `solvespace_sandbox_new`, `solvespace_sandbox_reset`, and so on
 (`tools/list` has them all, with descriptions). Each takes an optional
 `target`: `"live"` (the default; the SolveSpace the user has open), a sandbox
 name, or `"pid:<n>"`. The server logs to stderr only, and does one tool call at

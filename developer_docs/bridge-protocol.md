@@ -19,6 +19,9 @@ While it listens, each SolveSpace writes a file describing itself:
     others:  $XDG_RUNTIME_DIR/solvespace-bridge/bridge-<pid>.json,
              or ~/.solvespace-bridge/bridge-<pid>.json
 
+or, if `SLVS_BRIDGE_DIR` is set, in that folder, for SolveSpace and the tools
+alike, as their tests have it.
+
     {"pid": 1234, "port": 5556, "token": "9f2c...", "headless": false,
      "file": "C:\\Users\\me\\part.slvs", "exe": "C:\\...\\solvespace.exe",
      "cli": "C:\\...\\solvespace-cli.exe", "version": "3.2.eric11~1d827371"}
