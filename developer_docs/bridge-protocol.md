@@ -127,7 +127,8 @@ Changes are refused while a dialog is up or something is being dragged.
 window). `textwindow [<window>]` (property if none is given) answers
 
     {"window": "property", "rows": ["...", ...],
-     "links": [{"row": 3, "col": 6, "text": "edit", "n": 2}, ...],
+     "links": [{"row": 3, "col": 6, "text": "edit", "n": 2,
+                "id": "edit-pose:2"}, ...],
      "edit": null}
 
 with every link on the screen: its row and column, its text, and `n`, which of
@@ -194,12 +195,11 @@ as Esc would, rather than doing only that, as the user's click would; and
 with the box on the sketch open, `key esc` closes it, and other keys are
 refused, since they'd be typed into it.
 
-### Being built: the rest
+### Timers, the right button, the view, the windows' plots, and waiting
 
-Each of these is being added in its own source file (`src/bridgemenu.cpp`,
-`src/bridgeview.cpp`, `src/bridgewatch.cpp`, and for the windows,
-`src/bridgewindows.cpp`), as described here; what's described is what a tool
-can rely on, once it's there.
+Each part is in its own source file: `src/bridgetimers.cpp`,
+`src/bridgemenu.cpp`, `src/bridgeview.cpp`, `src/bridgewatch.cpp`, and for
+the windows, `src/bridgewindows.cpp`.
 
 **Timers, headless.** In `solvespace-cli serve`, what SolveSpace schedules to
 be done later is done when it's due, between requests, as in the GUI: playing
@@ -279,7 +279,7 @@ commas (`type property "1, 0.5, 0"`).
 all that was remembered in the batch, `messages` says so, as only the last of
 it can then be undone in one step.
 
-### Being built: names that don't change
+### Names that don't change: links, actions and codes
 
 **Links by what they do.** Each link in `textwindow`'s `links` also has an
 `id`: what clicking it does, named from the function it calls, and what it
