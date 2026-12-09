@@ -391,6 +391,15 @@ static void MessageBox(const char *fmt, va_list va, bool error,
 
     vsnprintf(&text[0], size + 1, fmt, va);
 
+    // Of an autosave, which happens by itself, every few minutes: said once
+    // a session for each thing it says, and not over a drag; else logged.
+    if(error && SS.autosaving) {
+        dbp("Autosave: %s", text.c_str());
+        bool dragging = SS.GW.orig.mouseDown || SS.GW.orig.middleOrRightDown ||
+                        SS.MW.scrubbing;
+        if(dragging || !SS.autosaveSaid.insert(fmt).second) return;
+    }
+
     // Asked for by a tool, through the bridge: answered with it, instead.
     // By what it says before what's put into it, in English, as its code; or,
     // if that's nothing, as for "%s", by what it says.

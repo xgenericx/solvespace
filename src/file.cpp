@@ -561,16 +561,10 @@ void SolveSpaceUI::SaveUsingTable(std::string *out, const Platform::Path &filena
 // configurations and its drive sets, which are saved after it, and are much
 // to copy, set aside and put back.
 static void KeepSavedOfGroup(Group &g) {
-    std::vector<Group::MotionSet> sets;
-    std::vector<Group::DriveSet> drives;
-    Group::Config configs[Group::MAX_POSES];
-    std::swap(sets, g.motionSets);
-    std::swap(drives, g.driveSets);
-    for(int i = 0; i < Group::MAX_POSES; i++) std::swap(configs[i], g.poseConfig[i]);
+    SetAside<std::vector<Group::MotionSet>> sets(g.motionSets);
+    SetAside<std::vector<Group::DriveSet>> drives(g.driveSets);
+    SetAside<Group::Config[Group::MAX_POSES]> configs(g.poseConfig);
     SS.sv.g = g;
-    std::swap(sets, g.motionSets);
-    std::swap(drives, g.driveSets);
-    for(int i = 0; i < Group::MAX_POSES; i++) std::swap(configs[i], g.poseConfig[i]);
 }
 
 bool SolveSpaceUI::SaveToText(const Platform::Path &filename, bool autosave,
@@ -734,12 +728,39 @@ bool SolveSpaceUI::SaveToText(const Platform::Path &filename, bool autosave,
     return true;
 }
 
-// Written all at once, as it's made in memory first.
+// Written all at once, as it's made in memory first: into a file of its own
+// beside it, which then takes its place, so that one that can't be written
+// whole, as onto a full disk, leaves what was there as it was. Through a link,
+// to what it leads to.
 static bool WriteSaved(const Platform::Path &filename, const std::string &text) {
-    FILE *f = OpenFile(filename, "wb");
+    Platform::Path target = Platform::FileLinkedTo(filename), temporary;
+    FILE *f = NULL;
+    for(int i = 0; i < 100; i++) {
+        temporary = Platform::Path::From(target.raw + ssprintf(".%d.tmp", i));
+        f = Platform::CreateNewFile(temporary);
+        if(f || !Platform::PathExists(temporary)) break;
+    }
     bool written = f && fwrite(text.data(), 1, text.size(), f) == text.size();
+    if(f && fflush(f) != 0) written = false;
     if(f && fclose(f) != 0) written = false;
-    if(!written) Error("Couldn't write to file '%s'", filename.raw.c_str());
+    if(written && !Platform::MoveFileOver(temporary, target)) {
+        // Or, where it can't be replaced, as while another program has it
+        // open, written over, as it always was; and if that fails part way,
+        // what was to be written is left beside it.
+        FILE *over = OpenFile(target, "wb");
+        written = over && fwrite(text.data(), 1, text.size(), over) == text.size();
+        if(over && fclose(over) != 0) written = false;
+        if(over && !written) {
+            Error("Couldn't write to file '%s'; what was to be written is in '%s'",
+                  filename.raw.c_str(), temporary.raw.c_str());
+            return false;
+        }
+        if(written) Platform::RemoveFile(temporary);
+    }
+    if(!written) {
+        if(f) Platform::RemoveFile(temporary);
+        Error("Couldn't write to file '%s'", filename.raw.c_str());
+    }
     return written;
 }
 
@@ -770,9 +791,9 @@ bool SolveSpaceUI::SaveEntitiesToFile(const Platform::Path &filename,
     return WriteSaved(filename, out);
 }
 
-bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
-    // The table's entries by name, to find each line's without comparing it
-    // with every name before it, as there are hundreds.
+// The table's entry by name, found without comparing it with every name
+// before it, as there are hundreds; or -1.
+static int SavedIndex(const char *key) {
     struct NameHash {
         size_t operator()(const char *s) const {
             size_t h = 2166136261u;
@@ -785,12 +806,42 @@ bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, cha
     };
     static const std::unordered_map<const char *, int, NameHash, NameEqual> byName = []() {
         std::unordered_map<const char *, int, NameHash, NameEqual> m;
-        for(int i = 0; SAVED[i].type != 0; i++) m.insert({ SAVED[i].desc, i });
+        const SolveSpaceUI::SaveTable *saved = SolveSpaceUI::SAVED;
+        for(int i = 0; saved[i].type != 0; i++) m.insert({ saved[i].desc, i });
         return m;
     }();
     auto found = byName.find(key);
-    if(found == byName.end()) return false;
-    int i = found->second;
+    return (found == byName.end()) ? -1 : found->second;
+}
+
+// What's being loaded, before any of its lines are read.
+static void SavedAsIfNone() {
+    SS.sv = {};
+    SS.sv.g.scale = 1; // default is 1, not 0; so legacy files need this
+    Style::FillDefaultStyle(&SS.sv.s);
+}
+
+char SolveSpaceUI::SavedFormat(const char *key, bool *absentIsZero) {
+    // Of each number, as it is before any line's been read.
+    static const std::vector<bool> zero = []() {
+        auto was = SS.sv;
+        SavedAsIfNone();
+        std::vector<bool> zero;
+        for(int i = 0; SAVED[i].type != 0; i++) {
+            zero.push_back(SAVED[i].fmt != 'f' || ((SAVEDptr *)SAVED[i].ptr)->f() == 0);
+        }
+        SS.sv = was;
+        return zero;
+    }();
+    int i = SavedIndex(key);
+    if(i < 0) return 0;
+    *absentIsZero = zero[i];
+    return SAVED[i].fmt;
+}
+
+bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {
+    int i = SavedIndex(key);
+    if(i < 0) return false;
     SAVEDptr *p = (SAVEDptr *)SAVED[i].ptr;
     unsigned int u = 0;
     switch(SAVED[i].fmt) {
@@ -878,9 +929,7 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
 
     ClearExisting();
 
-    sv = {};
-    sv.g.scale = 1; // default is 1, not 0; so legacy files need this
-    Style::FillDefaultStyle(&sv.s);
+    SavedAsIfNone();
 
     char line[1024];
     while(fgets(line, (int)sizeof(line), fh)) {

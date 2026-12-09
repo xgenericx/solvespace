@@ -7,6 +7,11 @@
 #include "bridge.h"
 
 #include "harness.h"
+#if defined(WIN32)
+#   include <windows.h>
+#else
+#   include <unistd.h>
+#endif
 #include "../bridge/bridgetest.h"
 
 // Saving: what's written, and how long it takes on a large sketch.
@@ -195,6 +200,7 @@ TEST_CASE(fingerprint_of_a_snapshot_elsewhere_with_what_it_links) {
     InEnglish();
     std::string hash = HashIn(SS.bridge.Answer("1 fingerprint"));
     Platform::Path copy = OutPath(helper, "linked.slvs");
+    Platform::RemoveFile(copy);
     std::string snapshot = SS.bridge.Answer("2 snapshot " + Quoted(copy));
     CHECK_TRUE(Has(snapshot, "\"ok\": true"));
     CHECK_EQ_STR(HashIn(snapshot), hash);
@@ -214,6 +220,7 @@ TEST_CASE(fingerprint_of_what_is_nothing_to_within_1e9) {
     SK.GetConstraint(hConstraint{ 1 })->maxSpeed = 1e-25;
     std::string hash = HashIn(SS.bridge.Answer("1 fingerprint"));
     Platform::Path copy = OutPath(helper, "two_points.slvs");
+    Platform::RemoveFile(copy);
     std::string snapshot = SS.bridge.Answer("2 snapshot " + Quoted(copy));
     CHECK_EQ_STR(HashIn(snapshot), hash);
     CHECK_TRUE(SS.LoadFromFile(copy));
@@ -239,32 +246,181 @@ TEST_CASE(snapshot_not_over_the_sketch_nor_what_it_links) {
     InEnglish();
     Platform::Path sketch = OutPath(helper, "sketch.slvs"),
                    part   = OutPath(helper, "part.slvs");
+    // And what the part links, as a linked sketch, which this one doesn't
+    // read, but its own file's the user's too.
+    Platform::Path grand = OutPath(helper, "grand.slvs"), other = OutPath(helper, "other.slvs"),
+                   fresh = OutPath(helper, "fresh.slvs");
     CHECK_TRUE(SS.SaveToFile(sketch));
-    CHECK_TRUE(SS.SaveToFile(part));
+    CHECK_TRUE(SS.SaveToFile(grand));
+    std::string partText;
+    CHECK_TRUE(ReadFile(grand, &partText));
+    CHECK_TRUE(WriteFile(part, partText + "Group.impFileRel=" + grand.FileName() + "\n"));
+    CHECK_TRUE(SS.SaveToFile(other));
+    Platform::RemoveFile(fresh);
     CHECK_TRUE(SS.LoadFromFile(sketch));
     SS.AfterNewFile();
     SS.saveFile = sketch;
     SK.GetGroup(SS.GW.activeGroup)->linkFile = part;
-    std::string was, wasPart;
-    CHECK_TRUE(ReadFile(sketch, &was) && ReadFile(part, &wasPart));
+    std::string was, wasPart, wasGrand, wasOther;
+    CHECK_TRUE(ReadFile(sketch, &was) && ReadFile(part, &wasPart) &&
+               ReadFile(grand, &wasGrand) && ReadFile(other, &wasOther));
     // As it's named, or as Windows has it in another case, or by another way
-    // there.
+    // there; or as the same file's named otherwise: by a link to it, by its
+    // short name, as a stream of it, or with a dot or a space after it.
+    std::vector<Platform::Path> overs = { sketch, part, grand };
     std::string upper = sketch.raw;
 #if defined(WIN32)
     std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
 #endif
-    Platform::Path around = sketch.Parent().Join("..").Join("save").Join(sketch.FileName());
-    for(const Platform::Path &over : { sketch, Platform::Path::From(upper), around, part }) {
-        std::string answer = SS.bridge.Answer("1 snapshot " + Quoted(over));
-        CHECK_TRUE(Has(answer, "\"ok\": false"));
-        CHECK_TRUE(Has(answer, "won't save a snapshot over"));
+    overs.push_back(Platform::Path::From(upper));
+    overs.push_back(sketch.Parent().Join("..").Join("save").Join(sketch.FileName()));
+    Platform::Path linked = OutPath(helper, "linked.slvs");
+    Platform::RemoveFile(linked);
+#if defined(WIN32)
+    if(CreateHardLinkW(Platform::Widen(linked.raw).c_str(), Platform::Widen(sketch.raw).c_str(),
+                       NULL)) {
+        overs.push_back(linked);
     }
-    std::string is, isPart;
-    CHECK_TRUE(ReadFile(sketch, &is) && ReadFile(part, &isPart));
-    CHECK_TRUE(is == was && isPart == wasPart);
+    std::wstring shortName(1024, L'\0');
+    DWORD length = GetShortPathNameW(Platform::Widen(sketch.raw).c_str(), &shortName[0],
+                                     (DWORD)shortName.size());
+    if(length > 0 && length < shortName.size()) {
+        shortName.resize(length);
+        overs.push_back(Platform::Path::From(Platform::Narrow(shortName)));
+    }
+    overs.push_back(Platform::Path::From(sketch.raw + "::$DATA"));
+    overs.push_back(Platform::Path::From(sketch.raw + "."));
+    overs.push_back(Platform::Path::From(sketch.raw + " "));
+#else
+    if(symlink(sketch.raw.c_str(), linked.raw.c_str()) == 0) overs.push_back(linked);
+#endif
+    for(const Platform::Path &over : overs) {
+        for(const char *overwrite : { "", " overwrite" }) {
+            std::string answer = SS.bridge.Answer("1 snapshot " + Quoted(over) + overwrite);
+            CHECK_TRUE(Has(answer, "\"ok\": false"));
+            CHECK_TRUE(Has(answer, "no snapshot: won't write"));
+        }
+    }
+    // Nor over another file that's there, unless it's to be overwritten; and
+    // one that isn't needs nothing.
+    std::string answer = SS.bridge.Answer("2 snapshot " + Quoted(other));
+    CHECK_TRUE(Has(answer, "\"ok\": false"));
+    CHECK_TRUE(Has(answer, "which is there already, unless told to overwrite it"));
+    std::string isOther;
+    CHECK_TRUE(ReadFile(other, &isOther) && isOther == wasOther);
+    CHECK_TRUE(Has(SS.bridge.Answer("3 snapshot " + Quoted(other) + " overwrite"),
+                   "\"ok\": true"));
+    CHECK_TRUE(ReadFile(other, &isOther) && isOther != wasOther);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 snapshot " + Quoted(fresh)), "\"ok\": true"));
+    CHECK_TRUE(FileExists(fresh));
+    std::string is, isPart, isGrand;
+    CHECK_TRUE(ReadFile(sketch, &is) && ReadFile(part, &isPart) && ReadFile(grand, &isGrand));
+    CHECK_TRUE(is == was && isPart == wasPart && isGrand == wasGrand);
     SS.saveFile = {};
-    Platform::RemoveFile(sketch);
-    Platform::RemoveFile(part);
+    for(const Platform::Path &file : { linked, sketch, part, grand, other, fresh }) {
+        Platform::RemoveFile(file);
+    }
+}
+
+// Saved over what's there whole, or not at all: written beside it first, and
+// put in its place; or over it, while another program has it open.
+TEST_CASE(saved_whole_or_not_at_all) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Platform::Path file = OutPath(helper, "whole.slvs");
+    CHECK_TRUE(WriteFile(file, "what was there\n"));
+    CHECK_TRUE(SS.SaveToFile(file));
+    std::string saved;
+    CHECK_TRUE(ReadFile(file, &saved));
+    CHECK_TRUE(Has(saved, "SolveSpaceREVa") && Has(saved, "AddGroup"));
+    CHECK_FALSE(Platform::PathExists(Platform::Path::From(file.raw + ".0.tmp")));
+    // While it's open, as by another program.
+    CHECK_TRUE(WriteFile(file, "what was there\n"));
+    FILE *reader = Platform::OpenFile(file, "rb");
+    CHECK_TRUE(reader != NULL);
+    CHECK_TRUE(SS.SaveToFile(file));
+    if(reader) fclose(reader);
+    std::string again;
+    CHECK_TRUE(ReadFile(file, &again) && again == saved);
+    CHECK_FALSE(Platform::PathExists(Platform::Path::From(file.raw + ".0.tmp")));
+    // Into somewhere that's not a file: nothing's left behind.
+    Platform::Path dir = OutPath(helper, "whole.dir");
+    CHECK_TRUE(Platform::MakeDirectory(dir));
+    Platform::dialogsForTool.active = true;
+    CHECK_FALSE(SS.SaveToFile(dir));
+    Platform::dialogsForTool.active = false;
+    Platform::dialogsForTool.said.clear();
+    Platform::dialogsForTool.codes.clear();
+    CHECK_FALSE(Platform::PathExists(Platform::Path::From(dir.raw + ".0.tmp")));
+    Platform::RemoveEmptyDirectory(dir);
+    CHECK_FALSE(Platform::PathExists(dir));
+    Platform::RemoveFile(file);
+}
+
+// An autosave that can't be made, as every few minutes it's tried, says so
+// once a session for each reason, and not while the user's dragging.
+TEST_CASE(an_autosave_that_fails_says_so_once) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Platform::dialogsForTool.active = true;
+    Platform::dialogsForTool.said.clear();
+    SS.autosaveSaid.clear();
+    SS.saveFile = OutPath(helper, "nowhere.dir").Join("sketch.slvs");
+    SS.unsaved = true;
+    SS.GW.orig.mouseDown = true;
+    SS.Autosave();
+    CHECK_TRUE(Platform::dialogsForTool.said.empty());
+    SS.GW.orig.mouseDown = false;
+    SS.Autosave();
+    SS.Autosave();
+    CHECK_TRUE(Platform::dialogsForTool.said.size() == 1);
+    // Another reason, as an image on another volume, is said too, once.
+    Request *last = NULL;
+    for(Request &r : SK.request) last = &r;
+    last->file = Platform::Path::From("\\\\nowhere\\share\\picture.png");
+    SS.Autosave();
+    SS.Autosave();
+    CHECK_TRUE(Platform::dialogsForTool.said.size() == 2);
+    // And a save that's asked for still says why it fails, every time.
+    CHECK_FALSE(SS.SaveToFile(SS.saveFile, /*autosave=*/true));
+    CHECK_FALSE(SS.SaveToFile(SS.saveFile, /*autosave=*/true));
+    CHECK_TRUE(Platform::dialogsForTool.said.size() == 4);
+    Platform::dialogsForTool.active = false;
+    Platform::dialogsForTool.said.clear();
+    Platform::dialogsForTool.codes.clear();
+    SS.autosaveSaid.clear();
+    SS.saveFile = {};
+    SS.unsaved = false;
+}
+
+// What's text isn't rounded as a number is, nor is a number dropped that, if
+// it weren't there, wouldn't be loaded as nothing.
+TEST_CASE(fingerprint_of_text_and_numbers_not_nothing_without_them) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    g->name = "";
+    std::string unnamed = HashIn(SS.bridge.Answer("1 fingerprint"));
+    g->name = "0.0";
+    std::string zero = HashIn(SS.bridge.Answer("2 fingerprint"));
+    g->name = "0.0000000000001";
+    std::string almost = HashIn(SS.bridge.Answer("3 fingerprint"));
+    CHECK_TRUE(unnamed != zero && zero != almost && unnamed != almost);
+    // A scale that's 0 isn't saved, and is loaded as 1; one that's nearly 0
+    // is saved, and loaded as it is.
+    g->scale = 0;
+    std::string none = HashIn(SS.bridge.Answer("4 fingerprint"));
+    g->scale = 1e-10;
+    std::string tiny = HashIn(SS.bridge.Answer("5 fingerprint"));
+    CHECK_TRUE(none != tiny);
+    Platform::Path copy = OutPath(helper, "scaled.slvs");
+    Platform::RemoveFile(copy);
+    std::string snapshot = SS.bridge.Answer("6 snapshot " + Quoted(copy));
+    CHECK_EQ_STR(HashIn(snapshot), tiny);
+    CHECK_TRUE(SS.LoadFromFile(copy));
+    SS.AfterNewFile();
+    CHECK_EQ_STR(HashIn(SS.bridge.Answer("7 fingerprint")), tiny);
+    Platform::RemoveFile(copy);
 }
 
 //-----------------------------------------------------------------------------
@@ -302,7 +458,7 @@ TEST_CASE(saved_into_a_directory) {
         std::string fingerprint = SS.bridge.Answer("1 fingerprint");
         SS.SaveToFile(dir.Join(ssprintf("%03d-auto.slvs", n)), /*autosave=*/true);
         std::string snapshot = SS.bridge.Answer(
-            "2 snapshot " + Quoted(dir.Join(ssprintf("%03d-snap.slvs", n))));
+            "2 snapshot " + Quoted(dir.Join(ssprintf("%03d-snap.slvs", n))) + " overwrite");
         SS.SaveToFile(dir.Join(ssprintf("%03d-full.slvs", n)));
         // And as triangles, as a mesh is saved, if it has a shell.
         Group *last = SK.GetGroup(*SK.groupOrder.Last());
@@ -359,7 +515,7 @@ TEST_CASE(timed_saving_a_large_sketch) {
     ReadFile(out, &data);
     fprintf(stderr, "  save: %d bytes\n", (int)data.size());
     Timed("fingerprint", 10, [](int) { SS.bridge.Answer("1 fingerprint"); });
-    Timed("snapshot", 10, [&](int) { SS.bridge.Answer("1 snapshot " + Quoted(out)); });
+    Timed("snapshot", 10, [&](int) { SS.bridge.Answer("1 snapshot " + Quoted(out) + " overwrite"); });
     fprintf(stderr, "  %s\n", SS.bridge.Answer("1 fingerprint").c_str());
     Platform::RemoveFile(out);
 }

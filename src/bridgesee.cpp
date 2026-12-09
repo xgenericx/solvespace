@@ -201,6 +201,113 @@ static bool SameFile(const Platform::Path &a, const Platform::Path &b) {
     return full(a).Equals(full(b));
 }
 
+// What a linked sketch links and shows, in full, from its file: and what
+// those link, and so on, each once.
+static void LinkedBy(const Platform::Path &file, std::vector<Platform::Path> *files,
+                     std::vector<std::string> *read) {
+    std::string at = file.Expand(/*fromCurrentDirectory=*/true).raw;
+    if(file.HasExtension("stl") || file.HasExtension("emn") || read->size() >= 256 ||
+       std::find(read->begin(), read->end(), at) != read->end()) {
+        return;
+    }
+    read->push_back(at);
+    std::string data;
+    if(!Platform::ReadFile(file, &data)) return;
+    const char *const keys[] = { "Group.impFileRel=", "Request.file=", "Entity.file=" };
+    size_t line = 0;
+    while(line < data.size()) {
+        size_t end = data.find('\n', line);
+        if(end == std::string::npos) end = data.size();
+        std::string text = data.substr(line, end - line);
+        line = end + 1;
+        if(!text.empty() && text.back() == '\r') text.pop_back();
+        for(int k = 0; k < 3; k++) {
+            size_t n = strlen(keys[k]);
+            if(text.compare(0, n, keys[k]) != 0) continue;
+            Platform::Path path = Platform::Path::FromPortable(text.substr(n));
+            if(path.IsEmpty()) continue;
+            Platform::Path linked = file.Parent().Join(path).Expand();
+            files->push_back(linked);
+            if(k == 0) LinkedBy(linked, files, read);
+        }
+    }
+}
+
+// The sketch's own file, and what it links or shows, and what those link or
+// show.
+static std::vector<Platform::Path> FilesOfTheSketch() {
+    std::vector<Platform::Path> files = { SS.saveFile };
+    for(Group &g : SK.group) {
+        files.push_back(g.linkFile);
+        for(Entity &e : g.impEntity) files.push_back(e.file);
+    }
+    for(Request &r : SK.request) files.push_back(r.file);
+    for(Entity &e : SK.entity) files.push_back(e.file);
+    std::vector<std::string> read;
+    for(Group &g : SK.group) {
+        if(!g.linkFile.IsEmpty()) LinkedBy(g.linkFile, &files, &read);
+    }
+    files.erase(std::remove_if(files.begin(), files.end(),
+                               [](const Platform::Path &p) { return p.IsEmpty(); }),
+                files.end());
+    return files;
+}
+
+bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why) {
+    std::string plain = Plain(path);
+#if defined(WIN32)
+    // Not a stream of a file, as arm.slvs::$DATA is its own; nor a name that
+    // ends in a dot or a space, which Windows mostly takes for one without.
+    if(plain.find(':', 2) != std::string::npos || plain.compare(0, 4, "\\\\.\\") == 0) {
+        *why = "won't write " + plain + ": a ':' past the drive names a stream of a file, "
+               "or a device, not a file";
+        return false;
+    }
+    size_t start = 0;
+    while(start <= plain.size()) {
+        size_t end = plain.find('\\', start);
+        if(end == std::string::npos) end = plain.size();
+        std::string part = plain.substr(start, end - start);
+        if(!part.empty() && part != "." && part != ".." &&
+           (part.back() == '.' || part.back() == ' ')) {
+            *why = "won't write " + plain + ": a name that ends in a dot or a space is, "
+                   "to Windows, mostly the one without it";
+            return false;
+        }
+        start = end + 1;
+    }
+#endif
+    // Not over the sketch, nor over what it links or shows, which would be
+    // left with only what an autosave has: as it's named, or as the same file
+    // there's named otherwise, by a short name, a link, another drive's.
+    std::vector<Platform::Path> files = FilesOfTheSketch();
+    bool over = false;
+    for(const Platform::Path &file : files) over = over || SameFile(path, file);
+    bool there = Platform::PathExists(path);
+    uint64_t volume, index;
+    if(!over && there) {
+        if(!Platform::FileIdentity(path, &volume, &index)) {
+            *why = "won't write over " + plain + ": can't tell whether it's the sketch, "
+                   "or what it links or shows";
+            return false;
+        }
+        for(const Platform::Path &file : files) {
+            uint64_t v, i;
+            over = over || (Platform::FileIdentity(file, &v, &i) && v == volume && i == index);
+        }
+    }
+    if(over) {
+        *why = "won't write over " + plain + ", which is the sketch, or what it links or shows";
+        return false;
+    }
+    if(there && !overwrite) {
+        *why = "won't write over " + plain + ", which is there already, unless told to "
+               "overwrite it";
+        return false;
+    }
+    return true;
+}
+
 bool VerbScreenshot(const Args &args, std::string *result, std::string *why) {
     if(args.empty()) {
         *why = "screenshot to where? Give a path to a .png";
@@ -237,19 +344,15 @@ bool VerbFingerprint(const Args &, std::string *result, std::string *why) {
 }
 
 bool VerbSnapshot(const Args &args, std::string *result, std::string *why) {
-    if(args.size() != 1) {
-        *why = "snapshot <path>";
+    bool overwrite = args.size() == 2 && args[1] == "overwrite";
+    if(args.size() != 1 && !overwrite) {
+        *why = "snapshot <path> [overwrite]";
         return false;
     }
     Platform::Path path = AbsolutePath(args[0]);
-    // Not over the sketch, nor over what it links or shows, which would be
-    // left with only what an autosave has.
-    bool over = SameFile(path, SS.saveFile);
-    for(Group &g : SK.group) over = over || SameFile(path, g.linkFile);
-    for(Request &r : SK.request) over = over || SameFile(path, r.file);
-    if(over) {
-        *why = "won't save a snapshot over " + Plain(path) +
-               ", which is the sketch, or what it links or shows";
+    std::string refused;
+    if(!MayWrite(path, overwrite, &refused)) {
+        *why = "no snapshot: " + refused;
         return false;
     }
     // As an autosave is: what's open, and whether it's saved, are left be.

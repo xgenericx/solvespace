@@ -459,10 +459,10 @@ TEST_CASE(timed_on_a_large_sketch) {
     TimedAnswer("commands", 50, [](int) { return std::string("1 commands"); });
     TimedAnswer("fingerprint", 5, [](int) { return std::string("1 fingerprint"); });
     Platform::Path out = path.Parent().Join("timed-snapshot.slvs");
-    TimedAnswer("snapshot", 3, [&](int) { return "1 snapshot " + Quoted(out); });
+    TimedAnswer("snapshot", 3, [&](int) { return "1 snapshot " + Quoted(out) + " overwrite"; });
     // The same, as the hash of what's saved, and of what's loaded from it.
     std::string hash = SS.bridge.Answer("1 fingerprint");
-    std::string copied = SS.bridge.Answer("2 snapshot " + Quoted(out));
+    std::string copied = SS.bridge.Answer("2 snapshot " + Quoted(out) + " overwrite");
     fprintf(stderr, "  %.80s\n  %.200s\n", hash.c_str(), copied.c_str());
     CHECK_TRUE(Has(copied, hash.substr(hash.find("\"hash\""), 26)));
     Platform::RemoveFile(out);

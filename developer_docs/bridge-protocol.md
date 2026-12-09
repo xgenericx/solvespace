@@ -127,7 +127,7 @@ port, on the configuration page, are left to the user.
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
 | `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further. A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects |
-| `snapshot <path>` | `{"path", "hash"}`: the sketch saved as a copy there, but not over the sketch's own file, nor what it links or shows; what's open, and whether it's saved, are left as they were |
+| `snapshot <path> [overwrite]` | `{"path", "hash"}`: the sketch saved as a copy there; never over the sketch's own file, nor what it links or shows, nor what those link or show, however it's named (another case, a short name, a link to it, a hard link, another drive's name for it); nor over anything else that's there already, unless `overwrite` is given; and on Windows not to a path with a `:` past the drive, as a stream, nor a name that ends in a dot or a space. What's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
 

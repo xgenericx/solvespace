@@ -117,11 +117,31 @@ static bool Same(const Group::MotionSet &a, const Group::MotionSet &b) {
            Same(a.senses, b.senses) && a.leftOut == b.leftOut;
 }
 
-// Where these sizes are known: one changed, as by a field added, is one to
-// compare above too.
-#if defined(__GLIBCXX__) && UINTPTR_MAX == 0xffffffffffffffffu
+// Every field of these is compared above, and changed one at a time by the
+// test undo/motion_set_fields_each_compared, which has the same list:
+//   MotionSet: name, posesTaught, poseS, poseTime, poseAccel, poseJerk,
+//     poseBlend, poseLaw, poseId, poseLink, poseAlias, poseLockOn,
+//     poseLockOff, posePins, pointMotion, dimensions, params, values,
+//     poseConfig, senses, leftOut
+//   MotionSetDimension: constraint, poseTaught, poseFree, poseHeld,
+//     poseValue, poseDefinesOn, poseDefinesOff, poseSoftOn, poseSoftOff
+//   PosePin: poseId, entity, at, dir, onLine, line
+//   PointMotion: point, follow, maxSpeed, maxAccel
+// A field added is one to add to both. Where the sizes are known, with
+// libstdc++'s own strings and vectors, 64 bits: one changed, as by a field
+// added, is caught here; and one added beside the gaps after posesTaught,
+// after leftOut, and after onLine, which would fit in them, is caught
+// unless it's after them, which only the test catches.
+#if defined(__GLIBCXX__) && UINTPTR_MAX == 0xffffffffffffffffu && \
+    defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG)
 static_assert(sizeof(Group::MotionSet) == 2376 && sizeof(Group::MotionSetDimension) == 192 &&
               sizeof(Group::PosePin) == 64 && sizeof(Group::PointMotion) == 24,
+              "every field of a motion set is compared in Same");
+static_assert(offsetof(Group::MotionSet, posesTaught) == 32 &&
+              offsetof(Group::MotionSet, poseS) == 40 &&
+              offsetof(Group::MotionSet, leftOut) == 2368 &&
+              offsetof(Group::PosePin, onLine) == 56 &&
+              offsetof(Group::PosePin, line) == 60,
               "every field of a motion set is compared in Same");
 #endif
 
@@ -165,16 +185,13 @@ void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
         // Shallow copy; but for what's loaded of a linked file, which isn't
         // remembered, and whose lists would be copied, entity by entity; and
         // the motion sets, kept apart.
-        EntityList impEntity = {};
-        SShell impShell = {};
-        std::vector<Group::MotionSet> motionSets;
-        std::swap(impEntity, src.impEntity);
-        std::swap(impShell, src.impShell);
-        std::swap(motionSets, src.motionSets);
-        Group dest(src);
-        std::swap(impEntity, src.impEntity);
-        std::swap(impShell, src.impShell);
-        std::swap(motionSets, src.motionSets);
+        Group dest;
+        {
+            SetAside<EntityList> impEntity(src.impEntity);
+            SetAside<SShell> impShell(src.impShell);
+            SetAside<std::vector<Group::MotionSet>> motionSets(src.motionSets);
+            dest = src;
+        }
         if(!src.motionSets.empty()) {
             ut->motionSets.emplace_back(src.h, SharedMotionSets(newest, src.h, src.motionSets));
         }

@@ -929,6 +929,10 @@ public:
     void SaveUsingTable(std::string *out, const Platform::Path &filename, int type);
     // False if it doesn't know the key.
     bool LoadUsingTable(const Platform::Path &filename, char *key, char *val);
+    // Of a key in the table, its format, as 'f' for a number; or 0 if it
+    // isn't one. And of a number, whether one that's not in a file is
+    // loaded as 0, as most are.
+    static char SavedFormat(const char *key, bool *absentIsZero);
     struct {
         Group        g;
         Request      r;
@@ -939,6 +943,11 @@ public:
     } sv;
     static void MenuFile(Command id);
     void Autosave();
+    // While an autosave's made, which happens by itself: what goes wrong is
+    // said once a session for each thing it is, and not while something's
+    // dragged, but only logged otherwise.
+    bool                  autosaving;
+    std::set<std::string> autosaveSaid;
     void RemoveAutosave();
     static constexpr size_t MAX_RECENT = 8;
     static constexpr const char *SKETCH_EXT = "slvs";

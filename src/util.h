@@ -99,6 +99,20 @@ inline constexpr size_t arraylen(const T (&)[N]) {
     return N;
 }
 
+// Something set aside, an empty one in its place, for as long as this lasts;
+// put back however that ends, as by an exception.
+template<class T>
+class SetAside {
+public:
+    explicit SetAside(T &kept) : kept(kept), aside() { std::swap(aside, kept); }
+    ~SetAside() { std::swap(aside, kept); }
+    SetAside(const SetAside &) = delete;
+    SetAside &operator=(const SetAside &) = delete;
+private:
+    T &kept;
+    T  aside;
+};
+
 void MakeMatrix(double *mat, double a11, double a12, double a13, double a14,
                              double a21, double a22, double a23, double a24,
                              double a31, double a32, double a33, double a34,

@@ -176,6 +176,7 @@ TEST_CASE(a_snapshot_has_the_fingerprint_of_what_it_was_saved_from) {
         if(ch == '"' || ch == '\\') quoted += '\\';
         quoted += ch;
     }
+    Platform::RemoveFile(copy);
     std::string answer = SS.bridge.Answer("2 snapshot \"" + quoted + "\"");
     CHECK_TRUE(Has(answer, "\"ok\": true"));
     // What's open, and whether it's saved, are left as they were.

@@ -82,6 +82,10 @@ bool VerbState(const Args &, std::string *result, std::string *why);
 bool VerbSelection(const Args &, std::string *result, std::string *why);
 Platform::Path AbsolutePath(const std::string &path);
 std::string Plain(const Platform::Path &path);
+// Whether a tool may have a file written there: never over the sketch, nor
+// what it links or shows, however that's named; and over anything else
+// that's there only if it's to overwrite it. Why not, if it mayn't.
+bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why);
 // windows
 void CloseEditBoxes();
 TextGridWindow *WindowNamed(const std::string &name);

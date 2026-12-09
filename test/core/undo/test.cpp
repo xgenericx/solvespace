@@ -207,6 +207,102 @@ TEST_CASE(every_step_restored_exactly) {
     SS.UndoClearStack(&SS.redo);
 }
 
+// Each field of a motion set, of its dimensions, pins and points followed,
+// changed by itself, is a change: what's remembered after it isn't taken for
+// what was before, and shared with it. The same list as beside Same, in
+// undoredo.cpp; a field added there is one to add here.
+TEST_CASE(motion_set_fields_each_compared) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Group::MotionSet base = {};
+    base.name = "set";
+    base.posesTaught = 3;
+    base.posePins.push_back({ 1, hEntity{ 0x40000 }, Vector::From(1, 2, 3),
+                              Vector::From(0, 0, 1), true, hEntity{ 0x50000 } });
+    base.pointMotion[0] = { hEntity{ 0x40000 }, 1, 2.5, 4.5 };
+    Group::MotionSetDimension d = {};
+    d.constraint = 1;
+    base.dimensions.push_back(d);
+    base.params.push_back({ 1, 0.5 });
+    base.values.push_back({ 1, 0.25 });
+    base.poseConfig[0].push_back({ 1, 0.5 });
+    base.senses.push_back({ 1, 1 });
+    typedef std::function<void(Group::MotionSet &)> Change;
+    std::vector<std::pair<const char *, Change>> changes = {
+        // MotionSet
+        { "name",        [](Group::MotionSet &m) { m.name = "other"; } },
+        { "posesTaught", [](Group::MotionSet &m) { m.posesTaught = 4; } },
+        { "poseS",       [](Group::MotionSet &m) { m.poseS = 0.5; } },
+        { "poseTime",    [](Group::MotionSet &m) { m.poseTime[3] = 1; } },
+        { "poseAccel",   [](Group::MotionSet &m) { m.poseAccel[3] = 0.25; } },
+        { "poseJerk",    [](Group::MotionSet &m) { m.poseJerk[3] = 0.25; } },
+        { "poseBlend",   [](Group::MotionSet &m) { m.poseBlend[3] = 0.25; } },
+        { "poseLaw",     [](Group::MotionSet &m) { m.poseLaw[3] = 2; } },
+        { "poseId",      [](Group::MotionSet &m) { m.poseId[3] = 7; } },
+        { "poseLink",    [](Group::MotionSet &m) { m.poseLink[3] = 1; } },
+        { "poseAlias",   [](Group::MotionSet &m) { m.poseAlias[3] = "HOME"; } },
+        { "poseLockOn",  [](Group::MotionSet &m) { m.poseLockOn = 2; } },
+        { "poseLockOff", [](Group::MotionSet &m) { m.poseLockOff = 2; } },
+        { "posePins",    [](Group::MotionSet &m) { m.posePins.clear(); } },
+        { "pointMotion", [](Group::MotionSet &m) { m.pointMotion[1].follow = 1; } },
+        { "dimensions",  [](Group::MotionSet &m) { m.dimensions.clear(); } },
+        { "params",      [](Group::MotionSet &m) { m.params[0].second = 0.75; } },
+        { "values",      [](Group::MotionSet &m) { m.values[0].first = 2; } },
+        { "poseConfig",  [](Group::MotionSet &m) { m.poseConfig[0][0].second = -0.0; } },
+        { "senses",      [](Group::MotionSet &m) { m.senses[0].second = -1; } },
+        { "leftOut",     [](Group::MotionSet &m) { m.leftOut = true; } },
+        // MotionSetDimension
+        { "dimension constraint",     [](Group::MotionSet &m) { m.dimensions[0].constraint = 2; } },
+        { "dimension poseTaught",     [](Group::MotionSet &m) { m.dimensions[0].poseTaught = 1; } },
+        { "dimension poseFree",       [](Group::MotionSet &m) { m.dimensions[0].poseFree = 1; } },
+        { "dimension poseHeld",       [](Group::MotionSet &m) { m.dimensions[0].poseHeld = 1; } },
+        { "dimension poseValue",      [](Group::MotionSet &m) { m.dimensions[0].poseValue[5] = 1; } },
+        { "dimension poseDefinesOn",  [](Group::MotionSet &m) { m.dimensions[0].poseDefinesOn = 1; } },
+        { "dimension poseDefinesOff", [](Group::MotionSet &m) { m.dimensions[0].poseDefinesOff = 1; } },
+        { "dimension poseSoftOn",     [](Group::MotionSet &m) { m.dimensions[0].poseSoftOn = 1; } },
+        { "dimension poseSoftOff",    [](Group::MotionSet &m) { m.dimensions[0].poseSoftOff = 1; } },
+        // PosePin
+        { "pin poseId", [](Group::MotionSet &m) { m.posePins[0].poseId = 2; } },
+        { "pin entity", [](Group::MotionSet &m) { m.posePins[0].entity = hEntity{ 0x50000 }; } },
+        { "pin at",     [](Group::MotionSet &m) { m.posePins[0].at.z = 4; } },
+        { "pin dir",    [](Group::MotionSet &m) { m.posePins[0].dir.x = 1e-300; } },
+        { "pin onLine", [](Group::MotionSet &m) { m.posePins[0].onLine = false; } },
+        { "pin line",   [](Group::MotionSet &m) { m.posePins[0].line = hEntity{ 0x40000 }; } },
+        // PointMotion
+        { "point point",    [](Group::MotionSet &m) { m.pointMotion[0].point = hEntity{ 0x50000 }; } },
+        { "point follow",   [](Group::MotionSet &m) { m.pointMotion[0].follow = 0; } },
+        { "point maxSpeed", [](Group::MotionSet &m) { m.pointMotion[0].maxSpeed = 3; } },
+        { "point maxAccel", [](Group::MotionSet &m) { m.pointMotion[0].maxAccel = 5; } },
+    };
+    // What's remembered of the group's motion sets, newest.
+    auto kept = []() {
+        const SolveSpaceUI::UndoState &ut = SS.undo.d[WRAP(SS.undo.write - 1, SolveSpaceUI::MAX_UNDO)];
+        return ut.motionSets.empty() ? nullptr : ut.motionSets[0].second;
+    };
+    auto remembered = [&](Change change) {
+        SS.UndoClearStack(&SS.undo);
+        SS.UndoClearStack(&SS.redo);
+        G()->motionSets = { base };
+        SS.UndoRemember();
+        auto before = kept();
+        if(change) change(G()->motionSets[0]);
+        SS.UndoRemember();
+        auto after = kept();
+        return before && after && before == after;
+    };
+    // Unchanged, they're shared.
+    CHECK_TRUE(remembered(nullptr));
+    for(auto &change : changes) {
+        if(remembered(change.second)) {
+            fprintf(stderr, "  a change to %s isn't compared\n", change.first);
+            CHECK_TRUE(false);
+        }
+    }
+    G()->motionSets.clear();
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
 //-----------------------------------------------------------------------------
 // What a remembered step costs on the sketch given by UNDO_TIME, a large one,
 // as the user's are: in memory, and the least and the middle of the times.

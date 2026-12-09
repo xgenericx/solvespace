@@ -591,7 +591,7 @@ bool HashSaved(const std::string &data, const Links &links, uint64_t *hash) {
         }
     };
     size_t taken[2] = {};
-    std::string replaced, number;
+    std::string replaced, number, key;
     const char *at = data.c_str(), *stop = at + data.size();
     while(at < stop) {
         const char *line = at;
@@ -614,9 +614,17 @@ bool HashSaved(const std::string &data, const Links &links, uint64_t *hash) {
         // Its numbers to within 1e-9, so that the same sketch, made by clicks
         // in views zoomed differently, is the same: a radius of 4 there is
         // 3.99999999999999778 here. One that's nothing to within that is as
-        // if it weren't there, as one that's exactly nothing isn't saved.
+        // if it weren't there, as one that's exactly nothing isn't saved,
+        // if it's loaded as nothing without it. Only those that are numbers,
+        // not text that looks like one, as a group named 0.0.
         const char *eq = (const char *)memchr(line, '=', n);
+        bool isNumber = false, absentIsZero = true;
         if(eq && memchr(eq, '.', end - eq)) {
+            key.assign(line, eq - line);
+            isNumber = (key == "MotionSet.poseS") ||
+                       SolveSpaceUI::SavedFormat(key.c_str(), &absentIsZero) == 'f';
+        }
+        if(isNumber) {
             const char *value = eq + 1;
             while(value < end && isspace((unsigned char)*value)) value++;
             // Not one number, if there's a space after it, where it stops.
@@ -626,7 +634,8 @@ bool HashSaved(const std::string &data, const Links &links, uint64_t *hash) {
             double v = (value < end && after == end) ? strtod(value, &parsed) : 0;
             if(value < end && after == end && parsed == end && std::isfinite(v)) {
                 v = std::round(v * 1e9) / 1e9;
-                if(v == 0) continue;
+                if(v == 0 && absentIsZero) continue;
+                if(v == 0) v = 0;  // and not -0
                 number.clear();
                 AppendGeneral(&number, v, 12);
                 add(line, eq + 1 - line);

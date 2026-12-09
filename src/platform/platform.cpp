@@ -20,7 +20,12 @@
 // Conversely, include Microsoft headers after solvespace.h to avoid clashes.
 #   include <windows.h>
 #   include <shellapi.h>
+#   include <fcntl.h>
+#   include <io.h>
 #else
+#   include <cerrno>
+#   include <cstdlib>
+#   include <fcntl.h>
 #   include <unistd.h>
 #   include <sys/stat.h>
 #endif
@@ -476,6 +481,125 @@ void RemoveFile(const Platform::Path &filename) {
     _wremove(Widen(filename.Expand().raw).c_str());
 #else
     remove(filename.raw.c_str());
+#endif
+}
+
+bool PathExists(const Platform::Path &path) {
+#if defined(WIN32)
+    if(GetFileAttributesW(Widen(path.Expand(/*fromCurrentDirectory=*/true).raw).c_str()) !=
+       INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
+    DWORD error = GetLastError();
+    return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND &&
+           error != ERROR_INVALID_NAME && error != ERROR_BAD_NETPATH &&
+           error != ERROR_BAD_NET_NAME;
+#else
+    struct stat st;
+    return lstat(path.raw.c_str(), &st) == 0 || (errno != ENOENT && errno != ENOTDIR);
+#endif
+}
+
+bool FileIdentity(const Platform::Path &path, uint64_t *volume, uint64_t *index) {
+#if defined(WIN32)
+    HANDLE h = CreateFileW(Widen(path.Expand(/*fromCurrentDirectory=*/true).raw).c_str(),
+                           FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if(h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info;
+    bool got = GetFileInformationByHandle(h, &info) != 0;
+    CloseHandle(h);
+    if(!got) return false;
+    *volume = info.dwVolumeSerialNumber;
+    *index  = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    return true;
+#else
+    struct stat st;
+    if(stat(path.raw.c_str(), &st) != 0) return false;
+    *volume = (uint64_t)st.st_dev;
+    *index  = (uint64_t)st.st_ino;
+    return true;
+#endif
+}
+
+Platform::Path FileLinkedTo(const Platform::Path &path) {
+#if defined(WIN32)
+    std::wstring wide = Widen(path.Expand(/*fromCurrentDirectory=*/true).raw);
+    DWORD attributes = GetFileAttributesW(wide.c_str());
+    if(attributes == INVALID_FILE_ATTRIBUTES ||
+       (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) !=
+           FILE_ATTRIBUTE_REPARSE_POINT) {
+        return path;
+    }
+    // From Vista on.
+    typedef DWORD (WINAPI *FinalPath)(HANDLE, LPWSTR, DWORD, DWORD);
+    FinalPath finalPath = (FinalPath)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                            "GetFinalPathNameByHandleW");
+    if(!finalPath) return path;
+    HANDLE h = CreateFileW(wide.c_str(), FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if(h == INVALID_HANDLE_VALUE) return path;
+    std::wstring linked(32768, L'\0');
+    DWORD length = finalPath(h, &linked[0], (DWORD)linked.size(), 0);
+    CloseHandle(h);
+    if(length == 0 || length >= linked.size()) return path;
+    linked.resize(length);
+    return Path::From(Narrow(linked));
+#else
+    struct stat st;
+    if(lstat(path.raw.c_str(), &st) != 0 || !S_ISLNK(st.st_mode)) return path;
+    char *linked = realpath(path.raw.c_str(), NULL);
+    if(!linked) return path;
+    Path result = Path::From(linked);
+    free(linked);
+    return result;
+#endif
+}
+
+FILE *CreateNewFile(const Platform::Path &filename) {
+#if defined(WIN32)
+    HANDLE h = CreateFileW(Widen(filename.Expand(/*fromCurrentDirectory=*/true).raw).c_str(),
+                           GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if(h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, _O_BINARY);
+    if(fd == -1) {
+        CloseHandle(h);
+        return NULL;
+    }
+    FILE *f = _fdopen(fd, "wb");
+    if(!f) _close(fd);
+    return f;
+#else
+    int fd = open(filename.raw.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if(fd == -1) return NULL;
+    FILE *f = fdopen(fd, "wb");
+    if(!f) close(fd);
+    return f;
+#endif
+}
+
+bool MoveFileOver(const Platform::Path &from, const Platform::Path &to) {
+#if defined(WIN32)
+    std::wstring a = Widen(from.Expand(/*fromCurrentDirectory=*/true).raw),
+                 b = Widen(to.Expand(/*fromCurrentDirectory=*/true).raw);
+    for(int attempt = 0;; attempt++) {
+        if(MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        DWORD error = GetLastError();
+        if(attempt == 5 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION &&
+                            error != ERROR_LOCK_VIOLATION)) {
+            return false;
+        }
+        Sleep(10 << attempt);
+    }
+#else
+    // With the permissions of the one it replaces.
+    struct stat st;
+    if(stat(to.raw.c_str(), &st) == 0) chmod(from.raw.c_str(), st.st_mode & 07777);
+    return rename(from.raw.c_str(), to.raw.c_str()) == 0;
 #endif
 }
 

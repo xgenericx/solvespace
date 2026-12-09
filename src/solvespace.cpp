@@ -708,7 +708,9 @@ void SolveSpaceUI::Autosave()
 
     if(!saveFile.IsEmpty() && unsaved) {
         Platform::Path saveFileName = saveFile.WithExtension(BACKUP_EXT);
+        autosaving = true;
         SaveToFile(saveFileName, /*autosave=*/true);
+        autosaving = false;
         if (this->OnSaveFinished) {
             this->OnSaveFinished(saveFileName, false, true);
         }

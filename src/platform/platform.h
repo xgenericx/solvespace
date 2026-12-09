@@ -7,6 +7,8 @@
 #ifndef SOLVESPACE_PLATFORM_H
 #define SOLVESPACE_PLATFORM_H
 
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -76,6 +78,20 @@ void RemoveFile(const Platform::Path &filename);
 // one removed.
 bool MakeDirectory(const Platform::Path &path);
 void RemoveEmptyDirectory(const Platform::Path &path);
+// Whether there's anything at the path: a file, a directory, or a link, even
+// to nothing; or something that can't be looked at.
+bool PathExists(const Platform::Path &path);
+// Which file is at the path, however the path's spelled: the volume it's on,
+// and its number there. False if there's none, or it can't be told.
+bool FileIdentity(const Platform::Path &path, uint64_t *volume, uint64_t *index);
+// Of a link to a file, as a symbolic link: the file it leads to, in the end;
+// or else the path.
+Platform::Path FileLinkedTo(const Platform::Path &path);
+// A file made for writing, that wasn't there; or null, if one was.
+FILE *CreateNewFile(const Platform::Path &filename);
+// One file put in another's place, as one step, replacing it; tried again a
+// few times, briefly, while the other's held open, as by a virus scanner.
+bool MoveFileOver(const Platform::Path &from, const Platform::Path &to);
 
 // Resource loading function.
 const void *LoadResource(const std::string &name, size_t *size);
