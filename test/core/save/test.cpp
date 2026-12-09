@@ -1,0 +1,365 @@
+#include <algorithm>
+#include <chrono>
+#include <climits>
+#include <functional>
+#include <random>
+#include "solvespace.h"
+#include "bridge.h"
+
+#include "harness.h"
+#include "../bridge/bridgetest.h"
+
+// Saving: what's written, and how long it takes on a large sketch.
+
+static double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t)
+        .count();
+}
+
+static std::string Quoted(const Platform::Path &path) {
+    std::string quoted = "\"";
+    for(char ch : path.raw) {
+        if(ch == '"' || ch == '\\') quoted += '\\';
+        quoted += ch;
+    }
+    return quoted + "\"";
+}
+
+static std::string HashIn(const std::string &answer) {
+    size_t at = answer.find("\"hash\": \"");
+    return (at == std::string::npos) ? "" : answer.substr(at + 9, 16);
+}
+
+//-----------------------------------------------------------------------------
+// Numbers, as a file has them, written exactly as printf writes them: of
+// those that are hard to, and of many others, so many as SAVE_NUMBERS says,
+// if it's given.
+//-----------------------------------------------------------------------------
+
+static int mismatches;
+
+static void Compare(double v) {
+    std::string fixed, general, twelve;
+    AppendFixed(&fixed, v, 20);
+    AppendGeneral(&general, v, 17);
+    AppendGeneral(&twelve, v, 12);
+    bool same = fixed == ssprintf("%.20f", v) && general == ssprintf("%.17g", v) &&
+                twelve == ssprintf("%.12g", v);
+    if(!same && mismatches++ < 10) {
+        fprintf(stderr, "  %a: %s %s %s, not %s %s %s\n", v, fixed.c_str(),
+                general.c_str(), twelve.c_str(), ssprintf("%.20f", v).c_str(),
+                ssprintf("%.17g", v).c_str(), ssprintf("%.12g", v).c_str());
+    }
+}
+
+static double FromBits(uint64_t bits) {
+    double v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+// One of n, in each of the ways numbers are hard to write: any at all; those
+// written quickly, below 2^64 and above 2^-120; with few digits, as typed; and
+// exactly halfway between two of twenty places, or of 17 or 12 digits.
+static double Hard(std::mt19937_64 &random, uint64_t i) {
+    uint64_t r = random();
+    switch(i % 6) {
+        case 0: return FromBits(r);
+        case 1: {
+            uint64_t exponent = 1023 - 121 + (r >> 52) % 186;
+            return FromBits((r & 0x800fffffffffffffull) | (exponent << 52));
+        }
+        case 2: {
+            double v = (double)(int64_t)(r % 2000000001) - 1e9;
+            static const double scale[] = { 1, 10, 100, 1e3, 1e4, 1e6, 1e9, 1e12 };
+            return v / scale[(r >> 40) % 8];
+        }
+        case 3: {
+            // Odd, over 2^21: twenty-one places, the last a five.
+            uint64_t m = ((r >> 11) | 1) & ((1ull << 53) - 1);
+            return ldexp((double)m, -21) * ((r & 1) ? -1 : 1);
+        }
+        default: {
+            // Some whole number, and an odd number of 2^-k after it, for as
+            // many digits in all as one more than 17 or 12: a five after them.
+            int digits = 1 + (int)(r % 6), all = (i % 6 == 4) ? 18 : 13;
+            int k = all - digits;
+            uint64_t whole = 1;
+            for(int d = 1; d < digits; d++) whole *= 10;
+            whole += (r >> 8) % (whole * 9);
+            uint64_t odd = (((r >> 32) << 1) | 1) & ((1ull << k) - 1);
+            return ldexp((double)((whole << k) | odd), -k);
+        }
+    }
+}
+
+TEST_CASE(numbers_written_as_printf_writes_them) {
+    mismatches = 0;
+    std::vector<double> hard = {
+        0.0, -0.0, 0.1, -0.1, 0.5, 1, -1, 1.5, 2.5, 9.5, 0.125, 1.0 / 3, 2.0 / 3, 100,
+        1e-300, -1e-300, 1e300, 4.9406564584124654e-324, 2.2250738585072009e-308,
+        2.2250738585072014e-308, 1.7976931348623157e308, 1e-20, 5e-21, 4.9999999999e-21,
+        5.0000000001e-21, 1e-5, 1e-4, 0.0001, 0.00001234, 1e15, 1e16, 1e17, 1e18, 1e19,
+        1e20, 1e21, 123456789012345678.0, 9007199254740991.0, 9007199254740992.0,
+        9007199254740993.0, 0.99999999999999989, 0.999999999999999, 99999999999999999.0,
+        999999999999.5, 99999999999.95, 3.99999999999999778, 4, 1e-9, 1e-10, 1.5e-9,
+        INFINITY, -INFINITY, NAN, ldexp(1, 63), ldexp(1, 64), ldexp(1, 64) - 2048,
+        -ldexp(1, 64) + 2048, ldexp(1, -21), ldexp(3, -21), ldexp(1, -67), ldexp(1, -68),
+        ldexp(1, -120), ldexp(1, -121), ldexp(1, -122), ldexp(1, -1074),
+    };
+    for(int k = -1074; k < 1024; k++) {
+        double p = ldexp(1, k);
+        for(double v : { p, nextafter(p, 0), nextafter(p, INFINITY), -p }) hard.push_back(v);
+    }
+    for(int e = -320; e <= 308; e++) {
+        double p = pow(10, e);
+        for(double v : { p, nextafter(p, 0), nextafter(p, INFINITY), 5 * p, 9.5 * p }) {
+            hard.push_back(v);
+        }
+    }
+    for(double v : hard) Compare(v);
+    CHECK_TRUE(mismatches == 0);
+
+    const char *many = getenv("SAVE_NUMBERS");
+    uint64_t n = many ? strtoull(many, NULL, 10) : 120000;
+    std::mt19937_64 random(20261209);
+    auto started = std::chrono::steady_clock::now();
+    for(uint64_t i = 0; i < n; i++) Compare(Hard(random, i));
+    if(many) fprintf(stderr, "  %llu more in %.0f ms\n", (unsigned long long)n,
+                     MsSince(started));
+    CHECK_TRUE(mismatches == 0);
+
+    // And to fewer places, and digits, as they're asked for.
+    for(double v : { 0.1, 2.5, 0.125, 1e-7, 123.456, -0.0, 1e15 + 0.5, ldexp(5, -4) }) {
+        for(int p = 1; p <= 20; p++) {
+            std::string fixed;
+            AppendFixed(&fixed, v, p);
+            CHECK_EQ_STR(fixed, ssprintf("%.*f", p, v));
+        }
+        for(int p = 0; p <= 18; p++) {
+            std::string general;
+            AppendGeneral(&general, v, p);
+            CHECK_EQ_STR(general, ssprintf("%.*g", p, v));
+        }
+    }
+}
+
+TEST_CASE(formats_written_as_printf_writes_them) {
+    std::string s;
+    ssappendf(&s, "%d %d %d %d %d|", 0, -1, 42, INT_MAX, INT_MIN);
+    ssappendf(&s, "%08x %08x %08x %x %x|", 0u, 0xffffffffu, 0xabcu, 0u, 0x80000000u);
+    ssappendf(&s, "%s=%c%%|%5d|%05d|%3s|", "Group.name", 'x', -42, -42, "a");
+    ssappendf(&s, "%.20f %20.20f %.17g %.12g %f %g", 0.1, -2.5, 0.1, 1e-5, 1.5, 1e-5);
+    CHECK_EQ_STR(s, ssprintf("%d %d %d %d %d|", 0, -1, 42, INT_MAX, INT_MIN) +
+                    ssprintf("%08x %08x %08x %x %x|", 0u, 0xffffffffu, 0xabcu, 0u, 0x80000000u) +
+                    ssprintf("%s=%c%%|%5d|%05d|%3s|", "Group.name", 'x', -42, -42, "a") +
+                    ssprintf("%.20f %20.20f %.17g %.12g %f %g", 0.1, -2.5, 0.1, 1e-5, 1.5,
+                             1e-5));
+}
+
+//-----------------------------------------------------------------------------
+// The fingerprint: of what's open, in memory; the same for a snapshot of it,
+// saved anywhere, and what's loaded from that; never by saving it over the
+// sketch, nor what it links.
+//-----------------------------------------------------------------------------
+
+static Platform::Path OutPath(Test::Helper *helper, const char *name) {
+    return helper->GetAssetPath(__FILE__, name, "out");
+}
+
+TEST_CASE(fingerprint_of_what_shows_a_file_on_another_volume) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    std::string before = HashIn(SS.bridge.Answer("1 fingerprint"));
+    CHECK_TRUE(before.size() == 16);
+    // As an image on a share, and a sketch linked from it, neither of which
+    // a file here can say where it is relative to itself.
+    Request *last = NULL;
+    for(Request &r : SK.request) last = &r;
+    last->file = Platform::Path::From("\\\\nowhere\\share\\picture.png");
+    SK.GetGroup(SS.GW.activeGroup)->linkFile =
+        Platform::Path::From("\\\\nowhere\\share\\part.slvs");
+    std::string after = HashIn(SS.bridge.Answer("2 fingerprint"));
+    CHECK_TRUE(after.size() == 16 && after != before);
+    // Nor can a file be saved here, as it's said.
+    Platform::Path copy = OutPath(helper, "two_points.slvs");
+    Platform::RemoveFile(copy);
+    std::string snapshot = SS.bridge.Answer("3 snapshot " + Quoted(copy));
+    CHECK_TRUE(Has(snapshot, "\"ok\": false"));
+    CHECK_FALSE(SS.SaveToFile(copy));
+    CHECK_FALSE(FileExists(copy));
+}
+
+TEST_CASE(fingerprint_of_a_snapshot_elsewhere_with_what_it_links) {
+    CHECK_LOAD("../../group/link/normal.slvs");
+    InEnglish();
+    std::string hash = HashIn(SS.bridge.Answer("1 fingerprint"));
+    Platform::Path copy = OutPath(helper, "linked.slvs");
+    std::string snapshot = SS.bridge.Answer("2 snapshot " + Quoted(copy));
+    CHECK_TRUE(Has(snapshot, "\"ok\": true"));
+    CHECK_EQ_STR(HashIn(snapshot), hash);
+    std::string saved;
+    CHECK_TRUE(ReadFile(copy, &saved));
+    CHECK_TRUE(Has(saved, "Group.impFileRel=../../group/link/rect_v20.slvs\n"));
+    CHECK_TRUE(SS.LoadFromFile(copy));
+    SS.AfterNewFile();
+    CHECK_EQ_STR(HashIn(SS.bridge.Answer("3 fingerprint")), hash);
+    Platform::RemoveFile(copy);
+}
+
+TEST_CASE(fingerprint_of_what_is_nothing_to_within_1e9) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    // Saved as 0.00000000000000000000, and loaded as nothing, which isn't.
+    SK.GetConstraint(hConstraint{ 1 })->maxSpeed = 1e-25;
+    std::string hash = HashIn(SS.bridge.Answer("1 fingerprint"));
+    Platform::Path copy = OutPath(helper, "two_points.slvs");
+    std::string snapshot = SS.bridge.Answer("2 snapshot " + Quoted(copy));
+    CHECK_EQ_STR(HashIn(snapshot), hash);
+    CHECK_TRUE(SS.LoadFromFile(copy));
+    SS.AfterNewFile();
+    CHECK_TRUE(SK.GetConstraint(hConstraint{ 1 })->maxSpeed == 0);
+    CHECK_EQ_STR(HashIn(SS.bridge.Answer("3 fingerprint")), hash);
+    Platform::RemoveFile(copy);
+}
+
+TEST_CASE(fingerprint_of_a_dimension_style_not_where_its_label_is) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    std::string hash = HashIn(SS.bridge.Answer("1 fingerprint"));
+    Constraint *c = SK.GetConstraint(hConstraint{ 1 });
+    c->disp.offset = c->disp.offset.Plus(Vector{ 3, 4, 5 });
+    CHECK_EQ_STR(HashIn(SS.bridge.Answer("2 fingerprint")), hash);
+    c->disp.style = hStyle{ Style::FIRST_CUSTOM };
+    CHECK_TRUE(HashIn(SS.bridge.Answer("3 fingerprint")) != hash);
+}
+
+TEST_CASE(snapshot_not_over_the_sketch_nor_what_it_links) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Platform::Path sketch = OutPath(helper, "sketch.slvs"),
+                   part   = OutPath(helper, "part.slvs");
+    CHECK_TRUE(SS.SaveToFile(sketch));
+    CHECK_TRUE(SS.SaveToFile(part));
+    CHECK_TRUE(SS.LoadFromFile(sketch));
+    SS.AfterNewFile();
+    SS.saveFile = sketch;
+    SK.GetGroup(SS.GW.activeGroup)->linkFile = part;
+    std::string was, wasPart;
+    CHECK_TRUE(ReadFile(sketch, &was) && ReadFile(part, &wasPart));
+    // As it's named, or as Windows has it in another case, or by another way
+    // there.
+    std::string upper = sketch.raw;
+#if defined(WIN32)
+    std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+#endif
+    Platform::Path around = sketch.Parent().Join("..").Join("save").Join(sketch.FileName());
+    for(const Platform::Path &over : { sketch, Platform::Path::From(upper), around, part }) {
+        std::string answer = SS.bridge.Answer("1 snapshot " + Quoted(over));
+        CHECK_TRUE(Has(answer, "\"ok\": false"));
+        CHECK_TRUE(Has(answer, "won't save a snapshot over"));
+    }
+    std::string is, isPart;
+    CHECK_TRUE(ReadFile(sketch, &is) && ReadFile(part, &isPart));
+    CHECK_TRUE(is == was && isPart == wasPart);
+    SS.saveFile = {};
+    Platform::RemoveFile(sketch);
+    Platform::RemoveFile(part);
+}
+
+//-----------------------------------------------------------------------------
+// Each sketch named in the file SAVE_FILES, a path to a line, saved into the
+// directory SAVE_DUMP as it's saved, autosaved, and fingerprinted, so that
+// what one version writes can be compared with another's, byte for byte.
+//-----------------------------------------------------------------------------
+TEST_CASE(saved_into_a_directory) {
+    const char *files = getenv("SAVE_FILES"), *dump = getenv("SAVE_DUMP");
+    if(!files || !dump) return;
+    InEnglish();
+    std::string list;
+    CHECK_TRUE(ReadFile(Platform::Path::From(files), &list));
+    Platform::Path dir = Platform::Path::From(dump);
+    std::string hashes;
+    int n = 0;
+    size_t at = 0;
+    while(at < list.size()) {
+        size_t end = list.find('\n', at);
+        if(end == std::string::npos) end = list.size();
+        std::string name = list.substr(at, end - at);
+        at = end + 1;
+        if(!name.empty() && name.back() == '\r') name.pop_back();
+        if(name.empty()) continue;
+        n++;
+        Platform::Path path = Platform::Path::From(name);
+        // Not those that are only entities, to be linked, with no groups.
+        if(!SS.LoadFromFile(path) || SK.group.IsEmpty()) {
+            hashes += ssprintf("%d not loaded %s\n", n, name.c_str());
+            continue;
+        }
+        SS.AfterNewFile();
+        SS.saveFile = path;
+        Windows windows;
+        std::string fingerprint = SS.bridge.Answer("1 fingerprint");
+        SS.SaveToFile(dir.Join(ssprintf("%03d-auto.slvs", n)), /*autosave=*/true);
+        std::string snapshot = SS.bridge.Answer(
+            "2 snapshot " + Quoted(dir.Join(ssprintf("%03d-snap.slvs", n))));
+        SS.SaveToFile(dir.Join(ssprintf("%03d-full.slvs", n)));
+        // And as triangles, as a mesh is saved, if it has a shell.
+        Group *last = SK.GetGroup(*SK.groupOrder.Last());
+        if(!last->runningShell.IsEmpty()) {
+            for(Group &g : SK.group) g.forceToMesh = true;
+            SS.MarkGroupDirty(SK.groupOrder[0]);
+            SS.SaveToFile(dir.Join(ssprintf("%03d-mesh.slvs", n)));
+        }
+        hashes += ssprintf("%d %s %s %s\n", n, HashIn(fingerprint).c_str(),
+                           HashIn(snapshot).c_str(), name.c_str());
+    }
+    WriteFile(dir.Join("hashes.txt"), hashes);
+    fprintf(stderr, "  %d sketches saved into %s\n", n, dump);
+}
+
+//-----------------------------------------------------------------------------
+// How long saving takes on the sketch given by SAVE_TIME, a large one: the
+// least and the middle of several tries.
+//-----------------------------------------------------------------------------
+
+static double Median(std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+}
+
+static void Timed(const char *what, int n, std::function<void(int)> f) {
+    std::vector<double> ms;
+    for(int i = 0; i < n; i++) {
+        auto t = std::chrono::steady_clock::now();
+        f(i);
+        ms.push_back(MsSince(t));
+    }
+    fprintf(stderr, "  %-34s least %9.3f  median %9.3f ms  (%d)\n", what,
+            *std::min_element(ms.begin(), ms.end()), Median(ms), n);
+}
+
+TEST_CASE(timed_saving_a_large_sketch) {
+    const char *file = getenv("SAVE_TIME");
+    if(!file) return;
+    InEnglish();
+    Platform::Path path = Platform::Path::From(file);
+    auto started = std::chrono::steady_clock::now();
+    CHECK_TRUE(SS.LoadFromFile(path));
+    SS.AfterNewFile();
+    SS.saveFile = path;
+    fprintf(stderr, "%s: loaded in %.0f ms\n", path.FileName().c_str(), MsSince(started));
+    Windows windows;
+    Platform::Path out = path.Parent().Join("timed-save.slvs");
+    Timed("SaveToFile, autosave", 10, [&](int) { SS.SaveToFile(out, /*autosave=*/true); });
+    std::string data;
+    Timed("reading it back", 10, [&](int) { ReadFile(out, &data); });
+    fprintf(stderr, "  autosave: %d bytes\n", (int)data.size());
+    Timed("SaveToFile", 3, [&](int) { SS.SaveToFile(out); });
+    ReadFile(out, &data);
+    fprintf(stderr, "  save: %d bytes\n", (int)data.size());
+    Timed("fingerprint", 10, [](int) { SS.bridge.Answer("1 fingerprint"); });
+    Timed("snapshot", 10, [&](int) { SS.bridge.Answer("1 snapshot " + Quoted(out)); });
+    fprintf(stderr, "  %s\n", SS.bridge.Answer("1 fingerprint").c_str());
+    Platform::RemoveFile(out);
+}
