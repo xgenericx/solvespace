@@ -87,31 +87,39 @@ bool VerbList(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     hGroup only = {};
-    size_t most = 1000;
+    size_t most = 1000, skip = 0;
     for(size_t i = 1; i < args.size(); i++) {
         char kind;
         uint32_t v;
         if(args[i] == "limit" && i + 1 < args.size()) {
             most = (size_t)std::max(0, atoi(args[++i].c_str()));
+        } else if(args[i] == "offset" && i + 1 < args.size()) {
+            skip = (size_t)std::max(0, atoi(args[++i].c_str()));
         } else if(ParseHandle(args[i], &kind, &v) && kind == 'g') {
             only.v = v;
         } else {
-            *why = "'" + args[i] + "' isn't a group, like g:2, or limit <n>";
+            *why = "'" + args[i] + "' isn't a group, like g:2, limit <n> or offset <n>";
             return false;
         }
     }
     std::vector<std::string> items;
-    auto in = [&](hGroup hg) { return items.size() < most && (!only.v || hg == only); };
+    // Of the group, if one's given, from the offset on; and no further than
+    // the limit.
+    size_t seen = 0;
+    auto in = [&](hGroup hg) { return (!only.v || hg == only) && seen++ >= skip; };
     if(args[0] == "entities") {
         for(Entity &e : SK.entity) {
+            if(items.size() >= most) break;
             if(in(e.group)) items.push_back(Item(&e));
         }
     } else if(args[0] == "constraints") {
         for(Constraint &c : SK.constraint) {
+            if(items.size() >= most) break;
             if(in(c.group)) items.push_back(Item(&c));
         }
     } else if(args[0] == "requests") {
         for(Request &r : SK.request) {
+            if(items.size() >= most) break;
             if(in(r.group)) items.push_back(Item(&r));
         }
     } else {
@@ -119,6 +127,39 @@ bool VerbList(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     *result = Array(items);
+    return true;
+}
+
+// How many of the list are of the group; or all of them, if none's given.
+template<class T, class H> int CountOf(IdList<T, H> *list, hGroup only) {
+    if(!only.v) return list->n;
+    int n = 0;
+    for(const T &t : *list) n += (t.group == only);
+    return n;
+}
+
+bool VerbCount(const Args &args, std::string *result, std::string *why) {
+    hGroup only = {};
+    char kind;
+    uint32_t v;
+    if(args.size() == 2 && ParseHandle(args[1], &kind, &v) && kind == 'g') {
+        only.v = v;
+    } else if(args.size() != 1) {
+        *why = "count entities, constraints or requests [g:<h>]";
+        return false;
+    }
+    int n = 0;
+    if(args[0] == "entities") {
+        n = CountOf(&SK.entity, only);
+    } else if(args[0] == "constraints") {
+        n = CountOf(&SK.constraint, only);
+    } else if(args[0] == "requests") {
+        n = CountOf(&SK.request, only);
+    } else {
+        *why = "count entities, constraints or requests, not " + args[0];
+        return false;
+    }
+    *result = Object().Add("n", Number(n)).Done();
     return true;
 }
 
@@ -193,8 +234,9 @@ bool VerbSnapshot(const Args &args, std::string *result, std::string *why) {
         *why = "couldn't save to " + path.raw;
         return false;
     }
+    // Of what's been saved, rather than saved again to work it out.
     std::string hash;
-    if(!Fingerprint(&hash)) {
+    if(!FingerprintSaved(path, &hash) && !Fingerprint(&hash)) {
         *why = "couldn't save the sketch to work out its fingerprint";
         return false;
     }
@@ -210,6 +252,7 @@ const Verb seeList[] = {
     { "describe",        false, false, VerbDescribe },
     { "groups",          false, false, VerbGroups },
     { "list",            false, false, VerbList },
+    { "count",           false, false, VerbCount },
     { "commands",        false, false, VerbCommands },
     { "screenshot",      false, false, VerbScreenshot },
     { "fingerprint",     false, false, VerbFingerprint },

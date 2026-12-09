@@ -24,6 +24,7 @@ set(testsuite_SOURCES
     core/bridge/test.cpp
     core/bridgemenu/test.cpp
     core/bridgeview/test.cpp
+    core/bridgewatch/test.cpp
     core/expr/test.cpp
     core/idlist/test.cpp
     core/leastchange/test.cpp

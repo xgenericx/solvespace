@@ -117,12 +117,33 @@ void Bridge::Stop() {
     }
 }
 
-void Bridge::EndBatch() {
-    if(!batching) return;
+int Bridge::EndBatch(bool *overflowed) {
+    if(overflowed) *overflowed = false;
+    if(!batching) return 0;
+    NoteUndo();
     batching = false;
-    while(SS.undo.cnt > batchUndo) SS.UndoForget();
+    // Where the batch began, if the history still holds it; or as far back
+    // as it does.
+    int began = batchUndo - batchLost;
+    if(overflowed) *overflowed = (began < 1);
+    began = std::max(1, began);
+    int folded = std::max(0, SS.undo.cnt - began);
+    while(SS.undo.cnt > began) SS.UndoForget();
     SS.UndoClearStack(&SS.redo);
     SS.UndoEnableMenus();
+    return folded;
+}
+
+// What the undo history, full, has let go of since it was last seen: each
+// step remembered then moves where it writes on, without there being more.
+void Bridge::NoteUndo() {
+    if(batching) {
+        int moved = SS.undo.write - undoWrite, more = SS.undo.cnt - undoCnt;
+        int n = SolveSpaceUI::MAX_UNDO;
+        batchLost += ((moved - more) % n + n) % n;
+    }
+    undoCnt   = SS.undo.cnt;
+    undoWrite = SS.undo.write;
 }
 
 bool Bridge::Capture(const std::string &text, bool isError) {
@@ -131,12 +152,43 @@ bool Bridge::Capture(const std::string &text, bool isError) {
     return true;
 }
 
+std::string Bridge::Reply(const std::string &id, bool ok, const std::string &result,
+                          std::string why) {
+    std::vector<std::string> messages;
+    for(const Captured &c : captured) {
+        messages.push_back(Quote(c.text));
+        if(c.isError && ok) {
+            ok = false;
+            why = c.text;
+        }
+    }
+    for(const std::string &said : Platform::dialogsForTool.said) messages.push_back(Quote(said));
+    Platform::dialogsForTool.said.clear();
+    // And what answer-next asked for that no dialog took, said, as it may
+    // mean what was done wasn't what was meant.
+    for(const std::string &left : Platform::dialogsForTool.answers) {
+        messages.push_back(Quote("answer-next: not taken: " + left));
+    }
+    Platform::dialogsForTool.answers.clear();
+    captured.clear();
+    Object o;
+    o.Add("id", id).Add("ok", Boolean(ok));
+    if(ok) {
+        o.Add("result", result.empty() ? "null" : result);
+    } else {
+        o.Add("error", Quote(why));
+    }
+    o.Add("messages", Array(messages));
+    return o.Done();
+}
+
 std::string Bridge::Answer(const std::string &line) {
     Args args;
     std::string id = "null";
     std::string result, why;
     bool ok = false;
     captured.clear();
+    parking = false;
     // What answer-next asked for is for this request only, whatever it is.
     std::vector<std::string> nextAnswers = answersNext;
     answersNext.clear();
@@ -173,40 +225,50 @@ std::string Bridge::Answer(const std::string &line) {
             Platform::dialogsForTool.active = true;
             Platform::dialogsForTool.answers = nextAnswers;
             Platform::dialogsForTool.said.clear();
+            bool wasBatching = batching;
+            NoteUndo();
             // What's waiting to be done, done, so that what's seen is up to date.
             SS.Refresh();
             ok = found->fn(args, &result, &why);
             if(found->changes) SS.Refresh();
+            if(batching && !wasBatching) {
+                // Counted from where it began.
+                batchLost = 0;
+                undoCnt   = SS.undo.cnt;
+                undoWrite = SS.undo.write;
+            }
+            NoteUndo();
             Platform::dialogsForTool.active = false;
             answering = false;
         }
     }
-    std::vector<std::string> messages;
-    for(const Captured &c : captured) {
-        messages.push_back(Quote(c.text));
-        if(c.isError && ok) {
-            ok = false;
-            why = c.text;
-        }
+    // A wait, kept for Poll to answer when it's done; or, asked by other
+    // than a tool, as by a test, answered at once, as if its time were up.
+    if(parking && ok && fromTool) {
+        parkedId = id;
+        captured.clear();
+        Platform::dialogsForTool.said.clear();
+        Platform::dialogsForTool.answers.clear();
+        return "";
     }
-    for(const std::string &said : Platform::dialogsForTool.said) messages.push_back(Quote(said));
-    Platform::dialogsForTool.said.clear();
-    // And what answer-next asked for that no dialog took, said, as it may
-    // mean what was done wasn't what was meant.
-    for(const std::string &left : Platform::dialogsForTool.answers) {
-        messages.push_back(Quote("answer-next: not taken: " + left));
-    }
-    Platform::dialogsForTool.answers.clear();
+    if(parking && ok) result = WaitResult(0);
+    parking = false;
+    return Reply(id, ok, result, why);
+}
+
+std::string Bridge::Waited(const std::string &id, unsigned changed) {
     captured.clear();
-    Object o;
-    o.Add("id", id).Add("ok", Boolean(ok));
-    if(ok) {
-        o.Add("result", result.empty() ? "null" : result);
-    } else {
-        o.Add("error", Quote(why));
-    }
-    o.Add("messages", Array(messages));
-    return o.Done();
+    answering = true;
+    Platform::dialogsForTool.active = true;
+    Platform::dialogsForTool.answers.clear();
+    Platform::dialogsForTool.said.clear();
+    // As before any request, what's waiting to be done, done; but not while
+    // a dialog waits for the user.
+    if(Platform::dialogsUp == 0) SS.Refresh();
+    std::string result = WaitResult(changed);
+    Platform::dialogsForTool.active = false;
+    answering = false;
+    return Reply(id, true, result, "");
 }
 
 void Bridge::Poll() {
@@ -217,23 +279,55 @@ void Bridge::Poll() {
     for(;;) {
         intptr_t s = LocalSocket::Accept(listener);
         if(s == -1) break;
-        tools.push_back({ s, "", "", false });
+        Tool t = {};
+        t.socket = s;
+        tools.push_back(t);
         lastHeard = now;
     }
+    NoteUndo();
+    // What the waits watch, as it is now, seen once for all of them.
+    unsigned watching = 0;
+    for(const Tool &t : tools) {
+        if(t.waiting) watching |= t.wait.watched;
+    }
+    uint64_t seen[WATCHES] = {};
+    if(watching) Watched(watching, seen);
     bool changed = false;
     for(size_t i = 0; i < tools.size(); i++) {
         Tool &t = tools[i];
         bool alive = LocalSocket::Receive(t.socket, &t.got);
+        // A wait that's done answered, and then what was asked after it.
+        if(alive && t.waiting) {
+            unsigned changes = 0;
+            for(int k = 0; k < WATCHES; k++) {
+                unsigned bit = 1u << k;
+                if((t.wait.watched & bit) && seen[k] != t.wait.seen[k]) changes |= bit;
+            }
+            if(changes || now >= t.wait.until) {
+                std::string answer = Waited(t.waitId, changes);
+                tools[i].waiting = false;
+                tools[i].pending += answer + "\n";
+            }
+        }
         size_t end;
-        while(alive && (end = t.got.find('\n')) != std::string::npos) {
+        while(alive && !tools[i].waiting && (end = t.got.find('\n')) != std::string::npos) {
             std::string line = t.got.substr(0, end);
             t.got.erase(0, end + 1);
             if(!line.empty() && line.back() == '\r') line.pop_back();
             lastHeard = now;
             if(t.greeted) {
+                fromTool = true;
                 std::string answer = Answer(line);
+                fromTool = false;
                 // Answer may have stopped it, and the tools with it.
                 if(listener == -1) return;
+                if(answer.empty()) {
+                    tools[i].waiting = true;
+                    tools[i].waitId  = parkedId;
+                    tools[i].wait    = parked;
+                    parking = false;
+                    continue;
+                }
                 tools[i].pending += answer + "\n";
                 continue;
             }
@@ -253,9 +347,15 @@ void Bridge::Poll() {
             }
         }
         Tool &u = tools[i];
-        if(u.got.size() > MOST_LINE) alive = false;
+        // A line too long; or, kept behind a wait, too much.
+        if(u.got.size() > MOST_LINE) {
+            size_t nl = u.got.rfind('\n');
+            size_t partial = (nl == std::string::npos) ? u.got.size() : u.got.size() - nl - 1;
+            if(partial > MOST_LINE || u.got.size() > 16 * MOST_LINE) alive = false;
+        }
         if(alive) alive = LocalSocket::Send(u.socket, &u.pending);
         if(!alive) {
+            // And a wait it's asked for, with it.
             LocalSocket::Close(u.socket);
             u.socket = -1;
             changed = true;
@@ -281,6 +381,8 @@ void Bridge::Wait(int milliseconds) {
     for(const Tool &t : tools) {
         FD_SET(t.socket, &readable);
         most = std::max(most, t.socket);
+        // And no longer than till a wait's looked at again.
+        if(t.waiting) milliseconds = std::min(milliseconds, (int)POLL_MS);
     }
     timeval in = {};
     in.tv_sec  = milliseconds / 1000;

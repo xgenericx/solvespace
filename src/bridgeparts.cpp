@@ -390,10 +390,14 @@ std::string Describe(Group *g) {
 }
 
 std::string Describe(Request *r) {
+    // Those it makes, which are numbered from its own handle's, found by
+    // handle rather than by going through every entity.
     std::vector<std::string> entities;
-    for(Entity &e : SK.entity) {
+    uint32_t lo = r->h.v << 16;
+    uint32_t hi = (r->h.v >= 0xffff) ? 0xffffffff : (r->h.v + 1) << 16;
+    SK.entity.ForEachIn(lo, hi, [&](Entity &e) {
         if(e.h.isFromRequest() && e.h.request() == r->h) entities.push_back(Handle(e.h));
-    }
+    });
     return Object()
         .Add("h", Handle(r->h))
         .Add("kind", Quote("request"))
@@ -526,47 +530,120 @@ Platform::Path InfoDirectory() {
     return dir;
 }
 
+// Where any SolveSpace saves the sketch to work out its fingerprint, so that
+// a link to another file is written the same way by each.
+Platform::Path FingerprintFile() {
+    Platform::Path dir = InfoDirectory();
+    if(dir.IsEmpty()) return dir;
+    return dir.Join(ssprintf("fingerprint-%d.slvs", ProcessId()));
+}
+
+// The lines of what's saved that say where a linked file is, each as it's
+// written relative to where the sketch is saved; and what follows each, as
+// it would be written where the fingerprint's saved, in the order saved.
+const char *const LinkKeys[] = { "Group.impFileRel=", "Request.file=" };
+struct Links {
+    std::vector<std::string> of[2];
+};
+
+// What's saved, hashed (FNV-1a, 64 bits); with the links, if they're given,
+// as they would be written where the fingerprint's saved. False if what's
+// saved doesn't have those links.
+bool HashSaved(const std::string &data, const Links *links, uint64_t *hash) {
+    uint64_t h = 14695981039346656037ull;
+    auto add = [&](const char *s, size_t n) {
+        for(size_t i = 0; i < n; i++) {
+            h ^= (unsigned char)s[i];
+            h *= 1099511628211ull;
+        }
+    };
+    size_t taken[2] = {};
+    std::string replaced;
+    const char *at = data.c_str(), *stop = at + data.size();
+    while(at < stop) {
+        const char *line = at;
+        const char *end = (const char *)memchr(at, '\n', stop - at);
+        if(!end) end = stop;
+        at = end + 1;
+        size_t n = end - line;
+        // Nor where a dimension's label is, which is placed by how far the
+        // view's zoomed as it's made, and is only how it's shown.
+        if(n >= 16 && memcmp(line, "Constraint.disp.", 16) == 0) continue;
+        for(int k = 0; links && k < 2; k++) {
+            size_t key = strlen(LinkKeys[k]);
+            if(n < key || memcmp(line, LinkKeys[k], key) != 0) continue;
+            if(taken[k] >= links->of[k].size()) return false;
+            replaced = LinkKeys[k] + links->of[k][taken[k]++];
+            line = replaced.c_str();
+            end  = line + replaced.size();
+            n    = replaced.size();
+        }
+        // Its numbers to within 1e-9, so that the same sketch, made by clicks
+        // in views zoomed differently, is the same: a radius of 4 there is
+        // 3.99999999999999778 here.
+        const char *eq = (const char *)memchr(line, '=', n);
+        if(eq && memchr(eq, '.', end - eq)) {
+            const char *value = eq + 1;
+            while(value < end && isspace((unsigned char)*value)) value++;
+            char *parsed = NULL;
+            double v = (value < end) ? strtod(value, &parsed) : 0;
+            if(value < end && parsed != value && parsed == end && std::isfinite(v)) {
+                v = std::round(v * 1e9) / 1e9;
+                char number[64];
+                int digits = snprintf(number, sizeof(number), "%.12g", (v == 0) ? 0.0 : v);
+                add(line, eq + 1 - line);
+                add(number, digits);
+                add("\n", 1);
+                continue;
+            }
+        }
+        add(line, n);
+        add("\n", 1);
+    }
+    if(links && (taken[0] != links->of[0].size() || taken[1] != links->of[1].size())) {
+        return false;
+    }
+    *hash = h;
+    return true;
+}
+
 // Of the sketch as it would be saved, where any SolveSpace saves it to work
 // it out, so that a link to another file is written the same way by each.
 bool Fingerprint(std::string *hash) {
-    Platform::Path dir = InfoDirectory();
-    if(dir.IsEmpty()) return false;
-    Platform::Path file = dir.Join(ssprintf("fingerprint-%d.slvs", ProcessId()));
+    Platform::Path file = FingerprintFile();
+    if(file.IsEmpty()) return false;
     std::string data;
     bool saved = SS.SaveToFile(file, /*autosave=*/true) && Platform::ReadFile(file, &data);
     Platform::RemoveFile(file);
-    if(!saved) return false;
-    // Its numbers to within 1e-9, so that the same sketch, made by clicks in
-    // views zoomed differently, is the same: a radius of 4 there is
-    // 3.99999999999999778 here.
-    std::string rounded;
-    size_t at = 0;
-    while(at < data.size()) {
-        size_t end = data.find('\n', at);
-        if(end == std::string::npos) end = data.size();
-        std::string line = data.substr(at, end - at);
-        at = end + 1;
-        // Nor where a dimension's label is, which is placed by how far the
-        // view's zoomed as it's made, and is only how it's shown.
-        if(line.compare(0, 16, "Constraint.disp.") == 0) continue;
-        size_t eq = line.find('=');
-        if(eq != std::string::npos && line.find('.', eq) != std::string::npos) {
-            const char *value = line.c_str() + eq + 1;
-            char *parsed;
-            double v = strtod(value, &parsed);
-            if(parsed != value && *parsed == '\0' && std::isfinite(v)) {
-                v = std::round(v * 1e9) / 1e9;
-                line = line.substr(0, eq + 1) + ssprintf("%.12g", (v == 0) ? 0.0 : v);
-            }
-        }
-        rounded += line + "\n";
+    uint64_t h;
+    if(!saved || !HashSaved(data, NULL, &h)) return false;
+    *hash = ssprintf("%016llx", (unsigned long long)h);
+    return true;
+}
+
+// The same, from what's just been saved elsewhere, as an autosave is, rather
+// than by saving it again: its links as they'd be written where the
+// fingerprint's saved.
+bool FingerprintSaved(const Platform::Path &saved, std::string *hash) {
+    Platform::Path file = FingerprintFile();
+    if(file.IsEmpty()) return false;
+    Platform::Path from = file.Expand(/*fromCurrentDirectory=*/true).Parent();
+    Links links;
+    auto link = [&](const Platform::Path &path, int k) {
+        if(path.IsEmpty()) return true;
+        Platform::Path relative = path.Expand(/*fromCurrentDirectory=*/true).RelativeTo(from);
+        links.of[k].push_back(relative.ToPortable());
+        return !relative.IsEmpty();
+    };
+    for(Group &g : SK.group) {
+        if(!link(g.linkFile, 0)) return false;
     }
-    // FNV-1a, 64 bits.
-    uint64_t h = 14695981039346656037ull;
-    for(unsigned char ch : rounded) {
-        h ^= ch;
-        h *= 1099511628211ull;
+    for(Request &r : SK.request) {
+        if(!link(r.file, 1)) return false;
     }
+    std::string data;
+    uint64_t h;
+    if(!Platform::ReadFile(saved, &data) || !HashSaved(data, &links, &h)) return false;
     *hash = ssprintf("%016llx", (unsigned long long)h);
     return true;
 }

@@ -136,6 +136,13 @@ struct Icon {
 };
 std::vector<Icon> Icons();
 bool ClickIcon(const std::string &name);
+// watch
+// What a wait watches, as it is: each a number that changes whenever it does.
+void Watched(unsigned watched, uint64_t *seen);
+// A wait's answer: what of it changed, and the state.
+std::string WaitResult(unsigned changed);
+// The fingerprint of what's just been saved there, as an autosave is.
+bool FingerprintSaved(const Platform::Path &saved, std::string *hash);
 
 }
 }
