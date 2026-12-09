@@ -283,11 +283,21 @@ it can then be undone in one step.
 
 **Links by what they do.** Each link in `textwindow`'s `links` also has an
 `id`: what clicking it does, named from the function it calls, and what it
-does it to, as `activate-group:2` or `constraint-set-alias:1f` (the number in
-hex), with `#2` after it if the same is linked twice on the screen. It doesn't
-change with the language, the screen's layout, or the text of the link.
-`click <window> id:<id>` and `hover <window> id:<id>` click and hover it; in a
-sandbox, clicks are recorded by id, and done again by id.
+does it to, as `activate-group:2` or `select-constraint:1f` (the number in
+hex), with `#2` after it for the 2nd on the screen that's the same, `#3` the
+3rd. Where one function does several things, which is meant is told it by a
+character, given after a dot, as `show-groups-special.c:0` for "only
+unconstrained" and `nudge-constraint.+:1`; but for `l`, which most are told;
+and as its number if it's a digit or `.`, `:`, `#`, a quote or backslash.
+The names are the function's, without `Screen`, in lower case with dashes;
+one of the motion window's named as one of the Property Browser's is
+`motion-<name>`. They're made from `src/ui.h` as SolveSpace is built, so
+every link function has one; a link whose function had none would be
+`link.<character>:<number>`. An id doesn't change with the language, the
+screen's layout, or the text of the link. `click <window> id:<id>` and
+`hover <window> id:<id>` click and hover it, and answer it in `clicked` and
+`hovered` as `"id"`; an id that isn't there is answered with those nearest
+it. In a sandbox, clicks are recorded by id, and done again by id.
 
 **Actions.** What the edit boxes and links do, done at once, without clicking
 and typing: named, with what they're done to and the value, and checked as the
