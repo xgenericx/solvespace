@@ -5,6 +5,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -201,9 +202,12 @@ void TextWindow::ScreenPoseMode(int link, uint32_t v) {
 void TextWindow::ScreenPoseTeach(int link, uint32_t v) {
     SS.TeachPose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
-void TextWindow::ScreenPoseGo(int link, uint32_t v) {
+bool Act::GoToPose(hGroup hg, int pose) {
     SS.UndoRemember();
-    SS.MovePoseTo(PoseLinkGroup(v), PoseLinkIndex(v));
+    return SS.MovePoseTo(hg, pose);
+}
+void TextWindow::ScreenPoseGo(int link, uint32_t v) {
+    Act::GoToPose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
 void TextWindow::ScreenPoseEdit(int link, uint32_t v) {
     hGroup hg = PoseLinkGroup(v);
@@ -416,6 +420,17 @@ void TextWindow::ScreenPoseChangeS(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::POSE_S;
     SS.TW.edit.group = g->h;
 }
+bool Act::SetPoseSteps(hGroup hg, int steps) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(steps < 1 || steps > 1000) {
+        Error(_("The number of steps between the poses must be from 1 to 1000."));
+        return false;
+    }
+    SS.UndoRemember();
+    SK.GetGroup(hg)->poseSteps = steps;
+    SS.MarkGroupDirty(hg);
+    return true;
+}
 void TextWindow::ScreenPoseChangeSteps(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
     SS.TW.ShowEditControl(9, ssprintf("%d", g->PoseSteps()));
@@ -517,22 +532,32 @@ void TextWindow::ScreenChangeNudge(int link, uint32_t v) {
 
 // What a dimension does in the move: 'd' drives, 'h' held, 'f' free. One not
 // taking part in the moves is held or free by being a reference or not.
-void TextWindow::ScreenPoseState(int link, uint32_t v) {
-    hConstraint hc = { v };
+bool Act::SetPoseState(hConstraint hc, int state) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c) return;
-    int state = (link == 'd') ? Constraint::POSE_DRIVES :
-                (link == 'h') ? Constraint::POSE_HELD : Constraint::POSE_FREE;
+    if(!c) return false;
     if(c->CanChoosePoseDriver()) {
         SS.SetPoseState(hc, state);
     } else if(state != Constraint::POSE_DRIVES && c->reference != (state == Constraint::POSE_FREE)) {
-        if(SS.DriveSetsDecide(hc)) return;
+        if(SS.DriveSetsDecide(hc)) return false;
         SS.UndoRemember();
+        c = SK.GetConstraint(hc);
         c->reference = (state == Constraint::POSE_FREE);
         SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
     }
     // Solve now, since the screen is redrawn as soon as this returns.
     SS.GenerateAll();
+    return true;
+}
+void TextWindow::ScreenPoseState(int link, uint32_t v) {
+    int state = (link == 'd') ? Constraint::POSE_DRIVES :
+                (link == 'h') ? Constraint::POSE_HELD : Constraint::POSE_FREE;
+    Act::SetPoseState(hConstraint{ v }, state);
+}
+bool Act::SetPoseDefines(hConstraint hc, int pose, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanChoosePoseDriver()) return false;
+    SS.SetPoseDefines(hc, pose, on);
+    return true;
 }
 // Whether a dimension defines the pose that the chosen move goes to: the
 // other way to what it does now.
@@ -542,13 +567,19 @@ void TextWindow::ScreenPoseDefines(int link, uint32_t v) {
     if(!c || !c->CanChoosePoseDriver()) return;
     Group *g = SK.GetGroup(c->group);
     int at = g->PoseDriversTo(g->poseS);
-    SS.SetPoseDefines(hc, at, !c->DefinesPose(at));
+    Act::SetPoseDefines(hc, at, !c->DefinesPose(at));
 }
 // The pose whose soft and hard values are shown: the one being edited, or
 // that the move S is in goes to.
 static int SoftShownAt(const Group *g) {
     int editing = g->PoseEditing();
     return (editing >= 0) ? editing : g->PoseDriversTo(g->poseS);
+}
+bool Act::SetPoseSoft(hConstraint hc, int pose, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanChoosePoseDriver()) return false;
+    SS.SetPoseSoft(hc, pose, on);
+    return true;
 }
 // Whether a prod may change a dimension's value at that pose: the other way
 // to what it does now.
@@ -557,7 +588,7 @@ void TextWindow::ScreenPoseSoft(int link, uint32_t v) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanChoosePoseDriver()) return;
     int at = SoftShownAt(SK.GetGroup(c->group));
-    SS.SetPoseSoft(hc, at, !c->SoftAtPose(at));
+    Act::SetPoseSoft(hc, at, !c->SoftAtPose(at));
 }
 // Lock a dimension against a drag that shapes a pose, or not.
 void TextWindow::ScreenTogglePoseLocked(int link, uint32_t v) {
@@ -1133,14 +1164,20 @@ void TextWindow::ScreenEditConstraintValue(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::CONSTRAINT_VALUE;
     SS.TW.edit.constraint = hc;
 }
-void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
-    hConstraint hc = { v };
+bool Act::SetReference(hConstraint hc, bool on, bool onlyThisGroup) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || SS.DriveSetsDecide(hc)) return;
+    if(!c || SS.DriveSetsDecide(hc)) return false;
 
     SS.UndoRemember();
-    c->reference = !c->reference;
-    SS.MarkGroupDirty(c->group, /*onlyThis=*/true);
+    c = SK.GetConstraint(hc);
+    c->reference = on;
+    SS.MarkGroupDirty(c->group, onlyThisGroup);
+    SS.ScheduleShowTW();
+    return true;
+}
+void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c || !Act::SetReference(c->h, !c->reference, /*onlyThisGroup=*/true)) return;
     // The screen is redrawn as soon as this returns, so solve now, or it
     // would show the degrees of freedom and values from before the change.
     SS.GenerateAll();
@@ -1529,109 +1566,165 @@ void TextWindow::ScreenSelectConstraint(int link, uint32_t v) {
     SS.GW.selection.Add(&sel);
 }
 
-void TextWindow::ScreenChangeGroupOption(int link, uint32_t v) {
+bool Act::SetGroupOption(hGroup hg, GroupOption option, bool on) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
     SS.UndoRemember();
-    Group *g = SK.GetGroup(SS.TW.shown.group);
+    g = SK.GetGroup(hg);
 
-    switch(link) {
-        case 's':
-            if(g->subtype == Group::Subtype::TWO_SIDED)
-                g->subtype = Group::Subtype::ONE_SIDED;
-            if(g->subtype == Group::Subtype::TWO_SKEWED)
-                g->subtype = Group::Subtype::ONE_SKEWED;
+    bool two  = (g->subtype == Group::Subtype::TWO_SIDED ||
+                 g->subtype == Group::Subtype::TWO_SKEWED),
+         skew = (g->subtype == Group::Subtype::ONE_SKEWED ||
+                 g->subtype == Group::Subtype::TWO_SKEWED),
+         sided = (two || skew || g->subtype == Group::Subtype::ONE_SIDED);
+    switch(option) {
+        case GroupOption::TWO_SIDED:
+            if(sided) two = on;
             break;
-        case 'S':
-            if(g->subtype == Group::Subtype::ONE_SIDED)
-                g->subtype = Group::Subtype::TWO_SIDED;
-            if(g->subtype == Group::Subtype::ONE_SKEWED)
-                g->subtype = Group::Subtype::TWO_SKEWED;
+        case GroupOption::SKEWED:
+            if(sided) skew = on;
             break;
-        case 'w':
-            if(g->subtype == Group::Subtype::ONE_SIDED) {
-                g->subtype = Group::Subtype::ONE_SKEWED;
-                break;
-            }
-            if(g->subtype == Group::Subtype::TWO_SIDED) {
-                g->subtype = Group::Subtype::TWO_SKEWED;
-                break;
-            }
-            if(g->subtype == Group::Subtype::ONE_SKEWED) {
-                g->subtype = Group::Subtype::ONE_SIDED;
-                break;
-            }
-            if(g->subtype == Group::Subtype::TWO_SKEWED) {
-                g->subtype = Group::Subtype::TWO_SIDED;
-                break;
-            }
-            break;
-
-        case 'k': g->skipFirst = true; break;
-        case 'K': g->skipFirst = false; break;
-
-        case 'c':
-            if(g->type == Group::Type::EXTRUDE) {
-                // When an extrude group is first created, it's positioned for a union
-                // extrusion. If no constraints were added, flip it when we switch between
-                // union/assemble and difference/intersection modes to avoid manual work doing the same.
-                if(g->meshCombine != (Group::CombineAs)v && g->GetNumConstraints() == 0) {
-                    // I apologise for this if statement
-                    if((((Group::CombineAs::DIFFERENCE == g->meshCombine) ||
-                         (Group::CombineAs::INTERSECTION == g->meshCombine)) &&
-                        (Group::CombineAs::DIFFERENCE != (Group::CombineAs)v) &&
-                        (Group::CombineAs::INTERSECTION != (Group::CombineAs)v)) ||
-                       ((Group::CombineAs::DIFFERENCE != g->meshCombine) &&
-                        (Group::CombineAs::INTERSECTION != g->meshCombine) &&
-                        ((Group::CombineAs::DIFFERENCE == (Group::CombineAs)v) ||
-                         (Group::CombineAs::INTERSECTION == (Group::CombineAs)v)))) {
-                        g->ExtrusionForceVectorTo(g->ExtrusionGetVector().Negated());
-                    }
-                }
-            }
-            g->meshCombine = (Group::CombineAs)v;
-            break;
-
-        case 'P': g->suppress = !(g->suppress); break;
-
-        case 'r': g->relaxConstraints = !(g->relaxConstraints); break;
-
-        case 'e': g->allowRedundant = !(g->allowRedundant); break;
-
-        case 'D': g->suppressDofCalculation = !(g->suppressDofCalculation); break;
-
-        case 'v': g->visible = !(g->visible); break;
-
-        case 'd': g->allDimsReference = !(g->allDimsReference); break;
-
-        case 'f': g->forceToMesh = !(g->forceToMesh); break;
+        case GroupOption::SKIP_FIRST:      g->skipFirst = on; break;
+        case GroupOption::SUPPRESS_SOLID:  g->suppress = on; break;
+        case GroupOption::VISIBLE:         g->visible = on; break;
+        case GroupOption::FORCE_TO_MESH:   g->forceToMesh = on; break;
+        case GroupOption::RELAX:           g->relaxConstraints = on; break;
+        case GroupOption::ALLOW_REDUNDANT: g->allowRedundant = on; break;
+        case GroupOption::SUPPRESS_DOF:    g->suppressDofCalculation = on; break;
+        case GroupOption::ALL_REFERENCE:   g->allDimsReference = on; break;
+    }
+    if(sided) {
+        g->subtype = two ? (skew ? Group::Subtype::TWO_SKEWED : Group::Subtype::TWO_SIDED)
+                         : (skew ? Group::Subtype::ONE_SKEWED : Group::Subtype::ONE_SIDED);
     }
 
     SS.MarkGroupDirty(g->h);
     SS.GW.ClearSuper();
+    return true;
 }
 
-// Of the group's own points, normals, construction and workplanes, in that
-// order, three choices each: as the toolbar has it, always shown, or never.
-void TextWindow::ScreenChangeGroupShow(int link, uint32_t v) {
-    Group *g = SK.GetGroup(SS.TW.shown.group);
+bool Act::SetGroupCombine(hGroup hg, Group::CombineAs how) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    SS.UndoRemember();
+    g = SK.GetGroup(hg);
+
+    if(g->type == Group::Type::EXTRUDE) {
+        // When an extrude group is first created, it's positioned for a union
+        // extrusion. If no constraints were added, flip it when we switch between
+        // union/assemble and difference/intersection modes to avoid manual work doing the same.
+        if(g->meshCombine != how && g->GetNumConstraints() == 0) {
+            // I apologise for this if statement
+            if((((Group::CombineAs::DIFFERENCE == g->meshCombine) ||
+                 (Group::CombineAs::INTERSECTION == g->meshCombine)) &&
+                (Group::CombineAs::DIFFERENCE != how) &&
+                (Group::CombineAs::INTERSECTION != how)) ||
+               ((Group::CombineAs::DIFFERENCE != g->meshCombine) &&
+                (Group::CombineAs::INTERSECTION != g->meshCombine) &&
+                ((Group::CombineAs::DIFFERENCE == how) ||
+                 (Group::CombineAs::INTERSECTION == how)))) {
+                g->ExtrusionForceVectorTo(g->ExtrusionGetVector().Negated());
+            }
+        }
+    }
+    g->meshCombine = how;
+
+    SS.MarkGroupDirty(g->h);
+    SS.GW.ClearSuper();
+    return true;
+}
+
+void TextWindow::ScreenChangeGroupOption(int link, uint32_t v) {
+    using Act::GroupOption;
+    hGroup hg = SS.TW.shown.group;
+    Group *g = SK.GetGroup(hg);
+    bool skew = (g->subtype == Group::Subtype::ONE_SKEWED ||
+                 g->subtype == Group::Subtype::TWO_SKEWED);
+
+    switch(link) {
+        case 's': Act::SetGroupOption(hg, GroupOption::TWO_SIDED, false); break;
+        case 'S': Act::SetGroupOption(hg, GroupOption::TWO_SIDED, true); break;
+        case 'w': Act::SetGroupOption(hg, GroupOption::SKEWED, !skew); break;
+
+        case 'k': Act::SetGroupOption(hg, GroupOption::SKIP_FIRST, true); break;
+        case 'K': Act::SetGroupOption(hg, GroupOption::SKIP_FIRST, false); break;
+
+        case 'c': Act::SetGroupCombine(hg, (Group::CombineAs)v); break;
+
+        case 'P': Act::SetGroupOption(hg, GroupOption::SUPPRESS_SOLID, !g->suppress); break;
+
+        case 'r': Act::SetGroupOption(hg, GroupOption::RELAX, !g->relaxConstraints); break;
+
+        case 'e': Act::SetGroupOption(hg, GroupOption::ALLOW_REDUNDANT, !g->allowRedundant); break;
+
+        case 'D':
+            Act::SetGroupOption(hg, GroupOption::SUPPRESS_DOF, !g->suppressDofCalculation);
+            break;
+
+        case 'v': Act::SetGroupOption(hg, GroupOption::VISIBLE, !g->visible); break;
+
+        case 'd': Act::SetGroupOption(hg, GroupOption::ALL_REFERENCE, !g->allDimsReference); break;
+
+        case 'f': Act::SetGroupOption(hg, GroupOption::FORCE_TO_MESH, !g->forceToMesh); break;
+    }
+}
+
+bool Act::SetGroupShow(hGroup hg, int what, int how) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || what < 0 || what > 3 || how < 0 || how > 2) return false;
     int *own[] = { &g->showPoints, &g->showNormals, &g->showConstruction,
                    &g->showWorkplanes };
-    if(v / 3 >= sizeof(own) / sizeof(own[0])) return;
-    if(*own[v / 3] == (int)(v % 3)) return;
+    if(*own[what] == how) return true;
     SS.UndoRemember();
-    *own[v / 3] = (int)(v % 3);
+    *own[what] = how;
     // Nothing hidden now stays selected or hovered; and it's only drawn
     // differently, so there's nothing to solve again.
     SS.GW.ClearSuper();
     SS.GW.Invalidate(/*clearPersistent=*/true);
     SS.ScheduleShowTW();
+    return true;
+}
+
+// Of the group's own points, normals, construction and workplanes, in that
+// order, three choices each: as the toolbar has it, always shown, or never.
+void TextWindow::ScreenChangeGroupShow(int link, uint32_t v) {
+    Act::SetGroupShow(SS.TW.shown.group, (int)(v / 3), (int)(v % 3));
+}
+
+bool Act::SetGroupColor(hGroup hg, Vector rgb) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    SS.UndoRemember();
+    g = SK.GetGroup(hg);
+    rgb = rgb.ClampWithin(0, 1);
+    g->color = RgbaColor::FromFloat((float)rgb.x, (float)rgb.y, (float)rgb.z,
+                                    g->color.alphaF());
+
+    SS.MarkGroupDirty(g->h);
+    SS.GW.ClearSuper();
+    return true;
+}
+
+bool Act::SetGroupOpacity(hGroup hg, double alpha) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    if(alpha < 0 || alpha > 1) {
+        Error(_("Opacity must be between zero and one."));
+        return false;
+    }
+    SS.UndoRemember();
+    g = SK.GetGroup(hg);
+    g->color.alpha = (int)(255.1f * alpha);
+    SS.MarkGroupDirty(g->h);
+    SS.GW.ClearSuper();
+    return true;
 }
 
 void TextWindow::ScreenColor(int link, uint32_t v) {
-    SS.UndoRemember();
-
     Group *g = SK.GetGroup(SS.TW.shown.group);
     SS.TW.ShowEditControlWithColorPicker(3, g->color);
     SS.TW.edit.meaning = Edit::GROUP_COLOR;
+    SS.TW.edit.group = g->h;
 }
 void TextWindow::ScreenOpacity(int link, uint32_t v) {
     Group *g = SK.GetGroup(SS.TW.shown.group);
@@ -1640,6 +1733,74 @@ void TextWindow::ScreenOpacity(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::GROUP_OPACITY;
     SS.TW.edit.group = g->h;
 }
+bool Act::SetGroupRepeat(hGroup hg, double times) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    SS.UndoRemember();
+
+    if((int)times < 1) {
+        Error(_("Can't repeat fewer than 1 time."));
+        return false;
+    }
+    if((int)times > 999) {
+        Error(_("Can't repeat more than 999 times."));
+        return false;
+    }
+
+    Group *g = SK.GetGroup(hg);
+    g->valA = times;
+
+    if(g->type == Group::Type::ROTATE) {
+        // If the group does not contain any constraints, then
+        // set the numerical guess to space the copies uniformly
+        // over one rotation. Don't touch the guess if we're
+        // already constrained, because that would break
+        // convergence.
+        if(g->GetNumConstraints() == 0) {
+            double copies = (g->skipFirst) ? (times + 1) : times;
+            SK.GetParam(g->h.param(3))->val = PI/(2*copies);
+        }
+    }
+
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
+bool Act::RenameGroup(hGroup hg, const std::string &name) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(name.empty()) {
+        Error(_("Group name cannot be empty"));
+        return false;
+    }
+    SS.UndoRemember();
+
+    Group *g = SK.GetGroup(hg);
+    g->name = name;
+    return true;
+}
+
+bool Act::SetGroupScale(hGroup hg, double scale) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(fabs(scale) < 1e-6) {
+        Error(_("Scale cannot be zero."));
+        return false;
+    }
+    SS.UndoRemember();
+    Group *g = SK.GetGroup(hg);
+    g->scale = scale;
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
+// Kept in valB.
+bool Act::SetHelixPitch(hGroup hg, double pitch) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    SS.UndoRemember();
+    Group *g = SK.GetGroup(hg);
+    g->valB = pitch;
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
 void TextWindow::ScreenChangeExprA(int link, uint32_t v) {
     Group *g = SK.GetGroup(SS.TW.shown.group);
 
@@ -2236,46 +2397,12 @@ void TextWindow::EditControlDone(std::string s) {
     switch(edit.meaning) {
         case Edit::TIMES_REPEATED:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                SS.UndoRemember();
-
-                double ev = e->Eval();
-                if((int)ev < 1) {
-                    Error(_("Can't repeat fewer than 1 time."));
-                    break;
-                }
-                if((int)ev > 999) {
-                    Error(_("Can't repeat more than 999 times."));
-                    break;
-                }
-
-                Group *g = SK.GetGroup(edit.group);
-                g->valA = ev;
-
-                if(g->type == Group::Type::ROTATE) {
-                    // If the group does not contain any constraints, then
-                    // set the numerical guess to space the copies uniformly
-                    // over one rotation. Don't touch the guess if we're
-                    // already constrained, because that would break
-                    // convergence.
-                    if(g->GetNumConstraints() == 0) {
-                        double copies = (g->skipFirst) ? (ev + 1) : ev;
-                        SK.GetParam(g->h.param(3))->val = PI/(2*copies);
-                    }
-                }
-
-                SS.MarkGroupDirty(g->h);
+                Act::SetGroupRepeat(edit.group, e->Eval());
             }
             break;
 
         case Edit::GROUP_NAME:
-            if(s.empty()) {
-                Error(_("Group name cannot be empty"));
-            } else {
-                SS.UndoRemember();
-
-                Group *g = SK.GetGroup(edit.group);
-                g->name = s;
-            }
+            Act::RenameGroup(edit.group, s);
             break;
 
         case Edit::GROUP_DUPLICATE: {
@@ -2288,38 +2415,20 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::GROUP_SCALE:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                double ev = e->Eval();
-                if(fabs(ev) < 1e-6) {
-                    Error(_("Scale cannot be zero."));
-                } else {
-                    Group *g = SK.GetGroup(edit.group);
-                    g->scale = ev;
-                    SS.MarkGroupDirty(g->h);
-                }
+                Act::SetGroupScale(edit.group, e->Eval());
             }
             break;
 
-        case Edit::HELIX_PITCH:  // stored in valB
+        case Edit::HELIX_PITCH:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                double ev = e->Eval();
-                Group *g = SK.GetGroup(edit.group);
-                g->valB = ev * SS.MmPerUnit();
-                SS.MarkGroupDirty(g->h);
+                Act::SetHelixPitch(edit.group, SS.ExprToMm(e));
             }
             break;
 
         case Edit::GROUP_COLOR: {
             Vector rgb;
             if(sscanf(s.c_str(), "%lf, %lf, %lf", &rgb.x, &rgb.y, &rgb.z)==3) {
-                rgb = rgb.ClampWithin(0, 1);
-
-                Group *g = SK.group.FindByIdNoOops(SS.TW.shown.group);
-                if(!g) break;
-                g->color = RgbaColor::FromFloat((float)rgb.x, (float)rgb.y, (float)rgb.z,
-                                                g->color.alphaF());
-
-                SS.MarkGroupDirty(g->h);
-                SS.GW.ClearSuper();
+                Act::SetGroupColor(edit.group, rgb);
             } else {
                 Error(_("Bad format: specify color as r, g, b"));
             }
@@ -2327,24 +2436,12 @@ void TextWindow::EditControlDone(std::string s) {
         }
         case Edit::GROUP_OPACITY:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                double alpha = e->Eval();
-                if(alpha < 0 || alpha > 1) {
-                    Error(_("Opacity must be between zero and one."));
-                } else {
-                    Group *g = SK.GetGroup(edit.group);
-                    g->color.alpha = (int)(255.1f * alpha);
-                    SS.MarkGroupDirty(g->h);
-                    SS.GW.ClearSuper();
-                }
+                Act::SetGroupOpacity(edit.group, e->Eval());
             }
             break;
 
         case Edit::TTF_TEXT:
-            SS.UndoRemember();
-            if(Request *r = SK.request.FindByIdNoOops(edit.request)) {
-                r->str = s;
-                SS.MarkGroupDirty(r->group);
-            }
+            Act::SetText(edit.request, s);
             break;
 
         case Edit::STEP_DIM_FINISH:
@@ -2375,14 +2472,7 @@ void TextWindow::EditControlDone(std::string s) {
 
         case Edit::POSE_STEPS:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                int n = (int)(e->Eval() + 0.5);
-                if(n < 1 || n > 1000) {
-                    Error(_("The number of steps between the poses must be from 1 to 1000."));
-                } else {
-                    SS.UndoRemember();
-                    SK.GetGroup(edit.group)->poseSteps = n;
-                    SS.MarkGroupDirty(edit.group);
-                }
+                Act::SetPoseSteps(edit.group, (int)(e->Eval() + 0.5));
             }
             break;
 
@@ -2423,17 +2513,14 @@ void TextWindow::EditControlDone(std::string s) {
             break;
 
         case Edit::OBSTACLE_CLEARANCE:
+            if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
+                Act::SetObstacleClearance(edit.request.entity(0), SS.ExprToMm(e));
+            }
+            break;
+
         case Edit::OBSTACLE_DEFAULT:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                double v = SS.ExprToMm(e);
-                if(!(v >= 0) || !std::isfinite(v)) {
-                    Error(_("A clearance can't be less than none."));
-                } else if(edit.meaning == Edit::OBSTACLE_DEFAULT) {
-                    SS.obstacleClearance = v;
-                } else if(SS.SetObstacleClearance(edit.request.entity(0), v)) {
-                    SS.GenerateAll();
-                    SS.PushObstacleAfterEdit(edit.request.entity(0));
-                }
+                Act::SetDefaultClearance(SS.ExprToMm(e));
             }
             break;
 
@@ -2441,14 +2528,9 @@ void TextWindow::EditControlDone(std::string s) {
             std::string t = s;
             t.erase(0, t.find_first_not_of(" \t"));
             if(t.find("none") == 0) {
-                SS.SetObstacleGoal(edit.request.entity(0), 0);
+                Act::SetObstacleGoal(edit.request.entity(0), 0);
             } else if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                double v = SS.ExprToMm(e);
-                if(!(v >= 0) || !std::isfinite(v)) {
-                    Error(_("A clearance can't be less than none."));
-                } else {
-                    SS.SetObstacleGoal(edit.request.entity(0), v);
-                }
+                Act::SetObstacleGoal(edit.request.entity(0), SS.ExprToMm(e));
             }
             break;
         }

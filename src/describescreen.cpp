@@ -5,11 +5,21 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
 void TextWindow::ScreenUnselectAll(int link, uint32_t v) {
     GraphicsWindow::MenuEdit(Command::UNSELECT_ALL);
+}
+
+bool Act::SetText(hRequest hr, const std::string &text) {
+    SS.UndoRemember();
+    Request *r = SK.request.FindByIdNoOops(hr);
+    if(!r) return false;
+    r->str = text;
+    SS.MarkGroupDirty(r->group);
+    return true;
 }
 
 void TextWindow::ScreenEditTtfText(int link, uint32_t v) {
@@ -56,36 +66,42 @@ void TextWindow::ScreenSetTtfFont(int link, uint32_t v) {
 void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.GetConstraint(hc);
-    if(SS.DriveSetsDecide(hc)) return;
-
-    SS.UndoRemember();
-    c->reference = !c->reference;
-
-    SS.MarkGroupDirty(c->group);
-    SS.ScheduleShowTW();
+    Act::SetReference(hc, !c->reference);
 }
 
 // Watched through the moves, or not; which walks them again, to measure it.
-void TextWindow::ScreenConstraintToggleWatched(int link, uint32_t v) {
-    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
-    if(!c) return;
+bool Act::SetWatched(hConstraint hc, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return false;
     SS.UndoRemember();
-    c = SK.GetConstraint(hConstraint{ v });
-    c->watched = c->watched ? 0 : 1;
+    c = SK.GetConstraint(hc);
+    c->watched = on ? 1 : 0;
     SS.MarkGroupDirty(c->group);
     SS.ScheduleShowTW();
     SS.ScheduleShowMW();
+    return true;
+}
+void TextWindow::ScreenConstraintToggleWatched(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(!c) return;
+    Act::SetWatched(c->h, !c->watched);
 }
 
 // A design variable, for the motion tools to vary, or not; which changes
 // nothing in the sketch.
+bool Act::SetDesignVariable(hConstraint hc, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || (on && !c->designVar && !c->CanBeDesignVariable())) return false;
+    SS.UndoRemember();
+    c = SK.GetConstraint(hc);
+    c->designVar = on ? 1 : 0;
+    SS.ScheduleShowTW();
+    return true;
+}
 void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
     Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
-    if(!c || (!c->designVar && !c->CanBeDesignVariable())) return;
-    SS.UndoRemember();
-    c = SK.GetConstraint(hConstraint{ v });
-    c->designVar = c->designVar ? 0 : 1;
-    SS.ScheduleShowTW();
+    if(!c) return;
+    Act::SetDesignVariable(c->h, !c->designVar);
 }
 
 // The prod pushed clear, by the poses' soft values, the other rules kept no
@@ -188,12 +204,17 @@ void TextWindow::ScreenConstraintSigned(int link, uint32_t v) {
         SS.MakeDistanceSigned(hc);
         return;
     }
-    if(!c->IsSignedDistance()) return;
+    Act::SetSigned(hc, !c->signedValue);
+}
+bool Act::SetSigned(hConstraint hc, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsSignedDistance()) return false;
     SS.UndoRemember();
     c = SK.GetConstraint(hc);
-    c->signedValue = c->signedValue ? 0 : 1;
+    c->signedValue = on ? 1 : 0;
     SS.GW.Invalidate();
     SS.ScheduleShowTW();
+    return true;
 }
 
 void TextWindow::ScreenConstraintFlipJoint(int link, uint32_t v) {
@@ -324,14 +345,45 @@ void TextWindow::ScreenChangeObstacleClearance(int link, uint32_t v) {
 }
 // Made an obstacle, a work area, or not one, as the link says: all of its
 // loop, if it's of one.
-void TextWindow::ScreenObstacleKind(int link, uint32_t v) {
-    hEntity he = { v };
+bool Act::SetObstacleKind(hEntity he, int kind) {
     std::vector<hEntity> shape = SS.ObstacleShapeOf(he);
-    if(shape.empty()) return;
-    Entity *e = SK.GetEntity(he);
-    int kind = (link == 'w') ? Request::WORK_AREA : (link == 'o') ? Request::OBSTACLE : e->obstacle;
-    SS.ToggleObstacles(shape, kind);
+    if(shape.empty()) return false;
+    int now = SK.GetEntity(he)->obstacle;
+    if(kind == now) return true;
+    SS.ToggleObstacles(shape, kind ? kind : now);
     SS.GenerateAll();
+    return true;
+}
+void TextWindow::ScreenObstacleKind(int link, uint32_t v) {
+    Act::SetObstacleKind(hEntity{ v }, (link == 'w') ? Request::WORK_AREA :
+                                       (link == 'o') ? Request::OBSTACLE : 0);
+}
+// Its clearance, which pushes the poses, if they then break it; the clearance
+// they're pushed to; and the clearance new ones are given.
+bool Act::SetObstacleClearance(hEntity he, double clearance) {
+    if(!(clearance >= 0) || !std::isfinite(clearance)) {
+        Error(_("A clearance can't be less than none."));
+        return false;
+    }
+    if(!SS.SetObstacleClearance(he, clearance)) return false;
+    SS.GenerateAll();
+    SS.PushObstacleAfterEdit(he);
+    return true;
+}
+bool Act::SetObstacleGoal(hEntity he, double goal) {
+    if(!(goal >= 0) || !std::isfinite(goal)) {
+        Error(_("A clearance can't be less than none."));
+        return false;
+    }
+    return SS.SetObstacleGoal(he, goal);
+}
+bool Act::SetDefaultClearance(double clearance) {
+    if(!(clearance >= 0) || !std::isfinite(clearance)) {
+        Error(_("A clearance can't be less than none."));
+        return false;
+    }
+    SS.obstacleClearance = clearance;
+    return true;
 }
 void TextWindow::ScreenChangeDefaultClearance(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::OBSTACLE_DEFAULT;

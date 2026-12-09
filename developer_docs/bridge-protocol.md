@@ -309,6 +309,18 @@ user's typing would be.
 | `act <name> <arg> ...` | does it; answers what it did to, described, as `describe` would |
 | `edit <meaning> [<handle> ...] [i <n>] <value>` | for what has no action yet: as the edit box for that meaning, opened for those, would take the value. The meanings are listed by `actions` too, as `edit:<meaning>` |
 
+A style is `s:<hex>`, as its name on its page begins; a pose is its letter,
+as `B`, or its alias; `on|off` is how a choice that's ticked is given. What's
+typed as the box would take it is too: an expression, in the units shown. An
+action on a style answers `{"h", "kind": "style", "name", "width", ...}`, and
+one on the configuration `{"kind": "configuration", "chordTolerance", ...}`.
+A meaning is the name in `TextWindow::Edit`, lower-case with dashes, as
+`ttf-text`; `edit` takes exactly the handles its box is opened for, and `i`,
+where the box has one, which for a pose's or a set's is its number in the
+group, as the links number them. Any edit box that's open is closed first, as
+Esc would; and it answers the window the box is in, as `textwindow` does,
+which for those the motion window has is the motion window.
+
 In a sandbox, `act` and `edit` are recorded, and done again.
 
 **Codes.** Each message, as what's said by an error, a message or a question,

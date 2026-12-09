@@ -23,6 +23,7 @@ set(testsuite_SOURCES
     core/assemble/test.cpp
     core/bridge/test.cpp
     core/bridgelinks/test.cpp
+    core/bridgeactions/test.cpp
     core/bridgemenu/test.cpp
     core/bridgeview/test.cpp
     core/bridgewatch/test.cpp
