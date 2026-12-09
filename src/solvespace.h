@@ -586,6 +586,9 @@ public:
     int Readers() const { return (int)readers.size(); }
     // The line as it would be sent now.
     static std::string Line();
+    // The value as the dimension shows it: in degrees, or in the units of
+    // lengths.
+    static double ShownValue(const Constraint &c);
     // A line added to what's waiting to be sent to a tool; dropping, if
     // there's too much waiting, all but the rest of the line being sent.
     static void Queue(std::string *pending, const std::string &line, size_t most);
@@ -616,6 +619,79 @@ public:
     virtual bool Add(const Pixmap &frame) = 0;
     virtual bool Finish() = 0;
     virtual ~VideoWriter() {}
+};
+
+// What's open, seen and changed by a tool on this computer, as the user would
+// see and change it: through a port, on 127.0.0.1, by a tool that's given the
+// token that's written, with the port, where only the same user can read it.
+// A request is a line, and its answer a line of JSON; see
+// developer_docs/bridge-protocol.md. Requests are answered one at a time,
+// between the user's own clicks and keys; and what would have been shown in a
+// message box while doing one is answered with it instead.
+class Bridge {
+public:
+    static const int DEFAULT_PORT = 5556;
+    static const int POLL_MS      = 20;
+    // As much as a tool may send in a line.
+    static const size_t MOST_LINE = 1024 * 1024;
+
+    bool        enabled   = false;
+    int         port      = DEFAULT_PORT;
+    // Without a window, for solvespace-cli serve.
+    bool        headless  = false;
+    // The port listened on, as given, or as found when 0 is; 0 if none.
+    int         listening = 0;
+    // Why it couldn't listen, if it couldn't.
+    std::string error;
+    // Between a tool's batch-begin and batch-end: what's done is undone in
+    // the one step remembered as it began. What's remembered in between is
+    // remembered as usual, since what's done may itself undo a step, as Esc
+    // does to the line a tool has begun; and forgotten as the batch ends.
+    bool        batching  = false;
+    int         batchUndo = 0;
+    // Asked by a tool to stop, headless.
+    bool        quit      = false;
+    // When a tool last connected or sent anything.
+    int64_t     lastHeard = 0;
+
+    void Init();
+    void Start();
+    void Stop();
+    // Takes any tool that has connected, drops any that's gone, and answers
+    // what's been asked.
+    void Poll();
+    // Headless: until a tool sends something or connects, or that long.
+    void Wait(int milliseconds);
+    int Tools() const { return (int)tools.size(); }
+    // While a request is answered: a message, kept for the answer, rather
+    // than shown; false when none is being answered.
+    bool Capture(const std::string &text, bool isError);
+    // What's been remembered since the batch began forgotten, so that it's
+    // undone in one step.
+    void EndBatch();
+    // The answer to a request, for a tool that's said hello.
+    std::string Answer(const std::string &line);
+
+private:
+    struct Tool {
+        intptr_t    socket;
+        std::string got;
+        std::string pending;
+        bool        greeted;
+    };
+    struct Captured {
+        bool        isError;
+        std::string text;
+    };
+    intptr_t              listener  = -1;
+    std::vector<Tool>     tools;
+    std::string           token;
+    Platform::Path        infoFile;
+    Platform::TimerRef    tick;
+    bool                  answering = false;
+    std::vector<Captured> captured;
+
+    void WriteInfo();
 };
 
 class SolveSpaceUI {
@@ -735,6 +811,7 @@ public:
     bool     useSIPrefixes;
     int      autosaveInterval; // in minutes
     DimensionStream stream;
+    Bridge          bridge;
     bool     explode;
     double   explodeDistance;
 

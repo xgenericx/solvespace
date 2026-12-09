@@ -267,6 +267,19 @@ void GraphicsWindow::ActivateCommand(Command cmd) {
     }
 }
 
+void GraphicsWindow::ForEachCommand(
+        const std::function<void(const char *menu, const char *label, Command id)> &f) {
+    const char *menu = "";
+    for(int i = 0; Menu[i].level >= 0; i++) {
+        if(Menu[i].level == 0) {
+            menu = Menu[i].label;
+            continue;
+        }
+        if(Menu[i].label == NULL || Menu[i].fn == NULL || Menu[i].cmd == Command::NONE) continue;
+        f(menu, Menu[i].label, Menu[i].cmd);
+    }
+}
+
 Platform::KeyboardEvent GraphicsWindow::AcceleratorForCommand(Command cmd) {
     int rawAccel = 0;
     for(int i = 0; Menu[i].level >= 0; i++) {

@@ -142,6 +142,9 @@ void SolveSpaceUI::Init() {
     // Dimensions streamed to other tools
     stream.enabled = settings->ThawBool("StreamDimensions", false);
     stream.port    = settings->ThawInt("StreamPort", DimensionStream::DEFAULT_PORT);
+    // What's open, seen and changed by other tools
+    bridge.enabled = settings->ThawBool("BridgeEnabled", false);
+    bridge.port    = settings->ThawInt("BridgePort", Bridge::DEFAULT_PORT);
     // Locale
     std::string locale = settings->ThawString("Locale", "");
     if(!locale.empty()) {
@@ -160,6 +163,7 @@ void SolveSpaceUI::Init() {
 
     ScheduleAutosave();
     stream.Init();
+    bridge.Init();
 
     NewFile();
     AfterNewFile();
@@ -341,6 +345,10 @@ void SolveSpaceUI::Exit() {
     // Dimensions streamed to other tools
     settings->FreezeBool("StreamDimensions", stream.enabled);
     settings->FreezeInt("StreamPort", stream.port);
+    // What's open, seen and changed by other tools
+    settings->FreezeBool("BridgeEnabled", bridge.enabled);
+    settings->FreezeInt("BridgePort", bridge.port);
+    bridge.Stop();
 
     // And the default styles, colors and line widths and such.
     Style::FreezeDefaultStyles(settings);

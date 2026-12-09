@@ -112,6 +112,14 @@ std::string AcceleratorDescription(const KeyboardEvent &accel);
 [[noreturn]]
 void FatalError(const std::string &message);
 
+// How many dialogs are up, waiting for the user, now; while any is, timers
+// still go off, but nothing should be changed under it.
+extern int dialogsUp;
+struct DialogUp {
+    DialogUp()  { dialogsUp++; }
+    ~DialogUp() { dialogsUp--; }
+};
+
 // A native settings store.
 class Settings {
 public:
@@ -389,6 +397,20 @@ public:
 };
 
 typedef std::shared_ptr<FileDialog> FileDialogRef;
+
+// While a tool's request is answered, through the bridge, a dialog that would
+// wait for the user isn't shown: it's answered as the tool asked, or else
+// cancelled (or answered no, or ok, whichever it offers); and what it said,
+// and how it was answered, are kept for the tool. A file dialog is cancelled.
+struct DialogsForTool {
+    bool                     active = false;
+    // "yes", "no", "ok" or "cancel"; or empty, for cancelled.
+    std::string              answer;
+    std::vector<std::string> said;
+};
+extern DialogsForTool dialogsForTool;
+MessageDialogRef CreateMessageDialogForTool();
+FileDialogRef CreateFileDialogForTool();
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow);
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow);

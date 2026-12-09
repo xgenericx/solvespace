@@ -8,6 +8,81 @@
 namespace SolveSpace {
 namespace Platform {
 
+int dialogsUp = 0;
+
+//-----------------------------------------------------------------------------
+// Dialogs answered for a tool
+//-----------------------------------------------------------------------------
+
+DialogsForTool dialogsForTool;
+
+namespace {
+class MessageDialogForTool final : public MessageDialog {
+public:
+    std::string           message, description;
+    std::vector<Response> offered;
+
+    void SetType(Type type) override {}
+    void SetTitle(std::string title) override {}
+    void SetMessage(std::string m) override { message = m; }
+    void SetDescription(std::string d) override { description = d; }
+    void AddButton(std::string label, Response response, bool isDefault) override {
+        offered.push_back(response);
+    }
+
+    Response RunModal() override {
+        auto offers = [&](Response r) {
+            return std::find(offered.begin(), offered.end(), r) != offered.end();
+        };
+        const std::string &asked = dialogsForTool.answer;
+        Response r = Response::NONE;
+        if(asked == "yes" && offers(Response::YES))         r = Response::YES;
+        if(asked == "no" && offers(Response::NO))           r = Response::NO;
+        if(asked == "ok" && offers(Response::OK))           r = Response::OK;
+        if(asked == "cancel" && offers(Response::CANCEL))   r = Response::CANCEL;
+        if(r == Response::NONE) {
+            r = offers(Response::CANCEL) ? Response::CANCEL :
+                offers(Response::NO)     ? Response::NO     : Response::OK;
+        }
+        const char *names[] = { "none", "ok", "yes", "no", "cancel" };
+        std::string text = message;
+        if(!description.empty()) text += " " + description;
+        dialogsForTool.said.push_back("dialog: " + text + " -> " + names[(int)r]);
+        return r;
+    }
+};
+
+class FileDialogForTool final : public FileDialog {
+public:
+    std::string title;
+    Path        path;
+
+    void SetTitle(std::string t) override { title = t; }
+    void SetCurrentName(std::string name) override {}
+    Path GetFilename() override { return path; }
+    void SetFilename(Path p) override { path = p; }
+    void SuggestFilename(Path p) override { path = p; }
+    void AddFilter(std::string name, std::vector<std::string> extensions) override {}
+    void FreezeChoices(SettingsRef settings, const std::string &key) override {}
+    void ThawChoices(SettingsRef settings, const std::string &key) override {}
+
+    bool RunModal() override {
+        dialogsForTool.said.push_back("dialog: choose a file" +
+                                      (title.empty() ? "" : " (" + title + ")") +
+                                      " -> cancel");
+        return false;
+    }
+};
+}
+
+MessageDialogRef CreateMessageDialogForTool() {
+    return std::make_shared<MessageDialogForTool>();
+}
+
+FileDialogRef CreateFileDialogForTool() {
+    return std::make_shared<FileDialogForTool>();
+}
+
 //-----------------------------------------------------------------------------
 // Keyboard events
 //-----------------------------------------------------------------------------

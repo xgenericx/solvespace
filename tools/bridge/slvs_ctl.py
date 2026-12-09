@@ -1,0 +1,122 @@
+"""slvs_ctl: send one request to a running SolveSpace over the bridge.
+
+    python slvs_ctl.py [--pid N | --sandbox NAME] [--timeout S] <verb> [args...]
+    python slvs_ctl.py instances
+    python slvs_ctl.py [--pid N] sandbox new|apply|list|close|reset|journal [NAME] [--force]
+
+The result is printed as JSON on stdout; messages SolveSpace captured go to
+stderr. Exit status 1 on an error, 2 on bad usage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import slvs_bridge as sb  # noqa: E402
+
+USAGE = __doc__.strip().split("\n\n")[1]
+
+# Verbs whose first argument is a path the server writes: made absolute here,
+# since the server's working directory isn't ours.
+_PATH_VERBS = ("screenshot", "snapshot")
+
+
+def _usage(msg: str = "") -> int:
+    if msg:
+        print("slvs_ctl: " + msg, file=sys.stderr)
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+def _print_messages(messages) -> None:
+    for m in messages or []:
+        print(sb.message_text(m), file=sys.stderr)
+
+
+def _sandbox(sub: str, rest: list[str], pid: int | None, timeout: float) -> object:
+    force = "--force" in rest
+    rest = [a for a in rest if a != "--force"]
+    if sub == "list":
+        return sb.sandbox_list()
+    if not rest:
+        raise sb.SandboxError("sandbox %s needs a name" % sub)
+    name = rest[0]
+    live = "pid:%d" % pid if pid is not None else None
+    if sub == "new":
+        return sb.sandbox_new(name, live, timeout=timeout)
+    if sub == "apply":
+        return sb.sandbox_apply(name, force=force, live=live, timeout=timeout)
+    if sub == "close":
+        return sb.sandbox_close(name)
+    if sub == "reset":
+        return sb.sandbox_reset(name, live, timeout=timeout)
+    if sub == "journal":
+        return sb.sandbox_journal(name)
+    raise sb.SandboxError("no sandbox command %r (new, apply, list, close, reset, journal)" % sub)
+
+
+def main(argv: list[str]) -> int:
+    pid = None
+    sandbox = None
+    timeout = sb.DEFAULT_TIMEOUT
+    i = 0
+    # Options come before the verb; everything after it is the verb's.
+    while i < len(argv) and argv[i].startswith("--"):
+        opt = argv[i]
+        if opt == "--help":
+            print(USAGE)
+            return 0
+        if i + 1 >= len(argv):
+            return _usage("%s needs a value" % opt)
+        val = argv[i + 1]
+        try:
+            if opt == "--pid":
+                pid = int(val)
+            elif opt == "--sandbox":
+                sandbox = val
+            elif opt == "--timeout":
+                timeout = float(val)
+            else:
+                return _usage("unknown option " + opt)
+        except ValueError:
+            return _usage("bad value for %s: %r" % (opt, val))
+        i += 2
+    if i < len(argv) and argv[i] == "-h":
+        print(USAGE)
+        return 0
+    if i >= len(argv):
+        return _usage("no verb given")
+    if pid is not None and sandbox is not None:
+        return _usage("give --pid or --sandbox, not both")
+    verb, args = argv[i], argv[i + 1:]
+
+    try:
+        if verb == "instances":
+            result = [sb.public_instance(x) for x in sb.list_instances()]
+        elif verb == "sandbox":
+            if not args:
+                return _usage("sandbox needs a command")
+            if sandbox is not None:
+                return _usage("--sandbox doesn't go with sandbox commands")
+            result = _sandbox(args[0], args[1:], pid, timeout)
+            if isinstance(result, dict) and "messages" in result:
+                _print_messages(result.pop("messages"))
+        else:
+            if verb in _PATH_VERBS and args:
+                args = [os.path.abspath(args[0])] + args[1:]
+            target = sandbox if sandbox is not None else "live"
+            with sb.connect(target, pid=pid, timeout=timeout) as conn:
+                result = conn.call(verb, *args)
+                _print_messages(conn.last_messages)
+    except sb.BridgeError as e:
+        print("error: " + e.error, file=sys.stderr)
+        _print_messages(e.messages)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

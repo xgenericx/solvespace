@@ -125,6 +125,14 @@ static void MessageBox(const char *fmt, va_list va, bool error,
 
     vsnprintf(&text[0], size + 1, fmt, va);
 
+    // Asked for by a tool, through the bridge: answered with it, instead.
+    if(SS.bridge.Capture(text, error)) {
+        if(onDismiss) {
+            onDismiss();
+        }
+        return;
+    }
+
     // Split message text using a heuristic for better presentation.
     size_t separatorAt = 0;
     while(separatorAt != std::string::npos) {

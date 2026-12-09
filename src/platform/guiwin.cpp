@@ -167,6 +167,7 @@ void FatalError(const std::string &message) {
     // Indicate that we're handling a fatal error, to avoid re-entering application code
     // and potentially crashing even harder.
     handlingFatalError = true;
+    dialogsUp++;
 
     switch(MessageBoxW(NULL, Platform::Widen(message + "\nGenerate debug report?").c_str(),
                        L"Fatal error — SolveSpace",
@@ -1635,6 +1636,7 @@ public:
     }
 
     Response RunModal() override {
+        DialogUp up;
         mbp.dwStyle = style;
 
         std::sort(buttons.begin(), buttons.end());
@@ -1661,6 +1663,7 @@ public:
 };
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     std::shared_ptr<MessageDialogImplWin32> dialog = std::make_shared<MessageDialogImplWin32>();
     dialog->mbp.hwndOwner = std::static_pointer_cast<WindowImplWin32>(parentWindow)->hWindow;
     return dialog;
@@ -1742,6 +1745,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         if(isSaveDialog) {
             SetTitle(C_("title", "Save File"));
             if(GetFilename().IsEmpty()) {
@@ -1756,6 +1760,7 @@ public:
 };
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     std::shared_ptr<FileDialogImplWin32> dialog = std::make_shared<FileDialogImplWin32>();
     dialog->ofn.hwndOwner = std::static_pointer_cast<WindowImplWin32>(parentWindow)->hWindow;
     dialog->isSaveDialog = false;
@@ -1763,6 +1768,7 @@ FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     std::shared_ptr<FileDialogImplWin32> dialog = std::make_shared<FileDialogImplWin32>();
     dialog->ofn.hwndOwner = std::static_pointer_cast<WindowImplWin32>(parentWindow)->hWindow;
     dialog->isSaveDialog = true;

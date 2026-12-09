@@ -327,8 +327,9 @@ public:
         int     halfRow;
         int     col;
         // Whether it's shown, which with no window, as when testing, is all
-        // there is of it.
+        // there is of it; and what it was opened with.
         bool    shown;
+        std::string value;
 
         struct {
             RgbaColor rgb;
@@ -454,6 +455,7 @@ public:
         EXPLODE_DISTANCE      = 120,
         ANIMATION_SPEED       = 121,
         STREAM_PORT           = 122,
+        BRIDGE_PORT           = 123,
         // For TTF text
         TTF_TEXT              = 300,
         // For the step dimension screen
@@ -739,6 +741,8 @@ public:
     static void ScreenChangeAnimationSpeed(int link, uint32_t v);
     static void ScreenChangeStreamDimensions(int link, uint32_t v);
     static void ScreenChangeStreamPort(int link, uint32_t v);
+    static void ScreenChangeBridge(int link, uint32_t v);
+    static void ScreenChangeBridgePort(int link, uint32_t v);
     static void ScreenChangeStyleName(int link, uint32_t v);
     static void ScreenChangeStyleMetric(int link, uint32_t v);
     static void ScreenChangeStyleTextAngle(int link, uint32_t v);
@@ -943,6 +947,9 @@ public:
 
     Platform::KeyboardEvent AcceleratorForCommand(Command id);
     void ActivateCommand(Command id);
+    // Each command on the menus, with the menu it's on, as labelled there.
+    static void ForEachCommand(
+        const std::function<void(const char *menu, const char *label, Command id)> &f);
 
     static void MenuView(Command id);
     static void MenuEdit(Command id);
