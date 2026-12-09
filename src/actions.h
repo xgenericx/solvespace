@@ -12,6 +12,64 @@ namespace SolveSpace {
 namespace Act {
 
 // property
+// A group's name; how many times a step and repeat repeats; the scale of
+// what's linked; a helix's pitch, in mm; the colour of its solid, red, green
+// and blue each from 0 to 1, and how opaque it is, from 0 to 1.
+bool RenameGroup(hGroup hg, const std::string &name);
+bool SetGroupRepeat(hGroup hg, double times);
+bool SetGroupScale(hGroup hg, double scale);
+bool SetHelixPitch(hGroup hg, double pitch);
+bool SetGroupColor(hGroup hg, Vector rgb);
+bool SetGroupOpacity(hGroup hg, double alpha);
+// The choices on a group's page that are on or off.
+enum class GroupOption {
+    TWO_SIDED, SKEWED, SKIP_FIRST, SUPPRESS_SOLID, VISIBLE, FORCE_TO_MESH, RELAX,
+    ALLOW_REDUNDANT, SUPPRESS_DOF, ALL_REFERENCE
+};
+bool SetGroupOption(hGroup hg, GroupOption option, bool on);
+bool SetGroupCombine(hGroup hg, Group::CombineAs how);
+// Whether its points, normals, construction or workplanes, 0 to 3, are shown
+// as the toolbar has them, always or never, as Group::SHOW_AS_TOOLBAR...
+bool SetGroupShow(hGroup hg, int what, int how);
+// How many steps the moves between its poses are walked in; and the group
+// moved to a pose, as its [go] does.
+bool SetPoseSteps(hGroup hg, int steps);
+bool GoToPose(hGroup hg, int pose);
+// A dimension made a reference, or not: solved again only in its own group,
+// as the home screen's list does, or in those after it too.
+bool SetReference(hConstraint hc, bool on, bool onlyThisGroup = false);
+// Watched through the moves; a design variable, for the motion tools to
+// vary; a signed distance shown with its sign.
+bool SetWatched(hConstraint hc, bool on);
+bool SetDesignVariable(hConstraint hc, bool on);
+bool SetSigned(hConstraint hc, bool on);
+// What a dimension does in the move whose drivers are chosen, as
+// Constraint::POSE_DRIVES, POSE_HELD or POSE_FREE; and whether it defines a
+// pose, and is soft at it, for a prod to change.
+bool SetPoseState(hConstraint hc, int state);
+bool SetPoseDefines(hConstraint hc, int pose, bool on);
+bool SetPoseSoft(hConstraint hc, int pose, bool on);
+// An obstacle's, or a work area's, clearance, and the clearance it's pushed
+// to, or with 0 none, in mm, by an entity of it; what it is, as
+// Request::OBSTACLE, WORK_AREA, or 0 for neither, all of its loop; and the
+// clearance new ones are given.
+bool SetObstacleClearance(hEntity he, double clearance);
+bool SetObstacleGoal(hEntity he, double goal);
+bool SetObstacleKind(hEntity he, int kind);
+bool SetDefaultClearance(double clearance);
+// The text that a text request draws.
+bool SetText(hRequest hr, const std::string &text);
+// A style's name; its line width, text height or stipple period, in its own
+// units, mm or pixels, as it has them; and its colour, or its fill colour.
+enum class StyleSize { WIDTH, TEXT_HEIGHT, STIPPLE_PERIOD };
+bool RenameStyle(hStyle hs, const std::string &name);
+bool SetStyleSize(hStyle hs, StyleSize what, double size);
+bool SetStyleColor(hStyle hs, Vector rgb, bool fill);
+// How finely curves are made into lines, as a percentage of the model's
+// size, and at most how many lines a curve is made of; for the screen, or for
+// what's exported.
+bool SetChordTolerance(double percent, bool forExport);
+bool SetMaxSegments(int segments, bool forExport);
 
 // motion
 

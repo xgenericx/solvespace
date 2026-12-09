@@ -5,6 +5,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 #if defined(_OPENMP)
 #include <omp.h>
 #endif
@@ -455,6 +456,26 @@ void TextWindow::ShowConfiguration() {
     #endif
 }
 
+bool Act::SetChordTolerance(double percent, bool forExport) {
+    if(!forExport) {
+        SS.chordTol = max(0.0, percent);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    } else {
+        SS.exportChordTol = max(0.0, percent);
+    }
+    return true;
+}
+
+bool Act::SetMaxSegments(int segments, bool forExport) {
+    if(!forExport) {
+        SS.maxSegments = min(1000, max(7, segments));
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    } else {
+        SS.exportMaxSegments = min(1000, max(7, segments));
+    }
+    return true;
+}
+
 bool TextWindow::EditControlDoneForConfiguration(const std::string &s) {
     switch(edit.meaning) {
         case Edit::LIGHT_INTENSITY:
@@ -485,24 +506,12 @@ bool TextWindow::EditControlDoneForConfiguration(const std::string &s) {
             }
             break;
         }
-        case Edit::CHORD_TOLERANCE: {
-            if(edit.i == 0) {
-                SS.chordTol = max(0.0, atof(s.c_str()));
-                SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-            } else {
-                SS.exportChordTol = max(0.0, atof(s.c_str()));
-            }
+        case Edit::CHORD_TOLERANCE:
+            Act::SetChordTolerance(atof(s.c_str()), /*forExport=*/edit.i != 0);
             break;
-        }
-        case Edit::MAX_SEGMENTS: {
-            if(edit.i == 0) {
-                SS.maxSegments = min(1000, max(7, atoi(s.c_str())));
-                SS.GenerateAll(SolveSpaceUI::Generate::ALL);
-            } else {
-                SS.exportMaxSegments = min(1000, max(7, atoi(s.c_str())));
-            }
+        case Edit::MAX_SEGMENTS:
+            Act::SetMaxSegments(atoi(s.c_str()), /*forExport=*/edit.i != 0);
             break;
-        }
         case Edit::CAMERA_TANGENT: {
             SS.cameraTangent = (min(2.0, max(0.0, atof(s.c_str()))))/1000.0;
             SS.GW.Invalidate();

@@ -19,6 +19,118 @@ const Action *ActionNamed(const std::string &name) {
     return NULL;
 }
 
+// The edit boxes' meanings, each by its name in TextWindow::Edit, written
+// lower-case with dashes, as ttf-text; what it's opened for, as needs says:
+// g a group, c a constraint, r a request, s a style, e an entity (the motion
+// window's point, or obstacle), i which, as the box has it, and p which pose,
+// or set, of the group, as the links number them; and whether the motion
+// window takes it, not the Property Browser.
+struct Meaning {
+    TextWindow::Edit  meaning;
+    const char       *enumerator;
+    const char       *needs;
+    bool              motion;
+};
+#define MEANING(e, needs, motion) { TextWindow::Edit::e, #e, needs, motion }
+const Meaning meanings[] = {
+    MEANING(TIMES_REPEATED,              "g",   false),
+    MEANING(GROUP_NAME,                  "g",   false),
+    MEANING(GROUP_SCALE,                 "g",   false),
+    MEANING(GROUP_COLOR,                 "g",   false),
+    MEANING(GROUP_OPACITY,               "g",   false),
+    MEANING(GROUP_DUPLICATE,             "g",   false),
+    MEANING(LIGHT_DIRECTION,             "i",   false),
+    MEANING(LIGHT_INTENSITY,             "i",   false),
+    MEANING(COLOR,                       "i",   false),
+    MEANING(CHORD_TOLERANCE,             "i",   false),
+    MEANING(MAX_SEGMENTS,                "i",   false),
+    MEANING(CAMERA_TANGENT,              "",    false),
+    MEANING(GRID_SPACING,                "",    false),
+    MEANING(DIGITS_AFTER_DECIMAL,        "",    false),
+    MEANING(DIGITS_AFTER_DECIMAL_DEGREE, "",    false),
+    MEANING(EXPORT_SCALE,                "",    false),
+    MEANING(EXPORT_OFFSET,               "",    false),
+    MEANING(CANVAS_SIZE,                 "i",   false),
+    MEANING(G_CODE_DEPTH,                "",    false),
+    MEANING(G_CODE_SAFE_HEIGHT,          "",    false),
+    MEANING(G_CODE_PASSES,               "",    false),
+    MEANING(G_CODE_FEED,                 "",    false),
+    MEANING(G_CODE_PLUNGE_FEED,          "",    false),
+    MEANING(AUTOSAVE_INTERVAL,           "",    false),
+    MEANING(LIGHT_AMBIENT,               "",    false),
+    MEANING(FIND_CONSTRAINT_TIMEOUT,     "",    false),
+    MEANING(EXPLODE_DISTANCE,            "",    false),
+    MEANING(ANIMATION_SPEED,             "",    false),
+    MEANING(STREAM_PORT,                 "",    false),
+    MEANING(BRIDGE_PORT,                 "",    false),
+    MEANING(TTF_TEXT,                    "r",   false),
+    MEANING(STEP_DIM_FINISH,             "",    false),
+    MEANING(STEP_DIM_STEPS,              "",    false),
+    MEANING(STYLE_WIDTH,                 "s",   false),
+    MEANING(STYLE_TEXT_HEIGHT,           "s",   false),
+    MEANING(STYLE_TEXT_ANGLE,            "s",   false),
+    MEANING(STYLE_COLOR,                 "s",   false),
+    MEANING(STYLE_FILL_COLOR,            "s",   false),
+    MEANING(STYLE_NAME,                  "s",   false),
+    MEANING(BACKGROUND_COLOR,            "",    false),
+    MEANING(STYLE_STIPPLE_PERIOD,        "s",   false),
+    MEANING(PASTE_TIMES_REPEATED,        "",    false),
+    MEANING(PASTE_ANGLE,                 "",    false),
+    MEANING(PASTE_SCALE,                 "",    false),
+    MEANING(VIEW_SCALE,                  "",    false),
+    MEANING(VIEW_ORIGIN,                 "",    false),
+    MEANING(VIEW_PROJ_RIGHT,             "",    false),
+    MEANING(VIEW_PROJ_UP,                "",    false),
+    MEANING(TANGENT_ARC_RADIUS,          "",    false),
+    MEANING(HELIX_PITCH,                 "g",   false),
+    MEANING(CONSTRAINT_VALUE,            "c",   false),
+    MEANING(POSE_S,                      "g",   false),
+    MEANING(POSE_STEPS,                  "g",   false),
+    MEANING(NUDGE_ANGLE,                 "",    false),
+    MEANING(NUDGE_LENGTH,                "",    false),
+    MEANING(POSE_TIME,                   "gi",  false),
+    MEANING(POSE_PLAY_SPEED,             "",    false),
+    MEANING(DIM_MAX_SPEED,               "c",   true),
+    MEANING(DIM_MAX_ACCEL,               "c",   true),
+    MEANING(DIM_PEAK_SPEED,              "cgi", true),
+    MEANING(DIM_PEAK_ACCEL,              "cgi", true),
+    MEANING(POSE_RAMP,                   "gi",  true),
+    MEANING(POSE_AT_TIME,                "g",   true),
+    MEANING(POINT_MAX_SPEED,             "ge",  true),
+    MEANING(POINT_MAX_ACCEL,             "ge",  true),
+    MEANING(POINT_PEAK_SPEED,            "gei", true),
+    MEANING(POINT_PEAK_ACCEL,            "gei", true),
+    MEANING(POSE_BLEND,                  "gi",  true),
+    MEANING(POSE_JERK,                   "gi",  true),
+    MEANING(CONSTRAINT_ALIAS,            "c",   false),
+    MEANING(CONSTRAINT_LIMIT_MIN,        "c",   false),
+    MEANING(CONSTRAINT_LIMIT_MAX,        "c",   false),
+    MEANING(POSE_ALIAS,                  "gp",  false),
+    MEANING(POSE_LINK,                   "gp",  false),
+    MEANING(MOTION_SET_NAME,             "gp",  false),
+    MEANING(OBSTACLE_CLEARANCE,          "r",   false),
+    MEANING(OBSTACLE_DEFAULT,            "",    false),
+    MEANING(DRIVE_SET_NAME,              "gp",  false),
+    MEANING(CONSTRAINT_UNC_REPEAT,       "c",   false),
+    MEANING(CONSTRAINT_UNC_FIXED,        "c",   false),
+    MEANING(DESIGN_VALUE,                "c",   true),
+    MEANING(SWEEP_FROM,                  "c",   true),
+    MEANING(SWEEP_TO,                    "c",   true),
+    MEANING(SWEEP_COUNT,                 "",    true),
+    MEANING(SINGULAR_BELOW,              "",    true),
+    MEANING(EXPORT_EVERY,                "",    true),
+    MEANING(CLEARANCE_GOAL,              "e",   true),
+    MEANING(CLEARANCE_OF,                "e",   true),
+    MEANING(OBSTACLE_GOAL,               "r",   false),
+};
+#undef MEANING
+
+static std::string MeaningName(const Meaning &m) {
+    std::string name = m.enumerator;
+    for(char &ch : name) ch = (ch == '_') ? '-' : (char)tolower((unsigned char)ch);
+    return name;
+}
+
 bool VerbActions(const Args &, std::string *result, std::string *) {
     std::vector<std::string> items;
     for(const Actions *part : actionParts) {
@@ -30,6 +142,15 @@ bool VerbActions(const Args &, std::string *result, std::string *) {
                 .Add("about", Quote(a.about))
                 .Done());
         }
+    }
+    for(const Meaning &m : meanings) {
+        std::string name = MeaningName(m);
+        items.push_back(Object()
+            .Add("name", Quote("edit:" + name))
+            .Add("params", Quote("[handles] [i <n>] <value>"))
+            .Add("about", Quote("as the edit box for " + name + " takes it" +
+                                (m.motion ? ", in the motion window" : "")))
+            .Done());
     }
     *result = Array(items);
     return true;
@@ -46,12 +167,171 @@ bool VerbAct(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     Args rest(args.begin() + 1, args.end());
-    return a->fn(rest, result, why);
+    bool done = a->fn(rest, result, why);
+    // Shown again, as after the edit box's Enter.
+    SS.GW.Invalidate();
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    return done;
+}
+
+// Which of those it's given may be what i says, as the box has it.
+static bool IndexAllowed(TextWindow::Edit meaning, int i) {
+    using Edit = TextWindow::Edit;
+    switch(meaning) {
+        case Edit::LIGHT_DIRECTION:
+        case Edit::LIGHT_INTENSITY:
+        case Edit::CHORD_TOLERANCE:
+        case Edit::MAX_SEGMENTS:
+            return i == 0 || i == 1;
+        case Edit::COLOR:
+            return i >= 0 && i < SolveSpaceUI::MODEL_COLORS;
+        case Edit::CANVAS_SIZE:
+            return (i >= 0 && i <= 3) || (i >= 10 && i <= 13);
+        default:
+            return i >= 0 && i < 32;
+    }
 }
 
 bool VerbEdit(const Args &args, std::string *result, std::string *why) {
-    *why = "edit isn't there yet";
-    return false;
+    const char *usage = "edit <meaning> [<handle> ...] [i <n>] <value>; see actions for the "
+                        "meanings, as edit:<meaning>";
+    if(args.size() < 2) {
+        *why = usage;
+        return false;
+    }
+    const Meaning *m = NULL;
+    for(const Meaning &each : meanings) {
+        if(args[0] == MeaningName(each)) m = &each;
+    }
+    if(!m) {
+        *why = "there's no meaning " + args[0] + "; see actions for the meanings, as "
+               "edit:<meaning>";
+        return false;
+    }
+    if(m->meaning == TextWindow::Edit::BRIDGE_PORT) {
+        *why = "the bridge's own port is left to the user";
+        return false;
+    }
+    // What it's opened for, and the value, which is last.
+    hGroup group = {};
+    hConstraint constraint = {};
+    hRequest request = {};
+    hStyle style = {};
+    hEntity entity = {};
+    bool hasIndex = false;
+    int index = 0;
+    std::string given;
+    for(size_t a = 1; a + 1 < args.size(); a++) {
+        const std::string &arg = args[a];
+        char kind;
+        uint32_t v;
+        char *end;
+        if(arg == "i" && a + 2 < args.size()) {
+            long n = strtol(args[a + 1].c_str(), &end, 10);
+            if(*end != '\0' || end == args[a + 1].c_str() || n < 0 || n > 1000000) {
+                *why = "i is a number, from 0";
+                return false;
+            }
+            hasIndex = true;
+            index = (int)n;
+            given += 'i';
+            a++;
+            continue;
+        }
+        // A style's as s:<hex>, as its name on the screen begins.
+        unsigned long n = 0;
+        if(arg.size() > 2 && arg[0] == 's' && arg[1] == ':' &&
+           (n = strtoul(arg.c_str() + 2, &end, 16)) != 0 && *end == '\0' && n <= 0xFFFFFFFFul) {
+            kind = 's';
+            v = (uint32_t)n;
+        } else if(!ParseHandle(arg, &kind, &v)) {
+            *why = "'" + arg + "' isn't a handle, nor i <n>; " + usage;
+            return false;
+        }
+        bool there = true;
+        switch(kind) {
+            case 'g': group.v = v;      there = SK.group.FindByIdNoOops(group) != NULL; break;
+            case 'c': constraint.v = v; there = SK.constraint.FindByIdNoOops(constraint) != NULL; break;
+            case 'r': request.v = v;    there = SK.request.FindByIdNoOops(request) != NULL; break;
+            case 'e': entity.v = v;     there = SK.entity.FindByIdNoOops(entity) != NULL; break;
+            case 's':
+                style.v = v;
+                there = SK.style.FindByIdNoOops(style) != NULL || v < Style::FIRST_CUSTOM;
+                break;
+            default:
+                *why = arg + " isn't what an edit box is opened for";
+                return false;
+        }
+        if(!there) {
+            *why = "there's no " + arg;
+            return false;
+        }
+        given += kind;
+    }
+    // Exactly what it needs, each once; p, the pose or set, as i.
+    std::string needs = m->needs;
+    for(char &ch : needs) if(ch == 'p') ch = 'i';
+    std::string a = given, b = needs;
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    if(a != b) {
+        std::string list;
+        for(char ch : std::string(m->needs)) {
+            const char *what = (ch == 'g') ? "g:<group>" : (ch == 'c') ? "c:<constraint>" :
+                               (ch == 'r') ? "r:<request>" : (ch == 's') ? "s:<style>" :
+                               (ch == 'e') ? "e:<entity>" : (ch == 'p') ? "i <pose or set>" :
+                                             "i <n>";
+            list += std::string(list.empty() ? "" : " ") + what;
+        }
+        *why = "edit " + args[0] + " takes " + (list.empty() ? std::string("no handles") : list) +
+               ", then the value";
+        return false;
+    }
+    if(hasIndex && strchr(m->needs, 'p') == NULL && !IndexAllowed(m->meaning, index)) {
+        *why = ssprintf("i %d isn't one that edit %s has", index, args[0].c_str());
+        return false;
+    }
+    if(strchr(m->needs, 'p') != NULL) {
+        if(index >= 32) {
+            *why = "a pose, or set, is from 0 to 31";
+            return false;
+        }
+        index = (int)TextWindow::PoseLink(group, index);
+    }
+
+    // As the box, opened for those, would take it when Enter's pressed; any
+    // box that's open closed first, as Esc would.
+    CloseEditBoxes();
+    const std::string &value = args.back();
+    std::string name = m->motion ? "motion" : "property";
+    try {
+        if(m->motion) {
+            SS.MW.edit.meaning    = m->meaning;
+            SS.MW.edit.group      = group;
+            SS.MW.edit.i          = index;
+            SS.MW.edit.constraint = constraint;
+            SS.MW.edit.point      = entity;
+            SS.MW.EditControlDone(value);
+        } else {
+            SS.TW.edit.meaning    = m->meaning;
+            SS.TW.edit.group      = group;
+            SS.TW.edit.i          = index;
+            SS.TW.edit.constraint = constraint;
+            SS.TW.edit.request    = request;
+            SS.TW.edit.style      = style;
+            SS.TW.EditControlDone(value);
+        }
+    } catch(const std::exception &) {
+        // As std::stod throws, for what isn't a number.
+        SS.TW.HideEditControl();
+        SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
+        *why = "'" + value + "' isn't a number";
+        return false;
+    }
+    ShowAgain(WindowNamed(name));
+    *result = Window(name);
+    return true;
 }
 
 const Verb actionsList[] = {
