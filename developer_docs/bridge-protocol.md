@@ -116,7 +116,7 @@ Changes are refused while a dialog is up or something is being dragged.
 | `move <e:h> <x> <y> <z>` | drags the point to there (mm), as the mouse would, solving as it goes |
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
-| `batch-begin`, `batch-end` | what's done between them is undone in one step |
+| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further |
 | `snapshot <path>` | `{"path", "hash"}`: the sketch saved as a copy there; what's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
@@ -350,5 +350,7 @@ SolveSpace it's copied from (`serve --size`, then `view set`).
 What's recorded in a sandbox, and done again by apply: `select`, `select-add`,
 `unselect`, `clear-selection`, `command`, `set`, `move`, `activate`, `undo`,
 `redo`, `click`, `type`, `answer-next`, `mouse`, `key`, `home`,
-`context-menu ... choose`, `scrub` and `click-icon`. Not: what only looks, the
-view, `resize`, `settle`, `wait`.
+`context-menu` (with or without `choose`: the right press itself selects, and
+ends a line being drawn), `scrub`, `click-icon`, `act` and `edit`. Not: what
+only looks, the view, `resize`, `settle`, `wait`. After an apply, the sandbox
+is sent `home` too, so that both start the next from there.
