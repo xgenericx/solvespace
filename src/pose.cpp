@@ -13,6 +13,7 @@
 #include <climits>
 #include <set>
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -1387,6 +1388,31 @@ void SolveSpaceUI::StopPosePlay() {
     ScheduleShowTW();
 }
 
+// A step either way, as the motion window's arrows, or the menu, take.
+bool Act::StepPose(hGroup hg, int direction) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    if(!g->PoseModeActive()) {
+        Error(_("Teach the active group two poses or more, and turn on pose mode, to move "
+                "between them."));
+        return false;
+    }
+    SS.StepPose(hg, direction);
+    return true;
+}
+
+// Playing the moves, as above, or not; whatever was playing stopped first.
+bool Act::PlayPoses(hGroup hg, bool play) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(SS.posePlay.playing) {
+        if(play && SS.posePlay.group == hg) return true;
+        SS.StopPosePlay();
+    }
+    if(!play) return true;
+    SS.TogglePosePlay(hg);
+    return SS.posePlay.playing;
+}
+
 // Choose what a dimension does in the move that its group is in, or the move
 // to the pose being edited: drive it, be held through it, or be free.
 void SolveSpaceUI::SetPoseState(hConstraint hc, int state) {
@@ -1601,38 +1627,51 @@ void SolveSpaceUI::ClearPosePreview() {
 // of the ends of the selected lines and arcs, if any. Or stop.
 void SolveSpaceUI::TogglePosePreview(hGroup hg) {
     if(posePreview.group == hg) {
-        ClearPosePreview();
-        GW.Invalidate();
+        Act::PreviewPaths(hg, /*on=*/false, {});
         return;
     }
-    Group *g = SK.GetGroup(hg);
+    GW.GroupSelection();
+    std::vector<hEntity> of = GW.gs.point;
+    of.insert(of.end(), GW.gs.entity.begin(), GW.gs.entity.end());
+    if(Act::PreviewPaths(hg, /*on=*/true, of)) GW.ClearSelection();
+}
+
+// The preview, as above, of the points given, and of the ends of the lines
+// and arcs, and the middles of the circles, given; or none.
+bool Act::PreviewPaths(hGroup hg, bool on, const std::vector<hEntity> &of) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    auto &preview = SS.posePreview;
+    if(!on) {
+        if(preview.group == hg) SS.ClearPosePreview();
+        SS.GW.Invalidate();
+        return true;
+    }
     if(!g->PoseModeActive()) {
         if(!g->poseMode) Error(_("Turn on pose mode to preview the paths between the poses."));
-        return;
+        return false;
     }
 
-    GW.GroupSelection();
     std::vector<hEntity> points;
     auto add = [&](hEntity he) {
         if(std::find(points.begin(), points.end(), he) == points.end()) points.push_back(he);
     };
-    for(hEntity he : GW.gs.point) add(he);
-    for(hEntity he : GW.gs.entity) {
+    for(hEntity he : of) {
         Entity *e = SK.GetEntity(he);
         switch(e->type) {
             case Entity::Type::LINE_SEGMENT:  add(e->point[0]); add(e->point[1]); break;
             case Entity::Type::ARC_OF_CIRCLE: add(e->point[1]); add(e->point[2]); break;
             case Entity::Type::CIRCLE:        add(e->point[0]); break;
-            default: break;
+            default: if(e->IsPoint()) add(he); break;
         }
     }
-    ClearPosePreview();
-    posePreview.group = hg;
-    posePreview.points = points;
-    poseWalk.dirty = true;
-    UpdatePoseWalk();
-    GW.ClearSelection();
-    GW.Invalidate();
+    SS.ClearPosePreview();
+    preview.group = hg;
+    preview.points = points;
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    SS.GW.Invalidate();
+    return true;
 }
 
 bool SolveSpaceUI::Dragging() {

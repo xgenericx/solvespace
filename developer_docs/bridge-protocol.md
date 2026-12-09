@@ -301,6 +301,15 @@ user's typing would be.
 
 In a sandbox, `act` and `edit` are recorded, and done again.
 
+Of the motion window's actions, a move is named by the pose it goes to, as
+`B` for A to B; a motion set or a drive set by its name, or its number from 1,
+and the free set as `free`; what's tracked, and the runs of a sweep, by their
+number from 1, as they're listed. One on what's in the sketch answers it,
+described: the group, the dimension or the point; one on what isn't, as how
+fast the moves play, the motion window, as `textwindow motion` does; an
+export, `{"path", "group"}`. One that can't be done fails, with why in
+`messages`, as the box would have said it.
+
 **Codes.** Each message, as what's said by an error, a message or a question,
 has a code that doesn't change with the language: what it says in English, in
 short, as `bad-selection-for-horizontal-vertical-constraint`. Answers carry
