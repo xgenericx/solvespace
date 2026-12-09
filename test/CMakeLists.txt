@@ -22,6 +22,7 @@ set(testsuite_SOURCES
     analysis/export/test.cpp
     core/assemble/test.cpp
     core/bridge/test.cpp
+    core/bridgeview/test.cpp
     core/expr/test.cpp
     core/idlist/test.cpp
     core/leastchange/test.cpp

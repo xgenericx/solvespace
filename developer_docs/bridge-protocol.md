@@ -223,28 +223,43 @@ isn't undone, and isn't recorded in a sandbox.
 
 | verb | does |
 |---|---|
-| `view` | `{"projRight", "projUp", "offset", "scale", "perspective", "width", "height"}`: the view as it is, and the window's size in pixels |
-| `view set [projRight <x> <y> <z>] [projUp <x> <y> <z>] [offset <x> <y> <z>] [scale <s>]` | sets those; `projRight` and `projUp` made square to each other, and unit |
-| `view fit` | as Zoom to Fit |
-| `view top\|bottom\|left\|right\|front\|back\|iso` | looking along those, the sketch's middle kept in the middle |
-| `view rotate <degrees about up> <degrees about right>` | as dragging with the middle button would |
-| `view zoom <factor>` | 2 is in, twice as close |
+| `view` | `{"projRight", "projUp", "offset", "scale", "perspective", "width", "height"}`: the view as it is (`perspective` true or false), and the window's size in pixels |
+| `view set [projRight <x> <y> <z>] [projUp <x> <y> <z>] [offset <x> <y> <z>] [scale <s>] [perspective on\|off]` | sets those; `projRight` and `projUp` made square to each other, and unit |
+| `view fit` | as Zoom to Fit (which fits what's selected, if anything is) |
+| `view top\|bottom\|left\|right\|front\|back\|iso` | looking along those, as `solvespace-cli thumbnail --view` has them (`front` is the XY plane), with the middle of what Zoom to Fit would fit put in the middle, and the scale kept |
+| `view rotate <degrees about up> <degrees about right>` | as dragging with the middle button would: `projRight` turned about `projUp` (about Z, with turntable navigation), and `projUp` about `projRight`; a drag to the left, or up, is positive |
+| `view zoom <factor>` | 2 is in, twice as close, about the middle of the window |
 | `view center <x> <y> <z>` | that point in the middle of the window |
 | `resize <width>x<height>` | headless only: the size of the window that isn't there, as `serve --size <width>x<height>` sets it at the start (800x600) |
+
+Each answers the view, as `view` does. It's set at once, without the
+animation the menus have; and it's refused while the user's dragging, but
+for `view` by itself. Where the window remembers the mouse was is kept where
+it was in the sketch, as the mouse's verbs keep it, so that a line begun
+before the view's changed ends where it's given after.
 
 **The motion window's plots, the tips, the icons, the colours.**
 
 | verb | does |
 |---|---|
-| `scrub <seconds>` | as the user dragging along the motion window's timing plots to that time, through the moves, from the first pose; answers the motion window, as `textwindow motion` does |
-| `tips <window>` | what's said when the mouse is over things: `[{"row", "col0", "col1", "text"}, ...]` |
-| `hover <window> <text> [<n>]` | the mouse over that link, without a click, as the user's would be: what it shows in the sketch is hovered |
-| `icons` | the Property Browser's icons along its top: `[{"name", "on"}, ...]` |
-| `click-icon <name>` | as if it were clicked |
+| `scrub <seconds>` | as the user pressing on the motion window's timing plots where they start, at the first pose, and dragging along them to that time (past the end, the end), through the moves: it stops the poses playing, and is undone in one step; answers the motion window, as `textwindow motion` does. Only while the plots are shown: on the timing tab, for the active group in pose mode, its moves timed |
+| `tips <window>` | what's said when the mouse is over things: `[{"row", "col0", "col1", "text"}, ...]`, from column `col0` to before `col1`; the Property Browser's links say nothing, so its are `[]` |
+| `hover <window> <text> [<n>]`, `hover <window> @<row>:<col>` | the mouse over that link, without a click, as the user's would be: what it shows in the sketch is hovered. Answers `{"hovered": {"text", "n", "row", "col"}, "hover": item or null, "tip": what's said there, or null, "textwindow": ...}`. Refused while an edit box is open, as the mouse then does nothing over the window |
+| `icons` | the Property Browser's icons along its top, in order: `[{"name", "on", "tip"}, ...]`, with `"state"` too for those that go three ways |
+| `click-icon <name>` | as if it were clicked; answers `{"clicked": <name>, "icons": [...]}` |
+
+The icons are `workplanes`, `normals`, `points`, `construction`,
+`constraints`, `faces`, `shaded`, `edges`, `outlines`, `mesh` and
+`occluded-lines`. `on` is whether what it shows is shown; `constraints` goes
+`all`, `dimensions`, `none` (off), and round again, `occluded-lines`
+`invisible` (off), `stippled`, `visible`. `tip` is what's said over it, which
+says what a click does.
 
 An edit box opened with a colour picker, as for a style's colour, shows in
 `textwindow`'s `edit` with `"colour": "#rrggbb"`, and `type property` takes a
-colour as `#rrggbb` or as three numbers from 0 to 255.
+colour as `#rrggbb` or as three numbers from 0 to 255 (`type property 255 128
+0`, or quoted as one); or as the box itself takes it, three from 0 to 1 with
+commas (`type property "1, 0.5, 0"`).
 
 **Waiting for what changes, and large sketches.**
 
