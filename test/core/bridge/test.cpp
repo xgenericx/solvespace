@@ -147,7 +147,16 @@ TEST_CASE(a_batch_undone_in_one_step) {
     CHECK_TRUE(Has(SS.bridge.Answer("1 batch-begin"), "\"ok\": true"));
     SS.bridge.Answer("2 set c:1 20");
     SS.bridge.Answer("3 set c:1 30");
-    CHECK_TRUE(Has(SS.bridge.Answer("4 undo"), "not between batch-begin and batch-end"));
+    // Undone and redone in it, as far back as where it began.
+    CHECK_TRUE(Has(SS.bridge.Answer("4 undo"), "\"ok\": true"));
+    CHECK_EQ_EPS(Apart(), 20);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 redo"), "\"ok\": true"));
+    CHECK_EQ_EPS(Apart(), 30);
+    SS.bridge.Answer("4 undo");
+    SS.bridge.Answer("4 undo");
+    CHECK_EQ_EPS(Apart(), 10);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 undo"), "not back past where the batch began"));
+    SS.bridge.Answer("4 set c:1 30");
     CHECK_TRUE(Has(SS.bridge.Answer("5 batch-end"), "\"ok\": true"));
     CHECK_TRUE(SS.undo.cnt == before + 1);
     CHECK_EQ_EPS(Apart(), 30);

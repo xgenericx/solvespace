@@ -196,8 +196,12 @@ bool VerbActivate(const Args &args, std::string *result, std::string *why) {
 }
 
 bool VerbUndo(const Args &, std::string *result, std::string *why) {
-    if(SS.bridge.batching) {
-        *why = "not between batch-begin and batch-end";
+    // In a batch, back as far as where it began, and no further, since the
+    // step remembered as it began is what the batch is undone to, after; as
+    // in a sandbox, where what's done again in a batch was done without one.
+    if(SS.bridge.batching &&
+       SS.undo.cnt <= std::max(1, SS.bridge.batchUndo - SS.bridge.batchLost)) {
+        *why = "not back past where the batch began";
         return false;
     }
     SS.UndoUndo();
@@ -205,11 +209,9 @@ bool VerbUndo(const Args &, std::string *result, std::string *why) {
     return VerbState({}, result, why);
 }
 
+// In a batch, what's redone is only what was undone in it: beginning one
+// lets go of what could be redone before.
 bool VerbRedo(const Args &, std::string *result, std::string *why) {
-    if(SS.bridge.batching) {
-        *why = "not between batch-begin and batch-end";
-        return false;
-    }
     SS.UndoRedo();
     SS.Refresh();
     return VerbState({}, result, why);

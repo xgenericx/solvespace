@@ -514,13 +514,19 @@ Platform::Path InfoDirectory() {
     Platform::Path dir;
 #if defined(WIN32)
     const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
-    if(local) {
+    // Or where a tool's said, as its tests do, so that it and the tools find
+    // each other there.
+    if(const wchar_t *given = _wgetenv(L"SLVS_BRIDGE_DIR")) {
+        dir = Platform::Path::From(Platform::Narrow(given));
+    } else if(local) {
         dir = Platform::Path::From(Platform::Narrow(local)).Join("SolveSpace");
         Platform::MakeDirectory(dir);
         dir = dir.Join("bridge");
     }
 #else
-    if(const char *runtime = getenv("XDG_RUNTIME_DIR")) {
+    if(const char *given = getenv("SLVS_BRIDGE_DIR")) {
+        dir = Platform::Path::From(given);
+    } else if(const char *runtime = getenv("XDG_RUNTIME_DIR")) {
         dir = Platform::Path::From(runtime).Join("solvespace-bridge");
     } else if(const char *home = getenv("HOME")) {
         dir = Platform::Path::From(home).Join(".solvespace-bridge");
