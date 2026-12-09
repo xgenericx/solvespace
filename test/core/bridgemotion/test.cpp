@@ -301,15 +301,10 @@ TEST_CASE(played_and_previewed) {
 TEST_CASE(exported_where_asked) {
     CHECK_LOAD("blend_demo.slvs");
     InEnglish();
-    // Walked again, not taken from the walks kept of another test's sketch,
-    // which opening a file doesn't forget: one found the same as this
-    // leaves what was found of that one, as which poses are put together
-    // otherwise than they're taught, which the export is refused for.
-    SS.ForgetPoseWalkCache();
-    SS.poseWalk.dirty = true;
     MotionWindows windows;
     Platform::Path csv = helper->GetAssetPath(__FILE__, "trajectory.csv", "out"),
                    mine = helper->GetAssetPath(__FILE__, "direct.csv", "out");
+    for(const Platform::Path &p : { csv, csv.WithExtension("svg") }) Platform::RemoveFile(p);
     std::string answer = SS.bridge.Answer("1 act export-trajectory g:2 " + Quoted(csv.raw));
     CHECK_TRUE(Has(answer, "\"ok\": true"));
     CHECK_TRUE(Has(answer, "\"path\": "));
@@ -324,6 +319,134 @@ TEST_CASE(exported_where_asked) {
     }
     CHECK_TRUE(Has(SS.bridge.Answer("2 act export-trajectory-as g:2 csv x.csv"),
                    "is ros, arduino, urscript or gcode"));
+}
+
+// Not over the sketch, nor over what's there, nor its plots over what's
+// there, unless they're to be overwritten.
+TEST_CASE(exported_not_over_what_is_there) {
+    CHECK_LOAD("blend_demo.slvs");
+    InEnglish();
+    MotionWindows windows;
+    Platform::Path sketch = helper->GetAssetPath(__FILE__, "sketch.slvs", "out"),
+                   csv = helper->GetAssetPath(__FILE__, "there.csv", "out"),
+                   ros = helper->GetAssetPath(__FILE__, "there.json", "out");
+    CHECK_TRUE(SS.SaveToFile(sketch));
+    SS.saveFile = sketch;
+    std::string was;
+    CHECK_TRUE(Platform::ReadFile(sketch, &was));
+    for(const char *overwrite : { "", " overwrite" }) {
+        std::string answer =
+            SS.bridge.Answer("1 act export-trajectory g:2 " + Quoted(sketch.raw) + overwrite);
+        CHECK_TRUE(Has(answer, "which is the sketch, or what it links or shows"));
+        answer = SS.bridge.Answer("2 act export-trajectory-as g:2 ros " + Quoted(sketch.raw) +
+                                  overwrite);
+        CHECK_TRUE(Has(answer, "which is the sketch, or what it links or shows"));
+    }
+    std::string is;
+    CHECK_TRUE(Platform::ReadFile(sketch, &is) && is == was);
+    // The plots beside the table, there already.
+    Platform::RemoveFile(csv);
+    CHECK_TRUE(Platform::WriteFile(csv.WithExtension("svg"), "plots\n"));
+    CHECK_TRUE(Has(SS.bridge.Answer("3 act export-trajectory g:2 " + Quoted(csv.raw)),
+                   "which is there already, unless told to overwrite it"));
+    CHECK_FALSE(Platform::PathExists(csv));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act export-trajectory g:2 " + Quoted(csv.raw) +
+                                    " overwrite"), "\"ok\": true"));
+    Platform::RemoveFile(ros);
+    CHECK_TRUE(Has(SS.bridge.Answer("5 act export-trajectory-as g:2 ros " + Quoted(ros.raw)),
+                   "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("6 act export-trajectory-as g:2 ros " + Quoted(ros.raw)),
+                   "which is there already"));
+    SS.saveFile = {};
+    for(const Platform::Path &p : { sketch, csv, csv.WithExtension("svg"), ros }) {
+        Platform::RemoveFile(p);
+    }
+}
+
+// What was found of the walk of a sketch open before, or of the moves before
+// an undo, isn't taken for what's found of these: as a pose put together
+// otherwise than it's taught, for which the export's refused.
+TEST_CASE(what_was_found_of_another_walk_isnt_kept) {
+    CHECK_LOAD("blend_demo.slvs");
+    InEnglish();
+    StubUndoMenus();
+    hGroup hg = { 2 };
+    std::string why;
+    CHECK_TRUE(SS.PoseMovesArriveAsDefined(hg, &why));
+    // As if a sketch open before had found its second pose so.
+    SS.poseWalk.assembledOtherwise.assign(G()->PoseCount(), 0);
+    SS.poseWalk.assembledOtherwise[1] = 1;
+    CHECK_LOAD("blend_demo.slvs");
+    CHECK_TRUE(SS.PoseMovesArriveAsDefined(hg, &why));
+    CHECK_EQ_STR(why, "");
+
+    // And as if the moves, changed, had found it so; then undone.
+    SS.UndoRemember();
+    SK.GetConstraint(hConstraint{ 7 })->poseValue[3] += 0.1;
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.PoseMovesArriveAsDefined(hg, &why);
+    SS.poseWalk.assembledOtherwise.assign(G()->PoseCount(), 0);
+    SS.poseWalk.assembledOtherwise[3] = 1;
+    SS.UndoUndo();
+    SS.MarkGroupDirty(hg);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.poseWalk.dirty = true;
+    CHECK_TRUE(SS.PoseMovesArriveAsDefined(hg, &why));
+    CHECK_EQ_STR(why, "");
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
+// The moves' boxes only of the active group's moves, in pose mode, as the
+// motion window shows them; and of what it shows them for.
+TEST_CASE(only_what_the_window_offers) {
+    CHECK_LOAD("blend_demo.slvs");
+    InEnglish();
+    MotionWindows windows;
+    std::string print = Print();
+    int steps = SS.undo.cnt;
+    SS.GW.activeGroup = hGroup{ 1 };
+    for(const char *act : { "go-to-time g:2 1", "play g:2 on", "move-time g:2 B 3",
+                            "move-ramp g:2 B 0.4", "move-shape g:2 B cycloidal",
+                            "blend g:2 B 0.5", "dimension-limit c:7 speed 5",
+                            "dimension-peak c:7 B speed 25", "other-motion-sets g:2 on" }) {
+        std::string answer = SS.bridge.Answer(std::string("1 act ") + act);
+        CHECK_TRUE(Has(answer, "isn't the active group"));
+    }
+    SS.GW.activeGroup = hGroup{ 2 };
+    G()->poseMode = 0;
+    for(const char *act : { "go-to-time g:2 1", "move-time g:2 B 3", "blend g:2 B 0.5",
+                            "dimension-limit c:7 speed 5", "point-limit e:60002 speed 5" }) {
+        std::string answer = SS.bridge.Answer(std::string("2 act ") + act);
+        CHECK_TRUE(Has(answer, "the moves are timed in pose mode"));
+    }
+    G()->poseMode = 1;
+    CHECK_TRUE(Has(SS.bridge.Answer("3 act dimension-limit c:6 speed 5"),
+                   "doesn't drive any of the moves"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act point-limit e:50002 speed 5"),
+                   "isn't placed by two or more"));
+    CHECK_FALSE(G()->PointMotionOf(hEntity{ 0x50002 }));
+    CHECK_TRUE(SS.undo.cnt == steps);
+    CHECK_EQ_STR(Print(), print);
+}
+
+// A sweep refused leaves what was set for it as it was.
+TEST_CASE(a_sweep_refused_changes_nothing) {
+    CHECK_LOAD("blend_demo.slvs");
+    InEnglish();
+    MotionWindows windows;
+    SS.bridge.Answer("1 select c:5");
+    SS.bridge.Answer("2 click motion [design]");
+    SS.bridge.Answer("3 click motion \"[mark selected]\"");
+    const auto &sw = SS.designSweep;
+    hConstraint var = sw.var;
+    double from = sw.from, to = sw.to;
+    int count = sw.count;
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act sweep c:5 1 2 1"), "from 2 to 50 values"));
+    CHECK_TRUE(sw.var == var && sw.from == from && sw.to == to && sw.count == count);
+    CHECK_FALSE(sw.running);
+    SS.ClearDesignSweep();
 }
 
 // Every action listed, by a name no other has, with what it takes.
@@ -400,6 +523,8 @@ TEST_CASE(uncertainty_tracked_as_from_the_menu) {
     MotionWindows windows;
     SS.bridge.Answer("1 act track-uncertainty e:60002 e:50000");
     CHECK_TRUE(G()->uncTracked.size() == 2);
+    // And shown, on its tab, as from the menu.
+    CHECK_TRUE(SS.MW.tab == MotionWindow::TAB_UNCERTAINTY);
     // All of them tracked already, untracked.
     SS.bridge.Answer("2 act track-uncertainty e:60002 e:50000");
     CHECK_TRUE(G()->uncTracked.empty());
@@ -410,6 +535,11 @@ TEST_CASE(uncertainty_tracked_as_from_the_menu) {
     CHECK_TRUE(Has(SS.bridge.Answer("6 act untrack-uncertainty g:2 1"), "\"ok\": true"));
     CHECK_TRUE(G()->uncTracked.empty());
     CHECK_TRUE(Has(SS.bridge.Answer("7 act track-uncertainty e:1"), "there's no e:1"));
+    // Each once, however often it's given; and untracked so too.
+    SS.bridge.Answer("71 act track-uncertainty e:60002 e:60002");
+    CHECK_TRUE(G()->uncTracked.size() == 1);
+    SS.bridge.Answer("72 act track-uncertainty e:60002 e:60002");
+    CHECK_TRUE(G()->uncTracked.empty());
 
     CHECK_TRUE(Has(SS.bridge.Answer("8 act uncertainty-spread c:7 even"), "\"ok\": true"));
     CHECK_TRUE(SK.GetConstraint(hConstraint{ 7 })->uncUniform);

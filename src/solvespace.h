@@ -1069,6 +1069,9 @@ public:
     static bool Dragging();
     // Walking the moves next time from the start, all of them.
     void ForgetPoseWalkCache();
+    // And of what was found walking the moves, of another sketch, as one's
+    // opened or made.
+    void ForgetPoseWalk();
     // And if own, the group's own moves, as they are, whose results are kept:
     // not as another motion set's, or with things otherwise, as for the
     // motion tools.

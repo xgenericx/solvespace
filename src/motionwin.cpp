@@ -1444,9 +1444,12 @@ bool Act::GoToTime(hGroup hg, const std::string &s) {
     if(!g || !g->PoseModeActive()) return false;
     Expr *e = Expr::From(s, /*popUpError=*/true);
     if(!e) return false;
-    SS.UndoRemember();
     double total = SS.PoseTimelineLength(hg);
-    if(total <= 0) return false;
+    if(total <= 0) {
+        Error(_("There's no time in the moves to go to: they aren't timed yet."));
+        return false;
+    }
+    SS.UndoRemember();
     SS.MovePoseToTime(hg, max(0.0, min(total, e->Eval())));
     SS.ScheduleShowTW();
     return true;
@@ -1534,13 +1537,16 @@ bool Act::SetPointLimit(hGroup hg, hEntity point, bool accel, const std::string 
             return false;
         }
     }
-    SS.UndoRemember();
-    Group::PointMotion *pm = g->AddPointMotion(point);
-    if(!pm) {
+    // With a slot for it, before anything's remembered to undo.
+    bool room = g->PointMotionOf(point) != NULL;
+    for(const Group::PointMotion &slot : g->pointMotion) room = room || !slot.point.v;
+    if(!room) {
         Error(_("A group can follow, and limit, at most %d points."),
               (int)Group::MAX_POINT_MOTIONS);
         return false;
     }
+    SS.UndoRemember();
+    Group::PointMotion *pm = g->AddPointMotion(point);
     if(!accel) {
         pm->maxSpeed = v;
     } else {

@@ -1900,6 +1900,12 @@ struct WalkCache {
     std::vector<std::pair<hConstraint, int>>    nearOf;
     double                                      nearBand = 0;
     std::vector<std::vector<SolveSpaceUI::ObstacleNearAt>> nearAt;
+    // And whether what defines each pose is enough, and agrees, and where
+    // it puts the group together otherwise, as found from the poses as they
+    // were taught, which are kept with it.
+    std::vector<double>                     definedFrom;
+    std::vector<int>                        definedFree;
+    std::vector<char>                       definedAgree, assembledOtherwise;
     // Whether it's all of a walk, every step of it found as it then was, and
     // nothing put off: as it settles, once nothing more is changing.
     bool                                    settled = false;
@@ -1961,6 +1967,22 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
     walksKept.clear();
     poseBlendsSolved.clear();
+}
+
+// Nothing of what was found walking another sketch's moves, as a sketch is
+// opened or made: as which of its poses are put together otherwise.
+void SolveSpaceUI::ForgetPoseWalk() {
+    ForgetPoseWalkCache();
+    poseTiming = {};
+    poseWalk.group = {};
+    poseWalk.mismatch.clear();
+    poseWalk.offDefined.clear();
+    poseWalk.definedFree.clear();
+    poseWalk.definedAgree.clear();
+    poseWalk.assembledOtherwise.clear();
+    poseWalk.inProgress = false;
+    poseWalk.deferred = false;
+    poseWalk.dirty = true;
 }
 
 void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
@@ -3238,8 +3260,26 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // is enough to tell where the group is there, and agrees: solved by that
     // alone, from where it was taught. Again only when the walk has found
     // something again, as after a change; and not while dragging.
+    // Or as the walk it's of found it, kept with it, if the poses are as
+    // they were taught then, as after an undo.
     if(own && P < 0 && !Dragging()) {
-        if(solvedHere > 0 || !sameShape || (int)poseWalk.definedFree.size() != n) {
+        std::vector<double> definedFrom;
+        Group *gk = SK.GetGroup(hg);
+        for(int i = 0; i < n; i++) {
+            if(gk->PoseRoot(i) != i) continue;
+            definedFrom.push_back(i);
+            definedFrom.push_back((double)gk->poseConfig[i].size());
+            for(const auto &kept : gk->poseConfig[i]) {
+                definedFrom.push_back(kept.first);
+                definedFrom.push_back(kept.second);
+            }
+        }
+        if(solvedHere == 0 && sameShape && (int)walkCache.definedFree.size() == n &&
+           SameValues(walkCache.definedFrom, definedFrom)) {
+            poseWalk.definedFree = walkCache.definedFree;
+            poseWalk.definedAgree = walkCache.definedAgree;
+            poseWalk.assembledOtherwise = walkCache.assembledOtherwise;
+        } else {
             poseWalk.definedFree.assign(n, -1);
             poseWalk.definedAgree.assign(n, 1);
             poseWalk.assembledOtherwise.assign(n, 0);
@@ -3285,6 +3325,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 poseWalk.definedAgree[i] = poseWalk.definedAgree[root];
                 poseWalk.assembledOtherwise[i] = poseWalk.assembledOtherwise[root];
             }
+            walkCache.definedFrom = definedFrom;
+            walkCache.definedFree = poseWalk.definedFree;
+            walkCache.definedAgree = poseWalk.definedAgree;
+            walkCache.assembledOtherwise = poseWalk.assembledOtherwise;
         }
     }
     // Shown at the pose as arriving otherwise, as found now or before.

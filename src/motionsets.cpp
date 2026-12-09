@@ -841,8 +841,11 @@ bool Act::DeleteMotionSet(hGroup hg, int i) {
 // The others drawn over the sketch, each in its colour, or not.
 bool Act::ShowOtherMotionSets(hGroup hg, bool shown) {
     if(!SK.group.FindByIdNoOops(hg)) return false;
+    // Not walked again, if they're shown already.
     if(shown) {
-        SS.ShowOtherMotionSets(hg);
+        if(!SS.otherMotionSets.shown || SS.otherMotionSets.group != hg) {
+            SS.ShowOtherMotionSets(hg);
+        }
     } else if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) {
         SS.HideOtherMotionSets();
     }

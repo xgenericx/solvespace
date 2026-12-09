@@ -836,6 +836,8 @@ bool Act::TrackUncertainty(hGroup hg, const std::vector<hEntity> &entities) {
         Entity *e = SK.entity.FindByIdNoOops(he);
         if(!e || e->group != g->h) continue;
         if(!e->IsPoint() && ConstraintBase::CurvePoints(e) < 1) continue;
+        // Each once, however often it's given.
+        if(std::find(picked.begin(), picked.end(), he) != picked.end()) continue;
         picked.push_back(he);
     }
     if(picked.empty()) {
@@ -854,7 +856,7 @@ bool Act::TrackUncertainty(hGroup hg, const std::vector<hEntity> &entities) {
     for(hEntity he : picked) {
         auto it = std::find(g->uncTracked.begin(), g->uncTracked.end(), he);
         if(all) {
-            g->uncTracked.erase(it);
+            if(it != g->uncTracked.end()) g->uncTracked.erase(it);
         } else if(it == g->uncTracked.end()) {
             g->uncTracked.push_back(he);
         }

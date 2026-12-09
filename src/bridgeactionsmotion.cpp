@@ -170,6 +170,55 @@ bool DriveSetArg(Group *g, const std::string &arg, bool free, int *set, std::str
     return true;
 }
 
+// The moves of the active group, in pose mode, as the motion window's timing
+// tab shows them, with its boxes; or why not.
+bool TimingShown(Group *g, std::string *why) {
+    if(g->h != SS.GW.activeGroup) {
+        *why = g->DescriptionString() + " isn't the active group, whose moves the motion "
+               "window shows; activate it first";
+        return false;
+    }
+    if(!g->PoseModeActive()) {
+        *why = "the moves are timed in pose mode, with two poses or more";
+        return false;
+    }
+    return true;
+}
+
+// A dimension the timing tab shows, with its limits and peaks: one that
+// drives any of the active group's moves, or is watched.
+Constraint *TimedArg(const std::string &arg, std::string *why) {
+    Constraint *c = ConstraintArg(arg, why);
+    if(!c || !TimingShown(SK.GetGroup(c->group), why)) return NULL;
+    std::vector<hConstraint> dims = SS.PoseCapturedDimensions(c->group);
+    if(std::find(dims.begin(), dims.end(), c->h) == dims.end()) {
+        *why = arg + " doesn't drive any of the moves, nor is it watched; the limits are of "
+               "those that do, or are";
+        return NULL;
+    }
+    return c;
+}
+
+// A point the timing tab shows: one that two or more of those place, or
+// that's followed.
+Entity *TimedPointArg(Group *g, const std::string &arg, std::string *why) {
+    Entity *e = EntityArg(arg, why);
+    if(!e) return NULL;
+    if(!e->IsPoint()) {
+        *why = arg + " isn't a point";
+        return NULL;
+    }
+    std::vector<std::vector<hConstraint>> placedBy;
+    std::vector<hEntity> points =
+        SS.PoseCapturedPoints(g->h, SS.PoseCapturedDimensions(g->h), &placedBy);
+    if(std::find(points.begin(), points.end(), e->h) == points.end()) {
+        *why = arg + " isn't placed by two or more of the dimensions that drive the moves, "
+               "nor followed; follow it first, from its page in the Property Browser";
+        return NULL;
+    }
+    return e;
+}
+
 // What an action did shown, as the motion window shows it after an edit;
 // or if it wasn't done, why, as what was said says.
 bool Settle(bool done, std::string *why) {
@@ -228,6 +277,11 @@ bool Play(const Args &args, std::string *result, std::string *why) {
     Group *g = GroupArg(args[0], why);
     bool on;
     if(!g || !OnOff(args[1], &on, why)) return false;
+    if(on && g->h != SS.GW.activeGroup) {
+        *why = g->DescriptionString() + " isn't the active group, whose moves are played; "
+               "activate it first";
+        return false;
+    }
     return Answer(Act::PlayPoses(g->h, on), g->h, result, why);
 }
 
@@ -252,11 +306,7 @@ bool PlaySpeed(const Args &args, std::string *result, std::string *why) {
 bool GoToTime(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 2) return Usage("go-to-time", why);
     Group *g = GroupArg(args[0], why);
-    if(!g) return false;
-    if(!g->PoseModeActive()) {
-        *why = "the moves are timed in pose mode, with two poses or more";
-        return false;
-    }
+    if(!g || !TimingShown(g, why)) return false;
     return Answer(Act::GoToTime(g->h, Rest(args, 1)), g->h, result, why);
 }
 
@@ -264,7 +314,7 @@ bool GoToTime(const Args &args, std::string *result, std::string *why) {
 bool GroupMove(const char *name, const Args &args, Group **g, int *to, std::string *why) {
     if(args.size() < 3) return Usage(name, why);
     *g = GroupArg(args[0], why);
-    return *g && MoveArg(*g, args[1], to, why);
+    return *g && TimingShown(*g, why) && MoveArg(*g, args[1], to, why);
 }
 
 bool MoveTime(const Args &args, std::string *result, std::string *why) {
@@ -297,7 +347,7 @@ bool Blend(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 3) return Usage("blend", why);
     Group *g = GroupArg(args[0], why);
     int at;
-    if(!g || !PoseArg(g, args[1], &at, why)) return false;
+    if(!g || !TimingShown(g, why) || !PoseArg(g, args[1], &at, why)) return false;
     if(at < 1 || at + 1 >= g->PoseCount()) {
         *why = "a blend is at a pose with a move to it and another from it: not the first or "
                "the last";
@@ -308,7 +358,7 @@ bool Blend(const Args &args, std::string *result, std::string *why) {
 
 bool DimensionLimit(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 3) return Usage("dimension-limit", why);
-    Constraint *c = ConstraintArg(args[0], why);
+    Constraint *c = TimedArg(args[0], why);
     bool accel;
     if(!c || !Either(args[1], "speed", "accel", &accel, why)) return false;
     return Answer(Act::SetDimensionLimit(c->h, accel, Rest(args, 2)), c->h, result, why);
@@ -316,7 +366,7 @@ bool DimensionLimit(const Args &args, std::string *result, std::string *why) {
 
 bool DimensionPeak(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 4) return Usage("dimension-peak", why);
-    Constraint *c = ConstraintArg(args[0], why);
+    Constraint *c = TimedArg(args[0], why);
     if(!c) return false;
     Group *g = SK.GetGroup(c->group);
     int to;
@@ -332,25 +382,23 @@ bool DimensionPeak(const Args &args, std::string *result, std::string *why) {
 
 bool PointLimit(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 3) return Usage("point-limit", why);
-    Entity *e = EntityArg(args[0], why);
+    Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(!g || !TimingShown(g, why)) return false;
+    Entity *e = TimedPointArg(g, args[0], why);
     bool accel;
     if(!e || !Either(args[1], "speed", "accel", &accel, why)) return false;
-    if(!e->IsPoint()) {
-        *why = args[0] + " isn't a point";
-        return false;
-    }
     hEntity he = e->h;
-    return Answer(Act::SetPointLimit(SS.GW.activeGroup, he, accel, Rest(args, 2)), he, result,
-                  why);
+    return Answer(Act::SetPointLimit(g->h, he, accel, Rest(args, 2)), he, result, why);
 }
 
 bool PointPeak(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 4) return Usage("point-peak", why);
-    Entity *e = EntityArg(args[0], why);
     Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(!g || !TimingShown(g, why)) return false;
+    Entity *e = TimedPointArg(g, args[0], why);
     int to;
     bool accel;
-    if(!e || !g || !MoveArg(g, args[1], &to, why) ||
+    if(!e || !MoveArg(g, args[1], &to, why) ||
        !Either(args[2], "speed", "accel", &accel, why)) {
         return false;
     }
@@ -415,6 +463,12 @@ bool OtherMotionSets(const Args &args, std::string *result, std::string *why) {
     Group *g = GroupArg(args[0], why);
     bool on;
     if(!g || !OnOff(args[1], &on, why)) return false;
+    // As they're only drawn for the active group, and then no longer.
+    if(on && g->h != SS.GW.activeGroup) {
+        *why = g->DescriptionString() + " isn't the active group, whose other motion sets "
+               "are drawn; activate it first";
+        return false;
+    }
     return Answer(Act::ShowOtherMotionSets(g->h, on), g->h, result, why);
 }
 
@@ -482,9 +536,20 @@ bool Sweep(const Args &args, std::string *result, std::string *why) {
     if(args.size() != 4) return Usage("sweep", why);
     Constraint *c = ConstraintArg(args[0], why);
     if(!c) return false;
+    // What's set for it left as it was, if it's refused.
+    auto &sw = SS.designSweep;
+    hConstraint var = sw.var;
+    double from = sw.from, to = sw.to;
+    int count = sw.count;
     bool done = Act::SweepVariable(c->h) && Act::SetSweepEnd(/*to=*/false, args[1]) &&
                 Act::SetSweepEnd(/*to=*/true, args[2]) && Act::SetSweepCount(args[3]) &&
                 Act::RunSweep(true);
+    if(!done) {
+        sw.var   = var;
+        sw.from  = from;
+        sw.to    = to;
+        sw.count = count;
+    }
     return AnswerWindow(done, result, why);
 }
 
@@ -552,16 +617,28 @@ bool AnswerExported(bool done, hGroup hg, const Platform::Path &path, std::strin
     return true;
 }
 
+// Whether the last argument, after so many, is overwrite, as it may be.
+bool Overwrite(const Args &args, size_t before, bool *overwrite) {
+    *overwrite = args.size() == before + 1 && args[before] == "overwrite";
+    return args.size() == before || *overwrite;
+}
+
 bool ExportTrajectory(const Args &args, std::string *result, std::string *why) {
-    if(args.size() != 2) return Usage("export-trajectory", why);
+    bool overwrite;
+    if(!Overwrite(args, 2, &overwrite)) return Usage("export-trajectory", why);
     Group *g = GroupArg(args[0], why);
     if(!g) return false;
     Platform::Path csv = AbsolutePath(args[1]);
+    // Nor the plots beside it over what mayn't be written over either.
+    if(!MayWrite(csv, overwrite, why) || !MayWrite(csv.WithExtension("svg"), overwrite, why)) {
+        return false;
+    }
     return AnswerExported(Act::ExportTrajectory(g->h, csv), g->h, csv, result, why);
 }
 
 bool ExportTrajectoryAs(const Args &args, std::string *result, std::string *why) {
-    if(args.size() != 3) return Usage("export-trajectory-as", why);
+    bool overwrite;
+    if(!Overwrite(args, 3, &overwrite)) return Usage("export-trajectory-as", why);
     Group *g = GroupArg(args[0], why);
     if(!g) return false;
     using Format = SolveSpaceUI::TrajectoryFormat;
@@ -579,6 +656,7 @@ bool ExportTrajectoryAs(const Args &args, std::string *result, std::string *why)
         return false;
     }
     Platform::Path path = AbsolutePath(args[2]);
+    if(!MayWrite(path, overwrite, why)) return false;
     return AnswerExported(Act::ExportTrajectoryAs(g->h, format, path), g->h, path, result, why);
 }
 
@@ -600,7 +678,10 @@ bool TrackUncertainty(const Args &args, std::string *result, std::string *why) {
     if(args.empty()) return Usage("track-uncertainty", why);
     if(!Entities(args, 0, &hes, why)) return false;
     hGroup hg = SS.GW.activeGroup;
-    return Answer(Act::TrackUncertainty(hg, hes), hg, result, why);
+    // And then shown, on its tab, as from the menu.
+    bool done = Act::TrackUncertainty(hg, hes);
+    if(done) MotionWindow::ShowTab(MotionWindow::TAB_UNCERTAINTY);
+    return Answer(done, hg, result, why);
 }
 
 bool UntrackUncertainty(const Args &args, std::string *result, std::string *why) {
@@ -709,11 +790,13 @@ const Action list[] = {
       "one given, is kept that clear", PushToGoals },
     { "export-every", "<seconds>",
       "how often the moves are sampled, exported for a controller", ExportEvery },
-    { "export-trajectory", "g:<group> <path>",
+    { "export-trajectory", "g:<group> <path> [overwrite]",
       "what the dimensions that drive the moves, and those watched, do through them: a table "
-      "there, and plots beside it as an SVG", ExportTrajectory },
-    { "export-trajectory-as", "g:<group> ros|arduino|urscript|gcode <path>",
-      "the moves sampled for a controller, written there", ExportTrajectoryAs },
+      "there, and plots beside it as an SVG; not over the sketch, or what it links or shows, "
+      "nor over what's there unless overwrite's given", ExportTrajectory },
+    { "export-trajectory-as", "g:<group> ros|arduino|urscript|gcode <path> [overwrite]",
+      "the moves sampled for a controller, written there; not over the sketch, or what it "
+      "links or shows, nor over what's there unless overwrite's given", ExportTrajectoryAs },
     { "paths-as-splines", "g:<group>",
       "the paths of the points previewed, as splines, in a new group after the group",
       PathsAsSplines },

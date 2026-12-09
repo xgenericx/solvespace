@@ -57,6 +57,7 @@ hGroup SolveSpaceUI::CreateDefaultDrawingGroup() {
 
 void SolveSpaceUI::NewFile() {
     ClearExisting();
+    ForgetPoseWalk();
 
     // Our initial group, that contains the references.
     Group g = {};
@@ -918,6 +919,8 @@ bool SolveSpaceUI::LoadFromFile(const Platform::Path &filename, bool canCancel) 
     allConsistent = false;
     // Nothing found of the bodies of another sketch's moves.
     poseBodies.clear();
+    // Nor of what was found walking another sketch's moves.
+    ForgetPoseWalk();
     fileLoadError = false;
     fileLoadUnknown = 0;
 
