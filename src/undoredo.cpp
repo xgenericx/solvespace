@@ -48,6 +48,98 @@ void SolveSpaceUI::UndoEnableMenus() {
     SS.GW.redoMenuItem->SetEnabled(redo.cnt > 0);
 }
 
+// Motion sets the same, exactly: every field, and doubles bit for bit, so that
+// one that's -0 isn't taken for 0, nor the least change missed.
+static bool Same(double a, double b) {
+    return memcmp(&a, &b, sizeof(double)) == 0;
+}
+
+static bool Same(int a, int b) { return a == b; }
+static bool Same(const std::string &a, const std::string &b) { return a == b; }
+template<class T>
+static bool Same(const std::vector<T> &a, const std::vector<T> &b);
+
+static bool Same(const std::pair<uint32_t, double> &a, const std::pair<uint32_t, double> &b) {
+    return a.first == b.first && Same(a.second, b.second);
+}
+
+static bool Same(const std::pair<uint32_t, int> &a, const std::pair<uint32_t, int> &b) {
+    return a == b;
+}
+
+template<class T>
+static bool SameArrays(const T *a, const T *b, int n) {
+    for(int i = 0; i < n; i++) {
+        if(!Same(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+static bool Same(const Vector &a, const Vector &b) {
+    return Same(a.x, b.x) && Same(a.y, b.y) && Same(a.z, b.z);
+}
+
+static bool Same(const Group::PosePin &a, const Group::PosePin &b) {
+    return a.poseId == b.poseId && a.entity == b.entity && Same(a.at, b.at) &&
+           Same(a.dir, b.dir) && a.onLine == b.onLine && a.line == b.line;
+}
+
+static bool Same(const Group::PointMotion &a, const Group::PointMotion &b) {
+    return a.point == b.point && a.follow == b.follow && Same(a.maxSpeed, b.maxSpeed) &&
+           Same(a.maxAccel, b.maxAccel);
+}
+
+static bool Same(const Group::MotionSetDimension &a, const Group::MotionSetDimension &b) {
+    return a.constraint == b.constraint && a.poseTaught == b.poseTaught &&
+           a.poseFree == b.poseFree && a.poseHeld == b.poseHeld &&
+           SameArrays(a.poseValue, b.poseValue, Group::MAX_POSES) &&
+           a.poseDefinesOn == b.poseDefinesOn && a.poseDefinesOff == b.poseDefinesOff &&
+           a.poseSoftOn == b.poseSoftOn && a.poseSoftOff == b.poseSoftOff;
+}
+
+template<class T>
+static bool Same(const std::vector<T> &a, const std::vector<T> &b) {
+    return a.size() == b.size() && SameArrays(a.data(), b.data(), (int)a.size());
+}
+
+static bool Same(const Group::MotionSet &a, const Group::MotionSet &b) {
+    const int n = Group::MAX_POSES;
+    return a.name == b.name && a.posesTaught == b.posesTaught && Same(a.poseS, b.poseS) &&
+           SameArrays(a.poseTime, b.poseTime, n) && SameArrays(a.poseAccel, b.poseAccel, n) &&
+           SameArrays(a.poseJerk, b.poseJerk, n) && SameArrays(a.poseBlend, b.poseBlend, n) &&
+           SameArrays(a.poseLaw, b.poseLaw, n) && SameArrays(a.poseId, b.poseId, n) &&
+           SameArrays(a.poseLink, b.poseLink, n) && SameArrays(a.poseAlias, b.poseAlias, n) &&
+           a.poseLockOn == b.poseLockOn && a.poseLockOff == b.poseLockOff &&
+           Same(a.posePins, b.posePins) &&
+           SameArrays(a.pointMotion, b.pointMotion, Group::MAX_POINT_MOTIONS) &&
+           Same(a.dimensions, b.dimensions) && Same(a.params, b.params) &&
+           Same(a.values, b.values) && SameArrays(a.poseConfig, b.poseConfig, n) &&
+           Same(a.senses, b.senses) && a.leftOut == b.leftOut;
+}
+
+// Where these sizes are known: one changed, as by a field added, is one to
+// compare above too.
+#if defined(__GLIBCXX__) && UINTPTR_MAX == 0xffffffffffffffffu
+static_assert(sizeof(Group::MotionSet) == 2376 && sizeof(Group::MotionSetDimension) == 192 &&
+              sizeof(Group::PosePin) == 64 && sizeof(Group::PointMotion) == 24,
+              "every field of a motion set is compared in Same");
+#endif
+
+// Of the newest states of the histories, the motion sets one has for that
+// group, if they're those.
+static std::shared_ptr<std::vector<Group::MotionSet>>
+    SharedMotionSets(const std::vector<const SolveSpaceUI::UndoState *> &newest, hGroup hg,
+                     const std::vector<Group::MotionSet> &sets) {
+    for(const SolveSpaceUI::UndoState *ut : newest) {
+        auto &kept = ut->motionSets;
+        auto it = std::lower_bound(kept.begin(), kept.end(), hg,
+            [](const std::pair<hGroup, std::shared_ptr<std::vector<Group::MotionSet>>> &k,
+               hGroup h) { return k.first.v < h.v; });
+        if(it != kept.end() && it->first == hg && Same(*it->second, sets)) return it->second;
+    }
+    return std::make_shared<std::vector<Group::MotionSet>>(sets);
+}
+
 void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
     if(uk->cnt == MAX_UNDO) {
         UndoClearState(&(uk->d[uk->write]));
@@ -56,19 +148,36 @@ void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
         (uk->cnt)++;
     }
 
+    // The newest state in each history, and in this one, before this: what
+    // the motion sets are most likely the same as, and shared with.
+    std::vector<const UndoState *> newest;
+    for(const UndoStack *other : { uk, &undo, &redo }) {
+        int had = (other == uk) ? other->cnt - 1 : other->cnt;
+        if(had <= 0) continue;
+        const UndoState *last = &(other->d[WRAP(other->write - 1, MAX_UNDO)]);
+        if(std::find(newest.begin(), newest.end(), last) == newest.end()) newest.push_back(last);
+    }
+
     UndoState *ut = &(uk->d[uk->write]);
     *ut = {};
     ut->group.ReserveMore(SK.group.n);
     for(Group &src : SK.group) {
         // Shallow copy; but for what's loaded of a linked file, which isn't
-        // remembered, and whose lists would be copied, entity by entity.
+        // remembered, and whose lists would be copied, entity by entity; and
+        // the motion sets, kept apart.
         EntityList impEntity = {};
         SShell impShell = {};
+        std::vector<Group::MotionSet> motionSets;
         std::swap(impEntity, src.impEntity);
         std::swap(impShell, src.impShell);
+        std::swap(motionSets, src.motionSets);
         Group dest(src);
         std::swap(impEntity, src.impEntity);
         std::swap(impShell, src.impShell);
+        std::swap(motionSets, src.motionSets);
+        if(!src.motionSets.empty()) {
+            ut->motionSets.emplace_back(src.h, SharedMotionSets(newest, src.h, src.motionSets));
+        }
         // And then clean up all the stuff that needs to be a deep copy,
         // and zero out all the dynamic stuff that will get regenerated.
         dest.clean = false;
@@ -135,6 +244,15 @@ void SolveSpaceUI::PopOntoCurrentFrom(UndoStack *uk) {
     ut->constraint.MoveSelfInto(&(SK.constraint));
     ut->param.MoveSelfInto(&(SK.param));
     ut->style.MoveSelfInto(&(SK.style));
+    // The motion sets, moved, unless another state shares them.
+    for(auto &kept : ut->motionSets) {
+        Group *g = SK.GetGroup(kept.first);
+        if(kept.second.use_count() == 1) {
+            g->motionSets = std::move(*kept.second);
+        } else {
+            g->motionSets = *kept.second;
+        }
+    }
     SS.GW.activeGroup = ut->activeGroup;
 
     // No need to free it, since a shallow copy was made above

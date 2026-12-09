@@ -748,6 +748,11 @@ public:
         ParamList                       param;
         IdList<Style,hStyle>            style;
         hGroup                          activeGroup;
+        // The groups' motion sets, kept apart from them, by their groups, in
+        // order; each shared with any other state whose group has the same,
+        // rather than copied.
+        std::vector<std::pair<hGroup, std::shared_ptr<std::vector<Group::MotionSet>>>>
+                                        motionSets;
 
         void Clear() {
             group.Clear();
@@ -755,6 +760,7 @@ public:
             constraint.Clear();
             param.Clear();
             style.Clear();
+            motionSets.clear();
         }
     } UndoState;
     enum { MAX_UNDO = 100 };
