@@ -924,7 +924,9 @@ public:
         void       *ptr;
     } SaveTable;
     static const SaveTable SAVED[];
-    void SaveUsingTable(const Platform::Path &filename, int type);
+    // Onto the end of what's saved, as it's written in a file saved there; or
+    // with paths as they are, if it's saved nowhere.
+    void SaveUsingTable(std::string *out, const Platform::Path &filename, int type);
     // False if it doesn't know the key.
     bool LoadUsingTable(const Platform::Path &filename, char *key, char *val);
     struct {
@@ -950,6 +952,9 @@ public:
     void ClearExisting();
     void NewFile();
     bool SaveToFile(const Platform::Path &filename, bool autosave = false);
+    // What that writes, made in memory; or, saved nowhere, its paths as they
+    // are, rather than relative to where it's saved.
+    bool SaveToText(const Platform::Path &filename, bool autosave, std::string *text);
     bool LoadAutosaveFor(const Platform::Path &filename);
     std::function<void(const Platform::Path &filename, bool is_saveAs, bool is_autosave)> OnSaveFinished;
     bool LoadFromFile(const Platform::Path &filename, bool canCancel = false);
@@ -1976,12 +1981,12 @@ public:
     // Before anything else is done, everything put back as it was.
     void SettleFreedomShake();
     bool SaveEntitiesToFile(const Platform::Path &filename, const std::vector<Entity> &entities);
-    void SaveMotionSets(FILE *f);
+    void SaveMotionSets(std::string *out);
     // False if it can't be read; and if that's because it doesn't know what
     // the line is, as one a newer version writes, unknown is set.
     bool LoadMotionSetLine(const char *line, bool *unknown);
     // Where everything is at each group's poses, as the same.
-    void SavePoseConfigs(FILE *f);
+    void SavePoseConfigs(std::string *out);
     bool LoadPoseConfigLine(const char *line, bool *unknown);
     void PruneMotionSets();
 
@@ -2048,7 +2053,7 @@ public:
     // Whether which set drives says whether this dimension drives; if so,
     // it says so, for what would make it drive or only measure by itself.
     bool DriveSetsDecide(hConstraint hc);
-    void SaveDriveSets(FILE *f);
+    void SaveDriveSets(std::string *out);
     bool LoadDriveSetLine(const char *line, bool *unknown);
     // What's kept of the dimensions that have been deleted since.
     void PruneDriveSets();

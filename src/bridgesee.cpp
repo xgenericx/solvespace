@@ -188,6 +188,19 @@ std::string Plain(const Platform::Path &path) {
     return path.raw;
 }
 
+// Whether two paths are of the same file, in full, as Windows has them in any
+// case; never that of none.
+static bool SameFile(const Platform::Path &a, const Platform::Path &b) {
+    if(a.IsEmpty() || b.IsEmpty()) return false;
+    auto full = [](Platform::Path path) {
+#if defined(WIN32)
+        std::replace(path.raw.begin(), path.raw.end(), '/', '\\');
+#endif
+        return Platform::Path::From(Plain(path.Expand(/*fromCurrentDirectory=*/true)));
+    };
+    return full(a).Equals(full(b));
+}
+
 bool VerbScreenshot(const Args &args, std::string *result, std::string *why) {
     if(args.empty()) {
         *why = "screenshot to where? Give a path to a .png";
@@ -229,6 +242,16 @@ bool VerbSnapshot(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     Platform::Path path = AbsolutePath(args[0]);
+    // Not over the sketch, nor over what it links or shows, which would be
+    // left with only what an autosave has.
+    bool over = SameFile(path, SS.saveFile);
+    for(Group &g : SK.group) over = over || SameFile(path, g.linkFile);
+    for(Request &r : SK.request) over = over || SameFile(path, r.file);
+    if(over) {
+        *why = "won't save a snapshot over " + Plain(path) +
+               ", which is the sketch, or what it links or shows";
+        return false;
+    }
     // As an autosave is: what's open, and whether it's saved, are left be.
     if(!SS.SaveToFile(path, /*autosave=*/true)) {
         *why = "couldn't save to " + path.raw;

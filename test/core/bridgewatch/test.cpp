@@ -325,7 +325,8 @@ static double PrivateMb() { return 0; }
 #endif
 
 // The fingerprint as it was first worked out: saved, then each line copied,
-// its number rounded, and the whole hashed.
+// its number rounded, or left out if that's nothing, its links in full, and
+// the whole hashed.
 static std::string LineByLine() {
     Platform::Path file = ForTool::InfoDirectory().Join(ssprintf("fingerprint-%d.slvs",
                                                                  ForTool::ProcessId()));
@@ -333,6 +334,21 @@ static std::string LineByLine() {
     SS.SaveToFile(file, /*autosave=*/true);
     Platform::ReadFile(file, &data);
     Platform::RemoveFile(file);
+    std::vector<std::string> links[2];
+    auto full = [](Platform::Path path) {
+        std::string raw = path.Expand(/*fromCurrentDirectory=*/true).raw;
+#if defined(WIN32)
+        std::transform(raw.begin(), raw.end(), raw.begin(), ::tolower);
+#endif
+        return raw;
+    };
+    for(Group &g : SK.group) {
+        if(!g.linkFile.IsEmpty()) links[0].push_back("Group.impFileRel=" + full(g.linkFile));
+    }
+    for(Request &r : SK.request) {
+        if(!r.file.IsEmpty()) links[1].push_back("Request.file=" + full(r.file));
+    }
+    size_t taken[2] = {};
     std::string rounded;
     size_t at = 0;
     while(at < data.size()) {
@@ -340,7 +356,9 @@ static std::string LineByLine() {
         if(end == std::string::npos) end = data.size();
         std::string line = data.substr(at, end - at);
         at = end + 1;
-        if(line.compare(0, 16, "Constraint.disp.") == 0) continue;
+        if(line.compare(0, 23, "Constraint.disp.offset.") == 0) continue;
+        if(line.compare(0, 17, "Group.impFileRel=") == 0) line = links[0][taken[0]++];
+        if(line.compare(0, 13, "Request.file=") == 0) line = links[1][taken[1]++];
         size_t eq = line.find('=');
         if(eq != std::string::npos && line.find('.', eq) != std::string::npos) {
             const char *value = line.c_str() + eq + 1;
@@ -348,7 +366,8 @@ static std::string LineByLine() {
             double v = strtod(value, &parsed);
             if(parsed != value && *parsed == '\0' && std::isfinite(v)) {
                 v = std::round(v * 1e9) / 1e9;
-                line = line.substr(0, eq + 1) + ssprintf("%.12g", (v == 0) ? 0.0 : v);
+                if(v == 0) continue;
+                line = line.substr(0, eq + 1) + ssprintf("%.12g", v);
             }
         }
         rounded += line + "\n";

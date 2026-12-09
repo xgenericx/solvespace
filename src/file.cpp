@@ -485,7 +485,18 @@ struct SAVEDptr {
     uint32_t  &x() { return *((uint32_t *)this); }
 };
 
-void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
+// A path as it's written in a file saved there: relative to where it is; or
+// empty if it can't be, as from another volume. Expanded first, as is needed
+// on Linux when the file was opened with a relative path on the command line;
+// dialog->RunModal() in SolveSpaceUI::GetFilenameAndSave converts the file
+// name to a full path on Windows but not on GTK.
+static Platform::Path SavedPath(const Platform::Path &path, const Platform::Path &filename) {
+    return path.Expand(/*fromCurrentDirectory=*/true)
+        .RelativeTo(filename.Expand(/*fromCurrentDirectory=*/true).Parent());
+}
+
+void SolveSpaceUI::SaveUsingTable(std::string *out, const Platform::Path &filename,
+                                  int type) {
     int i;
     for(i = 0; SAVED[i].type != 0; i++) {
         if(SAVED[i].type != type) continue;
@@ -500,26 +511,30 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
         if(fmt == 'x' && p->x() == 0)             continue;
         if(fmt == 'i')                            continue;
 
-        fprintf(fh, "%s=", SAVED[i].desc);
+        *out += SAVED[i].desc;
+        *out += '=';
         switch(fmt) {
-            case 'S': fprintf(fh, "%s",    p->S().c_str());       break;
-            case 'b': fprintf(fh, "%d",    p->b() ? 1 : 0);       break;
-            case 'c': fprintf(fh, "%08x",  p->c().ToPackedInt()); break;
-            case 'd': fprintf(fh, "%d",    p->d());               break;
-            case 'f': fprintf(fh, "%.20f", p->f());               break;
-            case 'x': fprintf(fh, "%08x",  p->x());               break;
+            case 'S': *out += p->S();                                    break;
+            case 'b': *out += p->b() ? '1' : '0';                        break;
+            case 'c': ssappendf(out, "%08x",  p->c().ToPackedInt());     break;
+            case 'd': ssappendf(out, "%d",    p->d());                   break;
+            case 'f': AppendFixed(out, p->f(), 20);                      break;
+            case 'x': ssappendf(out, "%08x",  p->x());                   break;
 
             case 'P': {
-                if(!p->P().IsEmpty()) {
-                    Platform::Path relativePath = p->P().Expand(/*fromCurrentDirectory=*/true).RelativeTo(filename.Expand(/*fromCurrentDirectory=*/true).Parent());
-                    ssassert(!relativePath.IsEmpty(), "Cannot relativize path");
-                    fprintf(fh, "%s", relativePath.ToPortable().c_str());
+                // Saved nowhere, as a fingerprint's made: in full, as it is.
+                if(filename.IsEmpty()) {
+                    *out += p->P().Expand(/*fromCurrentDirectory=*/true).raw;
+                    break;
                 }
+                Platform::Path relativePath = SavedPath(p->P(), filename);
+                ssassert(!relativePath.IsEmpty(), "Cannot relativize path");
+                *out += relativePath.ToPortable();
                 break;
             }
 
             case 'M': {
-                fprintf(fh, "{\n");
+                *out += "{\n";
                 // Sort the mapping, since EntityMap is not deterministic.
                 std::vector<std::pair<EntityKey, EntityId>> sorted(p->M().begin(), p->M().end());
                 std::sort(sorted.begin(), sorted.end(),
@@ -527,10 +542,10 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
                         return a.second.v < b.second.v;
                     });
                 for(const auto &it : sorted) {
-                    fprintf(fh, "    %d %08x %d\n",
-                            it.second.v, it.first.input.v, it.first.copyNumber);
+                    ssappendf(out, "    %d %08x %d\n",
+                              (int)it.second.v, it.first.input.v, it.first.copyNumber);
                 }
-                fprintf(fh, "}");
+                *out += "}";
                 break;
             }
 
@@ -538,11 +553,28 @@ void SolveSpaceUI::SaveUsingTable(const Platform::Path &filename, int type) {
 
             default: ssassert(false, "Unexpected value format");
         }
-        fprintf(fh, "\n");
+        *out += '\n';
     }
 }
 
-bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
+// A group into sv.g, as it's saved; but without its motion sets, its poses'
+// configurations and its drive sets, which are saved after it, and are much
+// to copy, set aside and put back.
+static void KeepSavedOfGroup(Group &g) {
+    std::vector<Group::MotionSet> sets;
+    std::vector<Group::DriveSet> drives;
+    Group::Config configs[Group::MAX_POSES];
+    std::swap(sets, g.motionSets);
+    std::swap(drives, g.driveSets);
+    for(int i = 0; i < Group::MAX_POSES; i++) std::swap(configs[i], g.poseConfig[i]);
+    SS.sv.g = g;
+    std::swap(sets, g.motionSets);
+    std::swap(drives, g.driveSets);
+    for(int i = 0; i < Group::MAX_POSES; i++) std::swap(configs[i], g.poseConfig[i]);
+}
+
+bool SolveSpaceUI::SaveToText(const Platform::Path &filename, bool autosave,
+                              std::string *text) {
     // Not with a freedom being shaken, where it's been moved to.
     SettleFreedomShake();
     // An autosave is only loaded as the sketch, not linked, and what's made
@@ -557,34 +589,39 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     }
 
-    for(Group &g : SK.group) {
-        if(g.type != Group::Type::LINKED) continue;
-
-        // Expand for "filename" below is needed on Linux when the file was opened with a relative
-        // path on the command line. dialog->RunModal() in SolveSpaceUI::GetFilenameAndSave will
-        // convert the file name to full path on Windows but not on GTK.
-        if(g.linkFile.Expand(/*fromCurrentDirectory=*/true)
-               .RelativeTo(filename.Expand(/*fromCurrentDirectory=*/true))
-               .IsEmpty()) {
+    // What's linked, and the images shown, are written relative to where it's
+    // saved, so from the same volume.
+    if(!filename.IsEmpty()) {
+        for(Group &g : SK.group) {
+            if(g.linkFile.IsEmpty() || !SavedPath(g.linkFile, filename).IsEmpty()) continue;
             Error("This sketch links the sketch '%s'; it can only be saved "
                   "on the same volume.", g.linkFile.raw.c_str());
             return false;
         }
+        auto shown = [&](const Platform::Path &image) {
+            if(image.IsEmpty() || !SavedPath(image, filename).IsEmpty()) return true;
+            Error("This sketch shows the image '%s'; it can only be saved "
+                  "on the same volume.", image.raw.c_str());
+            return false;
+        };
+        for(Request &r : SK.request) {
+            if(!shown(r.file)) return false;
+        }
+        for(Entity &e : SK.entity) {
+            if(autosave) break;
+            if(!shown(e.file)) return false;
+        }
     }
 
-    fh = OpenFile(filename, "wb");
-    if(!fh) {
-        Error("Couldn't write to file '%s'", filename.raw.c_str());
-        return false;
-    }
-
-    fprintf(fh, "%s\n\n\n", VERSION_STRING);
+    std::string &out = *text;
+    out.clear();
+    out += VERSION_STRING "\n\n\n";
 
     int i, j;
     // Each group's own motion, among its motion sets, as it is.
     for(auto &g : SK.group) KeepActiveMotionSet(&g);
     for(auto &g : SK.group) {
-        sv.g = g;
+        KeepSavedOfGroup(g);
         // The poses' numbers only matter to what's linked by them, and to the
         // pins at them; without either, they're numbered again as they're
         // loaded, so older versions can read what's saved.
@@ -593,49 +630,49 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
         if(!linked) {
             for(int i = 0; i < Group::MAX_POSES; i++) sv.g.poseId[i] = 0;
         }
-        SaveUsingTable(filename, 'g');
-        fprintf(fh, "AddGroup\n\n");
+        SaveUsingTable(&out, filename, 'g');
+        out += "AddGroup\n\n";
     }
 
     for(auto &p : SK.param) {
         sv.p = p;
-        SaveUsingTable(filename, 'p');
-        fprintf(fh, "AddParam\n\n");
+        SaveUsingTable(&out, filename, 'p');
+        out += "AddParam\n\n";
     }
 
     for(auto &r : SK.request) {
         sv.r = r;
-        SaveUsingTable(filename, 'r');
-        fprintf(fh, "AddRequest\n\n");
+        SaveUsingTable(&out, filename, 'r');
+        out += "AddRequest\n\n";
     }
 
     for(auto &e : SK.entity) {
         if(autosave) break;
         e.CalculateNumerical(/*forExport=*/true);
         sv.e = e;
-        SaveUsingTable(filename, 'e');
-        fprintf(fh, "AddEntity\n\n");
+        SaveUsingTable(&out, filename, 'e');
+        out += "AddEntity\n\n";
     }
 
     for(auto &c : SK.constraint) {
         // Not what an obstacle keeps by itself, which is made again from it.
         if(c.IsObstacleRule()) continue;
         sv.c = c;
-        SaveUsingTable(filename, 'c');
-        fprintf(fh, "AddConstraint\n\n");
+        SaveUsingTable(&out, filename, 'c');
+        out += "AddConstraint\n\n";
     }
 
     for(auto &s : SK.style) {
         sv.s = s;
         if(sv.s.h.v >= Style::FIRST_CUSTOM) {
-            SaveUsingTable(filename, 's');
-            fprintf(fh, "AddStyle\n\n");
+            SaveUsingTable(&out, filename, 's');
+            out += "AddStyle\n\n";
         }
     }
 
-    SaveMotionSets(fh);
-    SavePoseConfigs(fh);
-    SaveDriveSets(fh);
+    SaveMotionSets(&out);
+    SavePoseConfigs(&out);
+    SaveDriveSets(&out);
 
     // A group will have either a mesh or a shell, but not both; but the code
     // to print either of those just does nothing if the mesh/shell is empty.
@@ -647,85 +684,90 @@ bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
     SMesh *m = autosave ? &noMesh : &g->runningMesh;
     for(i = 0; i < m->l.n; i++) {
         STriangle *tr = &(m->l[i]);
-        fprintf(fh, "Triangle %08x %08x "
-                "%.20f %.20f %.20f  %.20f %.20f %.20f  %.20f %.20f %.20f\n",
+        ssappendf(&out, "Triangle %08x %08x "
+                  "%.20f %.20f %.20f  %.20f %.20f %.20f  %.20f %.20f %.20f\n",
             tr->meta.face, tr->meta.color.ToPackedInt(),
             CO(tr->a), CO(tr->b), CO(tr->c));
     }
 
     SShell *s = autosave ? &noShell : &g->runningShell;
     for(SSurface &srf : s->surface) {
-        fprintf(fh, "Surface %08x %08x %08x %d %d\n",
+        ssappendf(&out, "Surface %08x %08x %08x %d %d\n",
             srf.h.v, srf.color.ToPackedInt(), srf.face, srf.degm, srf.degn);
         for(i = 0; i <= srf.degm; i++) {
             for(j = 0; j <= srf.degn; j++) {
-                fprintf(fh, "SCtrl %d %d %.20f %.20f %.20f Weight %20.20f\n",
+                ssappendf(&out, "SCtrl %d %d %.20f %.20f %.20f Weight %20.20f\n",
                     i, j, CO(srf.ctrl[i][j]), srf.weight[i][j]);
             }
         }
 
         STrimBy *stb;
         for(stb = srf.trim.First(); stb; stb = srf.trim.NextAfter(stb)) {
-            fprintf(fh, "TrimBy %08x %d %.20f %.20f %.20f  %.20f %.20f %.20f\n",
+            ssappendf(&out, "TrimBy %08x %d %.20f %.20f %.20f  %.20f %.20f %.20f\n",
                 stb->curve.v, stb->backwards ? 1 : 0,
                 CO(stb->start), CO(stb->finish));
         }
 
-        fprintf(fh, "AddSurface\n");
+        out += "AddSurface\n";
     }
     for(SCurve &sc : s->curve) {
-        fprintf(fh, "Curve %08x %d %d %08x %08x\n",
+        ssappendf(&out, "Curve %08x %d %d %08x %08x\n",
             sc.h.v,
             sc.isExact ? 1 : 0, sc.exact.deg,
             sc.surfA.v, sc.surfB.v);
 
         if(sc.isExact) {
             for(i = 0; i <= sc.exact.deg; i++) {
-                fprintf(fh, "CCtrl %d %.20f %.20f %.20f Weight %.20f\n",
+                ssappendf(&out, "CCtrl %d %.20f %.20f %.20f Weight %.20f\n",
                     i, CO(sc.exact.ctrl[i]), sc.exact.weight[i]);
             }
         }
         SCurvePt *scpt;
         for(scpt = sc.pts.First(); scpt; scpt = sc.pts.NextAfter(scpt)) {
-            fprintf(fh, "CurvePt %d %.20f %.20f %.20f\n",
+            ssappendf(&out, "CurvePt %d %.20f %.20f %.20f\n",
                 scpt->vertex ? 1 : 0, CO(scpt->p));
         }
 
-        fprintf(fh, "AddCurve\n");
+        out += "AddCurve\n";
     }
 
-    fclose(fh);
-
     return true;
+}
+
+// Written all at once, as it's made in memory first.
+static bool WriteSaved(const Platform::Path &filename, const std::string &text) {
+    FILE *f = OpenFile(filename, "wb");
+    bool written = f && fwrite(text.data(), 1, text.size(), f) == text.size();
+    if(f && fclose(f) != 0) written = false;
+    if(!written) Error("Couldn't write to file '%s'", filename.raw.c_str());
+    return written;
+}
+
+bool SolveSpaceUI::SaveToFile(const Platform::Path &filename, bool autosave) {
+    std::string text;
+    return SaveToText(filename, autosave, &text) && WriteSaved(filename, text);
 }
 
 // Just these entities, as numbers, and the styles they're drawn in: a file to
 // link, as a part is, that's only them.
 bool SolveSpaceUI::SaveEntitiesToFile(const Platform::Path &filename,
                                       const std::vector<Entity> &entities) {
-    fh = OpenFile(filename, "wb");
-    if(!fh) {
-        Error("Couldn't write to file '%s'", filename.raw.c_str());
-        return false;
-    }
-    fprintf(fh, "%s\n\n\n", VERSION_STRING);
+    std::string out = VERSION_STRING "\n\n\n";
     std::set<uint32_t> styles;
     for(const Entity &e : entities) {
         sv.e = e;
-        SaveUsingTable(filename, 'e');
-        fprintf(fh, "AddEntity\n\n");
+        SaveUsingTable(&out, filename, 'e');
+        out += "AddEntity\n\n";
         if(e.style.v >= Style::FIRST_CUSTOM) styles.insert(e.style.v);
     }
     for(uint32_t v : styles) {
         Style *s = SK.style.FindByIdNoOops(hStyle{ v });
         if(!s) continue;
         sv.s = *s;
-        SaveUsingTable(filename, 's');
-        fprintf(fh, "AddStyle\n\n");
+        SaveUsingTable(&out, filename, 's');
+        out += "AddStyle\n\n";
     }
-    fclose(fh);
-    fh = NULL;
-    return true;
+    return WriteSaved(filename, out);
 }
 
 bool SolveSpaceUI::LoadUsingTable(const Platform::Path &filename, char *key, char *val) {

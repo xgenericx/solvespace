@@ -1,6 +1,7 @@
 //-----------------------------------------------------------------------------
 // The bridge: what things are, and how they are written. See developer_docs/bridge-protocol.md.
 //-----------------------------------------------------------------------------
+#include <cwctype>
 #include "solvespace.h"
 #include "bridge.h"
 #if defined(WIN32)
@@ -547,26 +548,41 @@ Platform::Path InfoDirectory() {
     return dir;
 }
 
-// Where any SolveSpace saves the sketch to work out its fingerprint, so that
-// a link to another file is written the same way by each.
-Platform::Path FingerprintFile() {
-    Platform::Path dir = InfoDirectory();
-    if(dir.IsEmpty()) return dir;
-    return dir.Join(ssprintf("fingerprint-%d.slvs", ProcessId()));
+// Where a file that's linked is, as the same wherever the sketch is saved, or
+// was loaded from: in full, and on Windows in lower case, as there a file's
+// name is the same in any case.
+static std::string Normalized(Platform::Path path) {
+#if defined(WIN32)
+    std::replace(path.raw.begin(), path.raw.end(), '/', '\\');
+    std::wstring wide = Platform::Widen(path.Expand(/*fromCurrentDirectory=*/true).raw);
+    for(wchar_t &ch : wide) ch = (wchar_t)towlower(ch);
+    return Platform::Narrow(wide);
+#else
+    return path.Expand(/*fromCurrentDirectory=*/true).raw;
+#endif
 }
 
-// The lines of what's saved that say where a linked file is, each as it's
-// written relative to where the sketch is saved; and what follows each, as
-// it would be written where the fingerprint's saved, in the order saved.
+// The lines of what's saved that say where a linked file is, or an image; and
+// what follows each, as the same wherever it's saved, in the order saved.
 const char *const LinkKeys[] = { "Group.impFileRel=", "Request.file=" };
 struct Links {
     std::vector<std::string> of[2];
 };
 
-// What's saved, hashed (FNV-1a, 64 bits); with the links, if they're given,
-// as they would be written where the fingerprint's saved. False if what's
-// saved doesn't have those links.
-bool HashSaved(const std::string &data, const Links *links, uint64_t *hash) {
+static Links LinksOf() {
+    Links links;
+    for(Group &g : SK.group) {
+        if(!g.linkFile.IsEmpty()) links.of[0].push_back(Normalized(g.linkFile));
+    }
+    for(Request &r : SK.request) {
+        if(!r.file.IsEmpty()) links.of[1].push_back(Normalized(r.file));
+    }
+    return links;
+}
+
+// What's saved, hashed (FNV-1a, 64 bits); with the links as the same wherever
+// it's saved. False if what's saved doesn't have those links.
+bool HashSaved(const std::string &data, const Links &links, uint64_t *hash) {
     uint64_t h = 14695981039346656037ull;
     auto add = [&](const char *s, size_t n) {
         for(size_t i = 0; i < n; i++) {
@@ -575,7 +591,7 @@ bool HashSaved(const std::string &data, const Links *links, uint64_t *hash) {
         }
     };
     size_t taken[2] = {};
-    std::string replaced;
+    std::string replaced, number;
     const char *at = data.c_str(), *stop = at + data.size();
     while(at < stop) {
         const char *line = at;
@@ -585,31 +601,36 @@ bool HashSaved(const std::string &data, const Links *links, uint64_t *hash) {
         size_t n = end - line;
         // Nor where a dimension's label is, which is placed by how far the
         // view's zoomed as it's made, and is only how it's shown.
-        if(n >= 16 && memcmp(line, "Constraint.disp.", 16) == 0) continue;
-        for(int k = 0; links && k < 2; k++) {
+        if(n >= 23 && memcmp(line, "Constraint.disp.offset.", 23) == 0) continue;
+        for(int k = 0; k < 2; k++) {
             size_t key = strlen(LinkKeys[k]);
             if(n < key || memcmp(line, LinkKeys[k], key) != 0) continue;
-            if(taken[k] >= links->of[k].size()) return false;
-            replaced = LinkKeys[k] + links->of[k][taken[k]++];
+            if(taken[k] >= links.of[k].size()) return false;
+            replaced = LinkKeys[k] + links.of[k][taken[k]++];
             line = replaced.c_str();
             end  = line + replaced.size();
             n    = replaced.size();
         }
         // Its numbers to within 1e-9, so that the same sketch, made by clicks
         // in views zoomed differently, is the same: a radius of 4 there is
-        // 3.99999999999999778 here.
+        // 3.99999999999999778 here. One that's nothing to within that is as
+        // if it weren't there, as one that's exactly nothing isn't saved.
         const char *eq = (const char *)memchr(line, '=', n);
         if(eq && memchr(eq, '.', end - eq)) {
             const char *value = eq + 1;
             while(value < end && isspace((unsigned char)*value)) value++;
+            // Not one number, if there's a space after it, where it stops.
+            const char *after = value;
+            while(after < end && !isspace((unsigned char)*after)) after++;
             char *parsed = NULL;
-            double v = (value < end) ? strtod(value, &parsed) : 0;
-            if(value < end && parsed != value && parsed == end && std::isfinite(v)) {
+            double v = (value < end && after == end) ? strtod(value, &parsed) : 0;
+            if(value < end && after == end && parsed == end && std::isfinite(v)) {
                 v = std::round(v * 1e9) / 1e9;
-                char number[64];
-                int digits = snprintf(number, sizeof(number), "%.12g", (v == 0) ? 0.0 : v);
+                if(v == 0) continue;
+                number.clear();
+                AppendGeneral(&number, v, 12);
                 add(line, eq + 1 - line);
-                add(number, digits);
+                add(number.data(), number.size());
                 add("\n", 1);
                 continue;
             }
@@ -617,50 +638,30 @@ bool HashSaved(const std::string &data, const Links *links, uint64_t *hash) {
         add(line, n);
         add("\n", 1);
     }
-    if(links && (taken[0] != links->of[0].size() || taken[1] != links->of[1].size())) {
-        return false;
-    }
+    if(taken[0] != links.of[0].size() || taken[1] != links.of[1].size()) return false;
     *hash = h;
     return true;
 }
 
-// Of the sketch as it would be saved, where any SolveSpace saves it to work
-// it out, so that a link to another file is written the same way by each.
+// Of the sketch as it would be saved, made in memory, and saved nowhere, so
+// that it's the same wherever it's saved from, and whatever it links.
 bool Fingerprint(std::string *hash) {
-    Platform::Path file = FingerprintFile();
-    if(file.IsEmpty()) return false;
     std::string data;
-    bool saved = SS.SaveToFile(file, /*autosave=*/true) && Platform::ReadFile(file, &data);
-    Platform::RemoveFile(file);
     uint64_t h;
-    if(!saved || !HashSaved(data, NULL, &h)) return false;
+    if(!SS.SaveToText(Platform::Path(), /*autosave=*/true, &data) ||
+       !HashSaved(data, LinksOf(), &h)) {
+        return false;
+    }
     *hash = ssprintf("%016llx", (unsigned long long)h);
     return true;
 }
 
 // The same, from what's just been saved elsewhere, as an autosave is, rather
-// than by saving it again: its links as they'd be written where the
-// fingerprint's saved.
+// than by saving it again.
 bool FingerprintSaved(const Platform::Path &saved, std::string *hash) {
-    Platform::Path file = FingerprintFile();
-    if(file.IsEmpty()) return false;
-    Platform::Path from = file.Expand(/*fromCurrentDirectory=*/true).Parent();
-    Links links;
-    auto link = [&](const Platform::Path &path, int k) {
-        if(path.IsEmpty()) return true;
-        Platform::Path relative = path.Expand(/*fromCurrentDirectory=*/true).RelativeTo(from);
-        links.of[k].push_back(relative.ToPortable());
-        return !relative.IsEmpty();
-    };
-    for(Group &g : SK.group) {
-        if(!link(g.linkFile, 0)) return false;
-    }
-    for(Request &r : SK.request) {
-        if(!link(r.file, 1)) return false;
-    }
     std::string data;
     uint64_t h;
-    if(!Platform::ReadFile(saved, &data) || !HashSaved(data, &links, &h)) return false;
+    if(!Platform::ReadFile(saved, &data) || !HashSaved(data, LinksOf(), &h)) return false;
     *hash = ssprintf("%016llx", (unsigned long long)h);
     return true;
 }

@@ -101,7 +101,7 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 | `textwindow` | `{"rows": ["...", ...]}`: the Property Browser's text, as shown, its check boxes as `[ ]` and `[x]`, its radio buttons as `( )` and `(o)` |
 | `commands` | `[{"name", "label", "menu"} ...]`: every menu command, by the name `command` takes |
 | `screenshot <path> [<width>x<height>] [fit]` | `{"path"}`: the view as it is, drawn to a PNG (by software, as `solvespace-cli thumbnail` does), the window's size if no size is given (800x600 headless); with `fit`, zoomed to fit the sketch for the picture only, the user's view left as it is |
-| `fingerprint` | `{"hash"}`: of the sketch as it would be saved, its numbers to within 1e-9, and without where dimensions' labels are, which a new one's are placed by the view's zoom; the same for the same sketch, and for what's loaded from a `snapshot` of it |
+| `fingerprint` | `{"hash"}`: of the sketch as it would be saved, its numbers to within 1e-9, those that are nothing to within that left out, as nothing is, and without where dimensions' labels are, which a new one's are placed by the view's zoom; what it links and shows by where they are in full; the same for the same sketch, and for what's loaded from a `snapshot` of it, wherever that's saved |
 
 An item is the short form: `{"h", "kind", "type", "desc", "group"}`.
 
@@ -127,7 +127,7 @@ port, on the configuration page, are left to the user.
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
 | `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further. A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects |
-| `snapshot <path>` | `{"path", "hash"}`: the sketch saved as a copy there; what's open, and whether it's saved, are left as they were |
+| `snapshot <path>` | `{"path", "hash"}`: the sketch saved as a copy there, but not over the sketch's own file, nor what it links or shows; what's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
 
