@@ -376,6 +376,10 @@ public:
         hEntity line;
     };
     std::vector<PosePin> posePins;
+    // What's tracked for its uncertainty, as the dimensions' ± make it, at
+    // the pose the group's at: points, each a cloud; and rigid bodies, by
+    // any of their lines or points, each where it may be. See uncertainty.cpp.
+    std::vector<hEntity> uncTracked;
     // Not saved: the poses ticked, by their numbers, which what's typed into
     // a dimension, or stepped, is changed at, each; one linked with another
     // ticked with it. Those of the poses there are, at most one of each set
@@ -1405,6 +1409,22 @@ public:
     int         signedValue;
     bool IsSignedDistance() const;
     bool ShowsSign() const { return signedValue && IsSignedDistance(); }
+    // How far the real one may be from its value, as a ± in its own units:
+    // three standard deviations, or the bounds of an even spread. What
+    // repeats on every move, as an encoder's error does; and what's fixed,
+    // the same at every pose, as a link's length or a joint's zero is. And
+    // whether it's an axis the robot drives, which holds the mechanism as
+    // the pose has it while the uncertainty is found: as by default, a joint
+    // angle that follows no other; or chosen, as a track is. See
+    // uncertainty.cpp.
+    enum { UNC_ACTUATED_DEFAULT = 0, UNC_ACTUATED_YES = 1, UNC_ACTUATED_NO = 2 };
+    double      uncRepeat, uncFixed;
+    int         uncUniform;
+    int         uncActuated;
+    bool CanHaveUncertainty() const;
+    bool IsActuated() const;
+    bool HasUncertainty() const { return uncRepeat > 0 || uncFixed > 0; }
+    double UncertaintySigma() const;
     // The least distance between two things, as a clearance measures, and
     // the nearest places on each; not finite if either isn't a point or a
     // curve.
@@ -1449,7 +1469,9 @@ public:
             wholeBody == c.wholeBody && wholeBody2 == c.wholeBody2 &&
             obstacleRule == c.obstacleRule &&
             maxSpeed == c.maxSpeed && maxAccel == c.maxAccel && watched == c.watched &&
-            designVar == c.designVar && signedValue == c.signedValue;
+            designVar == c.designVar && signedValue == c.signedValue &&
+            uncRepeat == c.uncRepeat && uncFixed == c.uncFixed &&
+            uncUniform == c.uncUniform && uncActuated == c.uncActuated;
     }
 
     bool HasLabel() const;

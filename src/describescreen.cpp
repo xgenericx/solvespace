@@ -461,6 +461,31 @@ void TextWindow::ScreenChangeConstraintLimit(int link, uint32_t v) {
     SS.TW.ShowEditControl(10, shown);
 }
 
+// Its ±: r to type what repeats, f what's fixed; R and F to clear them; u for
+// how it's spread, and a for whether it's an axis the robot drives.
+void TextWindow::ScreenChangeConstraintUnc(int link, uint32_t v) {
+    hConstraint hc = { v };
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return;
+    switch(link) {
+        case 'R': SS.SetConstraintUncertainty(hc, /*fixed=*/false, ""); return;
+        case 'F': SS.SetConstraintUncertainty(hc, /*fixed=*/true, ""); return;
+        case 'u': SS.ToggleConstraintUncUniform(hc); return;
+        case 'a': SS.ToggleConstraintActuated(hc); return;
+        default: break;
+    }
+    bool fixed = (link == 'f');
+    SS.TW.edit.meaning = fixed ? Edit::CONSTRAINT_UNC_FIXED : Edit::CONSTRAINT_UNC_REPEAT;
+    SS.TW.edit.constraint = hc;
+    double now = fixed ? c->uncFixed : c->uncRepeat;
+    std::string shown;
+    if(now > 0) {
+        shown = c->ValueIsDistance() ? SS.MmToString(now, /*editable=*/true)
+                                     : ssprintf("%.6g", now);
+    }
+    SS.TW.ShowEditControl(10, shown);
+}
+
 bool SolveSpaceUI::SetConstraintLimit(hConstraint hc, int which, const std::string &typed) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanBeLimited()) return false;
@@ -994,6 +1019,32 @@ void TextWindow::DescribeSelection() {
                            name, set, v, &ScreenChangeConstraintLimit);
                 }
             }
+        }
+        // And how far the real one may be from its value, for the uncertainty
+        // of what it holds: what repeats on every move, and what's fixed;
+        // how it's spread; and whether it's an axis the robot drives.
+        if(c->CanHaveUncertainty()) {
+            uint32_t v = gs.constraint[0].v;
+            for(bool fixed : { false, true }) {
+                double pm = fixed ? c->uncFixed : c->uncRepeat;
+                const char *name = fixed ? "± fixed " : "± repeat";
+                int set = fixed ? 'f' : 'r', clear = fixed ? 'F' : 'R';
+                if(pm > 0) {
+                    Printf(!fixed, "  %Ft%s%E  %s %Fl%Lp%D%f[change]%E %Fl%Lp%D%f[clear]%E",
+                           name, SS.UncertaintyValueString(*c, pm).c_str(),
+                           set, v, &ScreenChangeConstraintUnc,
+                           clear, v, &ScreenChangeConstraintUnc);
+                } else {
+                    Printf(!fixed, "  %Ft%s%E  (none) %Fl%Lp%D%f[set]%E", name,
+                           set, v, &ScreenChangeConstraintUnc);
+                }
+            }
+            Printf(false, "  %Fd%f%D%Lu%s  spread evenly within the ±, not as three "
+                          "standard deviations",
+                   &ScreenChangeConstraintUnc, v, c->uncUniform ? CHECK_TRUE : CHECK_FALSE);
+            Printf(false, "  %Fd%f%D%La%s  an axis the robot drives, which holds the pose "
+                          "as the robot makes it",
+                   &ScreenChangeConstraintUnc, v, c->IsActuated() ? CHECK_TRUE : CHECK_FALSE);
         }
         // And whether it's watched through the moves between poses.
         if(c->CanBeWatched()) {

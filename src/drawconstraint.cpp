@@ -76,8 +76,18 @@ std::string Constraint::Label(bool marked) const {
 
 // As the label is shown in the sketch: after its alias, if it has one.
 std::string Constraint::ShownLabel() const {
-    if(alias.empty() || type == Type::COMMENT) return Label(/*marked=*/true);
-    return alias + " " + Label(/*marked=*/true);
+    std::string s = (alias.empty() || type == Type::COMMENT) ? Label(/*marked=*/true)
+                                                             : alias + " " + Label(/*marked=*/true);
+    // And, of what only measures at the pose, how far it may be off, as its
+    // uncertainty has been found: as three standard deviations, as the ± of
+    // the inputs are.
+    const auto &u = SS.uncertainty;
+    if(u.current && u.group == group) {
+        for(const auto &d : u.dims) {
+            if(d.dim == h && d.sigma > 0) s += " ± " + SS.UncertaintyValueString(*this, 3 * d.sigma);
+        }
+    }
+    return s;
 }
 
 void Constraint::DoLine(Canvas *canvas, Canvas::hStroke hcs, Vector a, Vector b) {

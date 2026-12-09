@@ -107,6 +107,7 @@ set(testsuite_SOURCES
     group/branches/test.cpp
     group/dragposes/test.cpp
     group/linkages/test.cpp
+    group/uncertainty/test.cpp
     group/in_3d/test.cpp
     group/translate_asy/test.cpp
     group/translate_nd/test.cpp

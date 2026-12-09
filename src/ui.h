@@ -220,6 +220,8 @@ enum class Command : uint32_t {
     MOTION_DESIGN,
     MOTION_CHECKS,
     MOTION_OUTPUT,
+    MOTION_UNCERTAINTY,
+    MOTION_TRACK_UNCERTAINTY,
     MOTION_SPLINES,
     MOTION_SET_NEW,
     MOTION_SET_COPY,
@@ -509,6 +511,8 @@ public:
         OBSTACLE_CLEARANCE    = 925,
         OBSTACLE_DEFAULT      = 926,
         DRIVE_SET_NAME        = 927,
+        CONSTRAINT_UNC_REPEAT = 930,
+        CONSTRAINT_UNC_FIXED  = 931,
         // In the motion tools.
         DESIGN_VALUE          = 950,
         SWEEP_FROM            = 951,
@@ -584,6 +588,7 @@ public:
     static void ScreenOverlapPushClear(int link, uint32_t v);
     static void ScreenChangeConstraintAlias(int link, uint32_t v);
     static void ScreenChangeConstraintLimit(int link, uint32_t v);
+    static void ScreenChangeConstraintUnc(int link, uint32_t v);
     static void ScreenConstraintShowAsRadius(int link, uint32_t v);
 
     // and the rest from the stuff in textscreens.cpp
@@ -865,7 +870,7 @@ public:
 
     // Its tabs: the timing, as above; the design variables, and sweeping
     // them; checks on the moves; and what's made of them. See motiontabs.cpp.
-    enum { TAB_TIMING = 0, TAB_DESIGN = 1, TAB_CHECKS = 2, TAB_OUTPUT = 3 };
+    enum { TAB_TIMING = 0, TAB_DESIGN = 1, TAB_CHECKS = 2, TAB_OUTPUT = 3, TAB_UNCERTAINTY = 4 };
     int tab = TAB_TIMING;
     void ShowTabs(Group *g);
     bool ShowHowToBegin(Group *g);
@@ -878,6 +883,12 @@ public:
     static uint32_t ClearanceLink(size_t obstacle, size_t body);
     void ShowSweepGap(hGroup hg);
     void ShowOutput(hGroup hg);
+    // The uncertainty: the ± of the inputs, and what's tracked and what's
+    // measured, as they make it. See uncertainty.cpp and motiontabs.cpp.
+    void ShowUncertainty(hGroup hg);
+    static void ScreenUncTrack(int link, uint32_t v);
+    static void ScreenUncUntrack(int link, uint32_t v);
+    static void ScreenUncHide(int link, uint32_t v);
     void ShowOverlays();
     bool EditTabDone(const std::string &s);
     static void ShowTab(int tab);
@@ -1267,6 +1278,7 @@ public:
     int PosePinAt(Point2d mp, double reach);
     Vector PinDraggedTo(Point2d mp);
     void DrawPosePins(Canvas *canvas);
+    void DrawUncertainty(Canvas *canvas);
     void HitTestMakeSelection(Point2d mp);
     void ClearSelection();
     void ClearNonexistentSelectionItems();

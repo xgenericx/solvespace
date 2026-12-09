@@ -511,6 +511,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         UpdateOverlapRules();
         ForgetStalePoseTiming();
         UpdatePoseWalkAfterDrawing();
+        // And the uncertainty of what's tracked, once nothing's moving.
+        ScheduleUncertainty();
         stream.Changed();
     }
 
@@ -901,7 +903,8 @@ static bool CountJointTurns(Group *g, const std::vector<JointAngleWas> &measured
         } else if(u) {
             u->at += p->val - m.was;
         }
-        if(walking) continue;
+        // Nor as solved to find its uncertainty, which is then put back.
+        if(walking || SS.uncertainty.finding) continue;
         // And where it's left: by the drag, or put otherwise, unless just
         // where the last drag left it, as solved again once that's let go.
         if(u) {

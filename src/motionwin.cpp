@@ -187,7 +187,10 @@ void MotionWindow::Show() {
     group = g ? g->h : hGroup{};
     Printf(false, "");
     ShowTabs(g);
-    if(!ShowHowToBegin(g)) {
+    // The uncertainty is of the pose it's at, which needs no moves.
+    if(tab == TAB_UNCERTAINTY && g) {
+        ShowUncertainty(g->h);
+    } else if(!ShowHowToBegin(g)) {
         switch(tab) {
             case TAB_DESIGN:
                 ShowDesign(g->h);

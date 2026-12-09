@@ -2487,6 +2487,12 @@ void TextWindow::EditControlDone(std::string s) {
             SS.SetConstraintLimit(edit.constraint, Constraint::LIMIT_MAX, s);
             break;
 
+        case Edit::CONSTRAINT_UNC_REPEAT:
+        case Edit::CONSTRAINT_UNC_FIXED:
+            SS.SetConstraintUncertainty(edit.constraint,
+                                        edit.meaning == Edit::CONSTRAINT_UNC_FIXED, s);
+            break;
+
         case Edit::TANGENT_ARC_RADIUS:
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
                 if(e->Eval() < LENGTH_EPS) {

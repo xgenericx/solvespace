@@ -50,6 +50,7 @@ static const char *TabName(int tab) {
         case MotionWindow::TAB_DESIGN: return "design";
         case MotionWindow::TAB_CHECKS: return "checks";
         case MotionWindow::TAB_OUTPUT: return "output";
+        case MotionWindow::TAB_UNCERTAINTY: return "uncertainty";
         default:                       return "timing";
     }
 }
@@ -67,7 +68,8 @@ void MotionWindow::ShowTabs(Group *g) {
     auto color = [&](int t) { return (t == tab) ? (int)'d' : (int)'l'; };
     auto link = [&](int t) { return (t == tab) ? (int)NOT_A_LINK : (int)'t'; };
     Printf(false, "%Ft motion%E%s   %Bp%Fp%Lp%D%f[%s]%E%Bd %Bp%Fp%Lp%D%f[%s]%E%Bd "
-                  "%Bp%Fp%Lp%D%f[%s]%E%Bd %Bp%Fp%Lp%D%f[%s]%E%Bd   %Fl%Ll%f[guide]%E",
+                  "%Bp%Fp%Lp%D%f[%s]%E%Bd %Bp%Fp%Lp%D%f[%s]%E%Bd %Bp%Fp%Lp%D%f[%s]%E%Bd   "
+                  "%Fl%Ll%f[guide]%E",
            of.c_str(),
            bg(TAB_TIMING), color(TAB_TIMING), link(TAB_TIMING), (uint32_t)TAB_TIMING,
            &ScreenTab, TabName(TAB_TIMING),
@@ -76,10 +78,14 @@ void MotionWindow::ShowTabs(Group *g) {
            bg(TAB_CHECKS), color(TAB_CHECKS), link(TAB_CHECKS), (uint32_t)TAB_CHECKS,
            &ScreenTab, TabName(TAB_CHECKS),
            bg(TAB_OUTPUT), color(TAB_OUTPUT), link(TAB_OUTPUT), (uint32_t)TAB_OUTPUT,
-           &ScreenTab, TabName(TAB_OUTPUT), &ScreenGuide);
+           &ScreenTab, TabName(TAB_OUTPUT),
+           bg(TAB_UNCERTAINTY), color(TAB_UNCERTAINTY), link(TAB_UNCERTAINTY),
+           (uint32_t)TAB_UNCERTAINTY, &ScreenTab, TabName(TAB_UNCERTAINTY), &ScreenGuide);
     AddTip(0, MAX_COLS, "timing: each move's time and shape, and plots;  design: the design "
                         "variables, and sweeping them;  checks: watched dimensions, near "
-                        "singular, clearance;  output: exports, and the paths as splines");
+                        "singular, clearance;  output: exports, and the paths as splines;  "
+                        "uncertainty: what the dimensions' ± make of the points and bodies "
+                        "tracked, and of what's measured");
 }
 
 // Before the group has two poses or more, in pose mode, there are no moves to
@@ -104,7 +110,7 @@ bool MotionWindow::ShowHowToBegin(Group *g) {
 }
 
 void MotionWindow::ScreenTab(int link, uint32_t v) {
-    if(v > TAB_OUTPUT || (int)v == SS.MW.tab) return;
+    if(v > TAB_UNCERTAINTY || (int)v == SS.MW.tab) return;
     SS.MW.HideEditControl();
     SS.MW.tab = (int)v;
     SS.MW.scrollPos = 0;
@@ -1079,6 +1085,10 @@ void MotionWindow::MenuMotion(Command id) {
         case Command::MOTION_DESIGN: ShowTab(TAB_DESIGN); break;
         case Command::MOTION_CHECKS: ShowTab(TAB_CHECKS); break;
         case Command::MOTION_OUTPUT: ShowTab(TAB_OUTPUT); break;
+        case Command::MOTION_UNCERTAINTY: ShowTab(TAB_UNCERTAINTY); break;
+        case Command::MOTION_TRACK_UNCERTAINTY:
+            if(SS.TrackSelectedUncertainty()) ShowTab(TAB_UNCERTAINTY);
+            break;
         case Command::MOTION_SPLINES:
             if(moving()) SS.MakePathsIntoSplines(g->h);
             break;
@@ -1255,6 +1265,151 @@ void MotionWindow::MenuMotion(Command id) {
             break;
         default: ssassert(false, "Unexpected menu ID");
     }
+}
+
+//-----------------------------------------------------------------------------
+// The uncertainty tab: the inputs' ±, and what's tracked and what's measured,
+// as they make it, at the pose the group's at. See uncertainty.cpp.
+//-----------------------------------------------------------------------------
+
+static std::string UncName(const Constraint &c) {
+    return c.alias.empty() ? c.DescriptionString() : c.alias;
+}
+
+static std::string UncLength(double mm) {
+    return ssprintf("%.3g %s", mm / SS.MmPerUnit(), SS.UnitName());
+}
+
+// The inputs it most comes from, as shares of its spread.
+static std::string UncShares(const std::vector<SolveSpaceUI::UncertaintyShare> &shares) {
+    std::string s;
+    for(size_t i = 0; i < shares.size() && i < 3; i++) {
+        Constraint *c = SK.constraint.FindByIdNoOops(shares[i].input);
+        if(!c || shares[i].share < 0.005) continue;
+        s += ssprintf("%s%s %.0f%%", s.empty() ? "" : ", ", UncName(*c).c_str(),
+                      100 * shares[i].share);
+    }
+    return s;
+}
+
+void MotionWindow::ShowUncertainty(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    SS.ScheduleUncertainty();
+    const auto &u = SS.uncertainty;
+    bool ofThis = (u.group == hg),
+         current = u.valid && !u.finding && ofThis && u.keyGroup == hg && u.key == u.keyNow;
+    Printf(true, "%Ft uncertainty%E  at the pose it's at, as the ± of its dimensions make it");
+    Printf(false, "   %Fd%f%Ll%s  shown in the sketch: each point as ellipses holding "
+                  "50, 90 and 99%% of where it may be; each rigid body where it may be",
+           &ScreenUncHide, u.hidden ? CHECK_FALSE : CHECK_TRUE);
+
+    // The inputs: the axes it drives first, then the rest that have a ±.
+    Printf(true, "   %Ftinputs%E  (each ± as three standard deviations, unless spread "
+                 "evenly; set on the dimension's page)");
+    int listed = 0;
+    for(bool axes : { true, false }) {
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != hg || !c.CanHaveUncertainty() || c.IsActuated() != axes) continue;
+            if(!axes && !c.HasUncertainty()) continue;
+            std::string pm;
+            if(c.uncRepeat > 0) pm += "± " + SS.UncertaintyValueString(c, c.uncRepeat) + " repeat";
+            if(c.uncFixed > 0) {
+                pm += std::string(pm.empty() ? "" : ", ") + "± " +
+                      SS.UncertaintyValueString(c, c.uncFixed) + " fixed";
+            }
+            if(pm.empty()) pm = "(no ±: exact)";
+            if(c.uncUniform && c.HasUncertainty()) pm += ", spread evenly";
+            bool aims = ofThis && std::find(u.aiming.begin(), u.aiming.end(), c.h) != u.aiming.end();
+            std::string name = UncName(c);
+            Printf(false, "%Bp     %Fl%Ll%D%f%h%s%E%s  %s%s %Fg%s%E",
+                   (listed & 1) ? 'd' : 'a', c.h.v, &TextWindow::ScreenSelectConstraint,
+                   &TextWindow::ScreenHoverConstraint, name.c_str(), Pad(name, 24).c_str(),
+                   axes ? "axis  " : "      ", pm.c_str(),
+                   aims ? "(only aims this pose, so isn't an input here)" : "");
+            listed++;
+        }
+    }
+    if(listed == 0) {
+        Printf(false, "     %Fg(none yet: select a dimension, and give it a ± on its page)%E");
+    }
+
+    // What's tracked, each as it's found.
+    Printf(true, "   %Fttracked%E   %Fl%f%Ll[track selected]%E  %Fg(points, lines or "
+                 "curves; a rigid body by any of them)%E",
+           &ScreenUncTrack);
+    for(size_t i = 0; i < g->uncTracked.size(); i++) {
+        hEntity he = g->uncTracked[i];
+        Entity *e = SK.entity.FindByIdNoOops(he);
+        std::string name = !e           ? std::string("(deleted)") :
+                           e->IsPoint() ? "point of " + e->DescriptionString()
+                                        : e->DescriptionString();
+        std::string found;
+        if(current && ofThis) {
+            for(const auto &b : u.bodies) {
+                if(b.tracked != he) continue;
+                found = ssprintf("rigid body: 99%% within %s;  most from %s",
+                                 UncLength(b.reach99).c_str(), UncShares(b.shares).c_str());
+            }
+            for(const auto &p : u.points) {
+                bool of = (p.point == he);
+                if(e && !e->IsPoint()) {
+                    for(int k = 0; k < ConstraintBase::CurvePoints(e); k++) of = of || p.point == e->point[k];
+                }
+                if(!of || p.axes == 0) continue;
+                double k = SolveSpaceUI::UncertaintyRadius(p.axes, 2);
+                std::string axes = UncLength(k * p.axis[0].Magnitude());
+                for(int a = 1; a < p.axes; a++) axes += " × " + UncLength(k * p.axis[a].Magnitude());
+                found += ssprintf("%s99%% within ± %s;  most from %s", found.empty() ? "" : ";  ",
+                                  axes.c_str(), UncShares(p.shares).c_str());
+            }
+        }
+        Printf(false, "%Bp     %s%s  %s  %Fl%Ll%D%f[untrack]%E", (i & 1) ? 'd' : 'a',
+               name.c_str(), Pad(name, 24).c_str(), found.c_str(), (uint32_t)i, &ScreenUncUntrack);
+    }
+    if(g->uncTracked.empty()) {
+        Printf(false, "     %Fg(nothing yet: select a point, or a line of a rigid body, and "
+                      "track it)%E");
+    }
+
+    // And what only measures, with how far it may be off.
+    if(current && ofThis && !u.dims.empty()) {
+        Printf(true, "   %Ftmeasured%E  (± as three standard deviations)");
+        for(size_t i = 0; i < u.dims.size(); i++) {
+            const auto &d = u.dims[i];
+            Constraint *c = SK.constraint.FindByIdNoOops(d.dim);
+            if(!c) continue;
+            std::string name = UncName(*c);
+            Printf(false, "%Bp     %Fl%Ll%D%f%h%s%E%s  %s ± %s  %Fg%s%E", (i & 1) ? 'd' : 'a',
+                   c->h.v, &TextWindow::ScreenSelectConstraint, &TextWindow::ScreenHoverConstraint,
+                   name.c_str(), Pad(name, 24).c_str(),
+                   SS.UncertaintyValueString(*c, d.value).c_str(),
+                   SS.UncertaintyValueString(*c, 3 * d.sigma).c_str(), UncShares(d.shares).c_str());
+        }
+    }
+    if(ofThis && !u.why.empty() && u.keyGroup == hg && u.key == u.keyNow) {
+        Printf(true, "   %Fx%s%E", u.why.c_str());
+    } else if(current && ofThis) {
+        Printf(true, "   %Fg%s%E", ssprintf("(found in %.0f ms, to first order, from %d input%s)",
+                                            u.ms, (int)u.inputs.size(),
+                                            u.inputs.size() == 1 ? "" : "s").c_str());
+    } else {
+        Printf(true, "   %Fg(found once nothing's moving)%E");
+    }
+}
+
+void MotionWindow::ScreenUncTrack(int link, uint32_t v) {
+    SS.TrackSelectedUncertainty();
+}
+
+void MotionWindow::ScreenUncUntrack(int link, uint32_t v) {
+    SS.UntrackUncertainty(SS.GW.activeGroup, (size_t)v);
+}
+
+void MotionWindow::ScreenUncHide(int link, uint32_t v) {
+    SS.uncertainty.hidden = !SS.uncertainty.hidden;
+    SS.ScheduleUncertainty();
+    SS.GW.Invalidate();
+    SS.ScheduleShowMW();
 }
 
 } // namespace SolveSpace

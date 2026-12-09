@@ -247,6 +247,7 @@ hGroup SolveSpaceUI::DuplicateGroup(hGroup hg, const std::string &suffix) {
         linkedStyle[to.Entity(hEntity{ styled.first }).v] = styled.second;
     }
     dg->linkedStyle = linkedStyle;
+    for(hEntity &he : dg->uncTracked) he = to.Entity(he);
 
     if(dg->type == Group::Type::LINKED) ReloadAllLinked(saveFile);
     GW.ClearSelection();

@@ -1647,6 +1647,82 @@ public:
     // its bodies placed by them as they are. False, changing nothing, if it
     // can't be; and in report, what was done, or why not. See flips.cpp.
     bool MirrorMotionSet(hGroup hg, hEntity line, std::string *report);
+
+    // The uncertainty of the active group at the pose it's at, as the ± of
+    // its dimensions make it: of each point tracked, an ellipse, as its
+    // spread's principal semi-axes, each of one standard deviation; of each
+    // rigid body tracked, the ways it most likely goes, each moved and
+    // turned as far as one standard deviation takes it, about a point, for
+    // its outline to be drawn so; and of each dimension that only measures,
+    // a ±. With, of each, how much of it comes from each input. Found when
+    // nothing's moving, and kept till anything it's found from changes. See
+    // uncertainty.cpp.
+    struct UncertaintyShare {
+        hConstraint input;
+        double      share;
+    };
+    struct UncertaintyPoint {
+        hEntity                         point;
+        Vector                          at;
+        Vector                          axis[3];
+        int                             axes;
+        std::vector<UncertaintyShare>   shares;
+    };
+    struct UncertaintyMode {
+        Vector  shift, turn;
+    };
+    struct UncertaintyBody {
+        hEntity                                 tracked;
+        hConstraint                             rigid;
+        std::vector<std::pair<Vector, Vector>>  edges;
+        Vector                                  about;
+        double                                  reach99;
+        std::vector<UncertaintyMode>            modes;
+        std::vector<UncertaintyShare>           shares;
+    };
+    struct UncertaintyDim {
+        hConstraint                     dim;
+        double                          value, sigma;
+        std::vector<UncertaintyShare>   shares;
+    };
+    struct {
+        hGroup                          group;
+        bool                            valid;
+        std::string                     why;
+        std::vector<UncertaintyPoint>   points;
+        std::vector<UncertaintyBody>    bodies;
+        std::vector<UncertaintyDim>     dims;
+        std::vector<hConstraint>        inputs, aiming;
+        double                          ms;
+        // What it was found from; and what the active group's is now, as
+        // found after each change, not each time the sketch is drawn.
+        uint64_t                        key, keyNow;
+        hGroup                          keyGroup;
+        // What was released last, as only aiming the pose without being a
+        // dimension.
+        std::vector<hConstraint>        released;
+        bool                            finding, hidden;
+        // Whether it's shown as the sketch is drawn now, found as that's
+        // begun, for each dimension's label not to find it again.
+        bool                            current;
+        uint64_t                        labelsDrawn;
+        Platform::TimerRef              timer;
+    } uncertainty;
+    bool FindUncertainty(hGroup hg);
+    // How many standard deviations out an ellipse, of so many axes, holds
+    // 50, 90 or 99% of where it may be: level 0, 1 or 2.
+    static double UncertaintyRadius(int axes, int level);
+    bool UncertaintyWanted(hGroup hg);
+    uint64_t UncertaintyKey(hGroup hg);
+    bool UncertaintyShown();
+    void ScheduleUncertainty();
+    void UpdateUncertainty();
+    bool SetConstraintUncertainty(hConstraint hc, bool fixed, const std::string &typed);
+    void ToggleConstraintUncUniform(hConstraint hc);
+    void ToggleConstraintActuated(hConstraint hc);
+    bool TrackSelectedUncertainty();
+    void UntrackUncertainty(hGroup hg, size_t index);
+    std::string UncertaintyValueString(const Constraint &c, double v);
     // A dimension that measures, or is held, at a pose of the active group,
     // given the value want: what drives the pose changed as little as it can
     // be for it, counted in steps of the spinners, or as nearly as it can be,

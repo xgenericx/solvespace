@@ -530,7 +530,7 @@ void SolveSpaceUI::SaveMotionSets(FILE *f) {
 // Each group's own, after everything they're of; and its pins.
 void SolveSpaceUI::SavePoseConfigs(FILE *f) {
     for(const Group &g : SK.group) {
-        bool any = !g.posePins.empty() || !g.linkedStyle.empty();
+        bool any = !g.posePins.empty() || !g.linkedStyle.empty() || !g.uncTracked.empty();
         for(int i = 0; i < Group::MAX_POSES; i++) any = any || !g.poseConfig[i].empty();
         if(!any) continue;
         fprintf(f, "PoseConfig.group=%08x\n", g.h.v);
@@ -543,6 +543,7 @@ void SolveSpaceUI::SavePoseConfigs(FILE *f) {
         for(const auto &styled : g.linkedStyle) {
             fprintf(f, "PoseConfig.linkedStyle=%08x %08x\n", styled.first, styled.second);
         }
+        for(hEntity he : g.uncTracked) fprintf(f, "PoseConfig.uncTracked=%08x\n", he.v);
         fprintf(f, "\n");
     }
 }
@@ -573,6 +574,12 @@ bool SolveSpaceUI::LoadPoseConfigLine(const char *line, bool *unknown) {
         unsigned he = 0, hs = 0;
         if(!g || sscanf(val, "%x %x", &he, &hs) != 2) return false;
         g->linkedStyle[he] = hs;
+        return true;
+    } else if(key == "PoseConfig.uncTracked") {
+        Group *g = SK.group.FindByIdNoOops(loadingConfigGroup);
+        unsigned he = 0;
+        if(!g || sscanf(val, "%x", &he) != 1) return false;
+        g->uncTracked.push_back(hEntity{ he });
         return true;
     }
     *unknown = true;

@@ -1427,6 +1427,101 @@ void GraphicsWindow::DrawPosePins(Canvas *canvas) {
     }
 }
 
+// The uncertainty of what's tracked in the active group, as found where it is
+// now: each point as ellipses holding 50, 90 and 99% of where it may be; each
+// rigid body drawn where it'd be at 99%, each way it most likely goes, either
+// side. A spread too small to see at this scale is drawn larger, saying so.
+void GraphicsWindow::DrawUncertainty(Canvas *canvas) {
+    const auto &u = SS.uncertainty;
+    if(!u.current || (u.points.empty() && u.bodies.empty())) return;
+    const Camera &camera = canvas->GetCamera();
+    // Each way a body goes is a spread along a line, of its own.
+    const double ALONG99 = SolveSpaceUI::UncertaintyRadius(1, 2);
+    double biggest = 0;
+    for(const auto &p : u.points) {
+        if(p.axes > 0) {
+            biggest = std::max(biggest, SolveSpaceUI::UncertaintyRadius(p.axes, 2) *
+                                            p.axis[0].Magnitude());
+        }
+    }
+    for(const auto &b : u.bodies) biggest = std::max(biggest, b.reach99);
+    // As much larger as it takes for the largest to be seen, a round number
+    // of times.
+    double magnify = 1;
+    const double SEEN_PX = 24;
+    if(biggest > 0 && biggest * camera.scale < SEEN_PX) {
+        double need = SEEN_PX / (biggest * camera.scale);
+        double decade = pow(10, floor(log10(need)));
+        for(double m : { 1.0, 2.0, 5.0, 10.0 }) {
+            if(m * decade >= need) {
+                magnify = m * decade;
+                break;
+            }
+        }
+    }
+    std::string larger = (magnify > 1) ? ssprintf(", shown %gx", magnify) : std::string();
+    RgbaColor blue = RgbaColor::FromFloat(0.35f, 0.75f, 1.0f);
+    auto strokeOf = [&](uint8_t alpha, double width) {
+        Canvas::Stroke stroke = {};
+        stroke.layer = Canvas::Layer::FRONT;
+        stroke.zIndex = 5;
+        stroke.unit = Canvas::Unit::PX;
+        stroke.width = width;
+        stroke.color = blue.WithAlpha(alpha);
+        return canvas->GetStroke(stroke);
+    };
+    double h = Style::DefaultTextHeight() / camera.scale;
+    auto label = [&](const std::string &text, Vector at, Canvas::hStroke hcs) {
+        Vector to = at.Plus(camera.projRight.ScaledBy(6 / camera.scale));
+        canvas->DrawVectorText(text, h, to, camera.projRight, camera.projUp, hcs);
+    };
+    const int SIDES = 48;
+    auto ellipse = [&](Vector c, Vector a, Vector b, Canvas::hStroke hcs) {
+        for(int j = 0; j < SIDES; j++) {
+            double s = 2 * PI * j / SIDES, t = 2 * PI * (j + 1) / SIDES;
+            canvas->DrawLine(c.Plus(a.ScaledBy(cos(s))).Plus(b.ScaledBy(sin(s))),
+                             c.Plus(a.ScaledBy(cos(t))).Plus(b.ScaledBy(sin(t))), hcs);
+        }
+    };
+    const uint8_t ALPHA[3] = { 255, 170, 110 };
+    for(const auto &p : u.points) {
+        if(p.axes == 0) continue;
+        for(int i = 0; i < 3; i++) {
+            double k = SolveSpaceUI::UncertaintyRadius(p.axes, i) * magnify;
+            Canvas::hStroke hcs = strokeOf(ALPHA[i], 1.5);
+            Vector a = p.axis[0].ScaledBy(k);
+            if(p.axes == 1) {
+                canvas->DrawLine(p.at.Minus(a), p.at.Plus(a), hcs);
+                continue;
+            }
+            Vector b = p.axis[1].ScaledBy(k);
+            ellipse(p.at, a, b, hcs);
+            if(p.axes >= 3) {
+                Vector c = p.axis[2].ScaledBy(k);
+                ellipse(p.at, a, c, hcs);
+                ellipse(p.at, b, c, hcs);
+            }
+        }
+        double k = SolveSpaceUI::UncertaintyRadius(p.axes, 2) * magnify;
+        Vector edge = p.at.Plus(camera.projRight.ScaledBy(
+            std::max(p.axis[0].Magnitude(), p.axes > 1 ? p.axis[1].Magnitude() : 0) * k));
+        label("99%" + larger, edge, strokeOf(255, 1.5));
+    }
+    for(const auto &b : u.bodies) {
+        Canvas::hStroke hcs = strokeOf(140, 1.0);
+        for(const auto &m : b.modes) {
+            for(double side : { -1.0, 1.0 }) {
+                double k = side * ALONG99 * magnify;
+                auto moved = [&](Vector p) {
+                    return p.Plus(m.shift.Plus(m.turn.Cross(p.Minus(b.about))).ScaledBy(k));
+                };
+                for(const auto &e : b.edges) canvas->DrawLine(moved(e.first), moved(e.second), hcs);
+            }
+        }
+        label("99%, each way" + larger, b.about, strokeOf(255, 1.5));
+    }
+}
+
 // Of a closed polyline in a workplane, as far out as r, or in, for r less
 // than none: round its corners going out, and where it turns in, the lines
 // either side meeting. Of points on the plane through o across u and v.
@@ -1846,6 +1941,18 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // we have to get called to paint ourselves. If the sketch is screwed
     // up, then we could trigger an oops trying to draw.
     if(!SS.allConsistent) return;
+    // The uncertainty found, shown only as the sketch is drawn here, and its
+    // dimensions' labels drawn again if that's changed what they say.
+    auto &u = SS.uncertainty;
+    u.current = SS.UncertaintyShown();
+    uint64_t labels = u.current ? u.key : 0;
+    if(labels != u.labelsDrawn) {
+        u.labelsDrawn = labels;
+        persistentDirty = true;
+    }
+    struct NotAfter {
+        ~NotAfter() { SS.uncertainty.current = false; }
+    } notAfter;
 
     if(showSnapGrid) DrawSnapGrid(canvas);
 
@@ -1935,6 +2042,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     // between two sweeps at the mouse, with how much it is.
     DrawOverlays(canvas, /*cached=*/false);
     DrawPosePins(canvas);
+    DrawUncertainty(canvas);
     // And the obstacles, as obstacles, and the push brush.
     DrawObstacles(canvas);
     DrawClearances(canvas);

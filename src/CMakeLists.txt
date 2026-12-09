@@ -168,6 +168,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         flips.cpp
         jog.cpp
         duplicate.cpp
+        uncertainty.cpp
         drivers.cpp
         motiontabs.cpp
         motionsets.cpp

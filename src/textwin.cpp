@@ -607,7 +607,9 @@ void TextWindow::Show() {
         // that it's for is what's selected.
         bool aliasOfSelected = (edit.meaning == Edit::CONSTRAINT_ALIAS ||
                                 edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
-                                edit.meaning == Edit::CONSTRAINT_LIMIT_MAX) &&
+                                edit.meaning == Edit::CONSTRAINT_LIMIT_MAX ||
+                                edit.meaning == Edit::CONSTRAINT_UNC_REPEAT ||
+                                edit.meaning == Edit::CONSTRAINT_UNC_FIXED) &&
                                gs.n == 0 && gs.constraints == 1 &&
                                gs.constraint[0] == edit.constraint;
         if(edit.meaning != Edit::TTF_TEXT && !aliasOfSelected) {
@@ -618,7 +620,9 @@ void TextWindow::Show() {
     } else {
         if(edit.meaning == Edit::TTF_TEXT || edit.meaning == Edit::CONSTRAINT_ALIAS ||
            edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
-           edit.meaning == Edit::CONSTRAINT_LIMIT_MAX) {
+           edit.meaning == Edit::CONSTRAINT_LIMIT_MAX ||
+           edit.meaning == Edit::CONSTRAINT_UNC_REPEAT ||
+           edit.meaning == Edit::CONSTRAINT_UNC_FIXED) {
             HideEditControl();
         }
         ShowHeader(true);
