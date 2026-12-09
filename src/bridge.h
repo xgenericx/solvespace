@@ -165,6 +165,13 @@ extern const Actions propertyActions, motionActions;
 // and the meanings, by name. In bridgeactions.cpp.
 bool VerbEdit(const Args &args, std::string *result, std::string *why);
 
+// links
+// What a link does, named from the function it calls and what it's done to,
+// as activate-group:2; and every function's name, in the order ui.h declares
+// them. In bridgelinks.cpp.
+std::string LinkId(int link, uint32_t data, TextGridWindow::LinkFunction *f);
+std::vector<std::string> LinkNames();
+
 }
 }
 

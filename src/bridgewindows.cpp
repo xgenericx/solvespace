@@ -46,15 +46,18 @@ std::string Trimmed(const std::string &s) {
     return (a == std::string::npos) ? "" : s.substr(a, b - a + 1);
 }
 
-// A link, as it's shown: a run of the cells of a row that do the same.
+// A link, as it's shown: a run of the cells of a row that do the same; the
+// nth with its text, and what it does, as LinkId names it, with #<n> after it
+// for the nth that does the same, from the 2nd on.
 struct Link {
     int         row, col, end, n;
     std::string text;
+    std::string id;
 };
 
 std::vector<Link> LinksOf(TextGridWindow *w) {
     std::vector<Link> links;
-    std::map<std::string, int> seen;
+    std::map<std::string, int> seen, done;
     for(int r = 0; r < w->rows && r < TextGridWindow::MAX_ROWS; r++) {
         int c = 0;
         while(c < TextGridWindow::MAX_COLS) {
@@ -69,7 +72,12 @@ std::vector<Link> LinksOf(TextGridWindow *w) {
                 end++;
             }
             std::string text = Trimmed(TextOf(w, r, c, end));
-            if(!text.empty()) links.push_back({ r, c, end, ++seen[text], text });
+            if(!text.empty()) {
+                std::string id = LinkId(m.link, m.data, m.f);
+                int n = ++done[id];
+                if(n > 1) id += ssprintf("#%d", n);
+                links.push_back({ r, c, end, ++seen[text], text, id });
+            }
             c = end;
         }
     }
@@ -90,6 +98,7 @@ std::string Window(const std::string &name) {
         links.push_back(Object()
             .Add("row", Number(l.row)).Add("col", Number(l.col))
             .Add("text", Quote(l.text)).Add("n", Number(l.n))
+            .Add("id", Quote(l.id))
             .Done());
     }
     std::string edit = "null";
@@ -138,7 +147,37 @@ bool VerbTextWindow(const Args &args, std::string *result, std::string *why) {
     return true;
 }
 
-// The link a tool means, in the window it names: <text> [<n>], or
+// What a link's id says it does, without what to: activate-group, of
+// activate-group:2.
+static std::string IdName(const std::string &id) {
+    return id.substr(0, id.find_first_of(".:#"));
+}
+
+// The ids of the links that are nearest one that isn't there: those that do
+// the same, to something else; or else those named with the first word of
+// its name.
+static std::string NearIds(const std::vector<Link> &links, const std::string &id) {
+    std::string name = IdName(id);
+    std::string word = name.substr(0, name.find('-'));
+    std::vector<std::string> near;
+    for(bool same : { true, false }) {
+        for(const Link &l : links) {
+            std::string other = IdName(l.id);
+            if(same ? (other == name)
+                    : (!word.empty() && ("-" + other + "-").find("-" + word + "-") !=
+                                            std::string::npos)) {
+                near.push_back(l.id);
+            }
+        }
+        if(!near.empty()) break;
+    }
+    std::string said;
+    for(size_t i = 0; i < near.size() && i < 10; i++) said += (i ? ", " : "") + near[i];
+    if(near.size() > 10) said += ssprintf(", and %d more", (int)near.size() - 10);
+    return said;
+}
+
+// The link a tool means, in the window it names: <text> [<n>], id:<id>, or
 // @<row>:<col>.
 static bool LinkArg(const Args &args, const char *usage, std::string *name, Link *found,
                     std::string *why) {
@@ -156,6 +195,22 @@ static bool LinkArg(const Args &args, const char *usage, std::string *name, Link
             }
         }
         *why = ssprintf("there's no link at row %d, column %d", row, col);
+        return false;
+    }
+    if(args[1].compare(0, 3, "id:") == 0) {
+        std::string id = args[1].substr(3);
+        if(args.size() > 2) {
+            *why = usage;
+            return false;
+        }
+        for(const Link &l : links) {
+            if(l.id != id) continue;
+            *found = l;
+            return true;
+        }
+        std::string near = NearIds(links, id);
+        *why = "there's no link id:" + id + " in the " + *name + " window; " +
+               (near.empty() ? "see textwindow" : "there's " + near);
         return false;
     }
     int n = (args.size() > 2) ? atoi(args[2].c_str()) : 1;
@@ -179,7 +234,8 @@ static bool LinkArg(const Args &args, const char *usage, std::string *name, Link
 bool VerbClick(const Args &args, std::string *result, std::string *why) {
     std::string name;
     Link clicked = {};
-    if(!LinkArg(args, "click <window> <text> [<n>], or click <window> @<row>:<col>",
+    if(!LinkArg(args, "click <window> <text> [<n>], click <window> id:<id>, or "
+                "click <window> @<row>:<col>",
                 &name, &clicked, why)) {
         return false;
     }
@@ -199,6 +255,7 @@ bool VerbClick(const Args &args, std::string *result, std::string *why) {
     *result = Object()
         .Add("clicked", Object()
             .Add("text", Quote(clicked.text)).Add("n", Number(clicked.n))
+            .Add("id", Quote(clicked.id))
             .Add("row", Number(clicked.row)).Add("col", Number(clicked.col))
             .Done())
         .Add("textwindow", Window(name))
@@ -332,7 +389,8 @@ bool VerbAnswerNext(const Args &args, std::string *result, std::string *why) {
 bool VerbHover(const Args &args, std::string *result, std::string *why) {
     std::string name;
     Link hovered = {};
-    if(!LinkArg(args, "hover <window> <text> [<n>], or hover <window> @<row>:<col>",
+    if(!LinkArg(args, "hover <window> <text> [<n>], hover <window> id:<id>, or "
+                "hover <window> @<row>:<col>",
                 &name, &hovered, why)) {
         return false;
     }
@@ -361,6 +419,7 @@ bool VerbHover(const Args &args, std::string *result, std::string *why) {
     *result = Object()
         .Add("hovered", Object()
             .Add("text", Quote(hovered.text)).Add("n", Number(hovered.n))
+            .Add("id", Quote(hovered.id))
             .Add("row", Number(hovered.row)).Add("col", Number(hovered.col))
             .Done())
         .Add("hover", Item(SS.GW.hover))
