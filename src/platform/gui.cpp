@@ -19,11 +19,11 @@ DialogsForTool dialogsForTool;
 namespace {
 class MessageDialogForTool final : public MessageDialog {
 public:
-    std::string           message, description;
+    std::string           title, message, description;
     std::vector<Response> offered;
 
     void SetType(Type type) override {}
-    void SetTitle(std::string title) override {}
+    void SetTitle(std::string t) override { title = t; }
     void SetMessage(std::string m) override { message = m; }
     void SetDescription(std::string d) override { description = d; }
     void AddButton(std::string label, Response response, bool isDefault) override {
@@ -57,6 +57,11 @@ public:
         std::string text = message;
         if(!description.empty()) text += " " + description;
         dialogsForTool.said.push_back("dialog: " + text + " -> " + names[(int)r]);
+        // By its title, as one of its own has, or else by what it says.
+        std::string english = Untranslated(title);
+        bool own = !title.empty() && english != "Error" && english != "Message" &&
+                   english != "Question" && english != "Warning";
+        dialogsForTool.codes.push_back(MessageCode(own ? english : Untranslated(message)));
         return r;
     }
 };
@@ -84,9 +89,11 @@ public:
             path = Path::From(it->substr(5));
             answers.erase(it);
             dialogsForTool.said.push_back(what + " -> " + path.raw);
+            dialogsForTool.codes.push_back("choose-a-file");
             return true;
         }
         dialogsForTool.said.push_back(what + " -> cancel");
+        dialogsForTool.codes.push_back("choose-a-file");
         return false;
     }
 };

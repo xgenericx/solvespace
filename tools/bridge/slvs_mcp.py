@@ -40,9 +40,16 @@ running on this computer, usually the one the user has open.
 from solvespace_state to see what's open.
 - Changes you make (selecting, menu commands, dimension values, dragging points) are \
 made as the user would make them, and each can be undone by the user with Edit -> Undo.
+- Prefer actions: solvespace_actions lists, by name, what the Property Browser's and the \
+motion window's edit boxes and links do, and solvespace_act does one at once (e.g. \
+rename-group with args ["g:2", "arm"]): direct, checked as the user's typing would be, \
+and not dependent on what the screen shows. For an edit box with no action yet \
+(edit:<meaning> in the list), solvespace_edit. Click and type only for what has neither.
 - The Property Browser and the motion window can be used as the user uses them: \
 solvespace_textwindow shows one, with its clickable links; solvespace_click_link clicks \
-one (teach pose, edit, toggles, group settings, tabs); if that opens an edit box, \
+one (teach pose, edit, toggles, group settings, tabs), best by its id from \
+solvespace_textwindow's links (as activate-group:2: what it does, the same whatever the \
+language or layout), rather than its text; if that opens an edit box, \
 solvespace_type types into it. A question a click would ask is cancelled unless \
 solvespace_answer_next comes just before it. solvespace_home starts from nothing selected \
 and the windows at their first screens. solvespace_tips, solvespace_hover_link, \
@@ -66,12 +73,17 @@ the sketch, the view or what the Property Browser shows (or the time is up), and
 what changed; call it again to keep following.
 - Big sketches: solvespace_count counts entities, constraints or requests without \
 listing them; solvespace_list pages with limit and offset.
+- What SolveSpace says (errors, messages, questions) comes with a code, as \
+"<code>: <text>", e.g. bad-selection-for-horizontal-vertical-constraint; a failed call's \
+text starts with its code. Codes are stable across languages: go by the code, not the \
+words.
 - For anything risky or many-stepped, work in a sandbox first: solvespace_sandbox_new \
 copies what's open into a SolveSpace with no window, of the same window size and view; \
 pass its name as `target` to the other tools; check the result (solvespace_state, \
 solvespace_screenshot); then solvespace_sandbox_apply replays what you did onto the user's \
-sketch as one undoable step. That includes clicks on links (replayed by their text and n), \
-typing, answers, the mouse and keys, context-menu choices, scrubs and icon clicks; both \
+sketch as one undoable step. That includes actions (act and edit), clicks on links \
+(replayed by their id, or by their text and n where SolveSpace gives no id), typing, \
+answers, the mouse and keys, context-menu choices, scrubs and icon clicks; both \
 start from home, so links are found the same in each. A sandbox has no timers running \
 between calls: after something that plays out over time (playing poses, a walk through \
 the moves, a drag), call solvespace_settle before checking the result.
@@ -90,17 +102,23 @@ HANDLES_PROP = {
 
 
 class Ctx:
-    """Per tool call: the messages SolveSpace captured along the way."""
+    """Per tool call: the messages SolveSpace captured along the way, and their
+    codes (one for each, None for one without)."""
 
     def __init__(self) -> None:
         self.messages: list[str] = []
+        self.codes: list[str | None] = []
+
+    def heard(self, messages: list[str], codes: list[Any] | None = None) -> None:
+        self.messages += messages
+        self.codes += sb.aligned_codes(codes, len(messages))
 
     def call(self, args: dict, verb: str, *params: Any) -> Any:
         with sb.connect(args.get("target") or "live") as conn:
-            try:
-                return conn.call(verb, *params)
-            finally:
-                self.messages += conn.last_messages
+            # A failure's messages are the error's, which call_tool adds.
+            result = conn.call(verb, *params)
+            self.heard(conn.last_messages, conn.last_codes)
+            return result
 
 
 class ToolInputError(Exception):
@@ -117,7 +135,10 @@ TOOLS: dict[str, dict] = {}
 
 
 def tool(name: str, description: str, properties: dict | None = None,
-         required: tuple[str, ...] = (), target: bool = True) -> Callable:
+         required: tuple[str, ...] = (), target: bool = True,
+         may_be_empty: tuple[str, ...] = ()) -> Callable:
+    """`may_be_empty`: those of `required` that may be "" (a value typed as
+    nothing, say), though not left out."""
     props = dict(properties or {})
     if target:
         props["target"] = TARGET_PROP
@@ -127,7 +148,7 @@ def tool(name: str, description: str, properties: dict | None = None,
         if required:
             schema["required"] = list(required)
         TOOLS[name] = {"name": name, "description": description, "inputSchema": schema,
-                       "handler": fn, "required": required}
+                       "handler": fn, "required": required, "may_be_empty": may_be_empty}
         return fn
     return register
 
@@ -247,9 +268,11 @@ def _window(args: dict) -> str:
       "The Property Browser (window property, the default) or the motion window (window "
       "motion), as the user sees it: {window, rows, links, edit}. rows are its lines of "
       "text, check boxes as [ ] / [x], radio buttons as ( ) / (o); links are what can be "
-      "clicked, each {row, col, text, n} (n: which of the links with that text, from the "
-      "top, counting from 1), for solvespace_click_link; edit is {row, col, value} while "
-      "an edit box is open there (type into it with solvespace_type), else null.",
+      "clicked, each {row, col, text, n, id} (n: which of the links with that text, from "
+      "the top, counting from 1; id: what clicking it does, and to what, as "
+      "activate-group:2, which doesn't change with the language, the layout or the "
+      "link's text), for solvespace_click_link, best by id; edit is {row, col, value} "
+      "while an edit box is open there (type into it with solvespace_type), else null.",
       {"window": WINDOW_PROP})
 def _textwindow(args: dict, ctx: Ctx) -> Any:
     if args.get("window"):
@@ -386,17 +409,34 @@ def _int(args: dict, key: str, minimum: int = 0) -> int:
     return int(v)
 
 
+LINK_ID_PROP = {
+    "type": "string",
+    "description": ("The link's id, as in links[].id (e.g. activate-group:2): what it does, "
+                    "which doesn't change with the language or the layout. Preferred over "
+                    "text."),
+}
+
+
+def _link_id(args: dict) -> str:
+    """`id:<id>`, as click and hover take it (an id given as id:<id> already is kept)."""
+    v = _str(args, "id")
+    return v if v.startswith("id:") else "id:" + v
+
+
 @tool("solvespace_click_link",
       "Click a link in the Property Browser (window property, the default) or the motion "
       "window (window motion), as the user would: teach pose, edit, check boxes and other "
-      "toggles, a group's settings, tabs, and so on. Give the link's text (and n, which of "
-      "the links with that text, from the top, default 1), or its row and col, as "
-      "solvespace_textwindow lists them. Answers what was clicked, {text, n, row, col}, "
-      "and the window as it is afterwards. If the click opens an edit box (the window's "
-      "edit isn't null), follow with solvespace_type. A question the click would ask is "
-      "cancelled and reported in the messages, unless solvespace_answer_next was called "
-      "just before.",
+      "toggles, a group's settings, tabs, and so on. If solvespace_actions has an action "
+      "for what you mean, use solvespace_act instead. Give the link's id (best: it "
+      "doesn't change with the language or the layout), or its text (and n, which of the "
+      "links with that text, from the top, default 1), or its row and col, as "
+      "solvespace_textwindow lists them. Answers what was clicked, {text, n, row, col, "
+      "id}, and the window as it is afterwards. If the click opens an edit box (the "
+      "window's edit isn't null), follow with solvespace_type. A question the click would "
+      "ask is cancelled and reported in the messages, unless solvespace_answer_next was "
+      "called just before.",
       {"window": WINDOW_PROP,
+       "id": LINK_ID_PROP,
        "text": {"type": "string", "description": "The link's text, as in links[].text."},
        "n": {"type": "integer", "minimum": 1, "default": 1,
              "description": "Which of the links with that text, from the top."},
@@ -404,17 +444,20 @@ def _int(args: dict, key: str, minimum: int = 0) -> int:
        "col": {"type": "integer", "minimum": 0}})
 def _click_link(args: dict, ctx: Ctx) -> Any:
     window = _window(args)
+    has_id = args.get("id") not in (None, "")
     has_text = args.get("text") not in (None, "")
     has_pos = args.get("row") is not None or args.get("col") is not None
-    if has_text == has_pos:
-        raise ToolInputError("give either text (and optionally n), or row and col")
+    if has_id + has_text + has_pos != 1:
+        raise ToolInputError("give one of: id; text (and optionally n); or row and col")
+    if args.get("n") is not None and not has_text:
+        raise ToolInputError("n goes with text, not with id or row and col")
+    if has_id:
+        return ctx.call(args, "click", window, _link_id(args))
     if has_text:
         params: list[Any] = [_str(args, "text")]
         if args.get("n") is not None:
             params.append(_int(args, "n", 1))
         return ctx.call(args, "click", window, *params)
-    if args.get("n") is not None:
-        raise ToolInputError("n goes with text, not with row and col")
     return ctx.call(args, "click", window,
                     "@%d:%d" % (_int(args, "row"), _int(args, "col")))
 
@@ -500,14 +543,24 @@ def _tips(args: dict, ctx: Ctx) -> Any:
 @tool("solvespace_hover_link",
       "Put the mouse over a link in the Property Browser (window property, the default) or "
       "the motion window, without clicking, as the user would: what it points at is "
-      "hovered (highlighted) in the sketch. Give its text, and n (which of the links with "
-      "that text, from the top, default 1), as solvespace_textwindow lists them.",
+      "hovered (highlighted) in the sketch. Give its id (best), or its text and n (which "
+      "of the links with that text, from the top, default 1), as solvespace_textwindow "
+      "lists them.",
       {"window": WINDOW_PROP,
+       "id": LINK_ID_PROP,
        "text": {"type": "string", "description": "The link's text, as in links[].text."},
-       "n": {"type": "integer", "minimum": 1, "default": 1}},
-      required=("text",))
+       "n": {"type": "integer", "minimum": 1, "default": 1}})
 def _hover_link(args: dict, ctx: Ctx) -> Any:
-    params: list[Any] = [_window(args), _str(args, "text")]
+    window = _window(args)
+    has_id = args.get("id") not in (None, "")
+    has_text = args.get("text") not in (None, "")
+    if has_id == has_text:
+        raise ToolInputError("give either id, or text (and optionally n)")
+    if has_id:
+        if args.get("n") is not None:
+            raise ToolInputError("n goes with text, not with id")
+        return ctx.call(args, "hover", window, _link_id(args))
+    params: list[Any] = [window, _str(args, "text")]
     if args.get("n") is not None:
         params.append(_int(args, "n", 1))
     return ctx.call(args, "hover", *params)
@@ -540,6 +593,93 @@ def _scrub(args: dict, ctx: Ctx) -> Any:
     if not _is_num(t) or t < 0:
         raise ToolInputError("seconds must be a number >= 0")
     return ctx.call(args, "scrub", sb.format_arg(float(t)))
+
+
+# --- actions: what the edit boxes and links do, by name ---------------------------
+
+def _arg_text(v: Any, what: str) -> str:
+    """One argument of act or edit, as a string: strings as they are, numbers
+    written out (a float in fixed notation)."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, int) and not isinstance(v, bool):
+        return str(v)
+    if isinstance(v, float):
+        return sb.format_arg(v)
+    raise ToolInputError("%s must be strings (handles as kind:hex, values as text), "
+                         "not %r" % (what, v))
+
+
+@tool("solvespace_actions",
+      "Every action: what the Property Browser's and the motion window's edit boxes and "
+      "links do, done at once by name, [{name, params, about}], params saying what it "
+      "takes (as g:<group> <text>). Prefer an action, with solvespace_act, over clicking "
+      "links and typing whenever there's one for what you mean: it's direct, it's checked "
+      "as the user's typing would be, and it doesn't depend on what the screen shows. "
+      "Names edit:<meaning> are edit boxes with no action of their own: use "
+      "solvespace_edit with that meaning.")
+def _actions(args: dict, ctx: Ctx) -> Any:
+    return ctx.call(args, "actions")
+
+
+@tool("solvespace_act",
+      "Do an action by name (from solvespace_actions), with its arguments in the order its "
+      "params give them: handles as kind:hex (g:2, c:1f), values as strings, e.g. name "
+      "rename-group, args [\"g:2\", \"arm\"]. Checked as the user's typing would be; "
+      "undoable; answers what it did it to, described as solvespace_describe would. "
+      "Recorded and replayed in a sandbox.",
+      {"name": {"type": "string", "description": "The action's name, as solvespace_actions "
+                                                 "lists it."},
+       "args": {"type": "array", "items": {"type": "string"},
+                "description": "Its arguments, in order: handles as kind:hex, values as "
+                               "strings (each one argument, spaces and all)."}},
+      required=("name",))
+def _act(args: dict, ctx: Ctx) -> Any:
+    name = _str(args, "name")
+    rest = args.get("args")
+    if rest is None:
+        rest = []
+    elif isinstance(rest, str):
+        rest = [rest]
+    if not isinstance(rest, list):
+        raise ToolInputError("args must be a list of strings")
+    params = [_arg_text(a, "args") for a in rest]
+    if name.startswith("edit:"):  # listed by actions, but done by edit
+        if not name[5:]:
+            raise ToolInputError("edit: needs a meaning after it")
+        return ctx.call(args, "edit", name[5:], *params)
+    return ctx.call(args, "act", name, *params)
+
+
+@tool("solvespace_edit",
+      "For an edit box that has no action of its own (solvespace_actions lists them as "
+      "edit:<meaning>): give the value as that edit box, opened for those handles (and "
+      "the i-th of them, for a box that's one of several, like a joint of a pose), would "
+      "take it, checked as the user's typing would be; undoable. Prefer solvespace_act "
+      "where there's an action. Recorded and replayed in a sandbox.",
+      {"meaning": {"type": "string",
+                   "description": "As solvespace_actions lists it, after edit: (either form "
+                                  "is taken)."},
+       "handles": {"type": "array", "items": {"type": "string"},
+                   "description": "What the box is opened for: handles like g:2, c:1f."},
+       "i": {"type": "integer", "minimum": 0,
+             "description": "Which of several boxes for the same, where there are several."},
+       "value": {"type": "string", "description": "What's typed into it, as text."}},
+      required=("meaning", "value"), may_be_empty=("value",))
+def _edit(args: dict, ctx: Ctx) -> Any:
+    meaning = _str(args, "meaning")
+    if meaning.startswith("edit:"):
+        meaning = meaning[5:]
+    if not meaning:
+        raise ToolInputError("meaning must be a non-empty string")
+    params: list[Any] = [meaning]
+    hs = args.get("handles")
+    if hs not in (None, []):
+        params += _handles(args)
+    if args.get("i") is not None:
+        params += ["i", _int(args, "i", 0)]
+    params.append(_arg_text(args.get("value"), "value"))
+    return ctx.call(args, "edit", *params)
 
 
 # --- the mouse and the keys, over the sketch -----------------------------------
@@ -765,7 +905,7 @@ def _sandbox_new(args: dict, ctx: Ctx) -> Any:
 def _sandbox_apply(args: dict, ctx: Ctx) -> Any:
     result = sb.sandbox_apply(_str(args, "name"), force=bool(args.get("force")),
                               live=args.get("target") or None)
-    ctx.messages += result.pop("messages", [])
+    ctx.heard(result.pop("messages", []), result.pop("codes", None))
     return result
 
 
@@ -810,15 +950,17 @@ def call_tool(name: str, args: dict) -> dict:
         raise RpcError(-32602, "arguments must be an object")
     ctx = Ctx()
     try:
-        missing = [k for k in spec["required"] if args.get(k) in (None, "", [])]
+        missing = [k for k in spec["required"]
+                   if args.get(k) is None or
+                   (args.get(k) in ("", []) and k not in spec["may_be_empty"])]
         if missing:
             raise ToolInputError("missing: " + ", ".join(missing))
         out = spec["handler"](args, ctx)
         content = list(out) if isinstance(out, Content) else [_text(out)]
         is_error = False
     except sb.BridgeError as e:
-        content = [_text(e.error)]
-        ctx.messages += e.messages
+        content = [_text(e.coded_error)]  # starts with its code, if it has one
+        ctx.heard(e.messages, e.codes)
         is_error = True
     except ToolInputError as e:
         content = [_text("bad arguments: %s" % e)]
@@ -828,7 +970,8 @@ def call_tool(name: str, args: dict) -> dict:
         content = [_text("%s: %s" % (type(e).__name__, e))]
         is_error = True
     if ctx.messages:
-        content.append(_text("SolveSpace said:\n" + "\n".join(ctx.messages)))
+        content.append(_text("SolveSpace said:\n" +
+                             "\n".join(sb.coded_lines(ctx.messages, ctx.codes))))
     result: dict[str, Any] = {"content": content}
     if is_error:
         result["isError"] = True

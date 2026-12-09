@@ -55,6 +55,13 @@ const std::string &Translate(const char *msgid);
 const std::string &Translate(const char *msgctxt, const char *msgid);
 const std::string &TranslatePlural(const char *msgid, unsigned n);
 const std::string &TranslatePlural(const char *msgctxt, const char *msgid, unsigned n);
+// A message as it was in English, before it was translated; or as it is, if it
+// wasn't translated, or isn't known.
+std::string Untranslated(const std::string &text);
+// A message by a name that doesn't change with the language: its first
+// sentence, in English, in short, as bad-selection-for-horizontal-vertical-
+// constraint.
+std::string MessageCode(const std::string &english);
 
 inline const char *N_(const char *msgid) {
     return msgid;

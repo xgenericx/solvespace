@@ -242,5 +242,8 @@ TEST_CASE(the_motion_scrubbed_and_its_tips) {
     // Not on the other tabs, where there are no plots.
     SS.MW.tab = MotionWindow::TAB_DESIGN;
     SS.MW.Show();
-    CHECK_TRUE(Has(SS.bridge.Answer("6 scrub 1"), "no timing plots"));
+    std::string onDesign = SS.bridge.Answer("6 scrub 1");
+    // The tab put back, for the tests after this one.
+    SS.MW.tab = MotionWindow::TAB_TIMING;
+    CHECK_TRUE(Has(onDesign, "no timing plots"));
 }

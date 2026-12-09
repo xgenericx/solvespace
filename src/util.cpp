@@ -126,7 +126,8 @@ static void MessageBox(const char *fmt, va_list va, bool error,
     vsnprintf(&text[0], size + 1, fmt, va);
 
     // Asked for by a tool, through the bridge: answered with it, instead.
-    if(SS.bridge.Capture(text, error)) {
+    // By what it says before what's put into it, in English, as its code.
+    if(SS.bridge.Capture(text, error, MessageCode(Untranslated(fmt)))) {
         if(onDismiss) {
             onDismiss();
         }

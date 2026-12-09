@@ -421,6 +421,8 @@ struct DialogsForTool {
     // "ok" or "cancel", for a message; or "file:" and a path, for a file.
     std::vector<std::string> answers;
     std::vector<std::string> said;
+    // Each of what's said, by a name that doesn't change with the language.
+    std::vector<std::string> codes;
     // A menu that pops up, as the right button opens one, isn't shown
     // either: its items are kept, as they'd be shown, each submenu's after
     // it, one deeper; and the item labelled as choose says is chosen from

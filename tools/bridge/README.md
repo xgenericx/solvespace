@@ -70,7 +70,8 @@ and reported among the messages as `dialog: <text> -> <answer>`, unless
 `answer-next` came just before. The right mouse button isn't offered.
 
 In a sandbox these are recorded and replayed too. A click is recorded by the
-link it hit (its text and `n`), however it was sent, and both the sandbox and
+link it hit (its id, or, from an older SolveSpace, its text and `n`), however
+it was sent, and both the sandbox and
 the user's SolveSpace are sent `home` first (when the sandbox is made, and
 before apply), so the same link is found in each. Drawing a line in a sandbox,
 then putting it in the user's sketch:
@@ -144,6 +145,41 @@ long as `ms`, plus `--timeout`:
     python slvs_ctl.py count entities g:2             # {"n": ...}, without listing them
     python slvs_ctl.py list entities g:2 limit 200 offset 400
 
+### Actions, links by id, and codes
+
+What the Property Browser's and the motion window's edit boxes and links do
+can be done at once, by name, without clicking and typing: checked as the
+user's typing would be, undoable, and not dependent on what the screen shows.
+Prefer an action where there's one.
+
+    python slvs_ctl.py actions                        # [{name, params, about}, ...]
+    python slvs_ctl.py act rename-group g:2 "arm"     # answers what it did it to, described
+    python slvs_ctl.py edit constraint-alias c:1f "width"   # an edit box with no action yet (edit:<meaning>)
+    python slvs_ctl.py edit pose-joint i 2 45         # the i-th of several boxes
+
+Each link in `textwindow`'s `links` has an `id`, what it does and to what,
+which doesn't change with the language, the layout or the link's text; click
+or hover it by that:
+
+    python slvs_ctl.py click property id:activate-group:2
+    python slvs_ctl.py hover property id:constraint-set-alias:1f
+
+Each message comes with a code that doesn't change with the language, printed
+before it as `<code>: <text>`, and a failure shows its code too:
+
+    > python slvs_ctl.py act rename-group g:99 "arm"
+    error: no-such-group: There's no group g:99.
+    no-such-group: There's no group g:99.
+
+(The code names there are examples; `actions` and the answers say what they
+are.) In the library, a `BridgeError` has `code` and `codes` (one for each of
+`messages`, None for one without), and a `Connection` keeps `last_codes` beside
+`last_messages`; in MCP, each message is shown as `<code>: <text>`, and a
+failed call's text starts with its code. In a sandbox `act` and `edit` are
+recorded and replayed as sent, and a click is recorded by the link's id
+(`["click", "property", "id:activate-group:2"]`), however it was sent; by its
+text and `n` only where an older SolveSpace gives no id.
+
 ## Claude Code (MCP)
 
 Register the server (use the full paths of your Python and of this folder):
@@ -166,7 +202,8 @@ or, for one project, a `.mcp.json` at its root:
 The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
 `solvespace_screenshot`, `solvespace_set_dimension`, `solvespace_click_link`,
 `solvespace_type`, `solvespace_mouse`, `solvespace_key`, `solvespace_context_menu`,
-`solvespace_view`, `solvespace_wait`, `solvespace_sandbox_new`, and so on
+`solvespace_view`, `solvespace_wait`, `solvespace_actions`, `solvespace_act`,
+`solvespace_edit`, `solvespace_sandbox_new`, and so on
 (`tools/list` has them all, with descriptions). Each takes an optional
 `target`: `"live"` (the default; the SolveSpace the user has open), a sandbox
 name, or `"pid:<n>"`. The server logs to stderr only, and does one tool call at

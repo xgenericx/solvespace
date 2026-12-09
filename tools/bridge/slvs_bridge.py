@@ -34,19 +34,22 @@ IDLE_EXIT_MINUTES = 60
 # batch-begin/batch-end, snapshot, save and quit are deliberately not here:
 # apply makes its own batch, and the others don't change the sketch.
 #
-# `click` is recorded by the label it found (see SandboxConnection), so that a
-# click sent by position replays as a click on the same link. `answer-next` is
+# `click` is recorded by the link it found (see journal_step): by its id, what
+# it does, when the server names one, else by its label and n, so that a click
+# sent by position replays as a click on the same link. `act` and `edit` (the
+# actions, done by name) are recorded as sent. `answer-next` is
 # recorded as sent (its file paths made absolute): it applies to the request
 # after it, and replaying in order keeps the two adjacent.
 #
 # `context-menu` is recorded only when it chooses an item (see is_journaled):
 # without `choose` it only looks. Not recorded: what only looks, the view
-# verbs, `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`.
+# verbs, `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`,
+# `actions`.
 JOURNALED_VERBS = frozenset({
     "select", "select-add", "unselect", "clear-selection", "command", "set",
     "move", "activate", "undo", "redo",
     "click", "type", "answer-next", "mouse", "key", "home",
-    "scrub", "click-icon",
+    "scrub", "click-icon", "act", "edit",
 })
 
 # Verbs given a time in ms, which may be answered only once it's up: the read
@@ -65,17 +68,37 @@ def is_journaled(verb: str, args: Sequence[Any]) -> bool:
 
 
 class BridgeError(Exception):
-    """An answer with ok:false, or a failure to talk to SolveSpace at all."""
+    """An answer with ok:false, or a failure to talk to SolveSpace at all.
 
-    def __init__(self, error: str, messages: Iterable[Any] | None = None):
+    `error` is why, as SolveSpace said it; `code`, when the failure was one of
+    SolveSpace's messages, is that message's code, which doesn't change with
+    the language (None otherwise, as from an older SolveSpace or a failure to
+    talk to it at all). `messages` are what it would have shown, and `codes`
+    their codes, one for each, None for one without.
+    """
+
+    def __init__(self, error: str, messages: Iterable[Any] | None = None, *,
+                 code: str | None = None, codes: Iterable[Any] | None = None):
         self.error = str(error)
         self.messages = [message_text(m) for m in (messages or [])]
+        self.codes = aligned_codes(codes, len(self.messages))
+        self.code = code if isinstance(code, str) and code else None
         super().__init__(self.error)
+
+    @property
+    def coded_error(self) -> str:
+        """The error, after its code if it has one: `<code>: <error>`."""
+        return coded_text(self.code, self.error)
+
+    @property
+    def coded_messages(self) -> list[str]:
+        """Each message, after its code if it has one: `<code>: <text>`."""
+        return coded_lines(self.messages, self.codes)
 
     def __str__(self) -> str:
         if not self.messages:
-            return self.error
-        return self.error + "\n" + "\n".join("  " + m for m in self.messages)
+            return self.coded_error
+        return self.coded_error + "\n" + "\n".join("  " + m for m in self.coded_messages)
 
 
 class SandboxError(BridgeError):
@@ -86,8 +109,9 @@ class ApplyError(SandboxError):
     """A step of a sandbox's journal failed when replayed on the live SolveSpace."""
 
     def __init__(self, error: str, messages: Iterable[Any] | None = None, *,
-                 step: int = 0, request: Sequence[str] = (), applied: int = 0):
-        super().__init__(error, messages)
+                 step: int = 0, request: Sequence[str] = (), applied: int = 0,
+                 code: str | None = None, codes: Iterable[Any] | None = None):
+        super().__init__(error, messages, code=code, codes=codes)
         self.step = step                # 1-based index into the journal
         self.request = list(request)    # [verb, args...] of the failing step
         self.applied = applied          # how many steps went through before it
@@ -95,6 +119,23 @@ class ApplyError(SandboxError):
 
 def message_text(m: Any) -> str:
     return m if isinstance(m, str) else json.dumps(m)
+
+
+def aligned_codes(codes: Iterable[Any] | None, n: int) -> list[str | None]:
+    """`n` codes, one for each message: as given, None where there's none (a
+    code that isn't a non-empty string, or one missing at the end)."""
+    out = [c if isinstance(c, str) and c else None for c in (codes or [])][:n]
+    return out + [None] * (n - len(out))
+
+
+def coded_text(code: str | None, text: str) -> str:
+    return "%s: %s" % (code, text) if code else text
+
+
+def coded_lines(messages: Sequence[str], codes: Sequence[str | None]) -> list[str]:
+    """Each message as `<code>: <text>`, or as itself if it has no code."""
+    codes = aligned_codes(codes, len(messages))
+    return [coded_text(c, m) for m, c in zip(messages, codes)]
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +315,7 @@ class Connection:
         self.timeout = timeout
         self.instance: dict = {}
         self.last_messages: list[str] = []
+        self.last_codes: list[str | None] = []  # one for each of last_messages
         self._next_id = 1
         try:
             self._sock = socket.create_connection((host, int(port)), timeout=timeout)
@@ -309,7 +351,8 @@ class Connection:
         the connection's, and for `wait` and `settle` that plus the time
         they're given. Relative paths the server is to use are made absolute
         first (see absolute_paths). The answer's captured messages are left
-        in `last_messages`.
+        in `last_messages`, and their codes in `last_codes` (one for each,
+        None for one without).
         """
         args = tuple(absolute_paths(verb, args))
         if timeout is None:
@@ -333,7 +376,7 @@ class Connection:
                   timeout: float | None = None) -> Any:
         if self._sock is None:
             raise BridgeError("the connection to SolveSpace is closed")
-        self.last_messages = []
+        self.last_messages, self.last_codes = [], []
         timeout = self.timeout if timeout is None else timeout
         try:
             self._sock.settimeout(timeout)
@@ -357,9 +400,11 @@ class Connection:
             self.close()
             raise BridgeError("lost the connection to SolveSpace (during %s): %s" % (verb, e)) from e
         self.last_messages = [message_text(m) for m in (answer.get("messages") or [])]
+        self.last_codes = aligned_codes(answer.get("codes"), len(self.last_messages))
         if answer.get("ok"):
             return answer.get("result")
-        raise BridgeError(answer.get("error") or "%s failed" % verb, self.last_messages)
+        raise BridgeError(answer.get("error") or "%s failed" % verb, self.last_messages,
+                          code=answer.get("code"), codes=self.last_codes)
 
 
 class SandboxConnection(Connection):
@@ -385,16 +430,23 @@ class SandboxConnection(Connection):
 def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
     """What's recorded for a request that succeeded in a sandbox.
 
-    A click is recorded by the link it hit, `["click", <window>, <text>, <n>]`,
-    whichever form was sent, so that a click by `@row:col` replays as a click
-    on the same link even where the window's layout differs.
+    A click is recorded by the link it hit, whichever form was sent: by its
+    id, `["click", <window>, "id:<id>"]`, when the answer's `clicked` has one,
+    since that names what the link does and doesn't change with the language,
+    the layout or the link's text; else (an older server) by its text and n,
+    `["click", <window>, <text>, <n>]`. Either way a click by `@row:col`
+    replays as a click on the same link even where the window's layout differs.
     """
     step = [verb] + [format_arg(a) for a in args]
     if verb == "click" and args and isinstance(result, dict):
         clicked = result.get("clicked")
-        if isinstance(clicked, dict) and clicked.get("text") is not None:
-            return ["click", format_arg(args[0]), str(clicked["text"]),
-                    str(clicked.get("n") or 1)]
+        if isinstance(clicked, dict):
+            link_id = clicked.get("id")
+            if isinstance(link_id, str) and link_id:
+                return ["click", format_arg(args[0]), "id:" + link_id]
+            if clicked.get("text") is not None:
+                return ["click", format_arg(args[0]), str(clicked["text"]),
+                        str(clicked.get("n") or 1)]
     return step
 
 
@@ -807,7 +859,13 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         live = "pid:%s" % lp if lp and find_instance(lp) else "live"
     conn, ours = _live_connection(live, timeout)
     messages: list[str] = []
+    codes: list[str | None] = []  # one for each of messages
     warnings: list[str] = []
+
+    def heard() -> None:
+        messages.extend(conn.last_messages)
+        codes.extend(aligned_codes(conn.last_codes, len(conn.last_messages)))
+
     try:
         live_pid = conn.instance.get("pid") or (conn.hello or {}).get("pid")
         live_hash = conn.call("fingerprint")["hash"]
@@ -831,12 +889,12 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
             except BridgeError as e:
                 raise SandboxError("couldn't put the live SolveSpace at its home screen "
                                    "before applying (%s); nothing was applied" % e.error,
-                                   e.messages) from e
-            messages += conn.last_messages
+                                   e.messages, code=e.code, codes=e.codes) from e
+            heard()
             if w:
                 warnings.append(w)
             conn.call("batch-begin")
-            messages += conn.last_messages
+            heard()
             try:
                 for i, step in enumerate(journal, 1):
                     try:
@@ -844,7 +902,7 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                     except BridgeError as e:
                         failure = (i, step, e)
                         break
-                    messages += conn.last_messages
+                    heard()
                     applied += 1
             finally:
                 # Answered {"folded": <steps>}, or "done" by an older server;
@@ -854,7 +912,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                     end = conn.call("batch-end")
                     if isinstance(end, dict) and _num(end.get("folded")):
                         folded = int(end["folded"])
-                    end_messages = ["batch-end: " + m for m in conn.last_messages]
+                    end_messages = ["batch-end: " + m for m in
+                                    coded_lines(conn.last_messages, conn.last_codes)]
                 except BridgeError as e:
                     end_messages = ["batch-end failed: %s" % e]
         warnings += end_messages
@@ -868,7 +927,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                              % (i, len(journal), " ".join(quote_arg(a) for a in step),
                                 e.error, done),
                              warnings + messages + e.messages, step=i, request=step,
-                             applied=applied)
+                             applied=applied, code=e.code,
+                             codes=[None] * len(warnings) + codes + e.codes)
         new_hash = conn.call("fingerprint")["hash"]
     finally:
         if ours:
@@ -892,7 +952,7 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
            "forced": bool(changed and force), "live_hash": new_hash,
            "sandbox_hash": sandbox_hash,
            "match": sandbox_hash is not None and sandbox_hash == new_hash,
-           "messages": messages}
+           "messages": messages, "codes": codes}
     if folded is not None:
         out["folded"] = folded
     if warnings:

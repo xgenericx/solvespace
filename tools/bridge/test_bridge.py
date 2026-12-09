@@ -87,9 +87,18 @@ def sketch_hash(sketch: dict) -> str:
 
 
 class FakeFail(Exception):
-    def __init__(self, error: str, messages=()):
+    """A request refused. Each of `messages` is its text, or (code, text); `code`
+    is the failure's, when it's one of them."""
+
+    def __init__(self, error: str, messages=(), code: str | None = None):
         super().__init__(error)
         self.messages = list(messages)
+        self.code = code
+
+
+def coded_fail(code: str, text: str) -> FakeFail:
+    """A failure because of one message, which has a code, as the server's are."""
+    return FakeFail(text, [(code, text)], code=code)
 
 
 class FakeBridge:
@@ -97,9 +106,13 @@ class FakeBridge:
 
     def __init__(self, bdir: Path | None, *, token: str = "tok-live", headless: bool = False,
                  file: str = "", sketch: dict | None = None, pid: int | None = None,
-                 discovery: bool = True, cli: str = "fake-cli", old: bool = False):
+                 discovery: bool = True, cli: str = "fake-cli", old: bool = False,
+                 link_ids: bool = True):
         self.token, self.headless, self.file = token, headless, file
-        self.old = old  # an older server: no `home`, `view`, ...; batch-end says "done"
+        # An older server: no `home`, `view`, `act`...; batch-end says "done";
+        # no links' ids, no codes.
+        self.old = old
+        self.link_ids = link_ids and not old  # links have ids
         self.sketch = sketch if sketch is not None else new_sketch()
         self.view = {"projRight": [1.0, 0.0, 0.0], "projUp": [0.0, 1.0, 0.0],
                      "offset": [0.0, 0.0, 0.0], "scale": 1.0, "perspective": 0.0,
@@ -200,20 +213,31 @@ class FakeBridge:
                     self.raw.append(rest)
                     try:
                         result, msgs = self.do(verb, args)
-                        answer = {"id": int(rid), "ok": True, "result": result, "messages": msgs}
+                        answer = {"id": int(rid), "ok": True, "result": result}
+                        answer.update(self._said(msgs))
                         kind = self._change_kind(verb, args)
                         if kind:
                             self.change_log.append(kind)
                             self.cond.notify_all()
                     except FakeFail as e:
-                        answer = {"id": int(rid), "ok": False, "error": str(e),
-                                  "messages": e.messages}
+                        answer = {"id": int(rid), "ok": False, "error": str(e)}
+                        answer.update(self._said(e.messages))
+                        if e.code and not self.old:
+                            answer["code"] = e.code
                 if verb == "stray":
                     send({"id": int(rid) + 1000, "ok": True, "result": "not yours", "messages": []})
                 send(answer)
                 if verb == "quit" and answer["ok"]:
                     self.stop_event.set()
                     return
+
+    def _said(self, msgs) -> dict:
+        """An answer's messages, and beside them their codes (null for one
+        without), but not from an older server."""
+        out = {"messages": [m[1] if isinstance(m, tuple) else m for m in msgs]}
+        if not self.old:
+            out["codes"] = [m[0] if isinstance(m, tuple) else None for m in msgs]
+        return out
 
     # --- verbs ---
 
@@ -230,19 +254,41 @@ class FakeBridge:
         self.redo_stack.clear()
 
     # The property window: a dimension's "edit" link per dimension, then
-    # "teach pose" (a change) and "delete" (a change that asks first).
+    # "teach pose" (a change) and "delete" (a change that asks first). Each
+    # link's id is what it does, and to what (unless the server's older).
     def _links(self, window: str) -> tuple[list[str], list[dict]]:
         if window == "motion":
-            return ["motion: [tab1] [tab2]"], [{"row": 0, "col": 8, "text": "tab1", "n": 1},
-                                               {"row": 0, "col": 15, "text": "tab2", "n": 1}]
-        rows, links = ["fake text window"], []
-        for i, (c, v) in enumerate(sorted(self.sketch["dims"].items()), 1):
-            rows.append("%s %g [edit]" % (c, v))
-            links.append({"row": i, "col": 9, "text": "edit", "n": i})
-        rows.append("[teach pose] [delete]")
-        links += [{"row": len(rows) - 1, "col": 1, "text": "teach pose", "n": 1},
-                  {"row": len(rows) - 1, "col": 14, "text": "delete", "n": 1}]
+            rows = ["motion: [tab1] [tab2]"]
+            links = [{"row": 0, "col": 8, "text": "tab1", "n": 1, "id": "motion-tab:1"},
+                     {"row": 0, "col": 15, "text": "tab2", "n": 1, "id": "motion-tab:2"}]
+        else:
+            rows, links = ["fake text window"], []
+            for i, (c, v) in enumerate(sorted(self.sketch["dims"].items()), 1):
+                rows.append("%s %g [edit]" % (c, v))
+                links.append({"row": i, "col": 9, "text": "edit", "n": i,
+                              "id": "constraint-edit-value:" + c[2:]})
+            rows.append("[teach pose] [delete]")
+            links += [{"row": len(rows) - 1, "col": 1, "text": "teach pose", "n": 1,
+                       "id": "teach-pose:2"},
+                      {"row": len(rows) - 1, "col": 14, "text": "delete", "n": 1,
+                       "id": "delete-last-constraint"}]
+        if not self.link_ids:
+            for link in links:
+                del link["id"]
         return rows, links
+
+    def _find_link(self, window: str, args: list[str]) -> dict | None:
+        """The link `click` or `hover` names: by id:<id>, @row:col, or text [n]."""
+        rows, links = self._links(window)
+        if args[0].startswith("id:"):
+            hit = [l for l in links if l.get("id") == args[0][3:]]
+        elif args[0].startswith("@"):
+            r, c = (int(v) for v in args[0][1:].split(":"))
+            hit = [l for l in links if l["row"] == r and l["col"] <= c < l["col"] + len(l["text"])]
+        else:
+            n = int(args[1]) if len(args) > 1 else 1
+            hit = [l for l in links if l["text"] == args[0] and l["n"] == n]
+        return hit[0] if hit else None
 
     def _textwindow(self, window: str) -> dict:
         rows, links = self._links(window)
@@ -258,7 +304,8 @@ class FakeBridge:
         """What a request that succeeded changed, as `wait` names it."""
         if verb in ("select", "select-add", "unselect", "clear-selection", "home"):
             return "selection"
-        if verb in ("set", "move", "activate", "undo", "redo", "type", "command", "mouse"):
+        if verb in ("set", "move", "activate", "undo", "redo", "type", "command", "mouse",
+                    "act", "edit"):
             return "sketch"
         if verb == "context-menu" and "choose" in args:
             return "sketch"
@@ -281,7 +328,8 @@ class FakeBridge:
             return self._do(verb, args)
         self.answers, self.pending = None, self.answers or []  # used up by this request
         result, msgs = self._do(verb, args)
-        msgs = msgs + ["answer-next: not taken: %s" % " ".join(a[1:] if a[0] == "msg" else a)
+        msgs = msgs + [("answer-next-not-taken",
+                        "answer-next: not taken: %s" % " ".join(a[1:] if a[0] == "msg" else a))
                        for a in self.pending]
         self.pending = []
         return result, msgs
@@ -293,6 +341,69 @@ class FakeBridge:
             raise FakeFail("list entities, constraints or requests")
         return [self._item(h) for h in sorted(hs)]
 
+    ACTIONS = [{"name": "rename-group", "params": "g:<group> <text>",
+                "about": "the group's name"},
+               {"name": "set-dimension", "params": "c:<constraint> <value>",
+                "about": "a dimension's value"},
+               {"name": "edit:constraint-alias", "params": "c:<constraint> <text>",
+                "about": "a dimension's alias"},
+               {"name": "edit:pose-joint", "params": "i <joint> <degrees>",
+                "about": "a joint of the pose being taught"}]
+
+    def _act(self, args: list[str]):
+        s = self.sketch
+        if not args:
+            raise FakeFail("act <name> <arg> ...; see actions for the names")
+        name, rest = args[0], args[1:]
+        if name == "rename-group":
+            if len(rest) != 2:
+                raise FakeFail("rename-group g:<group> <text>")
+            g, text = rest
+            if g not in ("g:1", "g:2"):
+                raise coded_fail("no-such-group", "There's no group %s." % g)
+            if not text:
+                raise coded_fail("group-name-empty", "A group's name can't be empty.")
+            self._push_undo()
+            s.setdefault("names", {})[g] = text
+            return [dict(self._item(g), name=text)], []
+        if name == "set-dimension":
+            if len(rest) != 2:
+                raise FakeFail("set-dimension c:<constraint> <value>")
+            self._do("set", rest)
+            return [dict(self._item(rest[0]), value=s["dims"][rest[0]])], []
+        raise coded_fail("no-such-action", "There's no action %s." % name)
+
+    def _edit(self, args: list[str]):
+        """edit <meaning> [<handle> ...] [i <n>] <value>"""
+        s = self.sketch
+        if len(args) < 2:
+            raise FakeFail("edit <meaning> [<handle> ...] [i <n>] <value>")
+        meaning, rest, value = args[0], args[1:-1], args[-1]
+        handles, i = [], None
+        while rest:
+            if rest[0] == "i" and len(rest) > 1:
+                i, rest = int(rest[1]), rest[2:]
+            else:
+                handles.append(rest[0])
+                rest = rest[1:]
+        if meaning == "constraint-alias":
+            if len(handles) != 1 or handles[0] not in s["dims"]:
+                raise coded_fail("cant-find-constraint", "Can't find %s." % handles)
+            self._push_undo()
+            s.setdefault("aliases", {})[handles[0]] = value
+            return [dict(self._item(handles[0]), alias=value)], []
+        if meaning == "pose-joint":
+            if i is None or handles:
+                raise FakeFail("pose-joint takes i <joint> <degrees>")
+            try:
+                degrees = float(value)
+            except ValueError:
+                raise coded_fail("not-a-number", "%s isn't a number." % value)
+            self._push_undo()
+            s.setdefault("joints", {})[str(i)] = degrees
+            return [{"joint": i, "degrees": degrees}], []
+        raise coded_fail("no-such-meaning", "There's no edit box meaning %s." % meaning)
+
     MENU = [{"label": "Toggle Construction", "enabled": True, "checked": False},
             {"label": None},
             {"label": "Delete Point", "enabled": False, "checked": False}]
@@ -300,7 +411,7 @@ class FakeBridge:
     def _do(self, verb: str, args: list[str]):
         s = self.sketch
         if verb in ("view", "settle", "context-menu", "scrub", "tips", "hover", "icons",
-                    "click-icon", "wait", "count") and self.old:
+                    "click-icon", "wait", "count", "actions", "act", "edit") and self.old:
             raise FakeFail("there's no verb %s" % verb)
         if verb == "ping":
             return "pong", []
@@ -392,11 +503,11 @@ class FakeBridge:
         if verb == "tips":
             return [{"row": 1, "col0": 9, "col1": 13, "text": "edit this dimension"}], []
         if verb == "hover":
-            rows, links = self._links(args[0])
-            n = int(args[2]) if len(args) > 2 else 1
-            if not [l for l in links if l["text"] == args[1] and l["n"] == n]:
+            link = self._find_link(args[0], args[1:])
+            if link is None:
                 raise FakeFail("there's no link like that in the %s window" % args[0])
-            return None, []
+            return {"hovered": dict(link), "hover": None, "tip": None,
+                    "textwindow": self._textwindow(args[0])}, []
         if verb == "icons":
             return [{"name": k, "on": v} for k, v in self.icons.items()], []
         if verb == "click-icon":
@@ -442,16 +553,9 @@ class FakeBridge:
             return None, []
         if verb == "click":
             window = args[0]
-            rows, links = self._links(window)
-            if args[1].startswith("@"):
-                r, c = (int(v) for v in args[1][1:].split(":"))
-                hit = [l for l in links if l["row"] == r and l["col"] <= c < l["col"] + len(l["text"])]
-            else:
-                n = int(args[2]) if len(args) > 2 else 1
-                hit = [l for l in links if l["text"] == args[1] and l["n"] == n]
-            if not hit:
+            link, msgs = self._find_link(window, args[1:]), []
+            if link is None:
                 raise FakeFail("there's no link like that in the %s window" % window)
-            link, msgs = hit[0], []
             if link["text"] == "edit":
                 target = sorted(s["dims"])[link["n"] - 1]
                 self.edit = {"row": link["row"], "col": link["col"], "value": "%g" % s["dims"][target]}
@@ -491,6 +595,12 @@ class FakeBridge:
             if args[0] == "esc":
                 self.tool, self.chain = None, []
             return self._mouse_answer([0.0, 0.0, 0.0]), []
+        if verb == "actions":
+            return copy.deepcopy(self.ACTIONS), []
+        if verb == "act":
+            return self._act(args)
+        if verb == "edit":
+            return self._edit(args)
         if verb == "commands":
             return [{"name": "distance-diameter", "label": "Distance / Diameter",
                      "menu": "Constrain"}], []
@@ -500,9 +610,11 @@ class FakeBridge:
                 return None, []
             if args[0] == "fail":
                 raise FakeFail("Bad selection for this command.",
-                               ["Bad selection for this command.", "Select two points."])
+                               [("bad-selection-for-command", "Bad selection for this command."),
+                                ("select-two-points", "Select two points.")],
+                               code="bad-selection-for-command")
             if args[0] == "warn":
-                return None, ["a note from SolveSpace"]
+                return None, [("a-note", "a note from SolveSpace")]
             if args[0] == "export-step":  # a file dialog, then written there
                 path = self._take("file")
                 if path is None:
@@ -515,7 +627,9 @@ class FakeBridge:
         if verb == "set":
             c, value = args
             if c not in s["dims"]:
-                raise FakeFail("there's no constraint %s" % c, ["Can't find %s." % c])
+                raise FakeFail("there's no constraint %s" % c,
+                               [("cant-find-constraint", "Can't find %s." % c)],
+                               code="cant-find-constraint")
             try:
                 if value[:2] in ("+=", "-="):
                     new = s["dims"][c] + float(value[2:]) * (1 if value[0] == "+" else -1)
@@ -633,10 +747,10 @@ class BridgeTestCase(unittest.TestCase):
         self.fakes.append(fb)
         return fb
 
-    def inproc_sandbox(self, name: str, live: FakeBridge) -> FakeBridge:
+    def inproc_sandbox(self, name: str, live: FakeBridge, **kw) -> FakeBridge:
         """A sandbox whose 'serve' is a fake in this process, with a copy of live's sketch."""
         box = self.fake(token="tok-" + name, headless=True, discovery=False,
-                        sketch=copy.deepcopy(live.sketch))
+                        sketch=copy.deepcopy(live.sketch), **kw)
         sb._save_sandbox({"name": name, "pid": os.getpid(), "port": box.port,
                           "token": box.token, "base_hash": sketch_hash(live.sketch),
                           "live_pid": live.pid, "file": str(self.tmp / "copy.slvs"),
@@ -749,6 +863,37 @@ class TestConnection(BridgeTestCase):
             self.assertLess(time.monotonic() - t0, 5)
         self.assertEqual(got[0]["changed"], ["selection"])
         self.assertEqual(got[0]["state"]["constraints"], 2)
+
+    def test_codes_beside_messages(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as c:
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("command", "fail")
+            e = cm.exception
+            self.assertEqual(e.code, "bad-selection-for-command")
+            self.assertEqual(e.codes, ["bad-selection-for-command", "select-two-points"])
+            self.assertEqual(e.error, "Bad selection for this command.")  # as it was
+            self.assertEqual(e.coded_error,
+                             "bad-selection-for-command: Bad selection for this command.")
+            self.assertEqual(e.coded_messages[1], "select-two-points: Select two points.")
+            self.assertTrue(str(e).startswith("bad-selection-for-command: Bad selection"))
+            c.call("command", "warn")
+            self.assertEqual(c.last_codes, ["a-note"])
+            c.call("click", "property", "delete")  # a message with no code
+            self.assertEqual((c.last_messages, c.last_codes),
+                             (["dialog: Delete it? -> cancel"], [None]))
+            c.call("ping")
+            self.assertEqual(c.last_codes, [])
+        # An older server says no codes: None for each message, and no code.
+        old = self.fake(token="tok-old", old=True, pid=os.getppid())
+        with sb.Connection(old.port, old.token) as c:
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("command", "fail")
+            self.assertEqual((cm.exception.code, cm.exception.codes), (None, [None, None]))
+            self.assertTrue(str(cm.exception).startswith("Bad selection"))
+        self.assertEqual(sb.aligned_codes(["a", "", 3, None], 5), ["a", None, None, None, None])
+        self.assertEqual(sb.aligned_codes(["a", "b"], 1), ["a"])
+        self.assertEqual(sb.aligned_codes(None, 2), [None, None])
 
     def test_answers_matched_by_id(self):
         fb = self.fake()
@@ -1058,8 +1203,9 @@ class TestSandbox(BridgeTestCase):
         self.assertTrue(out["warnings"][0].startswith("batch-end: The undo history"))
 
     def test_positional_click_journaled_by_label(self):
-        live = self.fake()
-        self.inproc_sandbox("sb1", live)
+        # A server that gives links no ids: clicks are recorded by text and n.
+        live = self.fake(link_ids=False)
+        self.inproc_sandbox("sb1", live, link_ids=False)
         with sb.connect("sb1") as c:
             r = c.call("click", "property", "@2:10")  # the second "edit" link, by position
             self.assertEqual(r["clicked"], {"row": 2, "col": 9, "text": "edit", "n": 2})
@@ -1076,6 +1222,77 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(live.raw[1:5], ["home", "batch-begin", "click property edit 2",
                                          "type property 7"])
 
+    def test_click_journaled_by_id(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            r = c.call("click", "property", "@2:10")  # by position...
+            self.assertEqual(r["clicked"]["id"], "constraint-edit-value:2")
+            c.call("type", "property", "7")
+            c.call("click", "property", "teach pose")  # ...by text...
+            c.call("click", "motion", "id:motion-tab:2")  # ...and by id: all recorded by id
+            c.call("hover", "property", "id:teach-pose:2")  # only looks: not recorded
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["click", "property", "id:constraint-edit-value:2"],
+                          ["type", "property", "7"],
+                          ["click", "property", "id:teach-pose:2"],
+                          ["click", "motion", "id:motion-tab:2"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["dims"]["c:2"], 7.0)
+        self.assertEqual(live.sketch["poses"], 1)
+        self.assertEqual(live.raw[3:7], ["click property id:constraint-edit-value:2",
+                                         "type property 7", "click property id:teach-pose:2",
+                                         "click motion id:motion-tab:2"])
+
+    def test_act_and_edit_journaled_and_replayed(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            actions = c.call("actions")  # only looks: not recorded
+            self.assertEqual(set(actions[0]), {"name", "params", "about"})
+            self.assertIn("rename-group", [a["name"] for a in actions])
+            self.assertEqual(c.call("act", "rename-group", "g:2", "arm")[0]["name"], "arm")
+            c.call("act", "set-dimension", "c:1", "+=2")
+            c.call("edit", "constraint-alias", "c:1", "my dim")
+            c.call("edit", "pose-joint", "i", 2, 45.5)
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("act", "rename-group", "g:9", "x")  # refused: not recorded
+            self.assertEqual(cm.exception.code, "no-such-group")
+            c.call("command", "warn")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["act", "rename-group", "g:2", "arm"],
+                          ["act", "set-dimension", "c:1", "+=2"],
+                          ["edit", "constraint-alias", "c:1", "my dim"],
+                          ["edit", "pose-joint", "i", "2", "45.5"],
+                          ["command", "warn"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(out["folded"], 4)
+        self.assertEqual(live.raw[3:7], ["act rename-group g:2 arm", "act set-dimension c:1 +=2",
+                                         'edit constraint-alias c:1 "my dim"',
+                                         "edit pose-joint i 2 45.5"])
+        self.assertEqual((live.sketch["names"], live.sketch["dims"]["c:1"],
+                          live.sketch["aliases"], live.sketch["joints"]),
+                         ({"g:2": "arm"}, 12.0, {"c:1": "my dim"}, {"2": 45.5}))
+        # Codes come back beside the messages, in step with them.
+        self.assertEqual((out["messages"], out["codes"]), (["a note from SolveSpace"], ["a-note"]))
+
+        # A step that fails on the live one: the ApplyError has its code.
+        with sb.connect("sb1") as c:
+            c.call("command", "warn")
+        rec = sb.load_sandbox("sb1")
+        rec["journal"].append(["act", "rename-group", "g:9", "x"])
+        sb._save_sandbox(rec)
+        with self.assertRaises(sb.ApplyError) as cm:
+            sb.sandbox_apply("sb1")
+        e = cm.exception
+        self.assertEqual((e.step, e.applied, e.code), (2, 1, "no-such-group"))
+        self.assertEqual(len(e.codes), len(e.messages))
+        self.assertEqual(dict(zip(e.messages, e.codes)),
+                         {"a note from SolveSpace": "a-note",
+                          "There's no group g:9.": "no-such-group"})
+
     def test_answer_next_kept_next_to_its_request(self):
         live = self.fake()
         self.inproc_sandbox("sb1", live)
@@ -1089,7 +1306,8 @@ class TestSandbox(BridgeTestCase):
             c.call("click", "property", "delete")
             self.assertIn("dialog: Delete it? -> yes", c.last_messages)
         self.assertEqual(sb.sandbox_journal("sb1")["journal"],
-                         [["answer-next", "yes"], ["click", "property", "delete", "1"]])
+                         [["answer-next", "yes"],
+                          ["click", "property", "id:delete-last-constraint"]])
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"])
         self.assertNotIn("c:2", live.sketch["dims"])
@@ -1156,11 +1374,13 @@ class TestCtl(BridgeTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(live.sketch["dims"]["c:1"], 8.0)
         code, out, err = self.run_ctl("command", "warn")
-        self.assertEqual((code, err.strip()), (0, "a note from SolveSpace"))
+        self.assertEqual((code, err.strip()), (0, "a-note: a note from SolveSpace"))
         code, out, err = self.run_ctl("command", "fail")
         self.assertEqual(code, 1)
-        self.assertIn("error: Bad selection", err)
-        self.assertIn("Select two points.", err)
+        self.assertEqual(err.splitlines(),
+                         ["error: bad-selection-for-command: Bad selection for this command.",
+                          "bad-selection-for-command: Bad selection for this command.",
+                          "select-two-points: Select two points."])
         code, out, err = self.run_ctl("--sandbox", "nope", "ping")
         self.assertEqual(code, 1)
         self.assertEqual(self.run_ctl()[0], 2)
@@ -1215,6 +1435,37 @@ class TestCtl(BridgeTestCase):
             code, out, err = self.run_ctl(*argv)
             self.assertEqual(code, 0, err)
             self.assertEqual(live.raw[-1], line)
+
+    def test_actions_link_ids_and_codes(self):
+        live = self.fake()
+        for argv, line in [
+                (("actions",), "actions"),
+                (("act", "rename-group", "g:2", "arm"), "act rename-group g:2 arm"),
+                (("edit", "constraint-alias", "c:1", "my dim"),
+                 'edit constraint-alias c:1 "my dim"'),
+                (("edit", "pose-joint", "i", "2", "45"), "edit pose-joint i 2 45"),
+                (("click", "property", "id:teach-pose:2"), "click property id:teach-pose:2"),
+                (("hover", "motion", "id:motion-tab:1"), "hover motion id:motion-tab:1")]:
+            code, out, err = self.run_ctl(*argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(live.raw[-1], line)
+        self.assertEqual(live.sketch["names"], {"g:2": "arm"})
+        code, out, err = self.run_ctl("act", "rename-group", "g:9", "x")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err.splitlines(), ["error: no-such-group: There's no group g:9.",
+                                            "no-such-group: There's no group g:9."])
+        # A failure with no code is shown as before.
+        code, out, err = self.run_ctl("click", "property", "id:nope")
+        self.assertEqual(err.splitlines(),
+                         ["error: there's no link like that in the property window"])
+        # And sandbox apply's messages, with their codes.
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("command", "warn")
+        code, out, err = self.run_ctl("sandbox", "apply", "sb1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err.splitlines(), ["a-note: a note from SolveSpace"])
+        self.assertNotIn("codes", json.loads(out))
 
     def test_instances_hide_tokens(self):
         self.fake()
@@ -1440,6 +1691,93 @@ class TestMcp(BridgeTestCase):
                            ("solvespace_wait", {"watch": ["everything"]}),
                            ("solvespace_scrub", {"seconds": -1}),
                            ("solvespace_count", {"what": "groups"})]:
+            r = self.tool(name, **args)
+            self.assertTrue(r.get("isError"), (name, args))
+        self.assertEqual(len(live.raw), sent)  # refused before anything was sent
+
+    def test_actions_link_ids_and_codes(self):
+        live = self.fake()
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        for name in ("solvespace_actions", "solvespace_act", "solvespace_edit"):
+            self.assertIn(name, tools)
+            self.assertIn("target", tools[name]["inputSchema"]["properties"])
+        act = tools["solvespace_act"]["inputSchema"]
+        self.assertEqual(act["properties"]["args"]["items"], {"type": "string"})
+        self.assertEqual(act["required"], ["name"])
+        edit = tools["solvespace_edit"]["inputSchema"]
+        self.assertEqual(set(edit["properties"]), {"meaning", "handles", "i", "value", "target"})
+        self.assertEqual(edit["required"], ["meaning", "value"])
+        for name in ("solvespace_click_link", "solvespace_hover_link"):
+            self.assertIn("id", tools[name]["inputSchema"]["properties"])
+        self.assertNotIn("required", tools["solvespace_hover_link"]["inputSchema"])
+        self.assertIn("prefer an action", tools["solvespace_actions"]["description"].lower())
+        init = self.request("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        for word in ("Prefer actions", "solvespace_act", "solvespace_edit", "by its id",
+                     "stable across languages"):
+            self.assertIn(word, init["instructions"])
+
+        def ok(name, line, /, **args):
+            r = self.tool(name, **args)
+            self.assertFalse(r.get("isError", False), r)
+            self.assertEqual(live.raw[-1], line)
+            return r
+
+        r = ok("solvespace_actions", "actions")
+        self.assertIn("rename-group", [a["name"] for a in json.loads(r["content"][0]["text"])])
+        ok("solvespace_act", "act rename-group g:2 arm", name="rename-group", args=["g:2", "arm"])
+        ok("solvespace_act", "act set-dimension c:1 25", name="set-dimension", args=["c:1", 25])
+        ok("solvespace_act", 'edit constraint-alias c:2 "x y"', name="edit:constraint-alias",
+           args=["c:2", "x y"])
+        ok("solvespace_edit", 'edit constraint-alias c:1 "my dim"', meaning="constraint-alias",
+           handles=["c:1"], value="my dim")
+        ok("solvespace_edit", "edit pose-joint i 2 45.5", meaning="edit:pose-joint", i=2,
+           value="45.5")
+        ok("solvespace_edit", 'edit constraint-alias c:1 ""', meaning="constraint-alias",
+           handles=["c:1"], value="")
+        self.assertEqual((live.sketch["names"], live.sketch["dims"]["c:1"],
+                          live.sketch["aliases"], live.sketch["joints"]),
+                         ({"g:2": "arm"}, 25.0, {"c:1": "", "c:2": "x y"}, {"2": 45.5}))
+        r = ok("solvespace_click_link", "click property id:teach-pose:2", id="teach-pose:2")
+        self.assertEqual(json.loads(r["content"][0]["text"])["clicked"]["id"], "teach-pose:2")
+        ok("solvespace_click_link", "click motion id:motion-tab:2", window="motion",
+           id="id:motion-tab:2")
+        ok("solvespace_hover_link", "hover property id:constraint-edit-value:1",
+           id="constraint-edit-value:1")
+        ok("solvespace_hover_link", "hover property edit 2", text="edit", n=2)
+
+        # Codes: beside each message, and first in a failure's text.
+        r = ok("solvespace_command", "command warn", name="warn")
+        self.assertEqual(r["content"][-1]["text"], "SolveSpace said:\na-note: a note from SolveSpace")
+        bad = self.tool("solvespace_act", name="rename-group", args=["g:9", "x"])
+        self.assertTrue(bad["isError"])
+        self.assertEqual([c["text"] for c in bad["content"]],
+                         ["no-such-group: There's no group g:9.",
+                          "SolveSpace said:\nno-such-group: There's no group g:9."])
+        bad = self.tool("solvespace_command", name="fail")
+        self.assertEqual(bad["content"][0]["text"],
+                         "bad-selection-for-command: Bad selection for this command.")
+        self.assertEqual(bad["content"][-1]["text"],
+                         "SolveSpace said:\nbad-selection-for-command: Bad selection for this "
+                         "command.\nselect-two-points: Select two points.")
+        bad = self.tool("solvespace_click_link", id="nope")  # no code: as it was
+        self.assertEqual([c["text"] for c in bad["content"]],
+                         ["there's no link like that in the property window"])
+
+        sent = len(live.raw)
+        for name, args in [("solvespace_click_link", {"id": "teach-pose:2", "text": "edit"}),
+                           ("solvespace_click_link", {"id": "teach-pose:2", "n": 1}),
+                           ("solvespace_click_link", {"id": "x", "row": 1, "col": 1}),
+                           ("solvespace_hover_link", {}),
+                           ("solvespace_hover_link", {"id": "x", "text": "edit"}),
+                           ("solvespace_act", {"args": ["g:2"]}),
+                           ("solvespace_act", {"name": "rename-group", "args": [True]}),
+                           ("solvespace_act", {"name": "rename-group", "args": {"g": 2}}),
+                           ("solvespace_act", {"name": "edit:", "args": ["1"]}),
+                           ("solvespace_edit", {"meaning": "pose-joint"}),
+                           ("solvespace_edit", {"meaning": "edit:", "value": "1"}),
+                           ("solvespace_edit", {"meaning": "pose-joint", "i": -1, "value": "1"}),
+                           ("solvespace_edit", {"meaning": "constraint-alias", "handles": [""],
+                                                "value": "1"})]:
             r = self.tool(name, **args)
             self.assertTrue(r.get("isError"), (name, args))
         self.assertEqual(len(live.raw), sent)  # refused before anything was sent

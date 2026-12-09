@@ -5,7 +5,9 @@
     python slvs_ctl.py [--pid N] sandbox new|apply|list|close|reset|journal [NAME] [--force]
 
 The result is printed as JSON on stdout; messages SolveSpace captured go to
-stderr. Exit status 1 on an error, 2 on bad usage.
+stderr, each as `<code>: <text>` when it has a code (codes don't change with
+the language), and an error as `error: [<code>: ]<why>`. Exit status 1 on an
+error, 2 on bad usage.
 """
 from __future__ import annotations
 
@@ -31,9 +33,10 @@ def _usage(msg: str = "") -> int:
     return 2
 
 
-def _print_messages(messages) -> None:
-    for m in messages or []:
-        print(sb.message_text(m), file=sys.stderr)
+def _print_messages(messages, codes=None) -> None:
+    texts = [sb.message_text(m) for m in messages or []]
+    for line in sb.coded_lines(texts, codes or []):
+        print(line, file=sys.stderr)
 
 
 def _sandbox(sub: str, rest: list[str], pid: int | None, timeout: float) -> object:
@@ -103,15 +106,15 @@ def main(argv: list[str]) -> int:
                 return _usage("--sandbox doesn't go with sandbox commands")
             result = _sandbox(args[0], args[1:], pid, timeout)
             if isinstance(result, dict) and "messages" in result:
-                _print_messages(result.pop("messages"))
+                _print_messages(result.pop("messages"), result.pop("codes", None))
         else:
             target = sandbox if sandbox is not None else "live"
             with sb.connect(target, pid=pid, timeout=timeout) as conn:
                 result = conn.call(verb, *args)
-                _print_messages(conn.last_messages)
+                _print_messages(conn.last_messages, conn.last_codes)
     except sb.BridgeError as e:
-        print("error: " + e.error, file=sys.stderr)
-        _print_messages(e.messages)
+        print("error: " + e.coded_error, file=sys.stderr)
+        _print_messages(e.messages, e.codes)
         return 1
     print(json.dumps(result, indent=2))
     return 0

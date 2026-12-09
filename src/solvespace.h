@@ -682,7 +682,7 @@ public:
     int Tools() const { return (int)tools.size(); }
     // While a request is answered: a message, kept for the answer, rather
     // than shown; false when none is being answered.
-    bool Capture(const std::string &text, bool isError);
+    bool Capture(const std::string &text, bool isError, const std::string &code = "");
     // What's been remembered since the batch began forgotten, so that it's
     // undone in one step; how many steps that was, and whether the history
     // had let go of where the batch began, so that only the last of them are.
@@ -705,6 +705,7 @@ private:
     struct Captured {
         bool        isError;
         std::string text;
+        std::string code;
     };
     intptr_t              listener  = -1;
     std::vector<Tool>     tools;

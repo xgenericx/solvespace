@@ -107,6 +107,27 @@ TEST_CASE(a_command_on_what_is_selected) {
     CHECK_TRUE(Has(SS.bridge.Answer("7 clear-selection"), "\"selected\": []"));
 }
 
+TEST_CASE(what_is_said_has_a_code_whatever_the_language) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    std::string answer = SS.bridge.Answer("1 command horizontal");
+    CHECK_TRUE(Has(answer, "\"code\": \"bad-selection-for-horizontal-vertical-constraint\""));
+    CHECK_TRUE(Has(answer, "\"codes\": [\"bad-selection-for-horizontal-vertical-constraint\"]"));
+    // Said in German, the same code.
+    SetLocale("de_DE");
+    answer = SS.bridge.Answer("2 command horizontal");
+    InEnglish();
+    CHECK_FALSE(Has(answer, "Bad selection for horizontal"));
+    CHECK_TRUE(Has(answer, "\"code\": \"bad-selection-for-horizontal-vertical-constraint\""));
+    // And what's said with what's put into it, by what it says around that.
+    CHECK_EQ_STR(MessageCode("Couldn't write to file '%s'"), "couldnt-write-to-file");
+    CHECK_EQ_STR(MessageCode("This would make %s %.3f mm, but it can't be: no."),
+                 "this-would-make-mm-but-it-cant-be");
+    CHECK_EQ_STR(MessageCode("%d%%"), "message");
+    // Nothing said, no codes.
+    CHECK_TRUE(Has(SS.bridge.Answer("3 ping"), "\"codes\": []"));
+}
+
 TEST_CASE(a_point_dragged_as_by_the_mouse) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();
@@ -422,6 +443,8 @@ TEST_CASE(a_question_answered_as_asked_or_not) {
     std::string answer = SS.bridge.Answer("12 type property jt1");
     CHECK_TRUE(Has(answer, "is already the alias of c001-pt-pt-distance"));
     CHECK_TRUE(Has(answer, "-> no\""));
+    // Known by its title's name.
+    CHECK_TRUE(Has(answer, "\"codes\": [\"alias-already-used\"]"));
     CHECK_EQ_STR(SK.GetConstraint(hConstraint{ 1 })->alias, "jt1");
     // An answer asked for is only for the next request.
     SS.bridge.Answer("13 answer-next yes");

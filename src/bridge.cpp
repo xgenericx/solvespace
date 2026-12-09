@@ -146,28 +146,38 @@ void Bridge::NoteUndo() {
     undoWrite = SS.undo.write;
 }
 
-bool Bridge::Capture(const std::string &text, bool isError) {
+bool Bridge::Capture(const std::string &text, bool isError, const std::string &code) {
     if(!answering) return false;
-    captured.push_back({ isError, text });
+    captured.push_back({ isError, text, code.empty() ? MessageCode(Untranslated(text)) : code });
     return true;
 }
 
 std::string Bridge::Reply(const std::string &id, bool ok, const std::string &result,
                           std::string why) {
-    std::vector<std::string> messages;
+    // What's said, and each by a name that doesn't change with the language.
+    std::vector<std::string> messages, codes;
+    std::string code;
     for(const Captured &c : captured) {
         messages.push_back(Quote(c.text));
+        codes.push_back(Quote(c.code));
         if(c.isError && ok) {
             ok = false;
             why = c.text;
+            code = c.code;
         }
     }
-    for(const std::string &said : Platform::dialogsForTool.said) messages.push_back(Quote(said));
-    Platform::dialogsForTool.said.clear();
+    auto &dialogs = Platform::dialogsForTool;
+    for(size_t i = 0; i < dialogs.said.size(); i++) {
+        messages.push_back(Quote(dialogs.said[i]));
+        codes.push_back(Quote(i < dialogs.codes.size() ? dialogs.codes[i] : "dialog"));
+    }
+    dialogs.said.clear();
+    dialogs.codes.clear();
     // And what answer-next asked for that no dialog took, said, as it may
     // mean what was done wasn't what was meant.
     for(const std::string &left : Platform::dialogsForTool.answers) {
         messages.push_back(Quote("answer-next: not taken: " + left));
+        codes.push_back(Quote("answer-next-not-taken"));
     }
     Platform::dialogsForTool.answers.clear();
     captured.clear();
@@ -177,8 +187,10 @@ std::string Bridge::Reply(const std::string &id, bool ok, const std::string &res
         o.Add("result", result.empty() ? "null" : result);
     } else {
         o.Add("error", Quote(why));
+        if(!code.empty()) o.Add("code", Quote(code));
     }
     o.Add("messages", Array(messages));
+    o.Add("codes", Array(codes));
     return o.Done();
 }
 
@@ -225,6 +237,7 @@ std::string Bridge::Answer(const std::string &line) {
             Platform::dialogsForTool.active = true;
             Platform::dialogsForTool.answers = nextAnswers;
             Platform::dialogsForTool.said.clear();
+            Platform::dialogsForTool.codes.clear();
             bool wasBatching = batching;
             NoteUndo();
             // What's waiting to be done, done, so that what's seen is up to date.
@@ -248,6 +261,7 @@ std::string Bridge::Answer(const std::string &line) {
         parkedId = id;
         captured.clear();
         Platform::dialogsForTool.said.clear();
+        Platform::dialogsForTool.codes.clear();
         Platform::dialogsForTool.answers.clear();
         return "";
     }
@@ -262,6 +276,7 @@ std::string Bridge::Waited(const std::string &id, unsigned changed) {
     Platform::dialogsForTool.active = true;
     Platform::dialogsForTool.answers.clear();
     Platform::dialogsForTool.said.clear();
+    Platform::dialogsForTool.codes.clear();
     // As before any request, what's waiting to be done, done; but not while
     // a dialog waits for the user.
     if(Platform::dialogsUp == 0) SS.Refresh();
