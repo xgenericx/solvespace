@@ -86,8 +86,15 @@ std::string Plain(const Platform::Path &path);
 // what it links or shows, however that's named; and over anything else
 // that's there only if it's to overwrite it. Why not, if it mayn't.
 bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why);
+// change
+// Whether an undo may be done now, however it's asked for; why not, if not.
+bool MayUndo(std::string *why);
 // windows
 void CloseEditBoxes();
+// What a window shows, as Window says; or null, for the motion window while
+// it's hidden, which isn't shown again, so that what it showed last may be
+// gone.
+std::string WindowIfShown(const std::string &name);
 TextGridWindow *WindowNamed(const std::string &name);
 std::string TextOf(TextGridWindow *w, int r, int c0, int c1);
 std::string Trimmed(const std::string &s);

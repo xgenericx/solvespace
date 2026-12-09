@@ -33,6 +33,43 @@ bool IsId(const std::string &s) {
            (s[0] != '0' || s.size() == 1);
 }
 
+// A line or curve being drawn, its last point following the mouse: which Esc
+// takes away by undoing the step it was begun with.
+bool DrawingNew() {
+    using Pending = GraphicsWindow::Pending;
+    Pending op = SS.GW.pending.operation;
+    return op == Pending::DRAGGING_NEW_POINT || op == Pending::DRAGGING_NEW_LINE_POINT ||
+           op == Pending::DRAGGING_NEW_ARC_POINT || op == Pending::DRAGGING_NEW_RADIUS;
+}
+
+// What may remember a step to undo, which Esc would undo instead of what's
+// being drawn: but not a command of the View menu, nor one that draws, which
+// ends what's being drawn as it begins, nor Toggle Construction, which is of
+// what's being drawn.
+bool UndoneByEsc(const std::string &verb, const Args &args) {
+    for(const char *v : { "set", "move", "act", "edit", "activate", "undo", "redo",
+                          "batch-begin", "click", "type", "click-icon" }) {
+        if(verb == v) return true;
+    }
+    if(verb != "command" || args.size() != 1) return false;
+    bool undone = true;
+    GraphicsWindow::ForEachCommand([&](const char *menu, const char *label, Command id) {
+        if(CommandName(label) != args[0]) return;
+        switch(id) {
+            case Command::DATUM_POINT: case Command::WORKPLANE: case Command::LINE_SEGMENT:
+            case Command::CONSTR_SEGMENT: case Command::RECTANGLE: case Command::CIRCLE:
+            case Command::ARC: case Command::CUBIC: case Command::TTF_TEXT:
+            case Command::CONSTRUCTION:
+                undone = false;
+                break;
+            default:
+                if(CommandName(menu) == "view") undone = false;
+                break;
+        }
+    });
+    return undone;
+}
+
 std::string Hello() {
     return Object()
         .Add("version", Quote(PACKAGE_VERSION))
@@ -121,9 +158,11 @@ void Bridge::Stop() {
     for(Tool &t : tools) {
         if(t.socket != -1) LocalSocket::Close(t.socket);
     }
+    for(auto &c : closing) LocalSocket::Close(c.first);
     if(listener != -1) LocalSocket::Close(listener);
 #endif
     tools.clear();
+    closing.clear();
     generation++;
     listener  = -1;
     listening = 0;
@@ -133,6 +172,13 @@ void Bridge::Stop() {
         Platform::RemoveFile(infoFile);
         infoFile.Clear();
     }
+}
+
+void Bridge::LetGo(intptr_t s, int64_t now) {
+#if !defined(__EMSCRIPTEN__)
+    LocalSocket::ShutdownSending(s);
+    closing.push_back({ s, now });
+#endif
 }
 
 int Bridge::Tools() const {
@@ -148,12 +194,28 @@ int Bridge::EndBatch(bool *overflowed) {
     if(!batching) return 0;
     NoteUndo();
     batching = false;
+    // With nothing done in it, by the tool or the user, as if it hadn't
+    // begun: no step to undo, and what could be redone before as it was.
+    if(SS.undoSteps == batchSteps && SS.undo.cnt == batchUndo && batchLost == 0) {
+        SS.UndoForget();
+        SS.UndoClearStack(&SS.redo);
+        std::swap(SS.redo, SS.redoAside);
+        SS.UndoEnableMenus();
+        return 0;
+    }
+    SS.UndoClearStack(&SS.redoAside);
     // Where the batch began, if the history still holds it; or as far back
     // as it does.
     int began = batchUndo - batchLost;
     if(overflowed) *overflowed = (began < 1);
     began = std::max(1, began);
-    int folded = std::max(0, SS.undo.cnt - began);
+    // Undone back past where it began, as by the user, nothing's folded, and
+    // what can be redone is theirs.
+    if(SS.undo.cnt < began) {
+        SS.UndoEnableMenus();
+        return 0;
+    }
+    int folded = SS.undo.cnt - began;
     while(SS.undo.cnt > began) SS.UndoForget();
     SS.UndoClearStack(&SS.redo);
     SS.UndoEnableMenus();
@@ -181,17 +243,22 @@ bool Bridge::Capture(const std::string &text, bool isError, const std::string &c
 std::string Bridge::Reply(const std::string &id, bool ok, const std::string &result,
                           std::string why) {
     // What's said, and each by a name that doesn't change with the language.
+    // Not done, by the first error said, if any: its code, and, if the verb
+    // didn't say why itself, what it said; and an error said makes what was
+    // done not done.
     std::vector<std::string> messages, codes;
     std::string code;
+    bool erred = false;
     for(const Captured &c : captured) {
         messages.push_back(Quote(c.text));
         codes.push_back(Quote(c.code));
-        if(c.isError && ok) {
-            ok = false;
-            why = c.text;
-            code = c.code;
-        }
+        if(!c.isError || erred) continue;
+        erred = true;
+        code = c.code;
+        if(ok || why.empty()) why = c.text;
+        ok = false;
     }
+    if(!ok && why.empty()) why = "it couldn't be done";
     auto &dialogs = Platform::dialogsForTool;
     for(size_t i = 0; i < dialogs.said.size(); i++) {
         messages.push_back(Quote(dialogs.said[i]));
@@ -257,6 +324,8 @@ std::string Bridge::Answer(const std::string &line) {
             why = "a menu is open, waiting for the user";
         } else if(found->changes && Dragging()) {
             why = "the user is dragging something";
+        } else if(found->changes && DrawingNew() && UndoneByEsc(verb, args)) {
+            why = "a line or curve is being drawn; finish it, or key esc, first";
         } else if(found->changes && batching && batchBy != asking) {
             why = "another tool's batch is open; till it ends, only that tool changes anything";
         } else {
@@ -295,6 +364,9 @@ std::string Bridge::Answer(const std::string &line) {
         captured.clear();
         Platform::dialogsForTool.said.clear();
         Platform::dialogsForTool.codes.clear();
+        // What answer-next asked for, which a wait doesn't take, said as its
+        // answer is.
+        parkedNotTaken = Platform::dialogsForTool.answers;
         Platform::dialogsForTool.answers.clear();
         return "";
     }
@@ -303,7 +375,8 @@ std::string Bridge::Answer(const std::string &line) {
     return Reply(id, ok, result, why);
 }
 
-std::string Bridge::Waited(const std::string &id, unsigned changed) {
+std::string Bridge::Waited(const std::string &id, unsigned changed,
+                           const std::vector<std::string> &notTaken) {
     captured.clear();
     answering = true;
     Platform::dialogsForTool.active = true;
@@ -315,6 +388,7 @@ std::string Bridge::Waited(const std::string &id, unsigned changed) {
     if(Platform::dialogsUp == 0 && !SS.GW.context.active) SS.Refresh();
     std::string result = WaitResult(changed);
     Platform::dialogsForTool.active = false;
+    Platform::dialogsForTool.answers = notTaken;
     answering = false;
     return Reply(id, true, result, "");
 }
@@ -324,6 +398,17 @@ void Bridge::Poll() {
     // Not while answering, from a timer that's gone off inside it.
     if(listener == -1 || answering) return;
     int64_t now = GetMilliseconds();
+    // Those refused, once what they've sent is read, or they've gone, or
+    // after a while; so that what they were told isn't lost, as it is on
+    // Windows, closed with what they've sent unread.
+    for(size_t i = 0; i < closing.size();) {
+        if(LocalSocket::Drain(closing[i].first) && now - closing[i].second < LINGER_MS) {
+            i++;
+            continue;
+        }
+        LocalSocket::Close(closing[i].first);
+        closing.erase(closing.begin() + i);
+    }
     for(;;) {
         intptr_t s = LocalSocket::Accept(listener);
         if(s == -1) break;
@@ -332,7 +417,7 @@ void Bridge::Poll() {
             std::string refused = "{\"id\": 0, \"ok\": false, \"error\": "
                 "\"as many tools are connected as may be\", \"messages\": []}\n";
             send(s, refused.data(), (int)refused.size(), LocalSocket::SEND_FLAGS);
-            LocalSocket::Close(s);
+            LetGo(s, now);
             continue;
         }
         Tool t = {};
@@ -358,11 +443,10 @@ void Bridge::Poll() {
         // What it's sent, as much as is read at once; and whether it's said
         // all it will, though what it said before that is still answered.
         bool open = LocalSocket::Receive(tools[i].socket, &tools[i].got, MOST_READ);
-        bool alive = true;
-        // A tool that doesn't say hello soon is let go.
-        if(!tools[i].greeted && now - tools[i].since > HELLO_MS) alive = false;
+        if(!open && tools[i].ended == 0) tools[i].ended = now;
+        bool alive = true, letGo = false;
         // A wait that's done answered, and then what was asked after it.
-        if(alive && open && tools[i].waiting) {
+        if(tools[i].waiting) {
             const Tool &t = tools[i];
             unsigned changes = 0;
             for(int k = 0; k < WATCHES; k++) {
@@ -370,7 +454,7 @@ void Bridge::Poll() {
                 if((t.wait.watched & bit) && seen[k] != t.wait.seen[k]) changes |= bit;
             }
             if(changes || now >= t.wait.until) {
-                std::string answer = Waited(t.waitId, changes);
+                std::string answer = Waited(t.waitId, changes, t.notTaken);
                 if(generation != began) return;
                 tools[i].waiting = false;
                 tools[i].pending += answer + "\n";
@@ -401,9 +485,11 @@ void Bridge::Poll() {
                 tools[i].answersNext = answersNext;
                 answersNext = direct;
                 if(answer.empty()) {
-                    tools[i].waiting = true;
-                    tools[i].waitId  = parkedId;
-                    tools[i].wait    = parked;
+                    tools[i].waiting  = true;
+                    tools[i].waitId   = parkedId;
+                    tools[i].wait     = parked;
+                    tools[i].notTaken = parkedNotTaken;
+                    parkedNotTaken.clear();
                     parking = false;
                     continue;
                 }
@@ -424,21 +510,35 @@ void Bridge::Poll() {
                     "\"say hello <token> first\", \"messages\": []}\n";
                 send(t.socket, refused.data(), (int)refused.size(), LocalSocket::SEND_FLAGS);
                 alive = false;
+                letGo = true;
             }
         }
         Tool &u = tools[i];
+        // A tool that doesn't say hello soon is let go: after what it's sent
+        // is read, which may be its hello, kept waiting by a long regenerate.
+        if(alive && !u.greeted && now - u.since > HELLO_MS) alive = false;
         // A line too long; or, kept behind a wait, too much.
         if(u.got.size() > MOST_LINE) {
             size_t nl = u.got.rfind('\n');
             size_t partial = (nl == std::string::npos) ? u.got.size() : u.got.size() - nl - 1;
             if(partial > MOST_LINE || u.got.size() > 16 * MOST_LINE) alive = false;
         }
-        if(alive) alive = LocalSocket::Send(u.socket, &u.pending) && open;
+        if(alive) alive = LocalSocket::Send(u.socket, &u.pending);
+        // Once it's said all it will, kept till what it asked is answered,
+        // and sent, a wait's too; but not for long.
+        if(alive && u.ended != 0) {
+            bool more = u.waiting || u.got.find('\n') != std::string::npos || !u.pending.empty();
+            if(!more || now - u.ended > ENDED_MS) alive = false;
+        }
         if(!alive) {
             // And a wait it's asked for, with it; and a batch it began,
             // ended, whatever it was in the middle of.
             if(batching && batchBy == u.serial) EndBatch();
-            LocalSocket::Close(u.socket);
+            if(letGo) {
+                LetGo(u.socket, now);
+            } else {
+                LocalSocket::Close(u.socket);
+            }
             u.socket = -1;
             changed = true;
         }

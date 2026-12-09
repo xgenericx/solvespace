@@ -189,12 +189,14 @@ TEST_CASE(what_a_tool_asks_after_a_wait_is_answered_after_it) {
     SS.bridge.Stop();
 }
 
+// Dropped once it's answered: a tool that's said all it will may still be
+// reading, as one that's only stopped sending is, which can't be told apart.
 TEST_CASE(a_wait_whose_tool_goes_is_dropped) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();
     std::string token = Listen();
     Socket a = Greeted(token), b = Greeted(token);
-    Send(a, "1 wait 60000\n");
+    Send(a, "1 wait 300\n");
     std::string got;
     Hear(a, &got, 1, 50);
     CHECK_TRUE(SS.bridge.Tools() == 2);

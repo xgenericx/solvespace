@@ -88,6 +88,7 @@ bool VerbCommand(const Args &args, std::string *result, std::string *why) {
         *why = args[0] + " would wait for the user, in a dialog, so it's left to them";
         return false;
     }
+    if(found == Command::UNDO && !MayUndo(why)) return false;
     SS.GW.ActivateCommand(found);
     SS.Refresh();
     // And if it's made a dimension, its value's box may be open, on the
@@ -121,10 +122,8 @@ bool VerbSet(const Args &args, std::string *result, std::string *why) {
         return false;
     } else {
         hConstraint hc = c->h;
-        if(!c->ApplyEditedValue(args[1])) {
-            *why = "the value wasn't taken";
-            return false;
-        }
+        // Why not, as it's said.
+        if(!c->ApplyEditedValue(args[1])) return false;
         SS.PushProdsAfterEdit(hc);
     }
     SS.Refresh();
@@ -139,8 +138,7 @@ bool VerbMove(const Args &args, std::string *result, std::string *why) {
     uint32_t v;
     Vector to;
     if(args.size() != 4 || !ParseHandle(args[0], &kind, &v) || kind != 'e' ||
-       sscanf(args[1].c_str(), "%lf", &to.x) != 1 || sscanf(args[2].c_str(), "%lf", &to.y) != 1 ||
-       sscanf(args[3].c_str(), "%lf", &to.z) != 1) {
+       !ParsePoint(args, 1, &to)) {
         *why = "move <e:point> <x> <y> <z>, in mm";
         return false;
     }
@@ -206,22 +204,29 @@ bool VerbActivate(const Args &args, std::string *result, std::string *why) {
     return true;
 }
 
-bool VerbUndo(const Args &, std::string *result, std::string *why) {
-    // In a batch, back as far as where it began, and no further, since the
-    // step remembered as it began is what the batch is undone to, after; as
-    // in a sandbox, where what's done again in a batch was done without one.
+// In a batch, back as far as where it began, and no further, since the step
+// remembered as it began is what the batch is undone to, after; as in a
+// sandbox, where what's done again in a batch was done without one. However
+// it's asked for, by undo, the command or its key.
+bool MayUndo(std::string *why) {
     if(SS.bridge.batching &&
        SS.undo.cnt <= std::max(1, SS.bridge.batchUndo - SS.bridge.batchLost)) {
         *why = "not back past where the batch began";
         return false;
     }
+    return true;
+}
+
+bool VerbUndo(const Args &, std::string *result, std::string *why) {
+    if(!MayUndo(why)) return false;
     SS.UndoUndo();
     SS.Refresh();
     return VerbState({}, result, why);
 }
 
 // In a batch, what's redone is only what was undone in it: beginning one
-// lets go of what could be redone before.
+// sets aside what could be redone before, which needs no limit, however
+// it's asked for.
 bool VerbRedo(const Args &, std::string *result, std::string *why) {
     SS.UndoRedo();
     SS.Refresh();
@@ -233,10 +238,16 @@ bool VerbBatchBegin(const Args &, std::string *result, std::string *why) {
         *why = "a batch has begun already";
         return false;
     }
+    // What could be redone set aside, for if nothing's done in it.
+    SS.UndoClearStack(&SS.redoAside);
+    std::swap(SS.redo, SS.redoAside);
+    // Not counted a step, as it changes nothing; what's done in it is.
     SS.UndoRemember();
-    SS.bridge.batching  = true;
-    SS.bridge.batchUndo = SS.undo.cnt;
-    SS.bridge.batchBy   = SS.bridge.Asking();
+    SS.undoSteps--;
+    SS.bridge.batching   = true;
+    SS.bridge.batchUndo  = SS.undo.cnt;
+    SS.bridge.batchBy    = SS.bridge.Asking();
+    SS.bridge.batchSteps = SS.undoSteps;
     *result = Quote("batching");
     return true;
 }
@@ -244,6 +255,11 @@ bool VerbBatchBegin(const Args &, std::string *result, std::string *why) {
 bool VerbBatchEnd(const Args &, std::string *result, std::string *why) {
     if(SS.bridge.batching && SS.bridge.batchBy != SS.bridge.Asking()) {
         *why = "another tool's batch is open; only that tool ends it";
+        return false;
+    }
+    // Not with the user's drag folded into it, half done.
+    if(SS.bridge.batching && Dragging()) {
+        *why = "the user is dragging something; end the batch once they've let go";
         return false;
     }
     bool overflowed;
@@ -259,10 +275,12 @@ bool VerbBatchEnd(const Args &, std::string *result, std::string *why) {
 }
 
 bool VerbSave(const Args &, std::string *result, std::string *why) {
-    if(SS.saveFile.IsEmpty() || !SS.SaveToFile(SS.saveFile)) {
-        *why = "couldn't save";
+    if(SS.saveFile.IsEmpty()) {
+        *why = "couldn't save: the sketch has no file yet";
         return false;
     }
+    // Why not, as it's said.
+    if(!SS.SaveToFile(SS.saveFile)) return false;
     SS.unsaved = false;
     *result = Object().Add("path", Quote(SS.saveFile.raw)).Done();
     return true;

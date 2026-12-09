@@ -640,6 +640,10 @@ public:
     // hello, before it's let go.
     static const int    MOST_TOOLS = 16;
     static const int    HELLO_MS   = 5000;
+    // How long a tool that's said all it will is kept, for what it asked to
+    // be answered; and one refused, for what it's told to reach it.
+    static const int    ENDED_MS   = 30000;
+    static const int    LINGER_MS  = 2000;
 
     bool        enabled   = false;
     int         port      = DEFAULT_PORT;
@@ -662,6 +666,9 @@ public:
     // the batch began: if as many as were before it, the step remembered as
     // it began is gone too.
     int         batchLost = 0;
+    // The steps counted as it began, after the one it remembered: the same
+    // as it ends, if nothing's been done in it.
+    uint64_t    batchSteps = 0;
     // Asked by a tool to stop, headless.
     bool        quit      = false;
     // When a tool last connected or sent anything.
@@ -719,6 +726,10 @@ private:
         bool        waiting;
         std::string waitId;
         Watch       wait;
+        // What answer-next asked for before the wait, which it didn't take.
+        std::vector<std::string> notTaken;
+        // When it was found to have said all it will; or 0.
+        int64_t     ended;
     };
     struct Captured {
         bool        isError;
@@ -735,6 +746,9 @@ private:
     // the id of the one that's waiting, if it's to.
     bool                  fromTool  = false;
     std::string           parkedId;
+    std::vector<std::string> parkedNotTaken;
+    // Those refused, being let go of, and since when.
+    std::vector<std::pair<intptr_t, int64_t>> closing;
     unsigned              asking    = 0;
     unsigned              serials   = 0;
     // Changed by each Start and Stop, so that Poll knows, once a request's
@@ -747,11 +761,14 @@ private:
 
     void WriteInfo();
     void NoteUndo();
+    void LetGo(intptr_t s, int64_t now);
     // An answer, with what was captured while it was worked out.
     std::string Reply(const std::string &id, bool ok, const std::string &result,
                       std::string why);
-    // A wait that's done: what changed, and the state.
-    std::string Waited(const std::string &id, unsigned changed);
+    // A wait that's done: what changed, and the state; and what answer-next
+    // asked for before it, not taken.
+    std::string Waited(const std::string &id, unsigned changed,
+                       const std::vector<std::string> &notTaken);
 };
 
 class SolveSpaceUI {
@@ -794,6 +811,12 @@ public:
     } UndoStack;
     UndoStack   undo;
     UndoStack   redo;
+    // Each step remembered, undone or redone, counted, since the sketch was
+    // opened or made; as the history, once it's full, doesn't count them.
+    uint64_t    undoSteps;
+    // What could be redone as a tool's batch began, set aside, to be put
+    // back if it ends with nothing done.
+    UndoStack   redoAside;
 
     std::map<Platform::Path, std::shared_ptr<Pixmap>, Platform::PathLess> images;
     bool ReloadLinkedImage(const Platform::Path &saveFile, Platform::Path *filename,

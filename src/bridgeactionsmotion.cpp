@@ -220,13 +220,12 @@ Entity *TimedPointArg(Group *g, const std::string &arg, std::string *why) {
 }
 
 // What an action did shown, as the motion window shows it after an edit;
-// or if it wasn't done, why, as what was said says.
+// or if it wasn't done, why left to what was said, which the answer says.
 bool Settle(bool done, std::string *why) {
     SS.ScheduleShowTW();
     SS.ScheduleShowMW();
     SS.GW.Invalidate();
     SS.Refresh();
-    if(!done) *why = "it couldn't be done; the messages say why";
     return done;
 }
 
@@ -256,7 +255,7 @@ bool Answer(bool done, hEntity he, std::string *result, std::string *why) {
 bool AnswerWindow(bool done, std::string *result, std::string *why) {
     if(!Settle(done, why)) return false;
     ShowAgain(&SS.MW);
-    *result = Window("motion");
+    *result = WindowIfShown("motion");
     return true;
 }
 

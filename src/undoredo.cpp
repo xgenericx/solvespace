@@ -12,6 +12,7 @@ namespace SolveSpace {
 void SolveSpaceUI::UndoRemember() {
     SettleFreedomShake();
     unsaved = true;
+    undoSteps++;
     PushFromCurrentOnto(&undo);
     UndoClearStack(&redo);
     UndoEnableMenus();
@@ -19,6 +20,7 @@ void SolveSpaceUI::UndoRemember() {
 
 void SolveSpaceUI::UndoUndo() {
     if(undo.cnt <= 0) return;
+    undoSteps++;
 
     PushFromCurrentOnto(&redo);
     PopOntoCurrentFrom(&undo);
@@ -27,6 +29,7 @@ void SolveSpaceUI::UndoUndo() {
 
 void SolveSpaceUI::UndoRedo() {
     if(redo.cnt <= 0) return;
+    undoSteps++;
 
     PushFromCurrentOnto(&undo);
     PopOntoCurrentFrom(&redo);

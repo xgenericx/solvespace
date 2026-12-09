@@ -50,10 +50,14 @@ TCP, newline-delimited UTF-8. The first line a tool sends must be
     hello <token>
 
 and is answered like any other request (with id 0). Anything else first, or a
-wrong token, is answered with an error, and the connection is closed. (That
-also keeps a web page from driving it: a browser's request starts `GET` or
-`POST`.) A connection that hasn't said hello within 5 seconds is closed; and
-at most 16 are open at once, another being answered with an error and closed.
+wrong token, is answered with an error, and the connection is closed, once
+what was sent is read, so that the error isn't lost. (That also keeps a web
+page from driving it: a browser's request starts `GET` or `POST`.) A
+connection that hasn't said hello within 5 seconds is closed (a hello that
+arrived meanwhile, while SolveSpace was busy, is taken); and at most 16 are
+open at once, another being answered with an error and closed. A tool that's
+said all it will, closing its side for sending, is still answered what it
+asked before that, a `wait` too, for up to 30 seconds, and then let go.
 
 Each request is one line:
 
@@ -72,7 +76,9 @@ Each answer is one line of JSON:
 
 `messages` are what SolveSpace would have shown in a message box while doing
 it: they're captured, not shown, so that nothing waits for the user to dismiss
-a box. Any error among them makes the answer `ok: false`, with it as `error`.
+a box. Any error among them makes the answer `ok: false`; and an answer that's
+`ok: false` has the first error among them as its `code`, and as its `error`
+too unless the verb said why itself, so that `error` is never empty.
 
 Requests are answered in order, one at a time, between the user's own clicks
 and keys, so the sketch is never changed under a request, or by one under the
@@ -93,7 +99,8 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 |---|---|
 | `hello <token>` | `{"version", "pid", "headless", "file"}` |
 | `ping` | `"pong"` |
-| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, and the active group's solve result and degrees of freedom |
+| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, nothing was changed between, by the user or a tool; a batch's beginning isn't counted |
+| `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false` |
 | `selection` | `{"selected": [item...], "hover": item or null}` |
 | `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom |
 | `groups` | `[item ...]`, every group, in order |
@@ -112,7 +119,12 @@ Changes are refused while something is being dragged (or the view panned or
 turned with the middle or right button, or the motion window's plots
 scrubbed), and while another
 tool's batch is open; and every request but `ping` and `state` while a dialog,
-or the menu the user's right button opens, is up. The bridge's own setting and
+or the menu the user's right button opens, is up. While a line or curve is
+being drawn, its last point following the mouse, what would be remembered to
+undo is refused (`set`, `move`, `act`, `edit`, `activate`, `undo`, `redo`,
+`batch-begin`, `click`, `type`, `click-icon`, and `command` but for the View
+menu's, those that draw, and Toggle Construction), since Esc, ending it,
+undoes the step it was begun with; the mouse and the keys aren't. The bridge's own setting and
 port, on the configuration page, are left to the user.
 
 | verb | does |
@@ -126,7 +138,8 @@ port, on the configuration page, are left to the user.
 | `move <e:h> <x> <y> <z>` | drags the point to there (mm), as the mouse would, solving as it goes |
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
-| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further. A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects |
+| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done |
+| `config set <name> <value>` | headless only, the user's settings being theirs: sets one of `config`'s, as the configuration screen would, and answers them all. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
 | `snapshot <path> [overwrite]` | `{"path", "hash"}`: the sketch saved as a copy there; never over the sketch's own file, nor what it links or shows, nor what those link or show, however it's named (another case, a short name, a link to it, a hard link, another drive's name for it); nor over anything else that's there already, unless `overwrite` is given; and on Windows not to a path with a `:` past the drive, as a stream, nor a name that ends in a dot or a space. What's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
@@ -152,7 +165,7 @@ being what it was opened with.
 | `click <window> <text> [<n>]` | clicks the link with that text (the `n`th, if there are several); answers `{"clicked": {"text", "n", "row", "col"}, "textwindow": ...}`, the window as it is afterwards |
 | `click <window> @<row>:<col>` | clicks what's there, answered the same |
 | `type <window> <text>` | types the text into the window's open edit box, and presses Enter; or, as `type sketch <value>`, into the box on the sketch for a dimension's value, which opens as one's made (if *edit newly added dimensions* is on) or double-clicked: `state`, `command` and the mouse's answers say which, as `"editing": "c:2"` |
-| `answer-next yes\|no\|ok\|cancel` | the dialogs that would wait for the user during the same tool's next request are answered so, where they can be |
+| `answer-next yes\|no\|ok\|cancel` | the dialogs that would wait for the user during the same tool's next request are answered so, where they can be; what none takes is said, `answer-next: not taken`, in that request's answer, a `wait`'s too, which takes none |
 | `home` | as the user would start: nothing selected, nothing pending, the Property Browser at its home screen, and the motion window on its first tab |
 
 A dialog that would wait for the user during any request, as a link's asking
@@ -321,7 +334,7 @@ user's typing would be.
 | verb | does |
 |---|---|
 | `actions` | `[{"name", "params", "about"}, ...]`: every action, `params` saying what it takes, as `g:<group> <text>` |
-| `act <name> <arg> ...` | does it; answers what it did to, described, as `describe` would |
+| `act <name> <arg> ...` | does it; answers what it did to, described, as `describe` would, or for what's only in the motion window, the window, as `textwindow motion` would, or null while it's hidden. The motion window's are done only where it offers them: of the active group, in pose mode, and of what its timing tab shows |
 | `edit <meaning> [<handle> ...] [i <n>] <value>` | for what has no action yet: as the edit box for that meaning, opened for those, would take the value. The meanings are listed by `actions` too, as `edit:<meaning>` |
 
 A style is `s:<hex>`, as its name on its page begins: one that's there, or one

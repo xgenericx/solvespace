@@ -21,6 +21,8 @@ static int StrStartsWith(const char *str, const char *start) {
 void SolveSpaceUI::ClearExisting() {
     UndoClearStack(&redo);
     UndoClearStack(&undo);
+    UndoClearStack(&redoAside);
+    undoSteps = 0;
 
     for(hGroup hg : SK.groupOrder) {
         Group *g = SK.GetGroup(hg);

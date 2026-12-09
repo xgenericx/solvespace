@@ -3,6 +3,7 @@
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
 #include "bridge.h"
+#include "actions.h"
 
 namespace SolveSpace {
 namespace ForTool {
@@ -34,6 +35,7 @@ bool VerbState(const Args &, std::string *result, std::string *) {
      .Add("selected", Number(SS.GW.selection.n))
      .Add("undo", Number(SS.undo.cnt))
      .Add("redo", Number(SS.redo.cnt))
+     .Add("steps", Number((double)SS.undoSteps))
      .Add("units", Quote(SS.UnitName()));
     if(g) {
         o.Add("solve", Quote(SolveName(g->solved.how)))
@@ -370,6 +372,220 @@ bool VerbSnapshot(const Args &args, std::string *result, std::string *why) {
     return true;
 }
 
+//-----------------------------------------------------------------------------
+// The settings that change what a request does, or how what's typed is read
+// and what's shown is written: each by a name that stays as it is, lengths
+// in mm. Set, on a SolveSpace with no window only, as the configuration
+// screen would.
+//-----------------------------------------------------------------------------
+
+namespace {
+
+struct Setting {
+    const char *name;
+    // 'b' on or off, 'n' a number, 't' text.
+    char        kind;
+    std::function<std::string()> get;
+    std::function<bool(const std::string &, double, bool, std::string *)> set;
+};
+
+bool Within(double v, double least, double most, bool whole, const char *name,
+            std::string *why) {
+    if(v >= least && v <= most && (!whole || v == floor(v))) return true;
+    *why = ssprintf("%s is %s from %g to %g", name, whole ? "a whole number" : "a number",
+                    least, most);
+    return false;
+}
+
+const std::vector<Setting> &Settings() {
+    auto flag = [](const char *name, bool *on, std::function<void()> then) {
+        return Setting{ name, 'b', [on]() { return Boolean(*on); },
+            [on, then](const std::string &, double, bool b, std::string *) {
+                *on = b;
+                if(then) then();
+                return true;
+            } };
+    };
+    auto shown = []() { SS.GW.Invalidate(); SS.ScheduleShowTW(); };
+    static const std::vector<Setting> settings = {
+        { "units", 't', []() { return Quote(SS.viewUnits == Unit::FEET_INCHES ? "ft-in"
+                                            : SS.UnitName()); },
+          [](const std::string &s, double, bool, std::string *why) {
+              const std::pair<const char *, Unit> units[] = {
+                  { "mm", Unit::MM }, { "m", Unit::METERS }, { "in", Unit::INCHES },
+                  { "ft-in", Unit::FEET_INCHES } };
+              for(const auto &u : units) {
+                  if(s != u.first) continue;
+                  SS.viewUnits = u.second;
+                  SS.ScheduleShowTW();
+                  SS.GW.EnsureValidActives();
+                  SS.GW.Invalidate();
+                  return true;
+              }
+              *why = "units are mm, m, in or ft-in";
+              return false;
+          } },
+        { "digits-mm", 'n', []() { return Number(SS.afterDecimalMm); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 0, 8, true, "digits-mm", why)) return false;
+              SS.afterDecimalMm = (int)v;
+              return true;
+          } },
+        { "digits-inch", 'n', []() { return Number(SS.afterDecimalInch); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 0, 8, true, "digits-inch", why)) return false;
+              SS.afterDecimalInch = (int)v;
+              return true;
+          } },
+        { "digits-degree", 'n', []() { return Number(SS.afterDecimalDegree); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 0, 4, true, "digits-degree", why)) return false;
+              SS.afterDecimalDegree = (int)v;
+              return true;
+          } },
+        flag("si-prefixes", &SS.useSIPrefixes, shown),
+        flag("edit-new-dimensions", &SS.immediatelyEditDimension, nullptr),
+        flag("automatic-line-constraints", &SS.automaticLineConstraints, nullptr),
+        flag("arc-dimension-diameter", &SS.arcDimDefaultDiameter, nullptr),
+        flag("check-closed-contour", &SS.checkClosedContour, []() { SS.GenerateAll(); }),
+        flag("snap-grid", &SS.GW.showSnapGrid, shown),
+        { "grid-spacing", 'n', []() { return Number(SS.gridSpacing); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 1e-3, 1e4, false, "grid-spacing", why)) return false;
+              SS.gridSpacing = v;
+              SS.GW.Invalidate();
+              return true;
+          } },
+        flag("snap-to-image", &SS.snapToImage, nullptr),
+        flag("fit-image-rotates", &SS.fitImageRotates, nullptr),
+        { "chord-tolerance", 'n', []() { return Number(SS.chordTol); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 0, 1e6, false, "chord-tolerance", why)) return false;
+              return Act::SetChordTolerance(v, /*forExport=*/false);
+          } },
+        { "max-segments", 'n', []() { return Number(SS.maxSegments); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 7, 1000, true, "max-segments", why)) return false;
+              return Act::SetMaxSegments((int)v, /*forExport=*/false);
+          } },
+        { "redundant-timeout", 'n', []() { return Number(SS.timeoutRedundantConstr); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 1, 1e9, true, "redundant-timeout", why)) return false;
+              SS.timeoutRedundantConstr = (int)v;
+              return true;
+          } },
+        { "obstacle-clearance", 'n', []() { return Number(SS.obstacleClearance); },
+          [](const std::string &, double v, bool, std::string *) {
+              return Act::SetDefaultClearance(v);
+          } },
+        { "nudge-angle", 'n', []() { return Number(SS.nudgeAngle); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 1e-9, 1e9, false, "nudge-angle", why)) return false;
+              SS.nudgeAngle = v;
+              return true;
+          } },
+        { "nudge-length", 'n', []() { return Number(SS.nudgeLength); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 1e-9, 1e9, false, "nudge-length", why)) return false;
+              SS.nudgeLength = v;
+              return true;
+          } },
+        flag("perspective", &SS.usePerspectiveProj, shown),
+        { "perspective-factor", 'n', []() { return Number(SS.cameraTangent * 1000); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 0, 2, false, "perspective-factor", why)) return false;
+              SS.cameraTangent = v / 1000;
+              SS.GW.Invalidate();
+              return true;
+          } },
+        flag("explode", &SS.explode, []() {
+              SS.MarkGroupDirty(SS.GW.activeGroup, true);
+              SS.GW.Invalidate();
+          }),
+        { "explode-distance", 'n', []() { return Number(SS.explodeDistance); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, -1e4, 1e4, false, "explode-distance", why)) return false;
+              SS.explodeDistance = v;
+              SS.MarkGroupDirty(SS.GW.activeGroup, true);
+              return true;
+          } },
+        flag("camera-navigation", &SS.cameraNav, nullptr),
+        flag("turntable-navigation", &SS.turntableNav, nullptr),
+        flag("toolbar", &SS.showToolbar, shown),
+        { "animation-speed", 'n', []() { return Number(SS.animationSpeed); },
+          [](const std::string &, double v, bool, std::string *why) {
+              if(!Within(v, 0, 1e6, true, "animation-speed", why)) return false;
+              SS.animationSpeed = (int)v;
+              return true;
+          } },
+        { "near-singular-below", 'n', []() { return Number(SS.poseWalk.singularBelow); },
+          [](const std::string &s, double, bool, std::string *) {
+              return Act::SetNearSingularBelow(s == "0" ? "never" : s);
+          } },
+        { "export-every", 'n', []() { return Number(SS.exportEvery); },
+          [](const std::string &s, double, bool, std::string *) {
+              return Act::SetExportEvery(s);
+          } },
+    };
+    return settings;
+}
+
+std::string Config() {
+    Object o;
+    for(const Setting &s : Settings()) o.Add(s.name, s.get());
+    return o.Done();
+}
+
+}
+
+bool VerbConfig(const Args &args, std::string *result, std::string *why) {
+    if(args.empty()) {
+        *result = Config();
+        return true;
+    }
+    if(args.size() != 3 || args[0] != "set") {
+        *why = "config, or config set <name> <value>";
+        return false;
+    }
+    // The user's settings are theirs.
+    if(!SS.bridge.headless) {
+        *why = "config set is only for a SolveSpace with no window; the user's settings "
+               "are theirs";
+        return false;
+    }
+    if(SS.bridge.batching && SS.bridge.batchBy != SS.bridge.Asking()) {
+        *why = "another tool's batch is open; till it ends, only that tool changes anything";
+        return false;
+    }
+    const std::string &value = args[2];
+    for(const Setting &s : Settings()) {
+        if(args[1] != s.name) continue;
+        double v = 0;
+        bool on = false;
+        if(s.kind == 'b') {
+            if(value == "on" || value == "true" || value == "1") {
+                on = true;
+            } else if(value != "off" && value != "false" && value != "0") {
+                *why = std::string(s.name) + " is on or off";
+                return false;
+            }
+        } else if(s.kind == 'n' && value != "never") {
+            char *end = NULL;
+            v = strtod(value.c_str(), &end);
+            if(value.empty() || *end != '\0' || !std::isfinite(v)) {
+                *why = std::string(s.name) + " is a number, not '" + value + "'";
+                return false;
+            }
+        }
+        if(!s.set(value, v, on, why)) return false;
+        SS.Refresh();
+        *result = Config();
+        return true;
+    }
+    *why = "there's no setting " + args[1] + "; config lists them";
+    return false;
+}
+
 
 const Verb seeList[] = {
     { "ping",            false, false, VerbPing },
@@ -383,6 +599,7 @@ const Verb seeList[] = {
     { "screenshot",      false, false, VerbScreenshot },
     { "fingerprint",     false, false, VerbFingerprint },
     { "snapshot",        false, false, VerbSnapshot },
+    { "config",          false, false, VerbConfig },
 };
 const Verbs seeVerbs = { seeList, sizeof(seeList) / sizeof(seeList[0]) };
 

@@ -284,6 +284,7 @@ bool VerbKey(const Args &args, std::string *result, std::string *why) {
                ", which would wait for the user, in a dialog, so it's left to them";
         return false;
     }
+    if(SS.GW.AcceleratorForCommand(Command::UNDO).Equals(event) && !MayUndo(why)) return false;
     SS.GW.KeyboardEvent(event);
     SS.Refresh();
     *result = MouseResult(NULL);

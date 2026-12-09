@@ -429,7 +429,7 @@ bool VerbEdit(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     ShowAgain(WindowNamed(name));
-    *result = Window(name);
+    *result = WindowIfShown(name);
     return true;
 }
 

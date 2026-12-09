@@ -1202,11 +1202,10 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
 
     switch(event.type) {
         case MouseEvent::Type::MOTION:
-            // Moved with neither held, neither is, wherever it was let go.
-            if(event.button != MouseEvent::Button::MIDDLE &&
-               event.button != MouseEvent::Button::RIGHT) {
-                orig.middleOrRightDown = false;
-            }
+            // Moved with none held, neither is, wherever it was let go; but
+            // with the left held too, which is what's said of the two, the
+            // middle may still be.
+            if(event.button == MouseEvent::Button::NONE) orig.middleOrRightDown = false;
             this->MouseMoved(event.x, event.y,
                              event.button == MouseEvent::Button::LEFT,
                              event.button == MouseEvent::Button::MIDDLE,
@@ -1269,6 +1268,9 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
             break;
 
         case MouseEvent::Type::LEAVE:
+            // Nor, gone from the window, which then hears nothing of it, as
+            // where it's let go; as the motion window's scrubbing isn't.
+            orig.middleOrRightDown = false;
             this->MouseLeave();
             break;
     }

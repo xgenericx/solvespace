@@ -136,6 +136,11 @@ bool WindowArg(const Args &args, size_t i, std::string *name, std::string *why) 
     return true;
 }
 
+std::string WindowIfShown(const std::string &name) {
+    if(name == "motion" && SS.MW.window && !SS.MW.window->IsVisible()) return "null";
+    return Window(name);
+}
+
 // Shown again, as after the user's click in it.
 void ShowAgain(TextGridWindow *w) {
     if(w == &SS.TW) {

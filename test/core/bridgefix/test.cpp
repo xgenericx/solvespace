@@ -136,20 +136,37 @@ TEST_CASE(the_bridge_itself_is_left_to_the_user) {
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
 }
 
+// Nothing that would be remembered to undo is done while the user draws a
+// line, since Esc, ending it, undoes the last step remembered, which would
+// then be that, and the line left half drawn.
 TEST_CASE(a_point_moved_while_the_user_draws_a_line) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();
+    StubUndoMenus();
     Windows windows;
+    int requests = SK.request.n;
+    Vector was = PointAt(0x50000);
     SS.bridge.Answer("1 command line-segment");
     SS.bridge.Answer("2 mouse click 0 -10 0");
     CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT);
     hEntity drawn = SS.GW.pending.point;
     CHECK_TRUE(drawn.v != 0);
-    CHECK_TRUE(Has(SS.bridge.Answer("3 move e:50000 5 25 0"), "\"ok\": true"));
-    // The line the user's drawing still theirs, its end following the mouse.
+    for(const char *refused : { "3 move e:50000 5 25 0", "3 set c:1 20", "3 undo",
+                                "3 batch-begin", "3 command delete" }) {
+        std::string answer = SS.bridge.Answer(refused);
+        CHECK_TRUE(Has(answer, "a line or curve is being drawn; finish it, or key esc, first"));
+    }
+    CHECK_TRUE(PointAt(0x50000).Equals(was));
+    // The line the user's drawing still theirs, its end following the mouse;
+    // and the view's still the tool's to change.
     CHECK_TRUE(SS.GW.pending.point.v == drawn.v);
     CHECK_TRUE(Has(SS.bridge.Answer("4 mouse move 10 -10 0"), "\"ok\": true"));
-    SS.bridge.Answer("5 key esc");
+    CHECK_TRUE(Has(SS.bridge.Answer("5 command zoom-to-fit"), "\"ok\": true"));
+    // Esc takes the line away, and nothing else.
+    CHECK_TRUE(Has(SS.bridge.Answer("6 key esc"), "\"ok\": true"));
+    CHECK_TRUE(SK.request.n == requests);
+    CHECK_TRUE(PointAt(0x50000).Equals(was));
+    CHECK_EQ_EPS(Apart(), 10);
 }
 
 TEST_CASE(what_was_sent_before_a_tool_stopped_sending_is_answered) {
@@ -496,4 +513,286 @@ TEST_CASE(a_mouse_move_leaves_an_edit_box_open) {
     CHECK_TRUE(SS.TW.editControl.shown);
     SS.bridge.Answer("4 mouse click 5 5 0");
     CHECK_FALSE(SS.TW.editControl.shown);
+}
+
+// In a batch, not back past where it began, however the undo's asked for:
+// by the command or its key too. And what the user undoes past it, as they
+// may meanwhile, is theirs to redo, after.
+TEST_CASE(a_batch_not_undone_past_by_the_command_or_key) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    CHECK_TRUE(Has(SS.bridge.Answer("1 set c:1 20"), "\"ok\": true"));
+    int before = SS.undo.cnt;
+    SS.bridge.Answer("2 batch-begin");
+    for(const char *undo : { "3 undo", "3 command undo", "3 key ctrl+z" }) {
+        CHECK_TRUE(Has(SS.bridge.Answer(undo), "not back past where the batch began"));
+    }
+    CHECK_EQ_EPS(Apart(), 20);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 set c:1 30"), "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("5 key ctrl+z"), "\"ok\": true"));
+    CHECK_EQ_EPS(Apart(), 20);
+    // The user's undone it all, as they can meanwhile.
+    SS.UndoUndo();
+    SS.UndoUndo();
+    int redo = SS.redo.cnt;
+    CHECK_EQ_EPS(Apart(), 10);
+    SS.bridge.Answer("6 batch-end");
+    CHECK_TRUE(SS.redo.cnt == redo);
+    SS.UndoRedo();
+    SS.UndoRedo();
+    CHECK_EQ_EPS(Apart(), 20);
+    CHECK_TRUE(SS.undo.cnt == before + 1);
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
+// A batch with nothing done in it leaves no step to undo, and what could be
+// redone before it as it was.
+TEST_CASE(an_empty_batch_leaves_no_trace) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    SS.bridge.Answer("1 set c:1 20");
+    SS.bridge.Answer("2 set c:1 30");
+    SS.bridge.Answer("3 undo");
+    int undo = SS.undo.cnt, redo = SS.redo.cnt;
+    std::string steps = SS.bridge.Answer("4 state");
+    steps = steps.substr(steps.find("\"steps\": "), 12);
+    CHECK_TRUE(Has(SS.bridge.Answer("5 batch-begin"), "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("6 batch-end"), "\"folded\": 0"));
+    CHECK_TRUE(SS.undo.cnt == undo && SS.redo.cnt == redo);
+    CHECK_TRUE(Has(SS.bridge.Answer("7 state"), steps));
+    CHECK_EQ_EPS(Apart(), 20);
+    SS.bridge.Answer("8 redo");
+    CHECK_EQ_EPS(Apart(), 30);
+    // And so as the bridge stops, as when its tool goes.
+    SS.bridge.Answer("9 undo");
+    SS.bridge.Answer("10 batch-begin");
+    SS.bridge.Stop();
+    CHECK_TRUE(SS.undo.cnt == undo && SS.redo.cnt == redo);
+    // But one in which something's done is a step, as ever, and lets go of
+    // what could be redone.
+    SS.bridge.Answer("11 batch-begin");
+    SS.bridge.Answer("12 set c:1 40");
+    SS.bridge.Answer("13 batch-end");
+    CHECK_TRUE(SS.undo.cnt == undo + 1 && SS.redo.cnt == 0);
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
+// Every step remembered, undone and redone counted, past where the history's
+// full and stops counting.
+TEST_CASE(steps_counted_past_a_full_history) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    uint64_t was = SS.undoSteps;
+    for(int i = 0; i < SolveSpaceUI::MAX_UNDO + 5; i++) SS.UndoRemember();
+    CHECK_TRUE(SS.undo.cnt == SolveSpaceUI::MAX_UNDO);
+    SS.UndoUndo();
+    SS.UndoRedo();
+    CHECK_TRUE(SS.undoSteps == was + SolveSpaceUI::MAX_UNDO + 7);
+    CHECK_TRUE(Has(SS.bridge.Answer("1 state"),
+                   ssprintf("\"steps\": %d", (int)SS.undoSteps)));
+    CHECK_LOAD("two_points.slvs");
+    CHECK_TRUE(SS.undoSteps == 0);
+}
+
+// Why something wasn't done is what was said of it, with its code, when the
+// verb itself says nothing more.
+TEST_CASE(what_wasnt_done_says_what_was_said) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    std::string answer = SS.bridge.Answer("1 set c:1 abc");
+    CHECK_TRUE(Has(answer, "\"ok\": false"));
+    CHECK_FALSE(Has(answer, "\"error\": \"\""));
+    CHECK_TRUE(Has(answer, "\"code\": \""));
+    size_t error = answer.find("\"error\": \""), said = answer.find("\"messages\": [\"");
+    CHECK_TRUE(error != std::string::npos && said != std::string::npos);
+    size_t end = answer.find("\", \"code\": ", error);
+    CHECK_TRUE(end != std::string::npos);
+    std::string why = answer.substr(error + 10, end - error - 10);
+    CHECK_TRUE(answer.compare(said + 14, why.size(), why) == 0);
+}
+
+// A point's moved only to where three finite numbers say.
+TEST_CASE(moved_only_to_a_finite_point) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Vector was = PointAt(0x50000);
+    for(const char *bad : { "1 move e:50000 nan 0 0", "1 move e:50000 0 inf 0",
+                            "1 move e:50000 0 0 1e400", "1 move e:50000 0 0 x" }) {
+        CHECK_TRUE(Has(SS.bridge.Answer(bad), "\"ok\": false"));
+    }
+    CHECK_TRUE(PointAt(0x50000).Equals(was));
+}
+
+// The middle button let go of outside the window, which then hears nothing
+// of it, isn't held when the mouse has left; nor is it let go by a move with
+// the left held too.
+TEST_CASE(the_middle_button_let_go_outside) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::MouseEvent press = {};
+    press.type   = Platform::MouseEvent::Type::PRESS;
+    press.button = Platform::MouseEvent::Button::MIDDLE;
+    press.x = 400;
+    press.y = 300;
+    SS.GW.MouseEvent(press);
+    CHECK_TRUE(SS.GW.orig.middleOrRightDown);
+    Platform::MouseEvent both = press;
+    both.type   = Platform::MouseEvent::Type::MOTION;
+    both.button = Platform::MouseEvent::Button::LEFT;
+    SS.GW.MouseEvent(both);
+    CHECK_TRUE(SS.GW.orig.middleOrRightDown);
+    Platform::MouseEvent leave = {};
+    leave.type = Platform::MouseEvent::Type::LEAVE;
+    SS.GW.MouseEvent(leave);
+    CHECK_FALSE(SS.GW.orig.middleOrRightDown);
+    CHECK_TRUE(Has(SS.bridge.Answer("1 select e:40000"), "\"ok\": true"));
+    SS.GW.orig.mouseDown = false;
+}
+
+// The motion window's text isn't answered while it's hidden, as what it
+// showed last may be gone.
+TEST_CASE(the_motion_window_hidden_isnt_answered) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    SS.MW.window = std::make_shared<HiddenWindow>();
+    double speed = SS.posePlay.speed;
+    std::string answer = SS.bridge.Answer("1 act play-speed 3");
+    SS.MW.window = nullptr;
+    SS.posePlay.speed = speed;
+    CHECK_TRUE(Has(answer, "\"ok\": true, \"result\": null"));
+}
+
+// What was sent before a tool stopped sending answered, a wait and what's
+// after it too; and answer-next given before a wait, which it doesn't take,
+// said not to be.
+TEST_CASE(a_wait_sent_before_a_tool_stopped_sending_is_answered) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    std::string token = Listen();
+    Socket s = Connect();
+    CHECK_TRUE(s != (Socket)-1);
+    Send(s, "hello " + token + "\n1 answer-next yes\n2 wait 200\n3 ping\n");
+    DoneSending(s);
+    std::string got;
+    Hear(s, &got, 4, 3000);
+    CHECK_TRUE(Has(got, "{\"id\": 2, \"ok\": true"));
+    CHECK_TRUE(Has(got, "{\"id\": 3, \"ok\": true"));
+    size_t wait = got.find("{\"id\": 2,");
+    CHECK_TRUE(wait != std::string::npos &&
+               got.find("answer-next: not taken: yes", wait) < got.find("{\"id\": 3,"));
+    CloseClient(s);
+    SS.bridge.Stop();
+}
+
+// One refused hears why, though it's sent something already, which on
+// Windows, closed unread, would lose what it was told.
+TEST_CASE(those_refused_hear_why) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    std::string token = Listen();
+    std::vector<Socket> sockets;
+    for(int i = 0; i < Bridge::MOST_TOOLS; i++) sockets.push_back(Greeted(token));
+    CHECK_TRUE(SS.bridge.Tools() == Bridge::MOST_TOOLS);
+    Socket more = Connect();
+    Send(more, "hello " + token + "\n1 ping\n");
+    std::string got;
+    Hear(more, &got, 1, 2000);
+    CHECK_TRUE(Has(got, "as many tools are connected as may be"));
+    CloseClient(more);
+    for(Socket s : sockets) CloseClient(s);
+    SS.bridge.Stop();
+    // Nor one that doesn't say hello first.
+    token = Listen();
+    Socket rude = Connect();
+    Send(rude, "1 ping\n2 ping\n");
+    got.clear();
+    Hear(rude, &got, 1, 2000);
+    CHECK_TRUE(Has(got, "say hello <token> first"));
+    CloseClient(rude);
+    SS.bridge.Stop();
+}
+
+// A hello that's arrived while SolveSpace was busy for longer than a tool
+// has to say it is taken, not let go unread.
+TEST_CASE(a_hello_kept_waiting_is_taken) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    std::string token = Listen();
+    Socket s = Connect();
+    SS.bridge.Poll();
+    Send(s, "hello " + token + "\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(Bridge::HELLO_MS + 200));
+    std::string got;
+    Hear(s, &got, 1, 2000);
+    CHECK_TRUE(Has(got, "{\"id\": 0, \"ok\": true"));
+    CHECK_TRUE(SS.bridge.Tools() == 1);
+    CloseClient(s);
+    SS.bridge.Stop();
+}
+
+// The settings that change what's done: read anywhere; set only where
+// there's no window, the user's being theirs, as the configuration screen
+// would set them.
+TEST_CASE(config_seen_and_set_headless) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    std::string config = SS.bridge.Answer("1 config");
+    for(const char *name : { "\"units\": \"", "\"edit-new-dimensions\": ",
+                             "\"automatic-line-constraints\": ", "\"grid-spacing\": ",
+                             "\"chord-tolerance\": ", "\"obstacle-clearance\": ",
+                             "\"digits-mm\": " }) {
+        CHECK_TRUE(Has(config, name));
+    }
+    CHECK_TRUE(Has(SS.bridge.Answer("2 config set units in"), "only for a SolveSpace with no window"));
+    bool headless = SS.bridge.headless;
+    bool edit = SS.immediatelyEditDimension, autoLines = SS.automaticLineConstraints;
+    double grid = SS.gridSpacing;
+    Unit units = SS.viewUnits;
+    int digits = SS.afterDecimalMm;
+    SS.bridge.headless = true;
+    CHECK_TRUE(Has(SS.bridge.Answer("3 config set units in"), "\"units\": \"in\""));
+    CHECK_TRUE(SS.viewUnits == Unit::INCHES);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 config set units ft-in"), "\"units\": \"ft-in\""));
+    CHECK_TRUE(Has(SS.bridge.Answer("5 config set units furlongs"), "units are mm, m, in"));
+    for(const char *off : { "off", "false", "0" }) {
+        SS.immediatelyEditDimension = true;
+        SS.bridge.Answer(std::string("6 config set edit-new-dimensions ") + off);
+        CHECK_FALSE(SS.immediatelyEditDimension);
+    }
+    for(const char *on : { "on", "true", "1" }) {
+        SS.automaticLineConstraints = false;
+        SS.bridge.Answer(std::string("7 config set automatic-line-constraints ") + on);
+        CHECK_TRUE(SS.automaticLineConstraints);
+    }
+    CHECK_TRUE(Has(SS.bridge.Answer("8 config set snap-grid maybe"), "is on or off"));
+    CHECK_TRUE(Has(SS.bridge.Answer("9 config set grid-spacing 2.5"), "\"grid-spacing\": 2.5"));
+    CHECK_TRUE(Has(SS.bridge.Answer("10 config set grid-spacing 0"), "from 0.001 to 10000"));
+    CHECK_TRUE(Has(SS.bridge.Answer("11 config set grid-spacing 2mm"), "is a number"));
+    CHECK_TRUE(Has(SS.bridge.Answer("12 config set digits-mm 9"), "a whole number from 0 to 8"));
+    CHECK_TRUE(Has(SS.bridge.Answer("13 config set digits-mm 4"), "\"digits-mm\": 4"));
+    CHECK_TRUE(Has(SS.bridge.Answer("14 config set obstacle-clearance -1"),
+                   "A clearance can't be less than none."));
+    CHECK_TRUE(Has(SS.bridge.Answer("15 config set nothing 1"), "there's no setting nothing"));
+    SS.bridge.headless = headless;
+    SS.immediatelyEditDimension = edit;
+    SS.automaticLineConstraints = autoLines;
+    SS.gridSpacing = grid;
+    SS.viewUnits = units;
+    SS.afterDecimalMm = digits;
 }

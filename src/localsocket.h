@@ -129,6 +129,26 @@ inline bool Send(intptr_t s, std::string *pending) {
     return true;
 }
 
+// Nothing more to send, but what's been sent still reaches the other end.
+inline void ShutdownSending(intptr_t s) {
+#   if defined(WIN32)
+    shutdown((SOCKET)s, SD_SEND);
+#   else
+    shutdown((int)s, SHUT_WR);
+#   endif
+}
+
+// What's arrived, read and let go of; false once the other end has gone, or
+// has said all it will.
+inline bool Drain(intptr_t s) {
+    char buf[4096];
+    for(;;) {
+        int n = recv(s, buf, (int)sizeof(buf), 0);
+        if(n > 0) continue;
+        return n < 0 && WouldBlock();
+    }
+}
+
 // What's arrived, added, but no more than most of it; false if the tool's
 // gone, or has said all it will.
 inline bool Receive(intptr_t s, std::string *got, size_t most) {
