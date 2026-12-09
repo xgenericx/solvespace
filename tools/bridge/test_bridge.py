@@ -116,9 +116,14 @@ class FakeBridge:
         self.link_ids = link_ids and not old  # links have ids
         self.sketch = sketch if sketch is not None else new_sketch()
         self.view = {"projRight": [1.0, 0.0, 0.0], "projUp": [0.0, 1.0, 0.0],
-                     "offset": [0.0, 0.0, 0.0], "scale": 1.0, "perspective": 0.0,
+                     "offset": [0.0, 0.0, 0.0], "scale": 1.0, "perspective": False,
                      "width": 800, "height": 600}
         self.icons = {"workplanes": True, "constraints": True}
+        # The settings, by name, as `config` answers them.
+        self.config = {"units": "mm", "chord-tolerance": 0.5,
+                       "edit-newly-added-dimensions": True}
+        self.steps = 0  # bumped by each step remembered, undone or redone
+        self.on_request = None  # called (verb, args) as each request comes, for tests
         self.scrubbed: float | None = None
         self.argv: list[str] = []  # a fake serve's command line
         self.batch_overflow = False  # batch-end says the undo history overflowed
@@ -260,6 +265,8 @@ class FakeBridge:
                     # or they're not taken; refused before it's done too.
                     self.tl.pending = self.conn_answers.pop(serial, None) or []
                     self.ids.append(rid)
+                    if self.on_request is not None:
+                        self.on_request(verb, args)
                     # As the real one takes them (written apart from the client's).
                     good_id = re.fullmatch(r"0|[1-9][0-9]{0,17}", rid) is not None
                     try:
@@ -312,9 +319,63 @@ class FakeBridge:
         kind = {"c": "constraint", "e": "entity", "g": "group"}[h[0]]
         return {"h": h, "kind": kind, "type": "fake", "desc": h, "group": "g:2"}
 
+    MAX_UNDO = 100  # as the real one's history holds
+
+    def _push(self, stack: list[str]) -> None:
+        """The sketch as it is pushed onto a history; one that's full lets go
+        of its oldest, and, in a batch, of one of those before it began."""
+        stack.append(json.dumps(self.sketch))
+        if len(stack) > self.MAX_UNDO:
+            del stack[0]
+            if stack is self.undo_stack and self.batching:
+                self.batch_mark = max(1, self.batch_mark - 1)
+
     def _push_undo(self) -> None:
-        self.undo_stack.append(json.dumps(self.sketch))
+        """As UndoRemember: what could be redone is let go of."""
+        self.steps += 1
+        self._push(self.undo_stack)
         self.redo_stack.clear()
+
+    def _undo(self):
+        """As the undo verb: in a batch, back as far as where it began and no
+        further (its error says so in these words); with nothing to undo,
+        nothing, and answered all the same, as the real one."""
+        if self.batching and len(self.undo_stack) <= self.batch_mark:
+            raise FakeFail("not back past where the batch began")
+        if self.undo_stack:
+            self.steps += 1
+            self._push(self.redo_stack)
+            self.sketch = json.loads(self.undo_stack.pop())
+        return self._do("state", [])
+
+    def _redo(self):
+        if self.redo_stack:
+            self.steps += 1
+            self._push(self.undo_stack)
+            self.sketch = json.loads(self.redo_stack.pop())
+        return self._do("state", [])
+
+    def _left_to_user(self, what: str, how: str) -> None:
+        """New and Open: refused unless headless, as the real one."""
+        if not self.headless:
+            if how == "key":
+                raise FakeFail("ctrl+%s is the key for %s, which would wait for the user, in "
+                               "a dialog, so it's left to them" % (what[0], what))
+            raise FakeFail("%s would wait for the user, in a dialog, so it's left to them"
+                           % what)
+        if what == "new":
+            self._push_undo()
+            self.sketch = {"dims": {}, "points": {}, "active": "g:1"}
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self.file = ""
+        else:
+            path = self._take_file()
+            if path is not None:
+                self.sketch = json.loads(Path(path).read_text(encoding="utf-8"))
+                self.undo_stack.clear()
+                self.redo_stack.clear()
+                self.file = path
 
     # The property window: a dimension's "edit" link per dimension, then
     # "teach pose" (a change) and "delete" (a change that asks first). Each
@@ -460,6 +521,15 @@ class FakeBridge:
                 raise FakeFail("set-dimension c:<constraint> <value>")
             self._do("set", rest)
             return [dict(self._item(rest[0]), value=s["dims"][rest[0]])], []
+        if name in ("export-trajectory", "export-trajectory-as"):
+            if len(rest) != (2 if name == "export-trajectory" else 3):
+                raise FakeFail("%s g:<group> %s<path>" % (
+                    name, "" if name == "export-trajectory" else "<format> "))
+            path = rest[-1]
+            if not os.path.isabs(path):
+                raise FakeFail("the fake's cwd isn't the tool's: %s" % path)
+            Path(path).write_text(json.dumps(s), encoding="utf-8")
+            return {"path": path, "group": self._item(rest[0])}, []
         raise coded_fail("no-such-action", "There's no action %s." % name)
 
     def _edit(self, args: list[str]):
@@ -509,10 +579,40 @@ class FakeBridge:
         if verb == "stray":
             return "yours", []
         if verb == "state":
-            return {"file": self.file, "unsaved": bool(self.undo_stack), "active_group": s["active"],
-                    "constraints": len(s["dims"]), "undo": len(self.undo_stack),
-                    "redo": len(self.redo_stack), "dialog": False,
-                    "batching": self.batching, "pending": 1 if self.tool else 0}, []
+            # As the real one names them; but an older one counts no steps.
+            st = {"file": self.file, "unsaved": bool(self.undo_stack),
+                  "headless": self.headless, "activeGroup": s["active"],
+                  "pending": 1 if self.tool else 0, "dragging": False, "editing": None,
+                  "dialog": False, "batching": self.batching, "groups": 2,
+                  "entities": len(s["points"]), "constraints": len(s["dims"]),
+                  "selected": len(self.selection), "undo": len(self.undo_stack),
+                  "redo": len(self.redo_stack), "units": self.config["units"]}
+            if not self.old:
+                st["steps"] = self.steps
+            return st, []
+        if verb == "config":
+            if self.old:
+                raise FakeFail("there's no verb config")
+            if not args:
+                return copy.deepcopy(self.config), []
+            if len(args) != 3 or args[0] != "set":
+                raise FakeFail("config, or config set <name> <value>")
+            if not self.headless:
+                raise FakeFail("config set is only for a headless SolveSpace; the user's "
+                               "settings are left to them")
+            name, text = args[1], args[2]
+            if name not in self.config:
+                raise FakeFail("there's no setting %s" % name)
+            was = self.config[name]
+            if isinstance(was, bool):
+                if text not in ("on", "off"):
+                    raise FakeFail("%s is on or off" % name)
+                self.config[name] = text == "on"
+            elif isinstance(was, (int, float)):
+                self.config[name] = float(text)
+            else:
+                self.config[name] = text
+            return copy.deepcopy(self.config), []
         if verb == "selection":
             return {"selected": [self._item(h) for h in self.selection], "hover": None}, []
         if verb in ("select", "select-add", "unselect"):
@@ -558,6 +658,9 @@ class FakeBridge:
                         rest = rest[4:]
                     elif key == "scale":
                         v["scale"] = float(rest[1])
+                        rest = rest[2:]
+                    elif key == "perspective" and rest[1:2] in (["on"], ["off"]):
+                        v["perspective"] = rest[1] == "on"
                         rest = rest[2:]
                     else:
                         raise FakeFail("view set what? %s" % key)
@@ -695,6 +798,10 @@ class FakeBridge:
         if verb == "key":
             if args[0] == "esc":
                 self.tool, self.chain = None, []
+            elif args[0] in ("ctrl+z", "ctrl+y"):  # Edit -> Undo, Redo
+                (self._undo if args[0] == "ctrl+z" else self._redo)()
+            elif args[0] in ("ctrl+n", "ctrl+o"):
+                self._left_to_user("new" if args[0] == "ctrl+n" else "open", "key")
             return self._mouse_answer([0.0, 0.0, 0.0]), []
         if verb == "actions":
             return copy.deepcopy(self.ACTIONS), []
@@ -716,6 +823,14 @@ class FakeBridge:
                                code="bad-selection-for-command")
             if args[0] == "warn":
                 return None, [("a-note", "a note from SolveSpace")]
+            if args[0] in ("undo", "redo"):  # as the verbs, in a batch too
+                return (self._undo if args[0] == "undo" else self._redo)()[0], []
+            if args[0] in ("new", "open", "open-recent"):
+                self._left_to_user(args[0], "command")
+                return None, []
+            if args[0] == "fail-after-select":  # refused, after it had selected
+                self.selection = ["e:30004"]
+                raise FakeFail("went wrong after selecting")
             if args[0] == "notice":  # a box with only OK: it takes no answer
                 return None, [self._message_box("Nothing to do.", ("ok",))[1]]
             if args[0] == "notice-then-delete":  # an OK box, then a question
@@ -767,29 +882,18 @@ class FakeBridge:
             s["active"] = args[0]
             return None, []
         if verb == "undo":
-            # In a batch, back as far as where it began and no further, as
-            # the real one (its error says so in these words).
-            if self.batching and len(self.undo_stack) <= self.batch_mark:
-                raise FakeFail("not back past where the batch began")
-            if not self.undo_stack:
-                raise FakeFail("nothing to undo")
-            self.redo_stack.append(json.dumps(s))
-            self.sketch = json.loads(self.undo_stack.pop())
-            return None, []
+            return self._undo()
         if verb == "redo":
-            if not self.redo_stack:
-                raise FakeFail("nothing to redo")
-            self.undo_stack.append(json.dumps(s))
-            self.sketch = json.loads(self.redo_stack.pop())
-            return None, []
+            return self._redo()
         if verb == "batch-begin":
             if self.batching:
                 raise FakeFail("a batch has begun already")
-            # As the real one: what could be redone before is let go of. The
-            # batch is this connection's.
+            # As the real one: a step remembered as it begins (so what could
+            # be redone before is let go of), which is what the batch is undone
+            # to. The batch is this connection's.
+            self._push_undo()
             self.batching, self.batch_mark = True, len(self.undo_stack)
             self.batch_by = self.tl.serial
-            self.redo_stack.clear()
             return "batching", []
         if verb == "batch-end":
             if self.batching and self.batch_by != self.tl.serial:
@@ -799,11 +903,28 @@ class FakeBridge:
                 return "done", []
             msgs = (["The undo history couldn't hold all of the batch: only the last of it "
                      "can be undone in one step."] if self.batch_overflow and was else [])
-            return {"folded": len(self.undo_stack) - self.batch_mark if was else 0}, msgs
+            folded = max(0, len(self.undo_stack) - self.batch_mark) if was else 0
+            if was:  # folded into the step remembered as it began
+                del self.undo_stack[self.batch_mark:]
+                self.redo_stack.clear()
+            return {"folded": folded}, msgs
         if verb == "fingerprint":
             return {"hash": sketch_hash(s)}, []
         if verb == "snapshot":
-            Path(args[0]).write_text(json.dumps(s), encoding="utf-8")
+            # As the real one: never over its own file; nor over anything
+            # else that's there, unless told to (an older one takes no
+            # overwrite, and writes over what's there).
+            overwrite = len(args) == 2 and args[1] == "overwrite" and not self.old
+            if len(args) != 1 and not overwrite:
+                raise FakeFail("snapshot <path> [overwrite]")
+            path = Path(args[0])
+            if self.file and path.exists() and path.samefile(self.file):
+                raise FakeFail("no snapshot: won't write over %s, which is the sketch, or what "
+                               "it links or shows" % args[0])
+            if path.exists() and not overwrite and not self.old:
+                raise FakeFail("no snapshot: won't write over %s, which is there already, "
+                               "unless told to overwrite it" % args[0])
+            path.write_text(json.dumps(s), encoding="utf-8")
             return {"path": args[0], "hash": sketch_hash(s)}, []
         if verb == "screenshot":
             Path(args[0]).write_bytes(tiny_png())
@@ -1298,8 +1419,6 @@ class TestSandbox(BridgeTestCase):
             c.call("fingerprint")
             c.call("set", "c:1", "20")
             c.call("move", "e:30004", 1.5, 2.0, -3.25)
-            c.call("batch-begin")
-            c.call("batch-end")
             with self.assertRaises(sb.BridgeError):
                 c.call("set", "c:99", "1")
             c.call("state")
@@ -1321,8 +1440,10 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
         self.assertEqual(live.sketch["points"]["e:30004"], [1.0, 2.0, 3.0])
         verbs = [r[0] for r in live.received]
-        self.assertEqual(verbs, ["fingerprint", "home", "batch-begin", "set", "move",
+        # The batch first, so what's compared is what's replayed onto.
+        self.assertEqual(verbs, ["batch-begin", "fingerprint", "config", "home", "set", "move",
                                  "batch-end", "fingerprint"])
+        self.assertEqual(len({serial for serial, _ in live.log}), 1)  # one connection
         self.assertNotIn("warnings", out)
         rec = sb.load_sandbox("sb1")
         self.assertEqual(rec["journal"], [])
@@ -1345,7 +1466,11 @@ class TestSandbox(BridgeTestCase):
         with self.assertRaises(sb.SandboxError) as cm:
             sb.sandbox_apply("sb1")
         self.assertIn("changed since", cm.exception.error)
-        self.assertEqual([r[0] for r in live.received], ["fingerprint"])
+        self.assertIn("nothing was applied", cm.exception.error)
+        # Compared inside the batch, which is ended at once.
+        self.assertEqual([r[0] for r in live.received],
+                         ["batch-begin", "fingerprint", "config", "batch-end"])
+        self.assertFalse(live.batching)
         self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
         self.assertEqual(len(sb.load_sandbox("sb1")["journal"]), 1)
 
@@ -1361,6 +1486,15 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
         self.assertFalse(out["match"])  # live has c:2 = 99, the sandbox doesn't
         self.assertIn("note", out)
+        # So it's diverged: the next apply is refused till it's reset.
+        self.assertIn("apply was forced", sb.load_sandbox("sb1")["diverged"])
+        self.assertIn("apply was forced", out["diverged"])
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "21")
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("sb1", force=True)
+        self.assertIn("sandbox reset sb1", cm.exception.error)
+        self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
 
     def test_batch_end_sent_when_a_step_fails(self):
         live = self.fake()
@@ -1375,14 +1509,17 @@ class TestSandbox(BridgeTestCase):
         self.assertIn("step 2 of 3", e.error)
         self.assertIn("Can't find c:99.", e.messages)
         self.assertEqual([r[0] for r in live.received],
-                         ["fingerprint", "home", "batch-begin", "set", "set", "batch-end"])
+                         ["batch-begin", "fingerprint", "config", "home", "set", "set",
+                          "batch-end"])
         self.assertEqual(live.sketch["dims"]["c:2"], 5.0)
         self.assertEqual(len(sb.load_sandbox("sb1")["journal"]), 3)  # kept
 
     def test_spawned_sandbox_lifecycle(self):
         live = self.fake(file=str(self.tmp / "my part.slvs"))
         live.view.update(width=1234.0, height=567, projRight=[0, 1, 0], projUp=[0, 0, 1.0],
-                         offset=[1.5, -2, 3], scale=2.5)
+                         offset=[1.5, -2, 3], scale=2.5, perspective=True)
+        live.config.update({"units": "inch", "chord-tolerance": 0.25,
+                            "edit-newly-added-dimensions": False})
         out = sb.sandbox_new("spawned", serve_prefix=[sys.executable, THIS_FILE], wait=20)
         pid = out["pid"]
         self.spawned.append(pid)
@@ -1392,21 +1529,28 @@ class TestSandbox(BridgeTestCase):
         self.assertNotIn("token", out)
         self.assertNotIn("warnings", out)
         self.assertEqual(out["size"], "1234x567")
-        self.assertEqual(live.received[0], ["view"])  # read before the snapshot
+        # Read before the snapshot: the view, the settings.
+        self.assertEqual(live.received[:3], [["view"], ["config"], ["snapshot", out["file"]]])
         with sb._connect_sandbox("spawned", journal=False) as c:
-            # Started with the live window's size; given its view, then sent
-            # home, as soon as it was up, before the fingerprint; not journaled.
+            # Started with the live window's size; given its settings and its
+            # view, then sent home, as soon as it was up, before the
+            # fingerprint; not journaled.
             argv = c.call("argv")
             self.assertEqual(argv[argv.index("--size") + 1], "1234x567")
             got = c.call("received")
-            self.assertEqual([r[0] for r in got], ["view", "home", "fingerprint", "argv",
-                                                   "received"])
-            self.assertEqual(got[0], ["view", "set", "projRight", "0", "1", "0",
+            self.assertEqual(got[:3], [["config", "set", "chord-tolerance", "0.25"],
+                                       ["config", "set", "edit-newly-added-dimensions", "off"],
+                                       ["config", "set", "units", "inch"]])
+            self.assertEqual([r[0] for r in got[3:]], ["view", "home", "state", "fingerprint",
+                                                       "argv", "received"])
+            self.assertEqual(got[3], ["view", "set", "projRight", "0", "1", "0",
                                       "projUp", "0", "0", "1", "offset", "1.5", "-2", "3",
-                                      "scale", "2.5"])
+                                      "scale", "2.5", "perspective", "on"])
             view = c.call("view")
-            self.assertEqual((view["width"], view["height"], view["offset"], view["scale"]),
-                             (1234, 567, [1.5, -2.0, 3.0], 2.5))
+            self.assertEqual((view["width"], view["height"], view["offset"], view["scale"],
+                              view["perspective"]), (1234, 567, [1.5, -2.0, 3.0], 2.5, True))
+            self.assertEqual(c.call("config"), live.config)
+            self.assertEqual(c.call("state")["units"], "inch")
         self.assertEqual(sb.load_sandbox("spawned")["journal"], [])
         rec = sb.load_sandbox("spawned")
         self.assertTrue(sb.process_is(pid, rec["started"]))  # its start time, recorded
@@ -1429,10 +1573,23 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(sb.sandbox_journal("spawned")["journal"],
                          [["set", "c:1", "33"], ["set", "c:2", "+=1"]])
         self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
+        self.assertEqual(rec["floor"], {"undo": 0, "redo": 0})
         applied = sb.sandbox_apply("spawned")
         self.assertTrue(applied["match"])
         self.assertTrue(applied["sandbox_home"])
+        self.assertNotIn("diverged", applied)
         self.assertEqual(live.sketch["dims"], {"c:1": 33.0, "c:2": 6.0})
+        # The next journal begins where the sandbox's undo history is now.
+        self.assertEqual(sb.load_sandbox("spawned")["floor"], {"undo": 2, "redo": 0})
+        # The live settings changed since: refused, saying which.
+        live.config["units"] = "mm"
+        with sb.connect("spawned") as c:
+            c.call("set", "c:1", "34")
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("spawned")
+        self.assertIn('units: "mm" (live) vs "inch" (sandbox)', cm.exception.error)
+        self.assertIn("nothing was applied", cm.exception.error)
+        self.assertEqual(live.sketch["dims"]["c:1"], 33.0)
 
         closed = sb.sandbox_close("spawned")
         self.assertTrue(closed["was_running"])
@@ -1444,8 +1601,10 @@ class TestSandbox(BridgeTestCase):
             sb.connect("spawned")
 
     def test_sandbox_new_fallbacks(self):
-        # A solvespace-cli that doesn't know --size: started once more without it.
-        self.fake()
+        # A solvespace-cli that doesn't know --size: started once more without
+        # it. And a setting the sandbox refuses: said, and the others sent.
+        live = self.fake()
+        live.config["only-live"] = 3.0
         os.environ["FAKE_SERVE_NO_SIZE"] = "1"
         try:
             out = sb.sandbox_new("nosize", serve_prefix=[sys.executable, THIS_FILE], wait=20)
@@ -1454,12 +1613,19 @@ class TestSandbox(BridgeTestCase):
         self.spawned.append(out["pid"])
         self.assertTrue(out["matches_live"])
         self.assertIsNone(out["size"])
-        self.assertEqual(len(out["warnings"]), 1)
+        self.assertEqual(len(out["warnings"]), 2)
         self.assertIn("--size", out["warnings"][0])
+        self.assertEqual(out["warnings"][1],
+                         "the sandbox refused `config set only-live 3` (there's no setting "
+                         "only-live), so its only-live may differ from the live one's")
         with sb._connect_sandbox("nosize", journal=False) as c:
             self.assertNotIn("--size", c.call("argv"))
-            self.assertEqual([r[0] for r in c.call("received")][:3], ["view", "home",
-                                                                       "fingerprint"])
+            self.assertEqual([r[0] for r in c.call("received")][4:8],
+                             ["view", "home", "state", "fingerprint"])
+        # Settings that differ, whichever has one the other hasn't, refuse apply.
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("nosize")
+        self.assertIn("only-live: 3.0 (live) vs missing (sandbox)", cm.exception.error)
         log = (sb.sandboxes_dir() / "nosize" / "serve.log").read_text(errors="replace")
         self.assertIn("Unrecognized option '--size'", log)
         sb.sandbox_close("nosize")
@@ -1472,9 +1638,11 @@ class TestSandbox(BridgeTestCase):
         self.assertTrue(out["matches_live"])
         self.assertIsNone(out["size"])
         self.assertIn("`view`", out["warnings"][0])
+        self.assertIn("doesn't know `config`", out["warnings"][1])  # warned, not refused
         with sb._connect_sandbox("noview", journal=False) as c:
             self.assertNotIn("--size", c.call("argv"))
-            self.assertEqual([r[0] for r in c.call("received")][:2], ["home", "fingerprint"])
+            self.assertEqual([r[0] for r in c.call("received")][:3],
+                             ["home", "state", "fingerprint"])
         # Diverged: refused until it's reset, which stops it and copies again.
         sb._mark_diverged("noview", "for the test")
         with self.assertRaises(sb.SandboxError):
@@ -1578,7 +1746,7 @@ class TestSandbox(BridgeTestCase):
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"])
         self.assertEqual(live.sketch["dims"]["c:2"], 7.0)
-        self.assertEqual(live.raw[1:5], ["home", "batch-begin", "click property edit 2",
+        self.assertEqual(live.raw[2:6], ["config", "home", "click property edit 2",
                                          "type property 7"])
 
     def test_click_journaled_by_id(self):
@@ -1600,7 +1768,7 @@ class TestSandbox(BridgeTestCase):
         self.assertTrue(out["match"])
         self.assertEqual(live.sketch["dims"]["c:2"], 7.0)
         self.assertEqual(live.sketch["poses"], 1)
-        self.assertEqual(live.raw[3:7], ["click property id:constraint-edit-value:2",
+        self.assertEqual(live.raw[4:8], ["click property id:constraint-edit-value:2",
                                          "type property 7", "click property id:teach-pose:2",
                                          "click motion id:motion-tab:2"])
 
@@ -1628,7 +1796,7 @@ class TestSandbox(BridgeTestCase):
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"])
         self.assertEqual(out["folded"], 4)
-        self.assertEqual(live.raw[3:7], ["act rename-group g:2 arm", "act set-dimension c:1 +=2",
+        self.assertEqual(live.raw[4:8], ["act rename-group g:2 arm", "act set-dimension c:1 +=2",
                                          'edit constraint-alias c:1 "my dim"',
                                          "edit pose-joint i 2 45.5"])
         self.assertEqual((live.sketch["names"], live.sketch["dims"]["c:1"],
@@ -1674,7 +1842,7 @@ class TestSandbox(BridgeTestCase):
         # All of apply over one connection: begun, replayed and ended on it.
         self.assertEqual(len({serial for serial, _ in live.log}), 1)
         self.assertEqual([line for _, line in live.log],
-                         ["fingerprint", "home", "batch-begin", "answer-next yes",
+                         ["batch-begin", "fingerprint", "config", "home", "answer-next yes",
                           "click property id:delete-last-constraint", "batch-end",
                           "fingerprint"])
 
@@ -1775,10 +1943,13 @@ class TestSandbox(BridgeTestCase):
             c.call("set", "c:1", "20")
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"])
-        self.assertIn("home", out["warnings"][0])
+        # Neither `config` nor `home` known: warned of, and gone on without.
+        self.assertEqual(len(out["warnings"]), 2)
+        self.assertIn("doesn't know `config`", out["warnings"][0])
+        self.assertIn("doesn't know `home`", out["warnings"][1])
         self.assertNotIn("folded", out)  # batch-end said "done"
         self.assertEqual([r[0] for r in live.received],
-                         ["fingerprint", "home", "batch-begin", "set", "batch-end",
+                         ["batch-begin", "fingerprint", "config", "home", "set", "batch-end",
                           "fingerprint"])
 
     def test_bad_names(self):
@@ -1841,16 +2012,31 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(out["folded"], 2)
         self.assertEqual(live.sketch["dims"], {"c:1": 30.0, "c:2": 7.0})
         self.assertFalse(live.batching)
-        # Undone in the sandbox, after it was applied: on the live one that
-        # goes back past where the batch began, which the server refuses.
+        # Undone in the sandbox, after it was applied, it would take back
+        # what's been applied: which on the live one goes back past where the
+        # batch began. So it's refused here, not sent, and not journaled.
+        sent = len(box.raw)
         with sb.connect("sb1") as c:
-            c.call("undo")
-        self.assertEqual(box.sketch["dims"], {"c:1": 10.0, "c:2": 7.0})
-        with self.assertRaises(sb.ApplyError) as cm:
-            sb.sandbox_apply("sb1")
-        self.assertIn("where the batch began", cm.exception.error)
-        self.assertEqual((cm.exception.step, cm.exception.applied), (1, 0))
-        self.assertEqual(live.sketch["dims"], {"c:1": 30.0, "c:2": 7.0})
+            for how in (["undo"], ["command", "undo"], ["key", "ctrl+z"], ["key", "ctrl+Z"]):
+                with self.assertRaises(sb.SandboxError) as cm:
+                    c.call(*how)
+                self.assertIn("nothing in this sandbox to undo", cm.exception.error)
+                self.assertIn("what's been applied already", cm.exception.error)
+        self.assertEqual(box.raw[sent:], ["state"] * 4)  # only looked
+        self.assertEqual(box.sketch["dims"], {"c:1": 30.0, "c:2": 7.0})
+        self.assertEqual(sb.load_sandbox("sb1")["journal"], [])
+        # Were one journaled all the same (as by an older slvs_bridge), the
+        # live one's batch refuses it, by verb, command or key alike.
+        for how in (["undo"], ["command", "undo"], ["key", "ctrl+z"]):
+            rec = sb.load_sandbox("sb1")
+            rec["journal"] = [how]
+            sb._save_sandbox(rec)
+            with self.assertRaises(sb.ApplyError) as cm:
+                sb.sandbox_apply("sb1")
+            self.assertIn("where the batch began", cm.exception.error)
+            self.assertEqual((cm.exception.step, cm.exception.applied), (1, 0))
+            self.assertEqual(live.sketch["dims"], {"c:1": 30.0, "c:2": 7.0})
+            self.assertFalse(live.batching)
 
     def test_context_menu_without_choose_is_recorded(self):
         # The right button's press ends a line being drawn, with no menu: so
@@ -1886,7 +2072,7 @@ class TestSandbox(BridgeTestCase):
         self.assertTrue(out["sandbox_home"])
         self.assertNotIn("warnings", out)
         # Both at home now, as the next apply starts the live one: not recorded.
-        self.assertEqual(box.received[-1], ["home"])
+        self.assertEqual(box.received[-2:], [["home"], ["state"]])
         self.assertEqual((box.selection, box.edit), ([], None))
         self.assertEqual(sb.load_sandbox("sb1")["journal"], [])
         # From a sandbox too old to know `home`: a warning, and False.
@@ -1896,7 +2082,7 @@ class TestSandbox(BridgeTestCase):
             c.call("set", "c:1", "3")
         out = sb.sandbox_apply("sb2", live="pid:%d" % old_live.pid)
         self.assertFalse(out["sandbox_home"])
-        self.assertEqual(len(out["warnings"]), 2)  # the live one's and the sandbox's
+        self.assertEqual(len(out["warnings"]), 3)  # no config; no home, live and sandbox
 
     def test_failed_answer_next_drops_the_one_before(self):
         live = self.fake()
@@ -1943,7 +2129,7 @@ class TestSandbox(BridgeTestCase):
                 c.call("command", "half-fail")
             self.assertEqual(cm.exception.error, "went wrong half way")
             self.assertEqual(c.last_messages, [])  # not the depth check's
-        self.assertIn("undo/redo depth from (0, 0) to (1, 0)",
+        self.assertIn("changed the sandbox all the same (steps 0 -> 1, undo 0 -> 1)",
                       sb.load_sandbox("sb2")["diverged"])
         self.assertEqual(sb.load_sandbox("sb2")["journal"], [])
         with self.assertRaises(sb.SandboxError):
@@ -2034,6 +2220,384 @@ class TestSandbox(BridgeTestCase):
         self.assertFalse(sb.same_start(None, None))
 
 
+class TestSandboxRefusesAndNotices(BridgeTestCase):
+    """What a sandbox refuses before it's sent, what it notices, and how its
+    journal is kept and applied."""
+
+    def journal(self, name: str = "sb1") -> list:
+        return sb.sandbox_journal(name)["journal"]
+
+    def test_the_fake_as_the_real_one(self):
+        live = self.fake()
+        with sb.connect() as c:
+            # Nothing to undo or redo: done, as nothing, and answered.
+            self.assertEqual(c.call("undo")["undo"], 0)
+            self.assertEqual(c.call("redo")["redo"], 0)
+            self.assertEqual(c.call("state")["steps"], 0)
+            c.call("batch-begin")  # a step remembered as it begins
+            self.assertEqual((c.call("state")["undo"], c.call("state")["steps"]), (1, 1))
+            c.call("set", "c:1", "3")
+            for how in (["undo"], ["command", "undo"], ["key", "ctrl+z"]):
+                if how != ["undo"]:
+                    c.call("set", "c:1", "3")
+                c.call(*how)
+                with self.assertRaises(sb.BridgeError) as cm:
+                    c.call(*how)
+                self.assertEqual(cm.exception.error, "not back past where the batch began")
+            self.assertEqual(c.call("batch-end"), {"folded": 0})
+            self.assertEqual(c.call("state")["undo"], 1)
+            for how in (["command", "new"], ["key", "ctrl+o"]):
+                with self.assertRaises(sb.BridgeError) as cm:
+                    c.call(*how)
+                self.assertIn("left to them", cm.exception.error)
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("config", "set", "units", "inch")
+            self.assertIn("headless", cm.exception.error)
+            self.assertIs(c.call("view")["perspective"], False)
+        self.assertEqual(live.config["units"], "mm")
+
+    def test_apply_compares_settings(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        box.config["units"] = "inch"
+        box.config["chord-tolerance"] = 0.5 + 1e-12  # the same, but for rounding
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("sb1")
+        e = cm.exception.error
+        self.assertIn('the settings differ', e)
+        self.assertIn('units: "mm" (live) vs "inch" (sandbox)', e)
+        self.assertNotIn("chord-tolerance", e)
+        self.assertNotIn("changed since", e)
+        self.assertEqual([r[0] for r in live.received],
+                         ["batch-begin", "fingerprint", "config", "batch-end"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
+        self.assertEqual(len(self.journal()), 1)
+        # Forced: applied, said which, and the sandbox diverged after.
+        out = sb.sandbox_apply("sb1", force=True)
+        self.assertTrue(out["forced"])
+        self.assertTrue(out["match"])
+        self.assertEqual(out["settings_differ"], ['units: "mm" (live) vs "inch" (sandbox)'])
+        self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
+        self.assertIn("settings differ: units", sb.load_sandbox("sb1")["diverged"])
+        self.assertEqual((sb.config_text(True), sb.config_text(False), sb.config_text(0.25),
+                          sb.config_text(3), sb.config_text("inch")),
+                         ("on", "off", "0.25", "3", "inch"))
+
+    def test_unfaithful_apply_marks_diverged(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        box.sketch["dims"]["c:2"] = 99.0  # behind the journal's back
+        out = sb.sandbox_apply("sb1")
+        self.assertFalse(out["match"])
+        self.assertIn("wasn't faithful", sb.load_sandbox("sb1")["diverged"])
+        with self.assertRaises(sb.SandboxError):
+            sb.sandbox_apply("sb1")
+        # Nor if the sandbox can't be fingerprinted after.
+        box2 = self.inproc_sandbox("sb2", live)
+        with sb.connect("sb2") as c:
+            c.call("set", "c:2", "8")
+        box2.close()
+        # (Not waited for long: on Windows a refused connection takes ~2 s.)
+        out = sb.sandbox_apply("sb2", force=True, timeout=0.5)  # the live one has changed
+        self.assertIn("couldn't fingerprint", out["note"])
+        self.assertIn("couldn't read the sandbox's settings", out["warnings"][0])
+        self.assertIn("diverged", sb.load_sandbox("sb2"))
+
+    def test_undo_and_redo_with_nothing_in_the_journal_to_undo(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            for how in (["undo"], ["command", "undo"], ["key", "ctrl+z"]):
+                with self.assertRaises(sb.SandboxError) as cm:
+                    c.call(*how)
+                self.assertIn("nothing in this sandbox to undo", cm.exception.error)
+                self.assertIn("take back nothing", cm.exception.error)
+            for how in (["redo"], ["command", "redo"], ["key", "ctrl+y"]):
+                with self.assertRaises(sb.SandboxError) as cm:
+                    c.call(*how)
+                self.assertIn("nothing in this sandbox to redo", cm.exception.error)
+            self.assertEqual(set(box.raw), {"state"})  # only looked
+            c.call("key", "ctrl+shift+z")  # isn't Undo: sent, and recorded
+            c.call("set", "c:1", "20")
+            c.call("key", "ctrl+z")
+            c.call("command", "redo")
+            with self.assertRaises(sb.SandboxError):
+                c.call("redo")
+            # Refused here, not sent: the answers given before it still wait.
+            c.call("answer-next", "yes")
+            with self.assertRaises(sb.SandboxError):
+                c.call("redo")
+            c.call("click", "property", "delete")
+            self.assertIn("dialog: Delete it? -> yes", c.last_messages)
+        self.assertEqual(self.journal(),
+                         [["key", "ctrl+shift+z"], ["set", "c:1", "20"], ["key", "ctrl+z"],
+                          ["command", "redo"], ["answer-next", "yes"],
+                          ["click", "property", "id:delete-last-constraint"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["dims"], {"c:1": 20.0})
+
+    def test_redo_floor_after_apply(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+            c.call("set", "c:2", "7")
+            c.call("undo")
+        self.assertTrue(sb.sandbox_apply("sb1")["match"])
+        # The live batch ended without what it could redo; the sandbox has it.
+        self.assertEqual((len(live.redo_stack), len(box.redo_stack)), (0, 1))
+        self.assertEqual(sb.load_sandbox("sb1")["floor"], {"undo": 1, "redo": 1})
+        with sb.connect("sb1") as c:
+            with self.assertRaises(sb.SandboxError) as cm:
+                c.call("redo")
+            self.assertIn("nothing in this sandbox to redo", cm.exception.error)
+            c.call("set", "c:2", "8")  # lets go of what could be redone
+            c.call("undo")             # ... and so the floor's lowered
+            self.assertEqual(sb.load_sandbox("sb1")["floor"], {"undo": 1, "redo": 0})
+            c.call("redo")
+        self.assertEqual(self.journal(), [["set", "c:2", "8"], ["undo"], ["redo"]])
+        self.assertTrue(sb.sandbox_apply("sb1")["match"])
+        self.assertEqual(live.sketch["dims"], {"c:1": 20.0, "c:2": 8.0})
+
+    def test_full_undo_history(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        box.undo_stack = [json.dumps(box.sketch)] * 100  # full
+        with sb.connect("sb1") as c:
+            with self.assertRaises(sb.BridgeError):
+                c.call("command", "half-fail")
+        # The depth stayed at 100; the steps counted on.
+        why = sb.load_sandbox("sb1")["diverged"]
+        self.assertIn("steps 0 -> 1", why)
+        self.assertNotIn("undo 100", why)
+        # And the floor's lowered as a full history lets go of what's under it.
+        box2 = self.inproc_sandbox("sb2", live)
+        box2.undo_stack = [json.dumps(box2.sketch)] * 100
+        rec = sb.load_sandbox("sb2")
+        rec["floor"] = {"undo": 100, "redo": 0}
+        sb._save_sandbox(rec)
+        with sb.connect("sb2") as c:
+            with self.assertRaises(sb.SandboxError):
+                c.call("undo")
+            c.call("set", "c:1", "20")
+            self.assertEqual(sb.load_sandbox("sb2")["floor"]["undo"], 99)
+            c.call("undo")
+            with self.assertRaises(sb.SandboxError):
+                c.call("undo")
+        self.assertEqual(self.journal("sb2"), [["set", "c:1", "20"], ["undo"]])
+        self.assertNotIn("diverged", sb.load_sandbox("sb2"))
+
+    def test_refused_but_changed_by_more_than_the_depths(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            with self.assertRaises(sb.BridgeError):
+                c.call("command", "fail-after-select")
+        self.assertIn("selected 0 -> 1", sb.load_sandbox("sb1")["diverged"])
+        self.assertEqual(self.journal(), [])
+        # A choice refused after its press did what it does: the press is recorded.
+        box = self.inproc_sandbox("sb2", live)
+        with sb.connect("sb2") as c:
+            with self.assertRaises(sb.BridgeError):
+                c.call("context-menu", 0.0, 0.0, 0.0, "choose", "Delete Point")  # greyed
+            self.assertEqual(box.selection, ["e:30004"])  # the press selected
+            with self.assertRaises(sb.BridgeError):
+                c.call("context-menu", 1.0, 1.0, 0.0, "choose", "No Such")  # changes nothing
+            c.call("clear-selection")
+            c.call("command", "line-segment")
+            c.call("mouse", "click", 0.0, 0.0, 0.0)
+            c.call("mouse", "click", 10.0, 5.0, 0.0)
+            with self.assertRaises(sb.BridgeError):  # the press ends the line; no menu
+                c.call("context-menu", 10.0, 5.0, 0.0, "choose", "Toggle Construction")
+        self.assertNotIn("diverged", sb.load_sandbox("sb2"))
+        self.assertEqual(self.journal("sb2"),
+                         [["context-menu", "0", "0", "0"], ["clear-selection"],
+                          ["command", "line-segment"], ["mouse", "click", "0", "0", "0"],
+                          ["mouse", "click", "10", "5", "0"], ["context-menu", "10", "5", "0"]])
+        out = sb.sandbox_apply("sb2")
+        self.assertTrue(out["match"])
+        self.assertIsNone(live.tool)
+
+    def test_new_open_and_batches_refused_in_a_sandbox(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            for how in (["command", "new"], ["command", "open"], ["command", "open-recent"],
+                        ["key", "ctrl+n"], ["key", "ctrl+o"], ["key", "ctrl+N"]):
+                with self.assertRaises(sb.SandboxError) as cm:
+                    c.call(*how)
+                self.assertIn("left to the user", cm.exception.error)
+                self.assertIn("couldn't be applied", cm.exception.error)
+            for verb in ("batch-begin", "batch-end"):
+                with self.assertRaises(sb.SandboxError) as cm:
+                    c.call(verb)
+                self.assertIn("a sandbox is applied as one batch; don't batch in it",
+                              cm.exception.error)
+        self.assertEqual(box.raw, [])  # none of it sent
+        self.assertEqual(self.journal(), [])
+        # Headless, New is done (by what isn't journaled, as here).
+        with sb._connect_sandbox("sb1", journal=False) as c:
+            c.call("command", "new")
+        self.assertEqual(box.sketch["dims"], {})
+
+    def test_export_paths_made_absolute(self):
+        for args, want in [
+                (["export-trajectory", "g:2", "out"], [2]),  # by where it is
+                (["export-trajectory-as", "g:2", "gcode", "prog"], [3]),
+                (["export-every", "sub/x.csv"], [1]),        # by what it ends with
+                (["something", "g:2", "x\\y.STEP", "notes.txt"], [2, 3]),
+                (["rename-group", "g:2", "a b.txt"], []),    # a name, not a path
+                (["rename-group", "g:2", "arm"], []),
+                (["export-trajectory", "g:2", ""], [])]:
+            got = sb.absolute_paths("act", args)
+            self.assertEqual(got, [os.path.abspath(a) if i in want else a
+                                   for i, a in enumerate(args)], args)
+        self.assertEqual(sb.absolute_paths("edit", ["x", "a.txt"]), ["x", "a.txt"])
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            expected = os.path.abspath("traj.csv")
+            with sb.connect("sb1") as c:
+                c.call("act", "export-trajectory", "g:2", "traj.csv")
+        finally:
+            os.chdir(old)
+        self.assertEqual(self.journal(), [["act", "export-trajectory", "g:2", expected]])
+        os.remove(expected)
+        self.assertTrue(sb.sandbox_apply("sb1")["match"])  # from another directory
+        self.assertTrue(Path(expected).exists())
+
+    def test_journal_lock(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        lock = sb._sandbox_dir("sb1") / sb.LOCK_NAME
+        lock.write_text("another tool")
+        threading.Timer(0.3, lock.unlink).start()
+        t0 = time.monotonic()
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")  # waits for it
+            self.assertGreaterEqual(time.monotonic() - t0, 0.25)
+            # One left by a tool that's gone is taken away.
+            lock.write_text("gone")
+            stale = time.time() - sb.LOCK_STALE - 5
+            os.utime(lock, (stale, stale))
+            t0 = time.monotonic()
+            c.call("set", "c:2", "7")
+            self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(self.journal(), [["set", "c:1", "20"], ["set", "c:2", "7"]])
+        self.assertFalse(lock.exists())
+        # One held too long: given up on, saying so.
+        lock.write_text("stuck")
+        wait, sb.LOCK_WAIT = sb.LOCK_WAIT, 0.2
+        try:
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb._record("sb1", ["set", "c:1", "1"], "x", False)
+            self.assertIn("stayed locked", cm.exception.error)
+        finally:
+            sb.LOCK_WAIT = wait
+            lock.unlink()
+        self.assertEqual(len(self.journal()), 2)
+
+    def test_apply_takes_out_what_it_replayed_by_number(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as a:
+            a.call("set", "c:1", "20")
+        other = sb.connect("sb1")
+        try:
+            other.call("answer-next", "yes")  # waits, last, for other's next request
+            self.assertEqual(sb.load_sandbox("sb1")["numbers"], [1, 2])
+
+            # While apply replays the first step, a step is recorded in the
+            # sandbox, before the answer-next that waits.
+            def meanwhile(verb, args):
+                if [verb] + args == ["set", "c:1", "20"]:
+                    live.on_request = None
+                    sb._record("sb1", ["set", "c:2", "7"], "third", False)
+            live.on_request = meanwhile
+            self.assertEqual(sb.sandbox_apply("sb1")["applied"], 2)
+            rec = sb.load_sandbox("sb1")
+            self.assertEqual((rec["journal"], rec["numbers"]), ([["set", "c:2", "7"]], [3]))
+        finally:
+            other.close()
+        self.assertNotIn("diverged", sb.load_sandbox("sb1"))
+        # A record from an older slvs_bridge, unnumbered, is numbered from 1.
+        rec = sb.load_sandbox("sb1")
+        del rec["numbers"], rec["next_number"]
+        rec["journal"].append(["set", "c:1", "5"])
+        sb._save_sandbox(rec)
+        rec = sb.load_sandbox("sb1")
+        self.assertEqual((rec["numbers"], rec["next_number"]), ([1, 2], 3))
+
+    def test_apply_step_without_an_answer(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        rec = sb.load_sandbox("sb1")
+        rec["journal"] = [["set", "c:1", "20"], ["command", "slow", "0.6"]]
+        sb._save_sandbox(rec)
+        with self.assertRaises(sb.ApplyError) as cm:
+            sb.sandbox_apply("sb1", timeout=0.3)
+        e = cm.exception
+        self.assertEqual((e.step, e.applied), (2, 1))
+        self.assertIn("got no answer", e.error)
+        self.assertIn("may or may not have been done", e.error)
+        for _ in range(100):  # the batch ends as its connection does
+            if not live.batching:
+                break
+            time.sleep(0.02)
+        self.assertFalse(live.batching)
+
+    def test_snapshot_over_what_is_there(self):
+        live = self.fake(file=str(self.tmp / "part.slvs"))
+        Path(live.file).write_text("{}")
+        target = str(self.tmp / "copy.slvs")
+        with sb.connect() as c:
+            self.assertEqual(sb.snapshot_to(c, target)["path"], target)  # new: once
+            Path(target).write_text("stale")
+            sb.snapshot_to(c, target)  # there already: once more, told to overwrite
+            with self.assertRaises(sb.BridgeError) as cm:
+                sb.snapshot_to(c, live.file)  # its own file: never, and not tried again
+            self.assertIn("which is the sketch", cm.exception.error)
+        self.assertEqual(live.received, [["snapshot", target], ["snapshot", target],
+                                         ["snapshot", target, "overwrite"],
+                                         ["snapshot", live.file]])
+        self.assertEqual(json.loads(Path(target).read_text()), live.sketch)
+        # A folder that can't be cleared: said, and nothing copied.
+        d = sb._sandbox_dir("stuck")
+        d.mkdir(parents=True)
+        (d / "leftover").write_text("x")
+        remove, sb._remove_dir = sb._remove_dir, lambda path: False
+        try:
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb.sandbox_new("stuck", serve_prefix=["never-run"])
+        finally:
+            sb._remove_dir = remove
+        self.assertIn("couldn't clear", cm.exception.error)
+        self.assertEqual(len(live.received), 4)
+
+    def test_copy_names_and_words(self):
+        for live_file, name in [("C:\\x\\sandbox.json", "copy-sandbox.json"),
+                                ("/x/Serve.LOG", "copy-Serve.LOG"),
+                                ("sandbox.json.lock", "copy-sandbox.json.lock"),
+                                ("sandbox.json.tmp", "copy-sandbox.json.tmp"),
+                                ("C:\\x\\part.slvs", "part.slvs"), ("", "untitled.slvs")]:
+            self.assertEqual(sb.copy_name(live_file), name)
+        import slvs_mcp
+        self.assertNotIn("no timers", slvs_mcp.INSTRUCTIONS)
+        self.assertIn("between requests", slvs_mcp.INSTRUCTIONS)
+        self.assertNotIn("does nothing between calls",
+                         slvs_mcp.TOOLS["solvespace_settle"]["description"])
+        doc = " ".join(sb._record.__doc__.split())
+        self.assertIn("can't be told from one still waiting", doc)
+        self.assertNotIn("one whose connection went without closing) is let go", doc)
+
+
 class TestCtl(BridgeTestCase):
     def run_ctl(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -2045,7 +2609,7 @@ class TestCtl(BridgeTestCase):
         live = self.fake()
         code, out, err = self.run_ctl("state")
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["active_group"], "g:2")
+        self.assertEqual(json.loads(out)["activeGroup"], "g:2")
         code, out, err = self.run_ctl("set", "c:1", "-=2")
         self.assertEqual(code, 0, err)
         self.assertEqual(live.sketch["dims"]["c:1"], 8.0)
@@ -2274,7 +2838,7 @@ class TestMcp(BridgeTestCase):
 
         state = self.tool("solvespace_state")
         self.assertFalse(state.get("isError", False))
-        self.assertEqual(json.loads(state["content"][0]["text"])["active_group"], "g:2")
+        self.assertEqual(json.loads(state["content"][0]["text"])["activeGroup"], "g:2")
 
         sel = self.tool("solvespace_selection")
         self.assertEqual(json.loads(sel["content"][0]["text"])["selected"][0]["h"], "e:30004")

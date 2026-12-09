@@ -90,18 +90,23 @@ listing them; solvespace_list pages with limit and offset.
 text starts with its code. Codes are stable across languages: go by the code, not the \
 words.
 - For anything risky or many-stepped, work in a sandbox first: solvespace_sandbox_new \
-copies what's open into a SolveSpace with no window, of the same window size and view; \
-pass its name as `target` to the other tools; check the result (solvespace_state, \
-solvespace_screenshot); then solvespace_sandbox_apply replays what you did onto the user's \
-sketch as one undoable step. That includes actions (act and edit), clicks on links \
-(replayed by their id, or by their text and n where SolveSpace gives no id), typing, \
-answers, the mouse and keys, the right button's presses (with a choice or without), undo \
-and redo, scrubs and icon clicks; both start from home, so links are found the same in \
-each. If a change sent to a sandbox gets no answer, or is refused but changes it anyway, \
-the sandbox is marked diverged and won't apply until solvespace_sandbox_reset copies \
-what's open again. A sandbox has no timers running \
-between calls: after something that plays out over time (playing poses, a walk through \
-the moves, a drag), call solvespace_settle before checking the result.
+copies what's open into a SolveSpace with no window, with the same settings (units...), \
+window size and view; pass its name as `target` to the other tools; check the result \
+(solvespace_state, solvespace_screenshot); then solvespace_sandbox_apply replays what you \
+did onto the user's sketch as one undoable step. That includes actions (act and edit), \
+clicks on links (replayed by their id, or by their text and n where SolveSpace gives no \
+id), typing, answers, the mouse and keys, the right button's presses (with a choice or \
+without), undo and redo, scrubs and icon clicks; both start from home, so links are found \
+the same in each. Apply is refused if the user's sketch or settings have changed since \
+(force overrides). A sandbox refuses, before sending: an undo or redo with nothing in its \
+journal to undo or redo (one past what was applied already, or a no-op), New and Open, \
+and batch-begin/batch-end (apply makes the batch). If a change sent to a sandbox gets no \
+answer, or is refused but changes it anyway, or an apply was forced or didn't leave the \
+two the same, the sandbox is marked diverged and won't apply until \
+solvespace_sandbox_reset copies what's open again. A sandbox runs what SolveSpace \
+schedules (playing poses, a walk through the moves, a drag's slices) between requests, as \
+it comes due, as the user's does: after something that plays out over time, call \
+solvespace_settle, which waits until nothing more is due, before checking the result.
 """
 
 TARGET_PROP = {
@@ -423,8 +428,9 @@ def _clear_selection(args: dict, ctx: Ctx) -> Any:
       "what's selected: e.g. distance-diameter with two points selected dimensions them. "
       "Save, Save As, the exports, import and link work: give the file in answers "
       "([\"file:<full path>\"]), or the file dialog is cancelled and the command does "
-      "nothing more; a question it asks, as yes or no. Only Exit, New and Open are refused on the user's "
-      "SolveSpace (they'd put away what's open).",
+      "nothing more; a question it asks, as yes or no. Only Exit, New and Open are refused "
+      "on the user's SolveSpace (they'd put away what's open), and so in a sandbox too "
+      "(they couldn't be applied).",
       {"name": {"type": "string"}}, required=("name",), answers=True)
 def _command(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "command", _str(args, "name"))
@@ -466,12 +472,16 @@ def _activate_group(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "activate", _str(args, "group"))
 
 
-@tool("solvespace_undo", "Edit -> Undo.")
+@tool("solvespace_undo",
+      "Edit -> Undo. In a sandbox, refused (not sent) when there's nothing in its journal "
+      "to undo: nothing done in it since it was made, or last applied.")
 def _undo(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "undo")
 
 
-@tool("solvespace_redo", "Edit -> Redo.")
+@tool("solvespace_redo",
+      "Edit -> Redo. In a sandbox, refused (not sent) when nothing's been undone in it "
+      "since its journal began.")
 def _redo(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "redo")
 
@@ -926,8 +936,9 @@ def _view(args: dict, ctx: Ctx) -> Any:
 @tool("solvespace_settle",
       "Sandbox (headless) only: let what SolveSpace has scheduled play out (playing poses, a "
       "walk through the moves, a drag's slices) until nothing more is due, or for at most "
-      "ms (default 5000). A sandbox does nothing between calls, so call this before "
-      "checking the result of anything that happens over time. Answers {settled, ms}.",
+      "ms (default 5000). A sandbox does what's due between requests too, but only as it "
+      "comes due, so call this before checking the result of anything that happens over "
+      "time. Answers {settled, ms}.",
       {"ms": {"type": "integer", "minimum": 0, "maximum": sb.MAX_WAIT_MS}})
 def _settle(args: dict, ctx: Ctx) -> Any:
     if args.get("ms") is None:
@@ -966,11 +977,12 @@ _NAME_PROP = {"type": "string",
 
 @tool("solvespace_sandbox_new",
       "Copy what's open in SolveSpace into a new sandbox: a SolveSpace with no window, "
-      "loaded with the copy, with the same window size and view (so the mouse's points "
-      "pick the same things). Pass the name as `target` to other tools to work on the "
-      "copy; changes there are recorded, and solvespace_sandbox_apply replays them onto "
-      "the user's sketch. `target` here is which SolveSpace to copy (default live). "
-      "warnings say if an older SolveSpace couldn't give the size or view.",
+      "loaded with the copy, with the same settings (units, so what's typed is read the "
+      "same), window size and view (so the mouse's points pick the same things). Pass the "
+      "name as `target` to other tools to work on the copy; changes there are recorded, "
+      "and solvespace_sandbox_apply replays them onto the user's sketch. `target` here is "
+      "which SolveSpace to copy (default live). warnings say if an older SolveSpace "
+      "couldn't give the settings, size or view, or a setting wasn't taken.",
       {"name": _NAME_PROP}, required=("name",))
 def _sandbox_new(args: dict, ctx: Ctx) -> Any:
     return sb.sandbox_new(_str(args, "name"), args.get("target") or None)
@@ -978,10 +990,12 @@ def _sandbox_new(args: dict, ctx: Ctx) -> Any:
 
 @tool("solvespace_sandbox_apply",
       "Replay what was done in a sandbox onto the user's SolveSpace, in order, as one step "
-      "they can undo. Refused if the user's sketch has changed since the copy was made "
-      "(the handles might mean other things), unless force is true. Reports whether the "
-      "live sketch then matches the sandbox. `target` is which SolveSpace to apply to "
-      "(default: the one copied from).",
+      "they can undo. Refused, with nothing changed, if the user's sketch has changed since "
+      "the copy was made (the handles might mean other things), or its settings differ "
+      "from the sandbox's (said which), unless force is true. Reports whether the live "
+      "sketch then matches the sandbox; if it doesn't, or force was needed, the sandbox is "
+      "marked diverged, to be reset before it's applied again. `target` is which "
+      "SolveSpace to apply to (default: the one copied from).",
       {"name": _NAME_PROP, "force": {"type": "boolean", "default": False}},
       required=("name",))
 def _sandbox_apply(args: dict, ctx: Ctx) -> Any:

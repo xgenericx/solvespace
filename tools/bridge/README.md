@@ -63,8 +63,52 @@ Windows keeps for devices (`con`, `prn`, `aux`, `nul`, `com1`-`com9`,
 `--sandbox <name>` is; `sandbox apply` won't take one as the live SolveSpace.
 
 `undo` and `redo` are recorded and replayed too, inside apply's batch: there
-SolveSpace takes an `undo` only as far back as where the batch began, so one
-that undoes what an earlier apply did (or more) fails apply, at that step.
+SolveSpace takes an `undo` (by verb, `command undo` or `key ctrl+z`) only as
+far back as where the batch began. So a sandbox records where its undo
+history is as its journal begins (when it's made, and after each apply: its
+"floor"), and refuses, without sending it, an undo at or below that ("nothing
+in this sandbox to undo"), which would take back what's been applied already,
+or nothing; and a redo with nothing undone since the journal began. A no-op
+undo or redo is so never journaled. (With the undo history full, at 100, each
+step remembered lets go of the oldest; the floor is lowered as `state`'s
+`steps` says that's happened.)
+
+Refused in a sandbox, not sent, as what couldn't be applied: `batch-begin` and
+`batch-end` (apply makes the batch), and New and Open (`command new`, `open`,
+`open-recent`, `key ctrl+n`, `ctrl+o`), which the live SolveSpace leaves to the
+user.
+
+A sandbox is given the live one's settings when it's made (each of `config`'s,
+sent with `config set`, not journaled; any it refuses are said in `warnings`),
+and apply compares them again: if they differ (as the units, in which what's
+typed is read) it's refused, saying which, unless `--force`. An older
+SolveSpace without `config` is gone on without, with a warning.
+
+`sandbox apply` begins its batch first, then compares the fingerprint and the
+settings, then sends `home` and replays; refused, it ends the batch at once
+(the batch's own step, remembered as it began, is left in the undo history,
+changing nothing). An apply that was forced, or after which the live sketch
+and the sandbox differ, or the sandbox can't be fingerprinted, marks the
+sandbox `diverged`. Each recorded step has a number (kept in `sandbox.json`
+beside the journal), and apply takes out of the journal the ones it replayed,
+by number, so that what's recorded meanwhile stays. `sandbox.json` is changed
+only under its lock, `sandbox.json.lock` (made with O_EXCL; one older than
+30 s is taken for left behind, and removed). A step that gets no answer during
+apply may or may not have been done; the error says so.
+
+A sandbox's copy of the sketch is named as the live file is, but with `copy-`
+before it where that would be one of the sandbox's own files (`sandbox.json`,
+`serve.log`...). It's made with `snapshot <path>`; refused because something's
+there already, once more with `snapshot <path> overwrite`.
+
+What's made absolute before it's sent, as the server's working directory isn't
+the tool's: `screenshot`'s and `snapshot`'s path, `answer-next`'s `file
+<path>`, the path of `act export-trajectory g:<n> <path>` and `act
+export-trajectory-as g:<n> <format> <path>`, and any other `act` argument that
+ends with `.csv .svg .step .stp .dxf .stl .png .slvs .txt .json .ngc .gcode
+.ino .script .urp` (in any case) and holds a `/` or `\`, or is a bare file name
+(no spaces, separators or `:`); so a name given to an action that looks like a
+file's, as `notes.txt`, is made a path too.
 
 After an apply, the sandbox is sent `home` too (not recorded), as the live one
 is before the next apply, so that what's recorded next is recorded from where
@@ -73,10 +117,14 @@ it will be replayed from; `sandbox_home` in the result says it went.
 A sandbox is marked `diverged`, and apply refuses it (with `--force` too) until
 `sandbox reset`, when it may have been changed by what isn't in its journal: a
 recorded request that got no answer (timed out, or the connection was lost), or
-one refused that changed the undo or redo depth all the same (`state`'s, asked
-just before and after; not between an `answer-next` and the request after it,
-which would use up the answers). `sandbox list` and `sandbox journal` show it,
-with why.
+one refused that changed it all the same, by `state` asked just before and
+after (not between an `answer-next` and the request after it, which would use
+up the answers): its `steps` (which count on when the undo history is full),
+undo and redo depths, `pending`, `selected`, `entities`, `constraints`,
+`editing` or `activeGroup`. But a `context-menu ... choose` refused after its
+press changed something (the press selects, or ends a line being drawn) is
+recorded as the press, `context-menu x y z`. `sandbox list` and `sandbox
+journal` show it, with why.
 
 `sandbox close` stops the sandbox's serve: asked to quit, and, if it's still
 there after 5 s, killed, but only if the pid's process started when the one
@@ -172,9 +220,9 @@ In the library one `Connection` is one connection:
 `conn.call_answered(["yes"], "click", "property", "delete")` sends
 `answer-next yes`, then the click, on it (and not the click, if `answer-next`
 is refused); and a batch is begun, used and ended on one `Connection`.
-`sandbox apply` does all it does, from its first `fingerprint` to `batch-end`,
-on one connection, so that each recorded `answer-next` reaches the request
-after it.
+`sandbox apply` does all it does, from its `batch-begin` to its last
+`fingerprint`, on one connection, so that each recorded `answer-next` reaches
+the request after it.
 
 In a sandbox's journal an `answer-next` is kept just before the request that
 took it. While it waits for that request, another connection's changes are
@@ -214,7 +262,9 @@ opens. So in a sandbox it's recorded and replayed either way.
 
 Changing the view moves the user's view; it isn't undone, and isn't recorded
 in a sandbox (nor are `settle`, `resize`, `tips`, `icons`, `hover`, `wait`,
-`count`). `scrub`, `click-icon` and `context-menu` are recorded.
+`count`). `scrub`, `click-icon` and `context-menu` are recorded. A sandbox's
+serve does what's scheduled between requests, as it comes due; `settle` waits
+until nothing more is due.
 
 What's recorded in a sandbox, all told: `select`, `select-add`, `unselect`,
 `clear-selection`, `command`, `set`, `move`, `activate`, `undo`, `redo`,

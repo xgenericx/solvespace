@@ -13,6 +13,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import decimal
 import json
 import math
@@ -81,6 +82,65 @@ NOT_TAKEN_CODE = "answer-next-not-taken"
 def is_journaled(verb: str, args: Sequence[Any] = ()) -> bool:
     """Whether a request that succeeded in a sandbox is recorded in its journal."""
     return verb in JOURNALED_VERBS
+
+
+# How many steps SolveSpace's undo history holds (MAX_UNDO); one full lets go
+# of its oldest as each is remembered, its depth staying at this.
+UNDO_HISTORY = 100
+
+
+def _key_parts(key: str) -> tuple[bool, bool, str]:
+    """(ctrl, shift, key) of a `key` verb's argument, read as the server reads
+    it: `ctrl+` and `shift+` before it, in any order; a single character in
+    lower case."""
+    ctrl = shift = False
+    while True:
+        if key.startswith("ctrl+") and len(key) > 5:
+            ctrl, key = True, key[5:]
+        elif key.startswith("shift+") and len(key) > 6:
+            shift, key = True, key[6:]
+        else:
+            break
+    return ctrl, shift, key.lower() if len(key) == 1 else key
+
+
+def menu_command_of(verb: str, args: Sequence[Any]) -> str | None:
+    """The menu command a request does, by its name as `command` takes it, if
+    it's `command <name>`, or `key` with that command's key: Undo (ctrl+z),
+    Redo (ctrl+y), New (ctrl+n) and Open (ctrl+o); else None."""
+    if verb == "command" and len(args) == 1:
+        return format_arg(args[0])
+    if verb == "key" and len(args) == 1:
+        ctrl, shift, key = _key_parts(format_arg(args[0]))
+        if ctrl and not shift:
+            return {"z": "undo", "y": "redo", "n": "new", "o": "open"}.get(key)
+    return None
+
+
+def undo_kind(verb: str, args: Sequence[Any]) -> str | None:
+    """"undo" or "redo" for a request that's Edit -> Undo or Redo, by verb,
+    menu command or key; else None."""
+    if verb in ("undo", "redo") and not args:
+        return verb
+    cmd = menu_command_of(verb, args)
+    return cmd if cmd in ("undo", "redo") else None
+
+
+# What a sandbox refuses, client-side, before it's sent: what couldn't be
+# applied to the SolveSpace the user has open.
+_PUTS_AWAY = ("new", "open", "open-recent")
+
+
+def sandbox_refusal(verb: str, args: Sequence[Any]) -> str | None:
+    """Why a request isn't sent to a sandbox, or None if it is."""
+    if verb in ("batch-begin", "batch-end"):
+        return ("%s refused: a sandbox is applied as one batch; don't batch in it" % verb)
+    cmd = menu_command_of(verb, args)
+    if cmd in _PUTS_AWAY:
+        return ("%s refused in a sandbox: %s is left to the user; the SolveSpace they have "
+                "open refuses it, so it couldn't be applied"
+                % (" ".join([verb] + [format_arg(a) for a in args]), cmd))
+    return None
 
 
 def is_request_id(text: Any) -> bool:
@@ -240,16 +300,44 @@ def quote_arg(arg: Any) -> str:
     return text
 
 
+# The actions whose argument at this index (counting the action's name as 0)
+# is a file they write.
+_ACT_PATH_ARGS = {"export-trajectory": 2, "export-trajectory-as": 3}
+# What an `act` argument that's a file's path ends with.
+PATH_EXTENSIONS = (".csv", ".svg", ".step", ".stp", ".dxf", ".stl", ".png", ".slvs", ".txt",
+                   ".json", ".ngc", ".gcode", ".ino", ".script", ".urp")
+_BARE_FILE_RE = re.compile(r"^[^\s/\\:]+$")
+
+
+def looks_like_path(text: str) -> bool:
+    """Whether an `act` argument is taken for a file's path: it ends with one
+    of PATH_EXTENSIONS (in any case), and it holds a path separator (/ or \\),
+    or it's a bare file name (no spaces, separators or ':'). So a name given to
+    an action that looks so, as `notes.txt`, is taken for a path too."""
+    if not text.lower().endswith(PATH_EXTENSIONS):
+        return False
+    return "/" in text or "\\" in text or bool(_BARE_FILE_RE.match(text))
+
+
 def absolute_paths(verb: str, args: Sequence[Any]) -> list[Any]:
     """The arguments, with the paths the server is to use made absolute.
 
     The server's working directory isn't the tool's, so a relative path is
     taken from the tool's here: the first argument of `screenshot` and
-    `snapshot`, and each `file <path>` of `answer-next`.
+    `snapshot`, each `file <path>` of `answer-next`, and of `act`, the path
+    of `export-trajectory g:<n> <path>` and `export-trajectory-as g:<n>
+    <format> <path>`, and any other argument that looks like a file's path
+    (see looks_like_path).
     """
     out = list(args)
     if verb in ("screenshot", "snapshot") and out:
         out[0] = os.path.abspath(format_arg(out[0]))
+    elif verb == "act" and out:
+        at = _ACT_PATH_ARGS.get(format_arg(out[0]))
+        for i in range(1, len(out)):
+            text = format_arg(out[i])
+            if text and (i == at or looks_like_path(text)):
+                out[i] = os.path.abspath(text)
     elif verb == "answer-next":
         i = 0
         while i < len(out):
@@ -665,14 +753,57 @@ class Connection:
                           code=answer.get("code"), codes=self.last_codes)
 
 
+# What of `state` is compared before and after a recorded request that's
+# refused, to tell whether it changed the sandbox all the same: "steps" (how
+# many times anything has been remembered, undone or redone, which counts on
+# when the undo history is full and its depth doesn't), the depths, and what
+# the mouse, the selection and the sketch are.
+STATE_WATCHED = ("steps", "undo", "redo", "pending", "selected", "entities", "constraints",
+                 "editing", "activeGroup")
+
+
+def state_snapshot(st: Any) -> dict | None:
+    """Those of STATE_WATCHED that `state` gave, or None if it gave no depths."""
+    if not isinstance(st, dict) or not (_num(st.get("undo")) and _num(st.get("redo"))):
+        return None
+    return {k: st[k] for k in STATE_WATCHED if k in st}
+
+
+def state_changes(before: dict, after: dict) -> list[str]:
+    """What differs between two state_snapshots, as `<field> <before> -> <after>`,
+    of the fields both have."""
+    return ["%s %s -> %s" % (k, json.dumps(before[k]), json.dumps(after[k]))
+            for k in STATE_WATCHED if k in before and k in after and before[k] != after[k]]
+
+
+def _press_only(verb: str, args: Sequence[Any]) -> list[str] | None:
+    """For `context-menu x y z choose <label>`, the press without the choice."""
+    if verb == "context-menu" and len(args) == 5 and format_arg(args[3]) == "choose":
+        return ["context-menu"] + [format_arg(a) for a in args[:3]]
+    return None
+
+
 class SandboxConnection(Connection):
     """A connection to a sandbox: changes that succeed are added to its journal.
 
     A change that may have been done without being recorded marks the sandbox
     "diverged", and apply refuses it until it's reset: one sent that got no
     answer (timed out, or the connection was lost), and one refused (ok:false)
-    that changed the undo or redo depth all the same, as `state` says them
-    just before and just after.
+    that changed the sandbox all the same, as `state` says it just before and
+    just after (STATE_WATCHED: "steps" where the server gives it, the undo and
+    redo depths, what's pending, selected, being edited, the counts, the active
+    group). But a `context-menu ... choose` refused after its press changed
+    something (the press selects, or ends a line being drawn, whatever's
+    chosen) is recorded as the press alone, `context-menu x y z`.
+
+    Refused here, and not sent (SandboxError), as what couldn't be applied:
+    `batch-begin` and `batch-end` (apply makes the batch), New and Open (by
+    command or key, which the live SolveSpace leaves to the user), and Undo or
+    Redo (by verb, command or key) with nothing in the sandbox's journal to
+    undo or redo: an undo back past where the journal began (the undo depth at
+    or below the "floor" recorded then) would undo what's been applied
+    already, or nothing; a redo with no redo made since, nothing. A no-op
+    undo or redo is so never journaled.
 
     An `answer-next` is for the next request on the same connection only, and
     apply replays the journal over one connection; so it's kept in the journal
@@ -682,6 +813,7 @@ class SandboxConnection(Connection):
     it rather than after. If this connection's next request isn't recorded (it
     only looked, or it failed), or the connection closes first, the server has
     dropped the answers, and the answer-next is dropped from the journal too.
+    A request refused here isn't sent, and so leaves the answers waiting.
     """
 
     sandbox_name: str = ""
@@ -690,7 +822,7 @@ class SandboxConnection(Connection):
         # Before connecting: close() looks at them, if the hello fails.
         self.conn_id = "%d-%s" % (os.getpid(), secrets.token_hex(6))
         self._answering = False  # this connection's answer-next waits for its request
-        self._answer_depths: tuple[int, int] | None = None  # the depths just before it
+        self._answer_state: dict | None = None  # the state just before it
         super().__init__(*a, **kw)
 
     def close(self) -> None:
@@ -703,15 +835,24 @@ class SandboxConnection(Connection):
     def call(self, verb: str, *args: Any, timeout: float | None = None) -> Any:
         args = tuple(absolute_paths(verb, args))  # and recorded so: absolute
         name = self.sandbox_name
+        refusal = sandbox_refusal(verb, args)
+        if refusal:
+            raise SandboxError(refusal + "; not sent")
         recorded = is_journaled(verb, args)
+        kind = undo_kind(verb, args)
         # Whatever this request is, it takes this connection's answers, or
-        # drops them. The depths before a request that follows an answer-next
-        # aren't asked for between the two, since asking would use the answers
-        # up: they're those asked for just before the answer-next.
+        # drops them. The state before a request that follows an answer-next
+        # isn't asked for between the two, since asking would use the answers
+        # up: it's that asked for just before the answer-next.
         waiting, self._answering = self._answering, False
         before = None
         if recorded:
-            before = self._answer_depths if waiting else self._depths()
+            before = self._answer_state if waiting else self._state()
+            if before is not None:
+                why = _floor_refusal(name, kind, before)
+                if why:
+                    self._answering = waiting  # not sent: the answers still wait
+                    raise SandboxError(why)
         try:
             result = super().call(verb, *args, timeout=timeout)
         except ConnectionLost as e:
@@ -724,21 +865,47 @@ class SandboxConnection(Connection):
             if waiting:
                 _drop_answer(name, self.conn_id)
             if before is not None:
-                after = self._depths()
-                if after is not None and after != before:
-                    _mark_diverged(name, "%s was refused (%s), but changed the undo/redo "
-                                         "depth from %s to %s" % (verb, e.error, before, after))
+                after = self._state()
+                changes = state_changes(before, after) if after is not None else []
+                press = _press_only(verb, args)
+                if changes and press:
+                    # Nothing was chosen, but the press did what it does.
+                    _record(name, press, self.conn_id, False)
+                elif changes:
+                    _mark_diverged(name, "%s was refused (%s), but changed the sandbox all "
+                                         "the same (%s)" % (verb, e.error, ", ".join(changes)))
             raise
         if recorded:
             _record(name, journal_step(verb, args, result), self.conn_id, waiting)
             if verb == "answer-next":
-                self._answering, self._answer_depths = True, before
+                self._answering, self._answer_state = True, before
+            elif before is not None and kind != "undo":
+                self._follow_full_history(before)
         elif waiting:
             _drop_answer(name, self.conn_id)
         return result
 
-    def _depths(self) -> tuple[int, int] | None:
-        """(undo, redo) as `state` says them now, or None if it can't."""
+    def _follow_full_history(self, before: dict) -> None:
+        """With the undo history full, each step remembered lets go of its
+        oldest, and so of one under the floor: the floor's lowered by as many
+        as were remembered (by "steps"), when the depth was full before and
+        after. (Only then: what can't be told is left, which errs on refusing
+        an undo, never on journaling one past the floor.)"""
+        if before.get("undo", 0) < UNDO_HISTORY or not _num(before.get("steps")):
+            return
+        floor = sandbox_floor(load_sandbox(self.sandbox_name))
+        if floor["undo"] <= 0:
+            return
+        after = self._state()
+        if after is None or after.get("undo", 0) < UNDO_HISTORY or not _num(after.get("steps")):
+            return
+        dropped = int(after["steps"]) - int(before["steps"])
+        if dropped > 0:
+            _lower_floor(self.sandbox_name, undo=floor["undo"] - dropped)
+
+    def _state(self) -> dict | None:
+        """What of `state` is watched (state_snapshot), as it is now, or None
+        if it can't be said; the last messages left as they were."""
         kept = (self.last_messages, self.last_codes)
         try:
             st = Connection.call(self, "state")
@@ -746,9 +913,52 @@ class SandboxConnection(Connection):
             return None
         finally:
             self.last_messages, self.last_codes = kept
-        if isinstance(st, dict) and _num(st.get("undo")) and _num(st.get("redo")):
-            return int(st["undo"]), int(st["redo"])
-        return None
+        return state_snapshot(st)
+
+
+def sandbox_floor(rec: dict) -> dict:
+    """The undo and redo depths where the sandbox's journal began, {"undo",
+    "redo"}: past which an undo, or a redo, isn't the journal's to do. 0 and 0
+    where none was recorded (a record from an older slvs_bridge)."""
+    floor = rec.get("floor")
+    floor = floor if isinstance(floor, dict) else {}
+    return {k: int(floor[k]) if _num(floor.get(k)) else 0 for k in ("undo", "redo")}
+
+
+def _floor_refusal(name: str, kind: str | None, st: dict) -> str | None:
+    """Why an undo or redo isn't sent to the sandbox (its state now `st`), or
+    None. A redo floor above the redo depth now is lowered to it: a step
+    remembered since has let go of what could be redone, and what can be
+    redone after is what's been undone since."""
+    floor = sandbox_floor(load_sandbox(name))
+    if st["redo"] < floor["redo"]:
+        _lower_floor(name, redo=st["redo"])
+        floor["redo"] = st["redo"]
+    if kind == "undo" and st["undo"] <= floor["undo"]:
+        return ("nothing in this sandbox to undo: its undo depth is %d, and its journal began "
+                "at %d, so an undo would take back %s, which couldn't be applied; not sent"
+                % (st["undo"], floor["undo"],
+                   "nothing" if st["undo"] == 0 else "what's been applied already"))
+    if kind == "redo" and st["redo"] <= floor["redo"]:
+        return ("nothing in this sandbox to redo: nothing's been undone in it since its "
+                "journal began (redo depth %d, %d then); not sent" % (st["redo"], floor["redo"]))
+    return None
+
+
+def _lower_floor(name: str, undo: int | None = None, redo: int | None = None) -> None:
+    """The floor lowered (never raised) to these."""
+    try:
+        with journal_lock(name):
+            rec = load_sandbox(name)
+            floor = sandbox_floor(rec)
+            if undo is not None:
+                floor["undo"] = max(0, min(floor["undo"], int(undo)))
+            if redo is not None:
+                floor["redo"] = max(0, min(floor["redo"], int(redo)))
+            rec["floor"] = floor
+            _save_sandbox(rec)
+    except SandboxError:
+        pass
 
 
 def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
@@ -911,8 +1121,74 @@ def load_sandbox(name: str) -> dict:
         raise SandboxError("there's no sandbox named %r" % name) from None
     except (OSError, ValueError) as e:
         raise SandboxError("can't read %s: %s" % (path, e)) from e
-    rec.setdefault("journal", [])
+    if not isinstance(rec, dict):
+        raise SandboxError("can't read %s: not a sandbox's record" % path)
+    j = rec.setdefault("journal", [])
+    # Each step has a number, in "numbers", one for each, never given twice:
+    # so that apply takes out of the journal the steps it replayed, by their
+    # numbers, whatever's been recorded meanwhile. A record from an older
+    # slvs_bridge (or one written by hand) is numbered from 1.
+    nums = rec.get("numbers")
+    if not (isinstance(nums, list) and len(nums) == len(j) and
+            all(isinstance(n, int) and not isinstance(n, bool) for n in nums) and
+            len(set(nums)) == len(nums)):
+        rec["numbers"] = list(range(1, len(j) + 1))
+    nxt = rec.get("next_number")
+    top = max(rec["numbers"], default=0) + 1
+    rec["next_number"] = nxt if isinstance(nxt, int) and nxt >= top else top
     return rec
+
+
+# The lock taken around each load-modify-save of a sandbox.json: a file made
+# only if it isn't there (O_EXCL). One older than LOCK_STALE seconds was left
+# by a process that's gone, and is taken away; one held longer than LOCK_WAIT
+# is waited for no more.
+LOCK_STALE = 30.0
+LOCK_WAIT = 35.0
+LOCK_NAME = "sandbox.json.lock"
+
+
+@contextlib.contextmanager
+def journal_lock(name: str):
+    """Hold a sandbox's journal lock (sandbox.json.lock in its directory)."""
+    path = _sandbox_dir(name) / LOCK_NAME
+    deadline = time.monotonic() + LOCK_WAIT
+    delay = 0.005
+    while True:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            break
+        except FileNotFoundError:
+            raise SandboxError("there's no sandbox named %r" % sandbox_name(name)) from None
+        except (FileExistsError, PermissionError):
+            # Held; or, on Windows, being taken away just now.
+            try:
+                age = time.time() - path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > LOCK_STALE:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                continue
+        if time.monotonic() > deadline:
+            raise SandboxError("sandbox %r's journal stayed locked for %g s (%s); if no tool "
+                               "is using it, delete that file" % (sandbox_name(name), LOCK_WAIT,
+                                                                 path))
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
+    try:
+        try:
+            os.write(fd, ("%d %.3f\n" % (os.getpid(), time.time())).encode("ascii"))
+        finally:
+            os.close(fd)
+        yield
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def _save_sandbox(rec: dict) -> None:
@@ -936,35 +1212,46 @@ _INTERLEAVED = ("another tool's changes were recorded between an answer-next and
 
 def _record(name: str, step: list[str], conn_id: str, waiting: bool) -> None:
     """Add a step that succeeded, sent on the connection `conn_id`, to the
-    journal; `waiting`: that connection's answer-next was the request just
-    before it, whose answers it took.
+    journal, numbered (see load_sandbox); `waiting`: that connection's
+    answer-next was the request just before it, whose answers it took.
 
     It goes last; but before another connection's answer-next that's last,
     waiting for that connection's next request, which on replay would
     otherwise answer this one's dialogs. An answer-next last that's no
-    connection's (as one an older slvs_bridge left, or one whose connection
-    went without closing) is let go: the server dropped it with its connection."""
-    rec = load_sandbox(name)
-    j = rec["journal"]
-    trailing = _trailing_answer(rec)
-    owner = rec.get("answer_conn") if trailing else None
-    is_answer = step[:1] == ["answer-next"]
-    if waiting and owner != conn_id:
-        # Its answer-next isn't last any more (another's came after it):
-        # replayed, its answers would go to another's step.
-        if not rec.get("diverged"):
-            rec["diverged"] = _INTERLEAVED
-        j.append(step)
-    elif trailing and owner not in (None, conn_id) and not is_answer:
-        j.insert(len(j) - 1, step)
-    else:
-        if trailing and owner is None:
-            j.pop()
-        j.append(step)
-    if is_answer:
-        rec["answer_conn"] = conn_id  # whose the last answer-next is
-    rec.pop("answer_depths", None)  # an older slvs_bridge's; the connection keeps them now
-    _save_sandbox(rec)
+    connection's (as one an older slvs_bridge left, that names none) is let
+    go: the server dropped it with its connection. One whose connection went
+    without closing (its process stopped) can't be told from one still
+    waiting, and is kept last, others' steps going before it; replayed, it's
+    dropped unused by what comes after it (the next answer-next, which
+    replaces it, or batch-end), and apply takes it out of the journal."""
+    with journal_lock(name):
+        rec = load_sandbox(name)
+        j, nums = rec["journal"], rec["numbers"]
+        number = rec["next_number"]
+        rec["next_number"] = number + 1
+        trailing = _trailing_answer(rec)
+        owner = rec.get("answer_conn") if trailing else None
+        is_answer = step[:1] == ["answer-next"]
+        if waiting and owner != conn_id:
+            # Its answer-next isn't last any more (another's came after it):
+            # replayed, its answers would go to another's step.
+            if not rec.get("diverged"):
+                rec["diverged"] = _INTERLEAVED
+            j.append(step)
+            nums.append(number)
+        elif trailing and owner not in (None, conn_id) and not is_answer:
+            j.insert(len(j) - 1, step)
+            nums.insert(len(nums) - 1, number)
+        else:
+            if trailing and owner is None:
+                j.pop()
+                nums.pop()
+            j.append(step)
+            nums.append(number)
+        if is_answer:
+            rec["answer_conn"] = conn_id  # whose the last answer-next is
+        rec.pop("answer_depths", None)  # an older slvs_bridge's; the connection keeps them now
+        _save_sandbox(rec)
 
 
 def _drop_answer(name: str, conn_id: str) -> None:
@@ -977,29 +1264,32 @@ def _drop_answer(name: str, conn_id: str) -> None:
     it isn't last any more, another connection's answer-next having come after
     it, it can't be told which it is: the sandbox is marked diverged."""
     try:
-        rec = load_sandbox(name)
+        with journal_lock(name):
+            rec = load_sandbox(name)
+            if rec.get("answer_conn") == conn_id:
+                if _trailing_answer(rec):
+                    rec["journal"].pop()
+                    rec["numbers"].pop()
+                rec.pop("answer_conn", None)
+                _save_sandbox(rec)
+            elif not rec.get("diverged"):
+                rec["diverged"] = _INTERLEAVED
+                _save_sandbox(rec)
     except SandboxError:
         return
-    if rec.get("answer_conn") == conn_id:
-        if _trailing_answer(rec):
-            rec["journal"].pop()
-        rec.pop("answer_conn", None)
-        _save_sandbox(rec)
-    elif not rec.get("diverged"):
-        rec["diverged"] = _INTERLEAVED
-        _save_sandbox(rec)
 
 
 def _mark_diverged(name: str, why: str) -> None:
     """The sandbox may have been changed by what isn't in its journal: apply
     refuses it until it's reset. The first reason is kept."""
     try:
-        rec = load_sandbox(name)
+        with journal_lock(name):
+            rec = load_sandbox(name)
+            if not rec.get("diverged"):
+                rec["diverged"] = why
+                _save_sandbox(rec)
     except SandboxError:
         return
-    if not rec.get("diverged"):
-        rec["diverged"] = why
-        _save_sandbox(rec)
 
 
 def _send_home(conn: Connection) -> str | None:
@@ -1020,7 +1310,8 @@ def _send_home(conn: Connection) -> str | None:
 
 def _public_sandbox(rec: dict) -> dict:
     out = {k: v for k, v in rec.items()
-           if k not in ("token", "journal", "answer_depths", "answer_conn")}
+           if k not in ("token", "journal", "answer_depths", "answer_conn", "numbers",
+                        "next_number", "floor")}
     out["steps"] = len(rec.get("journal") or [])
     out["running"] = _sandbox_running(rec)
     return out
@@ -1187,6 +1478,16 @@ def _view_set_args(view: dict | None) -> list[str]:
     return out
 
 
+def _set_floor(name: str, st: dict | None) -> None:
+    """Where the sandbox's journal begins: its undo and redo depths now."""
+    if st is None:
+        return
+    with journal_lock(name):
+        rec = load_sandbox(name)
+        rec["floor"] = {"undo": int(st["undo"]), "redo": int(st["redo"])}
+        _save_sandbox(rec)
+
+
 def _remove_dir(path: Path) -> bool:
     """Delete a sandbox's directory, waiting a little for files still held open."""
     for attempt in range(15):
@@ -1200,6 +1501,108 @@ def _remove_dir(path: Path) -> bool:
     return not path.exists()
 
 
+# What a sandbox's directory holds of its own: a copy can't be named so.
+_SANDBOX_FILES = frozenset(["sandbox.json", "sandbox.json.tmp", LOCK_NAME, "serve.log"])
+
+
+def copy_name(live_file: str) -> str:
+    """The name of the copy of the live sketch in its sandbox's directory: its
+    file's own name ("untitled.slvs" if it has none), but with "copy-" before
+    it if it would be the name of one of the sandbox's own files."""
+    base = Path(live_file.replace("\\", "/")).name if live_file else ""
+    base = base or "untitled.slvs"
+    return "copy-" + base if base.lower() in _SANDBOX_FILES else base
+
+
+def _exists_refusal(error: str) -> bool:
+    """Whether snapshot refused a target because something's there already
+    ("... which is there already, unless told to overwrite it")."""
+    e = error.lower()
+    return "there already" in e or "already exists" in e or "unless told to overwrite" in e
+
+
+def snapshot_to(conn: Connection, path: Any) -> Any:
+    """`snapshot <path>`; and, only if that's refused as something's there
+    already, once more with `overwrite`. (An older server, which takes no
+    `overwrite`, writes over what's there without being asked.)"""
+    try:
+        return conn.call("snapshot", path)
+    except ConnectionLost:
+        raise
+    except BridgeError as e:
+        if not _exists_refusal(e.error):
+            raise
+    return conn.call("snapshot", path, "overwrite")
+
+
+def _no_verb(e: BridgeError) -> bool:
+    return "no verb" in e.error.lower()
+
+
+def read_config(conn: Connection) -> dict | None:
+    """`config`, the settings by name, or None from a server that doesn't know
+    it (an older one). Any other failure is raised."""
+    try:
+        got = conn.call("config")
+    except ConnectionLost:
+        raise
+    except BridgeError as e:
+        if _no_verb(e):
+            return None
+        raise
+    if not isinstance(got, dict):
+        raise BridgeError("config didn't answer settings by name: %r" % (got,))
+    return got
+
+
+def config_text(value: Any) -> str:
+    """A setting's value as `config set` takes it: a choice as on or off, a
+    number written out, text as it is."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, float):
+        return format_arg(value)
+    return str(value)
+
+
+def _same_setting(a: Any, b: Any) -> bool:
+    if _num(a) and _num(b):
+        return abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(a)), abs(float(b)))
+    return type(a) is type(b) and a == b
+
+
+def config_differences(live: dict, sandbox: dict) -> list[str]:
+    """The settings that differ, as `<name>: <live's> (live) vs <sandbox's>
+    (sandbox)`, "missing" for one that one of them doesn't have."""
+    out = []
+    for k in sorted(set(live) | set(sandbox)):
+        a = json.dumps(live[k]) if k in live else "missing"
+        b = json.dumps(sandbox[k]) if k in sandbox else "missing"
+        if k not in live or k not in sandbox or not _same_setting(live[k], sandbox[k]):
+            out.append("%s: %s (live) vs %s (sandbox)" % (k, a, b))
+    return out
+
+
+def _copy_settings(conn: Connection, settings: dict) -> list[str]:
+    """Each setting sent to the sandbox with `config set` (not journaled);
+    warnings for those it refuses."""
+    warnings = []
+    for k in sorted(settings):
+        try:
+            conn.call("config", "set", k, config_text(settings[k]))
+        except ConnectionLost:
+            raise
+        except BridgeError as e:
+            if _no_verb(e):
+                return ["the sandbox's solvespace-cli doesn't know `config` (an older one?), "
+                        "so its settings weren't made the live one's; units and the like may "
+                        "differ, and apply will refuse it if they do"]
+            warnings.append("the sandbox refused `config set %s %s` (%s), so its %s may "
+                            "differ from the live one's" % (k, config_text(settings[k]),
+                                                            e.error, k))
+    return warnings
+
+
 def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | None = None,
                 wait: float = SANDBOX_START_WAIT, timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Copy what the user has open into a new sandbox, and start a headless serve on it.
@@ -1207,6 +1610,10 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
     `live` is a Connection, a target ("live", "pid:<n>") or None. `serve_prefix`
     replaces [<live's solvespace-cli>] at the front of the serve command (tests
     use it to run a fake). The name is kept in lower case (see sandbox_name).
+
+    The sandbox is given the live one's settings (`config`, each sent with
+    `config set`, not journaled), its window's size and its view, and is sent
+    `home`; where any of that can't be done, it's said in "warnings".
     """
     name = sandbox_name(name)
     d = _sandbox_dir(name)
@@ -1215,7 +1622,9 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
         if _sandbox_running(old):
             raise SandboxError("sandbox %r already exists (pid %s); close or reset it first"
                                % (name, old.get("pid")))
-        _remove_dir(d)  # left by one that's stopped
+    if d.exists() and not _remove_dir(d):  # left by one that's stopped, or half made
+        raise SandboxError("couldn't clear %s, left by an earlier sandbox %r (a file in it "
+                           "may be held open); nothing was copied" % (d, name))
     warnings: list[str] = []
     conn, ours = _live_connection(live, timeout)
     try:
@@ -1236,12 +1645,31 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
             else:
                 warnings.append("couldn't read the live view (%s), so the sandbox has the "
                                 "default window size and view" % e.error)
+        # And its settings, which the sandbox is given: what's typed is read
+        # in the units shown, for one.
+        settings = None
+        try:
+            settings = read_config(conn)
+            if settings is None:
+                warnings.append("the SolveSpace the user has open doesn't know `config` (an "
+                                "older one?), so the sandbox has the default settings; its "
+                                "units, and so what's typed, may differ")
+        except ConnectionLost:
+            raise
+        except BridgeError as e:
+            warnings.append("couldn't read the live settings (%s), so the sandbox has the "
+                            "default ones; its units may differ" % e.error)
         d.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             os.chmod(sandboxes_dir(), 0o700)
-        copy = (d / (Path(live_file.replace("\\", "/")).name if live_file else "untitled.slvs"))
-        copy = copy.absolute()
-        snap = conn.call("snapshot", str(copy))
+        copy = (d / copy_name(live_file)).absolute()
+        if copy.exists():
+            # Not over what was there (snapshot refuses to, unless told).
+            try:
+                copy.unlink()
+            except OSError:
+                pass  # then snapshot is told to overwrite it, or says why not
+        snap = snapshot_to(conn, str(copy))
         base_hash = snap.get("hash") if isinstance(snap, dict) else None
         if not base_hash:
             raise SandboxError("snapshot didn't give a hash: %r" % (snap,))
@@ -1275,18 +1703,23 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
     rec = {"name": name, "pid": proc.pid, "started": getattr(proc, "started", None),
            "port": info["port"], "token": info["token"],
            "base_hash": base_hash, "live_pid": live_pid, "file": str(copy),
-           "size": size, "journal": []}
+           "size": size, "journal": [], "numbers": [], "next_number": 1,
+           "floor": {"undo": 0, "redo": 0}}
     _save_sandbox(rec)
 
-    # With the live view, so the mouse's points land on the same things (not
-    # journaled; the view isn't). Then started as `home` has it, as apply
-    # starts the live one, so that a click recorded by a link's text and n
-    # finds the same link in both (not journaled either). Then check that the
-    # copy, loaded, is what was copied: if it isn't, apply will refuse (or
-    # replay onto something different), so say so now.
+    # With the live settings and view, so that what's typed is read the same
+    # and the mouse's points land on the same things (not journaled; neither
+    # is). Then started as `home` has it, as apply starts the live one, so
+    # that a click recorded by a link's text and n finds the same link in
+    # both (not journaled either); and where its undo history is then, the
+    # floor its journal begins at. Then check that the copy, loaded, is what
+    # was copied: if it isn't, apply will refuse (or replay onto something
+    # different), so say so now.
     out = _public_sandbox(rec)
     try:
         with _connect_sandbox(name, timeout, journal=False) as s:
+            if settings:
+                warnings += _copy_settings(s, settings)
             view_args = _view_set_args(view)
             if view_args:
                 try:
@@ -1300,6 +1733,7 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
                 w = "couldn't send the sandbox home: %s" % e.error
             if w:
                 warnings.append(w)
+            _set_floor(name, state_snapshot(s.call("state")))
             out["matches_live"] = s.call("fingerprint").get("hash") == base_hash
     except (BridgeError, AttributeError) as e:
         out["matches_live"] = None
@@ -1309,22 +1743,45 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
     return out
 
 
+def _sandbox_settings(name: str, timeout: float) -> tuple[dict | None, str | None]:
+    """(the sandbox's settings, None), or (None, why they couldn't be read)."""
+    try:
+        with _connect_sandbox(name, timeout, journal=False) as s:
+            got = read_config(s)
+    except BridgeError as e:
+        return None, "couldn't read the sandbox's settings (%s)" % e.error
+    if got is None:
+        return None, "the sandbox's SolveSpace doesn't know `config` (an older one?)"
+    return got, None
+
+
 def sandbox_apply(name: str, force: bool = False, live: Any = None,
                   timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Replay a sandbox's journal onto the user's SolveSpace, as one undoable step.
 
-    All of it over one connection (`live`'s, if it's a Connection): the
-    fingerprint, `home`, `batch-begin`, every step and `batch-end`; since the
-    server keeps a batch, and what answer-next gives, for the connection
-    they're sent on.
+    All of it over one connection (`live`'s, if it's a Connection), in this
+    order: `batch-begin` first, so that nothing changes the sketch from then
+    on but this; then `fingerprint`, compared with what was copied, and
+    `config`, compared with the sandbox's settings; then `home`, every step,
+    `batch-end` and `fingerprint`. The server keeps a batch, and what
+    answer-next gives, for the connection they're sent on. (With nothing
+    recorded, there's no batch: only the comparisons.)
 
-    Refused if the user's sketch has changed since it was copied, unless
-    `force`; and, whatever `force` is, if the sandbox has diverged (a change
-    sent to it got no answer, or was refused but changed it all the same), as
-    then it may not be what its journal says. Raises ApplyError at the first
-    step that fails there. Afterwards the sandbox is sent `home` too (not
-    recorded), so that what's recorded next starts where the next apply will
-    start the live one; `sandbox_home` in the result says whether it went.
+    Refused, the batch ended and nothing applied, if the user's sketch has
+    changed since it was copied, or its settings differ from the sandbox's
+    (said which), unless `force`; and, whatever `force` is, if the sandbox has
+    diverged (a change sent to it got no answer, or was refused but changed it
+    all the same; or an apply before this was forced, or didn't leave the two
+    the same), as then it may not be what its journal says. A server without
+    `config` (an older one) has its settings left uncompared, with a warning.
+    Raises ApplyError at the first step that fails there. Afterwards the
+    sandbox is sent `home` too (not recorded), so that what's recorded next
+    starts where the next apply will start the live one; `sandbox_home` in the
+    result says whether it went. The steps replayed are taken out of the
+    journal by their numbers (any recorded meanwhile stay); the journal's undo
+    floor is the sandbox's depth then. An apply that was forced, or after
+    which the two differ, or the sandbox can't be fingerprinted, marks the
+    sandbox diverged.
     """
     name = sandbox_name(name)
     rec = load_sandbox(name)
@@ -1333,10 +1790,12 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
             "sandbox %r may no longer be what its journal says (%s), so it can't be applied; "
             "nothing was applied. `sandbox reset %s` copies what's open again (and drops "
             "what was recorded)." % (name, rec["diverged"], name))
-    journal = rec.get("journal") or []
+    journal = list(rec.get("journal") or [])
+    numbers = list(rec["numbers"])
     if live is None:
         lp = rec.get("live_pid")
         live = "pid:%s" % lp if lp and find_instance(lp) else "live"
+    box_settings, settings_note = _sandbox_settings(name, timeout)
     conn, ours = _live_connection(live, timeout)
     messages: list[str] = []
     codes: list[str | None] = []  # one for each of messages
@@ -1346,45 +1805,84 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         messages.extend(conn.last_messages)
         codes.extend(aligned_codes(conn.last_codes, len(conn.last_messages)))
 
+    failure = None
+    applied = 0
+    folded = None
+    begun = False
+    end_messages: list[str] = []
+
+    def end_batch() -> None:
+        # Answered {"folded": <steps>}, or "done" by an older server; its
+        # messages say if the undo history couldn't hold it all, and so it
+        # can't all be undone in one step: a warning.
+        nonlocal folded, end_messages
+        try:
+            end = conn.call("batch-end")
+            if isinstance(end, dict) and _num(end.get("folded")):
+                folded = int(end["folded"])
+            end_messages = ["batch-end: " + m for m in
+                            coded_lines(conn.last_messages, conn.last_codes)]
+        except BridgeError as e:
+            gone = isinstance(e, ConnectionLost) or conn._sock is None
+            end_messages = ["batch-end failed: %s%s" % (
+                e, " (the batch ends, folded, as the connection does)" if gone else "")]
+
     try:
         live_pid = conn.instance.get("pid") or (conn.hello or {}).get("pid")
-        live_hash = conn.call("fingerprint")["hash"]
-        changed = live_hash != rec.get("base_hash")
-        if changed and not force:
-            raise SandboxError(
-                "the sketch open in SolveSpace (pid %s) has changed since sandbox %r was "
-                "copied from it, so what was recorded in the sandbox may not mean the same "
-                "there; nothing was applied. Apply with force to do it anyway, or reset the "
-                "sandbox to copy what's open now." % (live_pid, name))
-        failure = None
-        applied = 0
-        folded = None
-        end_messages: list[str] = []
-        if journal:
-            # As the sandbox was when it was made: nothing selected, nothing
-            # pending, the windows at their first screens. That's selection and
-            # screens only, which aren't undoable, so it's outside the batch.
-            try:
-                w = _send_home(conn)
-            except BridgeError as e:
-                raise SandboxError("couldn't put the live SolveSpace at its home screen "
-                                   "before applying (%s); nothing was applied" % e.error,
-                                   e.messages, code=e.code, codes=e.codes) from e
-            heard()
-            if w:
-                warnings.append(w)
-            # The batch is this connection's: begun, replayed into and ended
-            # on it, with every answer-next and the request after it, so that
-            # each finds the answers it was given. (Were the connection lost,
-            # the server would end the batch, folded, itself.)
-            try:
-                conn.call("batch-begin")
-            except BridgeError as e:
-                raise SandboxError("couldn't begin a batch on the live SolveSpace (%s); "
-                                   "nothing was applied" % e.error,
-                                   e.messages, code=e.code, codes=e.codes) from e
-            heard()
-            try:
+        try:
+            if journal:
+                # The batch is this connection's: begun, compared in, replayed
+                # into and ended on it, with every answer-next and the request
+                # after it, so that each finds the answers it was given; and
+                # begun first, so that what's compared is what's replayed onto.
+                # (Were the connection lost, the server would end the batch,
+                # folded, itself.)
+                try:
+                    conn.call("batch-begin")
+                except BridgeError as e:
+                    raise SandboxError("couldn't begin a batch on the live SolveSpace (%s); "
+                                       "nothing was applied" % e.error,
+                                       e.messages, code=e.code, codes=e.codes) from e
+                begun = True
+                heard()
+            live_hash = conn.call("fingerprint")["hash"]
+            changed = live_hash != rec.get("base_hash")
+            differences: list[str] = []
+            live_settings = read_config(conn)
+            if live_settings is None:
+                warnings.append("the SolveSpace the user has open doesn't know `config` (an "
+                                "older one?), so its settings weren't compared with the "
+                                "sandbox's; units and the like may differ")
+            elif box_settings is None:
+                warnings.append(settings_note + ", so they weren't compared with the live "
+                                "ones; units and the like may differ")
+            else:
+                differences = config_differences(live_settings, box_settings)
+            if (changed or differences) and not force:
+                why = []
+                if changed:
+                    why.append("the sketch open in SolveSpace (pid %s) has changed since "
+                               "sandbox %r was copied from it, so what was recorded in the "
+                               "sandbox may not mean the same there" % (live_pid, name))
+                if differences:
+                    why.append("the settings differ, so what was recorded (as what's typed, "
+                               "in the units shown) may not mean the same there: " +
+                               "; ".join(differences))
+                raise SandboxError(
+                    "%s; nothing was applied. Apply with force to do it anyway, or reset the "
+                    "sandbox to copy what's open now." % "; and ".join(why))
+            if journal:
+                # As the sandbox was when it was made: nothing selected,
+                # nothing pending, the windows at their first screens.
+                try:
+                    w = _send_home(conn)
+                except BridgeError as e:
+                    raise SandboxError("couldn't put the live SolveSpace at its home screen "
+                                       "before applying (%s); nothing was applied" % e.error,
+                                       e.messages, code=e.code, codes=e.codes) from e
+                heard()
+                if w:
+                    warnings.append(w)
                 for i, step in enumerate(journal, 1):
                     try:
                         conn.call(step[0], *step[1:])
@@ -1393,43 +1891,42 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                         break
                     heard()
                     applied += 1
-            finally:
-                # Answered {"folded": <steps>}, or "done" by an older server;
-                # its messages say if the undo history couldn't hold it all,
-                # and so it can't all be undone in one step: a warning.
-                try:
-                    end = conn.call("batch-end")
-                    if isinstance(end, dict) and _num(end.get("folded")):
-                        folded = int(end["folded"])
-                    end_messages = ["batch-end: " + m for m in
-                                    coded_lines(conn.last_messages, conn.last_codes)]
-                except BridgeError as e:
-                    gone = isinstance(e, ConnectionLost) or conn._sock is None
-                    end_messages = ["batch-end failed: %s%s" % (
-                        e, " (the batch ends, folded, as the connection does)" if gone else "")]
+        finally:
+            if begun:
+                end_batch()
         warnings += end_messages
         if failure:
             i, step, e = failure
-            done = ("nothing was changed" if applied == 0 else
-                    "the %d step(s) before it were applied, as one step Undo takes back"
-                    % applied)
-            raise ApplyError("step %d of %d (%s) failed on the live SolveSpace: %s; %s. "
-                             "The journal is kept."
-                             % (i, len(journal), " ".join(quote_arg(a) for a in step),
-                                e.error, done),
-                             warnings + messages + e.messages, step=i, request=step,
+            sent = " ".join(quote_arg(a) for a in step)
+            if isinstance(e, ConnectionLost):
+                done = ("so it may or may not have been done; %s, as one step Undo takes back, "
+                        "with it if it was" % ("nothing before it was changed" if applied == 0
+                                               else "the %d step(s) before it were applied"
+                                               % applied))
+                text = ("step %d of %d (%s) got no answer from the live SolveSpace (%s), %s. "
+                        "The journal is kept." % (i, len(journal), sent, e.error, done))
+            else:
+                done = ("nothing was changed" if applied == 0 else
+                        "the %d step(s) before it were applied, as one step Undo takes back"
+                        % applied)
+                text = ("step %d of %d (%s) failed on the live SolveSpace: %s; %s. "
+                        "The journal is kept." % (i, len(journal), sent, e.error, done))
+            raise ApplyError(text, warnings + messages + e.messages, step=i, request=step,
                              applied=applied, code=e.code,
                              codes=[None] * len(warnings) + codes + e.codes)
         new_hash = conn.call("fingerprint")["hash"]
     finally:
         if ours:
             conn.close()
+    forced = bool(force and (changed or differences))
 
     # The sandbox to its home too, as the live one is sent before the next
     # apply: so that what's recorded next is recorded from where it will be
-    # replayed from. Not recorded; it changes no sketch, so after the fingerprint.
+    # replayed from. Not recorded; it changes no sketch, so after the
+    # fingerprint. Where its undo history is then is the next journal's floor.
     sandbox_hash = None
     sandbox_home = False
+    floor = None
     note = None
     try:
         with _connect_sandbox(name, timeout, journal=False) as s:
@@ -1443,31 +1940,55 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                 warnings.append(w)
             else:
                 sandbox_home = True
+            floor = state_snapshot(s.call("state"))
     except BridgeError as e:
         note = "couldn't fingerprint the sandbox: %s" % e
+    match = sandbox_hash is not None and sandbox_hash == new_hash
 
-    rec = load_sandbox(name)
-    rec["journal"] = rec["journal"][len(journal):]  # anything recorded meanwhile stays
-    rec["base_hash"] = new_hash
-    rec["live_pid"] = live_pid
-    _save_sandbox(rec)
+    diverged = None
+    if forced:
+        diverged = ("apply was forced (%s), so the sandbox isn't a copy of what the user has "
+                    "open" % "; ".join((["the live sketch had changed"] if changed else []) +
+                                       (["settings differ: " + "; ".join(differences)]
+                                        if differences else [])))
+    elif sandbox_hash is None:
+        diverged = ("after apply the sandbox couldn't be fingerprinted (%s), so it can't be "
+                    "told to be what the user has open" % note)
+    elif not match:
+        diverged = "after apply the live sketch and the sandbox differ: the replay wasn't faithful"
+    with journal_lock(name):
+        rec = load_sandbox(name)
+        done = set(numbers)  # replayed; anything recorded meanwhile stays
+        keep = [(s, n) for s, n in zip(rec["journal"], rec["numbers"]) if n not in done]
+        rec["journal"] = [s for s, _ in keep]
+        rec["numbers"] = [n for _, n in keep]
+        rec["base_hash"] = new_hash
+        rec["live_pid"] = live_pid
+        if floor is not None:
+            rec["floor"] = {"undo": int(floor["undo"]), "redo": int(floor["redo"])}
+        if diverged and not rec.get("diverged"):
+            rec["diverged"] = diverged
+        _save_sandbox(rec)
 
     out = {"sandbox": name, "applied": len(journal), "live_pid": live_pid,
-           "forced": bool(changed and force), "live_hash": new_hash,
-           "sandbox_hash": sandbox_hash,
-           "match": sandbox_hash is not None and sandbox_hash == new_hash,
+           "forced": forced, "live_hash": new_hash,
+           "sandbox_hash": sandbox_hash, "match": match,
            "sandbox_home": sandbox_home,
            "messages": messages, "codes": codes}
     if folded is not None:
         out["folded"] = folded
+    if differences:
+        out["settings_differ"] = differences
     if warnings:
         out["warnings"] = warnings
+    if diverged:
+        out["diverged"] = diverged
     if note:
         out["note"] = note
-    elif not out["match"]:
+    elif not match:
         out["note"] = ("the live sketch and the sandbox now differ" +
                        (" (expected: the live sketch had changed and apply was forced)"
-                        if out["forced"] else "; the replay wasn't faithful") +
+                        if forced and changed else "; the replay wasn't faithful") +
                        "; reset the sandbox before working in it again")
     return out
 

@@ -137,7 +137,9 @@ def main(argv: list[str]) -> int:
                 _print_messages(result.pop("messages"), result.pop("codes", None))
         else:
             target = sandbox if sandbox is not None else "live"
-            if verb in _CONNECTION_ONLY:
+            # (A sandbox refuses batch-begin itself: apply makes the batch.)
+            if verb in _CONNECTION_ONLY and not (sandbox is not None and
+                                                 sb.sandbox_refusal(verb, args)):
                 print("slvs_ctl: warning: " + _CONNECTION_ONLY[verb], file=sys.stderr)
             with sb.connect(target, pid=pid, timeout=timeout) as conn:
                 # answer-next and the verb on this one connection, as the
