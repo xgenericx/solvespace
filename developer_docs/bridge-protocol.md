@@ -32,12 +32,13 @@ delete it.
 In the GUI, the setting is kept with the others (`BridgeEnabled`,
 `BridgePort`, 5556 by default). Headless:
 
-    solvespace-cli serve [--port <port>] [--idle-exit <minutes>] <file.slvs>
+    solvespace-cli serve [--port <port>] [--idle-exit <minutes>] [--size <w>x<h>] <file.slvs>
 
 listens on the port, or any if it's 0 (the default), and stops when a tool
 sends `quit`, or when no tool has been connected or heard from for that many
 minutes (60 by default; 0 for never). The process started is the one that
-listens.
+listens. `--size` is the size of the window that isn't there (800x600), so
+that a copy can be seen as the user's is.
 
 ## Talking to it
 
@@ -177,7 +178,8 @@ lands where it was given, if that's in the workplane.
 Each answers `{"pos": [x, y, z], "hover": item or null, "pending": n,
 "editing": ..., "selected": [item ...]}`, `pos` being where the mouse is, in
 the sketch, and `pending` what the mouse is doing, as in `state`. The right
-button isn't offered: it opens a menu that waits for the user.
+button is `context-menu`, below, since what it opens is a menu that would
+wait for the user.
 
 A point that's beyond the window's edge, or under the toolbar, where the
 user's mouse couldn't press it, is pressed with the view panned, for as long

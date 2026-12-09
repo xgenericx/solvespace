@@ -667,6 +667,9 @@ def _view_set_args(view: dict | None) -> list[str]:
     scale = (view or {}).get("scale")
     if _num(scale) and scale > 0:
         out += ["scale", format_arg(float(scale))]
+    perspective = (view or {}).get("perspective")
+    if isinstance(perspective, bool):
+        out += ["perspective", "on" if perspective else "off"]
     return out
 
 
