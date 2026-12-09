@@ -11,11 +11,17 @@ namespace ForTool {
 // The mouse and the keys, over the sketch
 //-----------------------------------------------------------------------------
 
+// Three numbers, each finite, and no further than a sketch could be.
 bool ParsePoint(const Args &args, size_t i, Vector *p) {
-    return i + 2 < args.size() &&
-           sscanf(args[i].c_str(), "%lf", &p->x) == 1 &&
-           sscanf(args[i + 1].c_str(), "%lf", &p->y) == 1 &&
-           sscanf(args[i + 2].c_str(), "%lf", &p->z) == 1;
+    if(i + 2 >= args.size()) return false;
+    double *xyz[3] = { &p->x, &p->y, &p->z };
+    for(int k = 0; k < 3; k++) {
+        if(sscanf(args[i + k].c_str(), "%lf", xyz[k]) != 1 || !std::isfinite(*xyz[k]) ||
+           fabs(*xyz[k]) >= 1e12) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // The mouse moved to where the point's drawn, as if the window had been
@@ -47,9 +53,19 @@ bool Reachable(Vector p) {
                                         NULL, &hit, NULL, NULL));
 }
 
-ViewKept::ViewKept() : offset(SS.GW.offset), scale(SS.GW.scale) {}
+bool Minimized(std::string *why) {
+    double width, height;
+    SS.GW.window->GetContentSize(&width, &height);
+    if(width >= 1 && height >= 1) return false;
+    *why = "the sketch's window is minimized, so the mouse can't be over it";
+    return true;
+}
+
+ViewKept::ViewKept() : offset(SS.GW.offset), scale(SS.GW.scale),
+                       reachedOffset(offset), reachedScale(scale) {}
 
 ViewKept::~ViewKept() {
+    if(!SS.GW.offset.Equals(reachedOffset) || SS.GW.scale != reachedScale) return;
     if(SS.GW.offset.Equals(offset) && SS.GW.scale == scale) return;
     Set(offset, scale);
     SS.GW.Invalidate();
@@ -72,13 +88,20 @@ bool ViewKept::Reach(const std::vector<Vector> &points, Vector middle) {
         return true;
     };
     if(reachable()) return true;
-    Set(middle.ScaledBy(-1), SS.GW.scale);
+    // Panned across the view, not into it, which in perspective would make
+    // what's drawn bigger or smaller.
+    Vector normal = SS.GW.projRight.Cross(SS.GW.projUp).WithMagnitude(1),
+           across = middle.ScaledBy(-1).Minus(SS.GW.offset);
+    across = across.Minus(normal.ScaledBy(across.Dot(normal)));
+    Set(SS.GW.offset.Plus(across), SS.GW.scale);
     // And what's longer than the window shows, zoomed out till it's shown,
     // which picks what's nearest a point, as far as a few pixels go, from
     // further around it.
     for(int i = 0; i < 12 && !reachable(); i++) {
         Set(SS.GW.offset, SS.GW.scale / 2);
     }
+    reachedOffset = SS.GW.offset;
+    reachedScale  = SS.GW.scale;
     return reachable();
 }
 
@@ -136,9 +159,10 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         *why = "there's no window for the mouse to be over";
         return false;
     }
+    if(Minimized(why)) return false;
     // Any edit box open closed first, as Esc would, rather than by the
-    // press, which would do only that.
-    CloseEditBoxes();
+    // press, which would do only that; not by a move, which only hovers.
+    if(action != "move") CloseEditBoxes();
     // Where it goes, all of which must be where the user could put it: if
     // it isn't, then for as long as this takes, the view's panned so that it
     // is, about the middle of the window. What's picked is as it would be,

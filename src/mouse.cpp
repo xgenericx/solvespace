@@ -1202,6 +1202,11 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
 
     switch(event.type) {
         case MouseEvent::Type::MOTION:
+            // Moved with neither held, neither is, wherever it was let go.
+            if(event.button != MouseEvent::Button::MIDDLE &&
+               event.button != MouseEvent::Button::RIGHT) {
+                orig.middleOrRightDown = false;
+            }
             this->MouseMoved(event.x, event.y,
                              event.button == MouseEvent::Button::LEFT,
                              event.button == MouseEvent::Button::MIDDLE,
@@ -1215,6 +1220,7 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
                 this->MouseLeftDown(event.x, event.y, event.shiftDown, event.controlDown);
             } else if(event.button == MouseEvent::Button::MIDDLE ||
                       event.button == MouseEvent::Button::RIGHT) {
+                orig.middleOrRightDown = true;
                 this->MouseMiddleOrRightDown(event.x, event.y);
             }
             break;
@@ -1226,6 +1232,7 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
             break;
 
         case MouseEvent::Type::RELEASE:
+            if(event.button != MouseEvent::Button::LEFT) orig.middleOrRightDown = false;
             if(event.button == MouseEvent::Button::LEFT) {
                 this->MouseLeftUp(event.x, event.y, event.shiftDown, event.controlDown);
             } else if(event.button == MouseEvent::Button::RIGHT) {

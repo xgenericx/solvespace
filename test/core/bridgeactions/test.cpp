@@ -282,8 +282,18 @@ TEST_CASE(a_style_as_typed) {
     std::string answer = SS.bridge.Answer("3 act set-style-size " + h + " width 3.5");
     CHECK_TRUE(Has(answer, "\"kind\": \"style\""));
     CHECK_EQ_EPS(Style::Get(hs)->width, width);
-    SS.bridge.Answer("4 act rename-style " + h + " scaffold");
-    CHECK_EQ_STR(Style::Get(hs)->name, "scaffold");
+    // Not renamed, nor given a fill colour, being one every sketch has, whose
+    // page offers neither; and none made that isn't one of those.
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act rename-style " + h + " scaffold"),
+                   "doesn't offer renaming it"));
+    CHECK_EQ_STR(Style::Get(hs)->name, "#def-construction");
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act set-style-color " + h + " fill #ff8000"),
+                   "doesn't offer a fill colour"));
+    int styles = SK.style.n;
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act rename-style s:50 x"), "there's no s:50"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 edit style-width s:12 3"), "there's no s:12"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 edit style-name " + h + " x"), "neither its name"));
+    CHECK_TRUE(SK.style.n == styles);
     SS.bridge.Answer("5 act set-style-color " + h + " line #ff8000");
     CHECK_TRUE(Style::Get(hs)->color.red == 255 && Style::Get(hs)->color.green == 128);
     CHECK_TRUE(Has(SS.bridge.Answer("6 act rename-style s:999 x"), "there's no s:999"));

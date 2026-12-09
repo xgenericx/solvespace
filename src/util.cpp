@@ -126,8 +126,11 @@ static void MessageBox(const char *fmt, va_list va, bool error,
     vsnprintf(&text[0], size + 1, fmt, va);
 
     // Asked for by a tool, through the bridge: answered with it, instead.
-    // By what it says before what's put into it, in English, as its code.
-    if(SS.bridge.Capture(text, error, MessageCode(Untranslated(fmt)))) {
+    // By what it says before what's put into it, in English, as its code; or,
+    // if that's nothing, as for "%s", by what it says.
+    std::string code = MessageCode(Untranslated(fmt));
+    if(code == "message") code = "";
+    if(SS.bridge.Capture(text, error, code)) {
         if(onDismiss) {
             onDismiss();
         }

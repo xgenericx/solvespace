@@ -125,6 +125,80 @@ const Meaning meanings[] = {
 };
 #undef MEANING
 
+// A style that's there, or one of those every sketch has, which is made when
+// it's first wanted.
+bool StyleThere(hStyle hs) {
+    if(SK.style.FindByIdNoOops(hs)) return true;
+    for(const Style::Default *d = &Style::Defaults[0]; d->h.v; d++) {
+        if(d->h.v == hs.v) return true;
+    }
+    return false;
+}
+
+// Whether the edit box would be opened for those, as what opens it checks;
+// and why not, if it wouldn't. i is which, as it's given.
+static bool Opens(TextWindow::Edit meaning, hGroup hg, hConstraint hc, hRequest hr,
+                  hStyle hs, hEntity he, int i, std::string *why) {
+    using Edit = TextWindow::Edit;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    Request *r = SK.request.FindByIdNoOops(hr);
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    switch(meaning) {
+        case Edit::TIMES_REPEATED:
+        case Edit::GROUP_NAME:
+        case Edit::GROUP_SCALE:
+        case Edit::GROUP_COLOR:
+        case Edit::GROUP_OPACITY:
+        case Edit::GROUP_DUPLICATE:
+        case Edit::HELIX_PITCH:
+            if(hg.v == Group::HGROUP_REFERENCES.v) {
+                *why = "the references group's page offers nothing to edit";
+            } else if(meaning == Edit::TIMES_REPEATED &&
+                      g->type != Group::Type::ROTATE && g->type != Group::Type::TRANSLATE) {
+                *why = ssprintf("g:%x isn't a step and repeat, so has no times repeated", hg.v);
+            } else if(meaning == Edit::GROUP_SCALE && g->type != Group::Type::LINKED) {
+                *why = ssprintf("g:%x isn't a linked file, which is what's scaled", hg.v);
+            } else if(meaning == Edit::HELIX_PITCH &&
+                      (g->type != Group::Type::HELIX || g->valB == 0)) {
+                *why = ssprintf("g:%x isn't a helix with its pitch fixed", hg.v);
+            }
+            break;
+        case Edit::CONSTRAINT_VALUE:
+            if(!c->HasLabel() || c->type == Constraint::Type::COMMENT) {
+                *why = ssprintf("c:%x has no value to edit", hc.v);
+            } else if(c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c)) {
+                *why = ssprintf("c:%x is a reference: it's measured, not set", hc.v);
+            }
+            break;
+        case Edit::TTF_TEXT:
+            if(r->type != Request::Type::TTF_TEXT) *why = ssprintf("r:%x isn't text", hr.v);
+            break;
+        case Edit::STYLE_NAME:
+        case Edit::STYLE_FILL_COLOR:
+            if(hs.v < Style::FIRST_CUSTOM) {
+                *why = ssprintf("s:%x is one every sketch has, whose page offers neither its "
+                                "name nor a fill colour to change", hs.v);
+            }
+            break;
+        case Edit::POINT_MAX_SPEED:
+        case Edit::POINT_MAX_ACCEL:
+        case Edit::POINT_PEAK_SPEED:
+        case Edit::POINT_PEAK_ACCEL:
+            if(!e->IsPoint()) *why = ssprintf("e:%x isn't a point", he.v);
+            break;
+        case Edit::DRIVE_SET_NAME:
+            if(i < 1 || i > (int)g->driveSets.size()) {
+                *why = ssprintf("g:%x's drive sets are numbered from 1 to %d", hg.v,
+                                (int)g->driveSets.size());
+            }
+            break;
+        default:
+            break;
+    }
+    return why->empty();
+}
+
 static std::string MeaningName(const Meaning &m) {
     std::string name = m.enumerator;
     for(char &ch : name) ch = (ch == '_') ? '-' : (char)tolower((unsigned char)ch);
@@ -166,8 +240,25 @@ bool VerbAct(const Args &args, std::string *result, std::string *why) {
         *why = "there's no action " + args[0] + "; see actions for the names";
         return false;
     }
+    // Any edit box that's open closed first, as Esc would, so that what the
+    // user then types isn't taken for what's moved since it was opened.
+    CloseEditBoxes();
     Args rest(args.begin() + 1, args.end());
     bool done = a->fn(rest, result, why);
+    // What it's done to described as it is once it's solved again, as the
+    // user sees it after the edit box's Enter; what's described by its
+    // handle, described again.
+    SS.Refresh();
+    const std::string described = "{\"h\": \"";
+    if(done && result->compare(0, described.size(), described) == 0) {
+        size_t end = result->find('"', described.size());
+        std::string json, unknown;
+        if(end != std::string::npos &&
+           Describe(result->substr(described.size(), end - described.size()), &json, &unknown) &&
+           !json.empty()) {
+            *result = json;
+        }
+    }
     // Shown again, as after the edit box's Enter.
     SS.GW.Invalidate();
     SS.ScheduleShowTW();
@@ -257,7 +348,7 @@ bool VerbEdit(const Args &args, std::string *result, std::string *why) {
             case 'e': entity.v = v;     there = SK.entity.FindByIdNoOops(entity) != NULL; break;
             case 's':
                 style.v = v;
-                there = SK.style.FindByIdNoOops(style) != NULL || v < Style::FIRST_CUSTOM;
+                there = StyleThere(style);
                 break;
             default:
                 *why = arg + " isn't what an edit box is opened for";
@@ -292,6 +383,7 @@ bool VerbEdit(const Args &args, std::string *result, std::string *why) {
         *why = ssprintf("i %d isn't one that edit %s has", index, args[0].c_str());
         return false;
     }
+    if(!Opens(m->meaning, group, constraint, request, style, entity, index, why)) return false;
     if(strchr(m->needs, 'p') != NULL) {
         if(index >= 32) {
             *why = "a pose, or set, is from 0 to 31";
@@ -321,6 +413,13 @@ bool VerbEdit(const Args &args, std::string *result, std::string *why) {
             SS.TW.edit.request    = request;
             SS.TW.edit.style      = style;
             SS.TW.EditControlDone(value);
+            // And a box it's opened after, as the view's up after its right,
+            // closed, since no box was opened for the tool.
+            if(SS.TW.edit.showAgain) {
+                SS.TW.edit.showAgain = false;
+                SS.TW.HideEditControl();
+                SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
+            }
         }
     } catch(const std::exception &) {
         // As std::stod throws, for what isn't a number.

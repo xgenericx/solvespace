@@ -274,3 +274,226 @@ TEST_CASE(answer_next_not_taken_by_a_request_refused) {
     CHECK_TRUE(Has(SS.bridge.Answer("4 set c:1 \"12"), "answer-next: not taken: yes"));
     CHECK_FALSE(Has(SS.bridge.Answer("5 ping"), "not taken"));
 }
+
+TEST_CASE(a_line_made_an_obstacle_by_act) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    hRequest line = DrawLine("0 -10 0", "20 -16 0");
+    CHECK_TRUE(line.v != 0);
+    std::string answer =
+        SS.bridge.Answer(ssprintf("1 act set-obstacle-kind e:%x obstacle", line.entity(0).v));
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(SK.GetRequest(line)->obstacle == Request::OBSTACLE);
+    // And by a point of it, made not.
+    answer = SS.bridge.Answer(ssprintf("2 act set-obstacle-kind e:%x none", line.entity(1).v));
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(SK.GetRequest(line)->obstacle == 0);
+}
+
+TEST_CASE(edit_only_what_its_box_would_be_opened_for) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    CHECK_TRUE(Has(SS.bridge.Answer("1 edit group-name g:1 x"), "references group's page"));
+    CHECK_TRUE(Has(SS.bridge.Answer("2 edit times-repeated g:2 3"), "isn't a step and repeat"));
+    CHECK_TRUE(Has(SS.bridge.Answer("3 edit group-scale g:2 2"), "isn't a linked file"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 edit helix-pitch g:2 2"), "isn't a helix"));
+    CHECK_TRUE(Has(SS.bridge.Answer("5 edit ttf-text r:4 x"), "r:4 isn't text"));
+    CHECK_TRUE(Has(SS.bridge.Answer("6 edit point-max-speed g:2 e:10020 3"), "isn't a point"));
+    CHECK_TRUE(Has(SS.bridge.Answer("7 edit drive-set-name g:2 i 0 x"), "numbered from 1"));
+    // A reference is measured, not set; nothing remembered to undo.
+    SS.bridge.Answer("8 act set-reference c:1 on");
+    int undo = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("9 edit constraint-value c:1 25"), "is a reference"));
+    CHECK_TRUE(SS.undo.cnt == undo);
+    CHECK_EQ_EPS(Apart(), 10);
+    // And the box the view's up is opened in after its right, closed.
+    Vector right = SS.GW.projRight, up = SS.GW.projUp;
+    CHECK_TRUE(Has(SS.bridge.Answer("10 edit view-proj-right \"1, 0, 0\""), "\"ok\": true"));
+    CHECK_FALSE(SS.TW.editControl.shown);
+    CHECK_TRUE(SS.TW.edit.meaning == TextWindow::Edit::NOTHING);
+    SS.GW.projRight = right;
+    SS.GW.projUp    = up;
+}
+
+TEST_CASE(a_pose_choice_that_isnt_made_says_so) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.bridge.Answer("1 act set-pose-mode g:2 on");
+    SS.bridge.Answer("2 act teach-pose g:2 next");
+    SS.bridge.Answer("3 set c:1 20");
+    SS.bridge.Answer("4 act teach-pose g:2 next");
+    SS.bridge.Answer("5 act set-pose-soft c:1 B off");
+    CHECK_FALSE(SK.GetConstraint(hConstraint{ 1 })->SoftAtPose(1));
+    // Locked against drags, it's hard at every pose.
+    SS.bridge.Answer("6 act lock-against-shaping c:1 on");
+    std::string answer = SS.bridge.Answer("7 act set-pose-soft c:1 B on");
+    CHECK_TRUE(Has(answer, "\"ok\": false"));
+    CHECK_TRUE(Has(answer, "can't be made soft at pose B"));
+    CHECK_TRUE(Has(answer, "is locked against drags"));
+}
+
+TEST_CASE(act_closes_an_edit_box_first) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    SS.bridge.Answer("1 click property g002-sketch-in-plane");
+    SS.bridge.Answer("2 click property rename");
+    CHECK_TRUE(SS.TW.editControl.shown);
+    CHECK_TRUE(Has(SS.bridge.Answer("3 act rename-group g:2 renamed"), "\"ok\": true"));
+    CHECK_FALSE(SS.TW.editControl.shown);
+}
+
+namespace {
+// A window that's hidden, as the motion window is once it's closed.
+class HiddenWindow : public NullWindow {
+public:
+    bool IsVisible() override { return false; }
+};
+// One that's minimized, which has no size.
+class MinimizedWindow : public NullWindow {
+public:
+    void GetContentSize(double *width, double *height) override {
+        *width  = 0;
+        *height = 0;
+    }
+};
+}
+
+TEST_CASE(the_motion_window_hidden_isnt_clicked) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    SS.MW.window = std::make_shared<HiddenWindow>();
+    std::string shown = SS.bridge.Answer("1 textwindow motion");
+    std::string clicked = SS.bridge.Answer("2 click motion @0:1");
+    std::string typed = SS.bridge.Answer("3 type motion 5");
+    SS.MW.window = nullptr;
+    CHECK_TRUE(Has(shown, "the motion window is hidden"));
+    CHECK_TRUE(Has(clicked, "the motion window is hidden"));
+    CHECK_TRUE(Has(typed, "the motion window is hidden"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 textwindow motion"), "\"ok\": true"));
+}
+
+TEST_CASE(a_point_is_three_finite_numbers) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Vector offset = SS.GW.offset;
+    for(const char *bad : { "1 mouse click nan 0 0", "2 mouse move inf 0 0",
+                            "3 mouse move 0 1e999 0", "4 mouse move 0 0 1e13",
+                            "5 view center nan 0 0", "6 context-menu 0 inf 0" }) {
+        CHECK_TRUE(Has(SS.bridge.Answer(bad), "\"ok\": false"));
+    }
+    CHECK_TRUE(SS.GW.offset.Equals(offset));
+    CHECK_TRUE(std::isfinite(SS.GW.orig.mouse.x) && std::isfinite(SS.GW.orig.mouse.y));
+}
+
+TEST_CASE(zoom_to_fit_chosen_from_the_menu_is_kept) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    // Zoomed out a long way, so that the points are near the middle.
+    SS.GW.scale /= 50;
+    double scale = SS.GW.scale;
+    std::string answer = SS.bridge.Answer("1 context-menu 5 5 0 choose \"Zoom to Fit\"");
+    CHECK_TRUE(Has(answer, "\"chosen\": \"Zoom to Fit\""));
+    CHECK_TRUE(SS.GW.scale > scale * 2);
+}
+
+TEST_CASE(nothing_changed_while_the_user_pans_or_scrubs) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    SS.GW.orig.middleOrRightDown = true;
+    std::string panning = SS.bridge.Answer("1 view zoom 2");
+    std::string selecting = SS.bridge.Answer("2 select e:40000");
+    SS.GW.orig.middleOrRightDown = false;
+    SS.MW.scrubbing = true;
+    std::string scrubbing = SS.bridge.Answer("3 select e:40000");
+    SS.MW.scrubbing = false;
+    CHECK_TRUE(Has(panning, "\"ok\": false"));
+    CHECK_TRUE(Has(selecting, "the user is dragging something"));
+    CHECK_TRUE(Has(scrubbing, "the user is dragging something"));
+    CHECK_TRUE(SS.GW.selection.n == 0);
+}
+
+TEST_CASE(what_an_error_says_is_its_code_when_its_all_put_in) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    std::string answer = SS.bridge.Answer("1 act set-alias c:1 1jt");
+    CHECK_TRUE(Has(answer, "\"ok\": false"));
+    CHECK_TRUE(Has(answer, "\"codes\": [\""));
+    CHECK_FALSE(Has(answer, "\"codes\": [\"message\""));
+}
+
+TEST_CASE(the_view_panned_across_and_back_in_perspective) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    bool perspective = SS.usePerspectiveProj;
+    Vector right = SS.GW.projRight, up = SS.GW.projUp;
+    SS.usePerspectiveProj = true;
+    SS.bridge.Answer("1 view iso");
+    Vector offset = SS.GW.offset;
+    double scale = SS.GW.scale;
+    Point2d down = { 37, -12 };
+    SS.GW.orig.mouseOnButtonDown = down;
+    // Far out of the window, so it's panned to it, and back.
+    CHECK_TRUE(Has(SS.bridge.Answer("2 mouse move 3000 0 0"), "\"ok\": true"));
+    bool back = SS.GW.offset.Equals(offset) && SS.GW.scale == scale;
+    double drift = Point2d{ SS.GW.orig.mouseOnButtonDown.x - down.x,
+                            SS.GW.orig.mouseOnButtonDown.y - down.y }.Magnitude();
+    SS.usePerspectiveProj = perspective;
+    SS.GW.projRight = right;
+    SS.GW.projUp    = up;
+    CHECK_TRUE(back);
+    CHECK_TRUE(drift < 1e-6);
+}
+
+TEST_CASE(the_window_minimized_has_no_mouse) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    SS.GW.window = std::make_shared<MinimizedWindow>();
+    std::string clicked = SS.bridge.Answer("1 mouse click 5 5 0");
+    std::string menu = SS.bridge.Answer("2 context-menu 5 5 0");
+    SS.GW.window = std::make_shared<NullWindow>();
+    CHECK_TRUE(Has(clicked, "minimized"));
+    CHECK_TRUE(Has(menu, "minimized"));
+}
+
+TEST_CASE(an_ok_only_dialog_takes_no_answer) {
+    InEnglish();
+    Platform::DialogsForTool &d = Platform::dialogsForTool;
+    d.active  = true;
+    d.answers = { "ok" };
+    Platform::MessageDialogRef dialog = Platform::CreateMessageDialog(nullptr);
+    dialog->SetMessage("Done.");
+    dialog->AddButton("OK", Platform::MessageDialog::Response::OK, true);
+    bool ok = (dialog->RunModal() == Platform::MessageDialog::Response::OK);
+    std::vector<std::string> left = d.answers;
+    d.active = false;
+    d.answers.clear();
+    d.said.clear();
+    d.codes.clear();
+    CHECK_TRUE(ok);
+    CHECK_TRUE(left.size() == 1 && left[0] == "ok");
+}
+
+TEST_CASE(a_mouse_move_leaves_an_edit_box_open) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    SS.bridge.Answer("1 click property g002-sketch-in-plane");
+    SS.bridge.Answer("2 click property rename");
+    CHECK_TRUE(SS.TW.editControl.shown);
+    CHECK_TRUE(Has(SS.bridge.Answer("3 mouse move 5 5 0"), "\"ok\": true"));
+    CHECK_TRUE(SS.TW.editControl.shown);
+    SS.bridge.Answer("4 mouse click 5 5 0");
+    CHECK_FALSE(SS.TW.editControl.shown);
+}

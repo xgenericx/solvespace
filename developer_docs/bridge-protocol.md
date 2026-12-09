@@ -108,7 +108,9 @@ An item is the short form: `{"h", "kind", "type", "desc", "group"}`.
 ### Changing
 
 Each change can be undone in SolveSpace, as a change of the user's can.
-Changes are refused while something is being dragged, and while another
+Changes are refused while something is being dragged (or the view panned or
+turned with the middle or right button, or the motion window's plots
+scrubbed), and while another
 tool's batch is open; and every request but `ping` and `state` while a dialog,
 or the menu the user's right button opens, is up. The bridge's own setting and
 port, on the configuration page, are left to the user.
@@ -132,7 +134,8 @@ port, on the configuration page, are left to the user.
 ### The Property Browser and the motion window, as the user clicks them
 
 `<window>` is `property` (the Property Browser) or `motion` (the motion
-window). `textwindow [<window>]` (property if none is given) answers
+window; while it's hidden, it isn't shown again, so `textwindow`, `click`,
+`type`, `hover` and `tips` refuse it). `textwindow [<window>]` (property if none is given) answers
 
     {"window": "property", "rows": ["...", ...],
      "links": [{"row": 3, "col": 6, "text": "edit", "n": 2,
@@ -161,7 +164,8 @@ added to `messages`, as `dialog: <text> -> <answer>`.
 `no`, `ok` and `cancel` for a message, and `file <path>` for a file dialog,
 which is then given that file, as if the user had chosen it there (a relative
 path is taken from where SolveSpace was started; give it whole). Each dialog
-takes the first answer it can. `answer-next file C:\out\part.step` then
+takes the first answer it can; but one with only OK takes none, as it asks
+nothing. `answer-next file C:\out\part.step` then
 `command export-surfaces` exports there; `answer-next yes file C:\x.slvs` then
 `command save-as` answers a question and then the file dialog. An answer no
 dialog takes is said in `messages`, as `answer-next: not taken: yes`. Without a
@@ -174,7 +178,9 @@ has open) are left to the user; headless, New and Open are done too.
 Points are in mm, in the sketch; each is put where it's drawn in the view, as
 it is now, and the mouse is moved, pressed and let go there, as the user's
 would be, so that what's under it is what's picked, and a point that's drawn
-lands where it was given, if that's in the workplane.
+lands where it was given, if that's in the workplane. Each of a point's three
+numbers is finite, and less than 1e12. While the sketch's window is minimized
+there's nowhere for the mouse to be, and the mouse's verbs are refused.
 
 | verb | does |
 |---|---|
@@ -198,8 +204,9 @@ from a little further round it. The view's then put back. Where the window
 remembers the mouse was is kept where it was in the sketch, as the view's
 changed, since a point being drawn moves as far as the mouse does, from there.
 
-A click on a link, or any mouse action, first closes an edit box that's open,
-as Esc would, rather than doing only that, as the user's click would; and
+A click on a link, `act`, or any press of the mouse (not `mouse move`, which
+only hovers), first closes an edit box that's open, as Esc would, rather than
+doing only that, as the user's click would; and
 with the box on the sketch open, `key esc` closes it, and other keys are
 refused, since they'd be typed into it.
 
@@ -317,7 +324,9 @@ user's typing would be.
 | `act <name> <arg> ...` | does it; answers what it did to, described, as `describe` would |
 | `edit <meaning> [<handle> ...] [i <n>] <value>` | for what has no action yet: as the edit box for that meaning, opened for those, would take the value. The meanings are listed by `actions` too, as `edit:<meaning>` |
 
-A style is `s:<hex>`, as its name on its page begins; a pose is its letter,
+A style is `s:<hex>`, as its name on its page begins: one that's there, or one
+of those every sketch has (whose pages don't offer a name or a fill colour to
+change, so neither does `act` or `edit`); a pose is its letter,
 as `B`, or its alias; `on|off` is how a choice that's ticked is given. What's
 typed as the box would take it is too: an expression, in the units shown. An
 action on a style answers `{"h", "kind": "style", "name", "width", ...}`, and
@@ -325,7 +334,9 @@ one on the configuration `{"kind": "configuration", "chordTolerance", ...}`.
 A meaning is the name in `TextWindow::Edit`, lower-case with dashes, as
 `ttf-text`; `edit` takes exactly the handles its box is opened for, and `i`,
 where the box has one, which for a pose's or a set's is its number in the
-group, as the links number them. Any edit box that's open is closed first, as
+group, as the links number them; and is refused where the box wouldn't be
+opened, as for the value of a reference dimension, or text on what isn't text.
+What `act` answers is described once the sketch is solved again. Any edit box that's open is closed first, as
 Esc would; and it answers the window the box is in, as `textwindow` does,
 which for those the motion window has is the motion window.
 

@@ -1058,6 +1058,8 @@ public:
     double  scale;
     struct {
         bool    mouseDown;
+        // The user's middle or right button held down, as to pan or turn.
+        bool    middleOrRightDown;
         Vector  offset;
         Vector  projRight;
         Vector  projUp;

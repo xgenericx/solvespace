@@ -673,9 +673,11 @@ std::string SketchEditing() {
 }
 
 // The user's pressing a button, as when dragging something; or pressed it in
-// one of the windows and hasn't let go.
+// one of the windows and hasn't let go: the left, the middle or the right in
+// the sketch, as to pan or turn the view, or the left on the motion window's
+// plots.
 bool Dragging() {
-    return SS.GW.orig.mouseDown;
+    return SS.GW.orig.mouseDown || SS.GW.orig.middleOrRightDown || SS.MW.scrubbing;
 }
 
 

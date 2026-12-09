@@ -124,9 +124,16 @@ std::string Window(const std::string &name) {
 
 bool WindowArg(const Args &args, size_t i, std::string *name, std::string *why) {
     *name = (i < args.size()) ? args[i] : "property";
-    if(WindowNamed(*name)) return true;
-    *why = "the window is property or motion, not '" + *name + "'";
-    return false;
+    if(!WindowNamed(*name)) {
+        *why = "the window is property or motion, not '" + *name + "'";
+        return false;
+    }
+    // Hidden, it isn't shown again, so what it showed last may be gone.
+    if(*name == "motion" && SS.MW.window && !SS.MW.window->IsVisible()) {
+        *why = "the motion window is hidden; what it showed last may be gone";
+        return false;
+    }
+    return true;
 }
 
 // Shown again, as after the user's click in it.

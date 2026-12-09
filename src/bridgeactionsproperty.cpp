@@ -61,11 +61,18 @@ static bool StyleAt(const Args &args, size_t i, hStyle *hs, std::string *why) {
     unsigned long n = strtoul(s.c_str() + 2, &end, 16);
     if(*end != '\0' || n == 0 || n > 0xFFFFFFFFul) return false;
     hs->v = (uint32_t)n;
-    if(!SK.style.FindByIdNoOops(*hs) && hs->v >= Style::FIRST_CUSTOM) {
+    if(!StyleThere(*hs)) {
         *why = "there's no " + s;
         return false;
     }
     return true;
+}
+
+// Refused for one every sketch has, whose page doesn't offer it.
+static bool OfferedForStyle(hStyle hs, const char *what, std::string *why) {
+    if(hs.v >= Style::FIRST_CUSTOM) return true;
+    *why = ssprintf("s:%x is one every sketch has, whose page doesn't offer %s", hs.v, what);
+    return false;
 }
 
 static bool OnOff(const Args &args, size_t i, bool *on) {
@@ -531,6 +538,12 @@ static bool SetPoseDefines(const Args &args, std::string *result, std::string *w
     if(!PoseOfDimension(args, "set-pose-defines", &c, &pose, &on, why)) return false;
     hConstraint hc = c->h;
     if(!Act::SetPoseDefines(hc, pose, on)) return false;
+    // Which, if it's left as it was, isn't done: as for a design variable.
+    if(SK.GetConstraint(hc)->DefinesPose(pose) != on) {
+        *why = ssprintf("c:%x can't be made %s pose %s", hc.v, on ? "to define" : "not to define",
+                        args[1].c_str());
+        return false;
+    }
     return Done(hc, result);
 }
 
@@ -541,6 +554,13 @@ static bool SetPoseSoft(const Args &args, std::string *result, std::string *why)
     if(!PoseOfDimension(args, "set-pose-soft", &c, &pose, &on, why)) return false;
     hConstraint hc = c->h;
     if(!Act::SetPoseSoft(hc, pose, on)) return false;
+    // Which, if it's left as it was, isn't done: as at a pose that's locked,
+    // or for a dimension locked against drags, as what's said says.
+    if(SK.GetConstraint(hc)->SoftAtPose(pose) != on) {
+        *why = ssprintf("c:%x can't be made %s at pose %s", hc.v, on ? "soft" : "hard",
+                        args[1].c_str());
+        return false;
+    }
     return Done(hc, result);
 }
 
@@ -767,7 +787,19 @@ static bool SetObstacleKind(const Args &args, std::string *result, std::string *
         *why = "there's no " + args[0];
         return false;
     }
-    if(!Act::SetObstacleKind(he, kind)) {
+    // As its page has it, by its request's first entity, for a point of it
+    // too; and one that isn't either yet made one as the menu command makes
+    // it, which the page's choices, being only for what is, don't.
+    if(he.isFromRequest()) he = he.request().entity(0);
+    Entity *e = SK.entity.FindByIdNoOops(he);
+    bool done = false;
+    if(e && !e->obstacle) {
+        done = (kind == 0) || SS.ToggleObstacles({ he }, kind);
+        if(done && kind != 0) SS.GenerateAll();
+    } else if(e) {
+        done = Act::SetObstacleKind(he, kind);
+    }
+    if(!done) {
         *why = args[0] + " can't be an obstacle, or a work area";
         return false;
     }
@@ -801,6 +833,7 @@ static bool SetText(const Args &args, std::string *result, std::string *why) {
 static bool RenameStyle(const Args &args, std::string *result, std::string *why) {
     hStyle hs;
     if(args.size() < 2 || !StyleAt(args, 0, &hs, why)) return Usage("rename-style", why);
+    if(!OfferedForStyle(hs, "renaming it", why)) return false;
     if(!Act::RenameStyle(hs, Rest(args, 1))) return false;
     *result = Described(hs);
     return true;
@@ -839,6 +872,7 @@ static bool SetStyleColor(const Args &args, std::string *result, std::string *wh
        (args[1] != "line" && args[1] != "fill") || !ColourAt(args, 2, &rgb, why)) {
         return Usage("set-style-color", why);
     }
+    if(args[1] == "fill" && !OfferedForStyle(hs, "a fill colour", why)) return false;
     if(!Act::SetStyleColor(hs, rgb, args[1] == "fill")) return false;
     *result = Described(hs);
     return true;

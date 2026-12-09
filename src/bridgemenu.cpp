@@ -40,6 +40,7 @@ bool VerbContextMenu(const Args &args, std::string *result, std::string *why) {
         *why = "there's no window for the mouse to be over";
         return false;
     }
+    if(Minimized(why)) return false;
     std::string choose = (args.size() == 5) ? args[4] : "";
     // Any edit box open closed first, as Esc would; and the point put where
     // the user could put the mouse, as the mouse's are.

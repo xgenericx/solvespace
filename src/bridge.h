@@ -101,9 +101,13 @@ extern std::vector<std::string> answersNext;
 bool ParsePoint(const Args &args, size_t i, Vector *p);
 void MouseTo(Vector p, bool leftDown, bool shift, bool ctrl);
 bool Reachable(Vector p);
+// Whether the sketch's window is minimized, so that the mouse can't be over
+// it; and why, if it is.
+bool Minimized(std::string *why);
 std::string MouseResult(const Vector *p);
-// While it lasts, the view as it was, to be put back as it ends: and
-// meanwhile, where the window remembers the mouse was kept where it was in
+// While it lasts, the view as it was, to be put back as it ends, unless
+// what's done has changed it from what Reach made it, as Zoom to Fit would:
+// and meanwhile, where the window remembers the mouse was kept where it was in
 // the sketch, as the view's changed, since a point being drawn moves as far
 // as the mouse does, on the screen, from there.
 class ViewKept {
@@ -118,6 +122,9 @@ public:
 private:
     Vector offset;
     double scale;
+    // As Reach left it.
+    Vector reachedOffset;
+    double reachedScale;
 };
 // view
 std::string View();
@@ -164,6 +171,9 @@ extern const Actions propertyActions, motionActions;
 // A request to edit, by the edit box's meaning, for what has no action yet;
 // and the meanings, by name. In bridgeactions.cpp.
 bool VerbEdit(const Args &args, std::string *result, std::string *why);
+// A style that's there, or one of those every sketch has, which is made when
+// it's first wanted.
+bool StyleThere(hStyle hs);
 
 // links
 // What a link does, named from the function it calls and what it's done to,

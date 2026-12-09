@@ -40,7 +40,10 @@ public:
             { "ok", Response::OK }, { "cancel", Response::CANCEL } };
         Response r = Response::NONE;
         auto &answers = dialogsForTool.answers;
-        for(auto it = answers.begin(); it != answers.end(); it++) {
+        // But one that only says ok takes none, as it asks nothing: what's
+        // asked for is left for the dialogs after it.
+        bool asks = !(offered.size() == 1 && offered[0] == Response::OK);
+        for(auto it = answers.begin(); asks && it != answers.end(); it++) {
             for(const auto &n : named) {
                 if(*it == n.first && offers(n.second)) r = n.second;
             }
