@@ -36,13 +36,32 @@ IDLE_EXIT_MINUTES = 60
 #
 # `click` is recorded by the label it found (see SandboxConnection), so that a
 # click sent by position replays as a click on the same link. `answer-next` is
-# recorded as sent: it applies to the request after it, and replaying in order
-# keeps the two adjacent.
+# recorded as sent (its file paths made absolute): it applies to the request
+# after it, and replaying in order keeps the two adjacent.
+#
+# `context-menu` is recorded only when it chooses an item (see is_journaled):
+# without `choose` it only looks. Not recorded: what only looks, the view
+# verbs, `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`.
 JOURNALED_VERBS = frozenset({
     "select", "select-add", "unselect", "clear-selection", "command", "set",
     "move", "activate", "undo", "redo",
     "click", "type", "answer-next", "mouse", "key", "home",
+    "scrub", "click-icon",
 })
+
+# Verbs given a time in ms, which may be answered only once it's up: the read
+# timeout for one is the connection's plus that time. (settle's is 5000 if not
+# given; the server holds both to 600000 at most.)
+_LONG_VERBS = {"wait": None, "settle": 5000}
+MAX_WAIT_MS = 600000
+
+
+def is_journaled(verb: str, args: Sequence[Any]) -> bool:
+    """Whether a request that succeeded in a sandbox is recorded in its journal."""
+    if verb == "context-menu":
+        # context-menu <x> <y> <z> choose <label>
+        return len(args) >= 5 and format_arg(args[3]) == "choose"
+    return verb in JOURNALED_VERBS
 
 
 class BridgeError(Exception):
@@ -105,6 +124,27 @@ def quote_arg(arg: Any) -> str:
     if text == "" or _NEEDS_QUOTES.search(text):
         return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return text
+
+
+def absolute_paths(verb: str, args: Sequence[Any]) -> list[Any]:
+    """The arguments, with the paths the server is to use made absolute.
+
+    The server's working directory isn't the tool's, so a relative path is
+    taken from the tool's here: the first argument of `screenshot` and
+    `snapshot`, and each `file <path>` of `answer-next`.
+    """
+    out = list(args)
+    if verb in ("screenshot", "snapshot") and out:
+        out[0] = os.path.abspath(format_arg(out[0]))
+    elif verb == "answer-next":
+        i = 0
+        while i < len(out):
+            if format_arg(out[i]) == "file" and i + 1 < len(out):
+                out[i + 1] = os.path.abspath(format_arg(out[i + 1]))
+                i += 2
+            else:
+                i += 1
+    return out
 
 
 def format_request(req_id: int, verb: str, args: Sequence[Any] = ()) -> str:
@@ -262,20 +302,41 @@ class Connection:
                     pass
         self._rfile = self._sock = None
 
-    def call(self, verb: str, *args: Any) -> Any:
+    def call(self, verb: str, *args: Any, timeout: float | None = None) -> Any:
         """Send one request; return its result, or raise BridgeError.
 
-        The answer's captured messages are left in `last_messages`.
+        `timeout` (seconds) is how long to wait for this answer: by default
+        the connection's, and for `wait` and `settle` that plus the time
+        they're given. Relative paths the server is to use are made absolute
+        first (see absolute_paths). The answer's captured messages are left
+        in `last_messages`.
         """
+        args = tuple(absolute_paths(verb, args))
+        if timeout is None:
+            timeout = self.timeout_for(verb, args)
         req_id = self._next_id
         self._next_id += 1
-        return self._exchange(format_request(req_id, verb, args), req_id, verb)
+        return self._exchange(format_request(req_id, verb, args), req_id, verb, timeout)
 
-    def _exchange(self, line: str, req_id: int, verb: str) -> Any:
+    def timeout_for(self, verb: str, args: Sequence[Any]) -> float:
+        """How long to wait for the answer to a request: longer for `wait` and `settle`."""
+        if verb not in _LONG_VERBS:
+            return self.timeout
+        ms: Any = args[0] if args else _LONG_VERBS[verb]
+        try:
+            ms = min(max(float(ms), 0.0), MAX_WAIT_MS)
+        except (TypeError, ValueError):
+            return self.timeout  # the server will say what's wrong with it
+        return self.timeout + ms / 1000.0
+
+    def _exchange(self, line: str, req_id: int, verb: str,
+                  timeout: float | None = None) -> Any:
         if self._sock is None:
             raise BridgeError("the connection to SolveSpace is closed")
         self.last_messages = []
+        timeout = self.timeout if timeout is None else timeout
         try:
+            self._sock.settimeout(timeout)
             self._sock.sendall(line.encode("utf-8") + b"\n")
             while True:
                 raw = self._rfile.readline()
@@ -291,7 +352,7 @@ class Connection:
                 # out, say): not ours, skip it.
         except socket.timeout:
             self.close()  # the stream is out of step now
-            raise BridgeError("no answer from SolveSpace to %s within %g s" % (verb, self.timeout))
+            raise BridgeError("no answer from SolveSpace to %s within %g s" % (verb, timeout))
         except OSError as e:
             self.close()
             raise BridgeError("lost the connection to SolveSpace (during %s): %s" % (verb, e)) from e
@@ -306,14 +367,15 @@ class SandboxConnection(Connection):
 
     sandbox_name: str = ""
 
-    def call(self, verb: str, *args: Any) -> Any:
+    def call(self, verb: str, *args: Any, timeout: float | None = None) -> Any:
+        args = tuple(absolute_paths(verb, args))  # and recorded so: absolute
         try:
-            result = super().call(verb, *args)
+            result = super().call(verb, *args, timeout=timeout)
         except BridgeError:
             if verb != "answer-next":
                 _drop_trailing_answer(self.sandbox_name)
             raise
-        if verb in JOURNALED_VERBS:
+        if is_journaled(verb, args):
             _append_journal(self.sandbox_name, journal_step(verb, args, result))
         elif verb != "answer-next":
             _drop_trailing_answer(self.sandbox_name)
@@ -551,6 +613,63 @@ def _wait_for_discovery(proc: subprocess.Popen, wait: float, log_path: Path) -> 
         time.sleep(0.2)
 
 
+def _start_serve(argv: list[str], wait: float, log_path: Path,
+                 unknown_option: str | None = None) -> tuple[Any, Any]:
+    """(process, discovery info) of a serve started and listening.
+
+    If it stops at once saying `unknown_option` is unrecognized (an older
+    solvespace-cli), (None, None), so the caller can start it without.
+    """
+    try:
+        start = log_path.stat().st_size
+    except OSError:
+        start = 0
+    try:
+        proc = _spawn_detached(argv, log_path)
+    except OSError as e:
+        raise SandboxError("can't start %s: %s" % (argv[0], e)) from e
+    try:
+        return proc, _wait_for_discovery(proc, wait, log_path)
+    except SandboxError:
+        if unknown_option and proc.poll() is not None:
+            try:
+                with open(log_path, "rb") as f:
+                    f.seek(start)
+                    said = f.read().decode("utf-8", "replace").lower()
+            except OSError:
+                said = ""
+            if unknown_option in said and ("unrecognized" in said or "unknown" in said):
+                return None, None
+        raise
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _view_size(view: dict | None) -> str | None:
+    """`<w>x<h>` of the live window, for `serve --size`, or None."""
+    if not view:
+        return None
+    w, h = view.get("width"), view.get("height")
+    if not (_num(w) and _num(h)) or round(w) < 1 or round(h) < 1:
+        return None
+    return "%dx%d" % (round(w), round(h))
+
+
+def _view_set_args(view: dict | None) -> list[str]:
+    """The arguments of `view set` that give another SolveSpace this view."""
+    out: list[str] = []
+    for key in ("projRight", "projUp", "offset"):
+        v = (view or {}).get(key)
+        if isinstance(v, list) and len(v) == 3 and all(_num(x) for x in v):
+            out += [key] + [format_arg(float(x)) for x in v]
+    scale = (view or {}).get("scale")
+    if _num(scale) and scale > 0:
+        out += ["scale", format_arg(float(scale))]
+    return out
+
+
 def _remove_dir(path: Path) -> bool:
     """Delete a sandbox's directory, waiting a little for files still held open."""
     for attempt in range(15):
@@ -579,11 +698,26 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
             raise SandboxError("sandbox %r already exists (pid %s); close or reset it first"
                                % (name, old.get("pid")))
         _remove_dir(d)  # left by one that's stopped
+    warnings: list[str] = []
     conn, ours = _live_connection(live, timeout)
     try:
         hello = conn.hello if isinstance(conn.hello, dict) else {}
         live_file = hello.get("file") or ""
         live_pid = conn.instance.get("pid") or hello.get("pid")
+        # The window's size and the view, so the sandbox is made with the
+        # same: what the mouse's points pick depends on them.
+        view = None
+        try:
+            v = conn.call("view")
+            view = v if isinstance(v, dict) else None
+        except BridgeError as e:
+            if "no verb" in e.error.lower():
+                warnings.append("the SolveSpace the user has open doesn't know `view` (an "
+                                "older one?), so the sandbox has the default window size "
+                                "and view; the mouse's points may pick differently in it")
+            else:
+                warnings.append("couldn't read the live view (%s), so the sandbox has the "
+                                "default window size and view" % e.error)
         d.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             os.chmod(sandboxes_dir(), 0o700)
@@ -606,26 +740,41 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
             conn.close()
 
     argv = prefix + ["serve", str(copy), "--port", "0", "--idle-exit", str(IDLE_EXIT_MINUTES)]
+    size = _view_size(view)
     log_path = d / "serve.log"
-    try:
-        proc = _spawn_detached(argv, log_path)
-    except OSError as e:
-        raise SandboxError("can't start %s: %s" % (argv[0], e)) from e
-    info = _wait_for_discovery(proc, wait, log_path)
+    proc, info = None, None
+    if size:
+        proc, info = _start_serve(argv + ["--size", size], wait, log_path,
+                                  unknown_option="--size")
+        if proc is None:
+            size = None
+            warnings.append("this solvespace-cli doesn't know `serve --size` (an older "
+                            "one?), so the sandbox's window is the default size, not the "
+                            "live one's; the mouse's points may pick differently in it")
+    if proc is None:
+        proc, info = _start_serve(argv, wait, log_path)
 
     rec = {"name": name, "pid": proc.pid, "port": info["port"], "token": info["token"],
            "base_hash": base_hash, "live_pid": live_pid, "file": str(copy),
-           "journal": []}
+           "size": size, "journal": []}
     _save_sandbox(rec)
 
-    # Start it as `home` has it, as apply starts the live one, so that a click
-    # recorded by a link's text and n finds the same link in both (not
-    # journaled). Then check that the copy, loaded, is what was copied: if it
-    # isn't, apply will refuse (or replay onto something different), so say so now.
+    # With the live view, so the mouse's points land on the same things (not
+    # journaled; the view isn't). Then started as `home` has it, as apply
+    # starts the live one, so that a click recorded by a link's text and n
+    # finds the same link in both (not journaled either). Then check that the
+    # copy, loaded, is what was copied: if it isn't, apply will refuse (or
+    # replay onto something different), so say so now.
     out = _public_sandbox(rec)
-    warnings: list[str] = []
     try:
         with _connect_sandbox(name, timeout, journal=False) as s:
+            view_args = _view_set_args(view)
+            if view_args:
+                try:
+                    s.call("view", "set", *view_args)
+                except BridgeError as e:
+                    warnings.append("couldn't give the sandbox the live view (%s); the "
+                                    "mouse's points may pick differently in it" % e.error)
             try:
                 w = _send_home(s)
             except BridgeError as e:
@@ -668,6 +817,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                 "sandbox to copy what's open now." % (live_pid, name))
         failure = None
         applied = 0
+        folded = None
+        end_messages: list[str] = []
         if journal:
             # As the sandbox was when it was made: nothing selected, nothing
             # pending, the windows at their first screens. That's selection and
@@ -693,11 +844,17 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                     messages += conn.last_messages
                     applied += 1
             finally:
+                # Answered {"folded": <steps>}, or "done" by an older server;
+                # its messages say if the undo history couldn't hold it all,
+                # and so it can't all be undone in one step: a warning.
                 try:
-                    conn.call("batch-end")
-                    messages += conn.last_messages
+                    end = conn.call("batch-end")
+                    if isinstance(end, dict) and _num(end.get("folded")):
+                        folded = int(end["folded"])
+                    end_messages = ["batch-end: " + m for m in conn.last_messages]
                 except BridgeError as e:
-                    messages.append("batch-end failed: %s" % e)
+                    end_messages = ["batch-end failed: %s" % e]
+        warnings += end_messages
         if failure:
             i, step, e = failure
             done = ("nothing was changed" if applied == 0 else
@@ -733,6 +890,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
            "sandbox_hash": sandbox_hash,
            "match": sandbox_hash is not None and sandbox_hash == new_hash,
            "messages": messages}
+    if folded is not None:
+        out["folded"] = folded
     if warnings:
         out["warnings"] = warnings
     if note:

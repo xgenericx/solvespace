@@ -99,8 +99,17 @@ class FakeBridge:
                  file: str = "", sketch: dict | None = None, pid: int | None = None,
                  discovery: bool = True, cli: str = "fake-cli", old: bool = False):
         self.token, self.headless, self.file = token, headless, file
-        self.old = old  # an older server: no `home`
+        self.old = old  # an older server: no `home`, `view`, ...; batch-end says "done"
         self.sketch = sketch if sketch is not None else new_sketch()
+        self.view = {"projRight": [1.0, 0.0, 0.0], "projUp": [0.0, 1.0, 0.0],
+                     "offset": [0.0, 0.0, 0.0], "scale": 1.0, "perspective": 0.0,
+                     "width": 800, "height": 600}
+        self.icons = {"workplanes": True, "constraints": True}
+        self.scrubbed: float | None = None
+        self.argv: list[str] = []  # a fake serve's command line
+        self.batch_overflow = False  # batch-end says the undo history overflowed
+        self.batch_mark = 0
+        self.change_log: list[str] = []  # what each change changed, for `wait`
         self.selection: list[str] = []
         self.undo_stack: list[str] = []
         self.redo_stack: list[str] = []
@@ -110,8 +119,10 @@ class FakeBridge:
         self.edit_target: str | None = None
         self.tool: str | None = None  # a pending drawing tool
         self.chain: list[list[float]] = []
-        self.answer: str | None = None  # from answer-next, for the next request
+        self.answers: list[list[str]] | None = None  # from answer-next, for the next request
+        self.pending: list[list[str]] = []  # the answers the request being done may take
         self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)  # `wait` lets go of the lock
         self.stop_event = threading.Event()
         self.last_activity = time.monotonic()
         self.pid = pid or os.getpid()
@@ -133,6 +144,8 @@ class FakeBridge:
 
     def close(self) -> None:
         self.stop_event.set()
+        with self.cond:
+            self.cond.notify_all()  # a `wait` being answered gives up
         self.thread.join(2)
         try:
             self.srv.close()
@@ -156,6 +169,12 @@ class FakeBridge:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn: socket.socket) -> None:
+        try:
+            self._serve_one(conn)
+        except OSError:
+            pass  # the tool hung up (as one does that's given up on a `wait`)
+
+    def _serve_one(self, conn: socket.socket) -> None:
         def send(obj):
             conn.sendall(json.dumps(obj).encode("utf-8") + b"\n")
         with conn:
@@ -182,6 +201,10 @@ class FakeBridge:
                     try:
                         result, msgs = self.do(verb, args)
                         answer = {"id": int(rid), "ok": True, "result": result, "messages": msgs}
+                        kind = self._change_kind(verb, args)
+                        if kind:
+                            self.change_log.append(kind)
+                            self.cond.notify_all()
                     except FakeFail as e:
                         answer = {"id": int(rid), "ok": False, "error": str(e),
                                   "messages": e.messages}
@@ -230,11 +253,55 @@ class FakeBridge:
         return {"pos": pos, "hover": None, "pending": 1 if self.tool else 0,
                 "selected": [self._item(h) for h in self.selection]}
 
+    @staticmethod
+    def _change_kind(verb: str, args: list[str]) -> str | None:
+        """What a request that succeeded changed, as `wait` names it."""
+        if verb in ("select", "select-add", "unselect", "clear-selection", "home"):
+            return "selection"
+        if verb in ("set", "move", "activate", "undo", "redo", "type", "command", "mouse"):
+            return "sketch"
+        if verb == "context-menu" and "choose" in args:
+            return "sketch"
+        if verb == "view" and args:
+            return "view"
+        if verb in ("click", "scrub", "click-icon"):
+            return "screen"
+        return None
+
+    def _take(self, kind: str) -> str | None:
+        """The first answer of that kind (msg or file) the request may take, used up."""
+        for a in self.pending:
+            if a[0] == kind:
+                self.pending.remove(a)
+                return a[1]
+        return None
+
     def do(self, verb: str, args: list[str]):
+        if verb == "answer-next":
+            return self._do(verb, args)
+        self.answers, self.pending = None, self.answers or []  # used up by this request
+        result, msgs = self._do(verb, args)
+        msgs = msgs + ["answer-next: not taken: %s" % " ".join(a[1:] if a[0] == "msg" else a)
+                       for a in self.pending]
+        self.pending = []
+        return result, msgs
+
+    def _items(self, what: str) -> list[dict]:
+        hs = {"entities": self.sketch["points"], "constraints": self.sketch["dims"],
+              "requests": {}}.get(what)
+        if hs is None:
+            raise FakeFail("list entities, constraints or requests")
+        return [self._item(h) for h in sorted(hs)]
+
+    MENU = [{"label": "Toggle Construction", "enabled": True, "checked": False},
+            {"label": None},
+            {"label": "Delete Point", "enabled": False, "checked": False}]
+
+    def _do(self, verb: str, args: list[str]):
         s = self.sketch
-        answer = None
-        if verb != "answer-next":
-            answer, self.answer = self.answer, None  # used up by this request
+        if verb in ("view", "settle", "context-menu", "scrub", "tips", "hover", "icons",
+                    "click-icon", "wait", "count") and self.old:
+            raise FakeFail("there's no verb %s" % verb)
         if verb == "ping":
             return "pong", []
         if verb == "echo":
@@ -267,7 +334,88 @@ class FakeBridge:
         if verb == "groups":
             return [self._item("g:1"), self._item("g:2")], []
         if verb == "list":
-            return [self._item(h) for h in s["dims"]], []
+            items, rest = self._items(args[0]), args[1:]
+            if rest and rest[0].startswith("g:"):
+                rest = rest[1:]
+            opts = dict(zip(rest[::2], (int(v) for v in rest[1::2])))
+            start = opts.get("offset", 0)
+            return items[start:start + opts.get("limit", 1000)], []
+        if verb == "count":
+            return {"n": len(self._items(args[0]))}, []
+        if verb == "argv":
+            return self.argv, []
+        if verb == "view":
+            v = self.view
+            if not args:
+                return copy.deepcopy(v), []
+            if args[0] == "set":
+                rest = args[1:]
+                while rest:
+                    key = rest[0]
+                    if key in ("projRight", "projUp", "offset"):
+                        v[key] = [float(x) for x in rest[1:4]]
+                        rest = rest[4:]
+                    elif key == "scale":
+                        v["scale"] = float(rest[1])
+                        rest = rest[2:]
+                    else:
+                        raise FakeFail("view set what? %s" % key)
+            elif args[0] == "zoom":
+                v["scale"] *= float(args[1])
+            elif args[0] == "center":
+                v["offset"] = [-float(x) for x in args[1:4]]
+            elif args[0] not in ("fit", "rotate", "top", "bottom", "left", "right", "front",
+                                 "back", "iso"):
+                raise FakeFail("no view %s" % args[0])
+            return None, []
+        if verb == "settle":
+            if not self.headless:
+                raise FakeFail("settle is only for a headless SolveSpace")
+            return {"settled": True, "ms": 0}, []
+        if verb == "context-menu":
+            pos = [float(x) for x in args[0:3]]
+            out = {"items": copy.deepcopy(self.MENU)}
+            if len(args) > 3:
+                if args[3] != "choose" or len(args) != 5:
+                    raise FakeFail("context-menu <x> <y> <z> [choose <label>]")
+                hit = [i for i in self.MENU if i["label"] == args[4]]
+                if not hit or not hit[0]["enabled"]:
+                    raise FakeFail("there's no item %s to choose" % args[4])
+                self._push_undo()
+                s["construction"] = not s.get("construction", False)
+                out["chosen"] = args[4]
+            out["pos"] = pos
+            return out, []
+        if verb == "scrub":
+            self.scrubbed = float(args[0])
+            return self._textwindow("motion"), []
+        if verb == "tips":
+            return [{"row": 1, "col0": 9, "col1": 13, "text": "edit this dimension"}], []
+        if verb == "hover":
+            rows, links = self._links(args[0])
+            n = int(args[2]) if len(args) > 2 else 1
+            if not [l for l in links if l["text"] == args[1] and l["n"] == n]:
+                raise FakeFail("there's no link like that in the %s window" % args[0])
+            return None, []
+        if verb == "icons":
+            return [{"name": k, "on": v} for k, v in self.icons.items()], []
+        if verb == "click-icon":
+            if args[0] not in self.icons:
+                raise FakeFail("there's no icon %s" % args[0])
+            self.icons[args[0]] = not self.icons[args[0]]
+            return None, []
+        if verb == "wait":
+            # Answered when something it watches changes (from another
+            # connection: this one waits), or when the time is up.
+            ms, watch = float(args[0]), set(args[1:]) or {"any"}
+            start = len(self.change_log)
+
+            def changed() -> list[str]:
+                kinds = set(self.change_log[start:])
+                return sorted(kinds if "any" in watch else kinds & watch)
+            self.cond.wait_for(lambda: bool(changed()) or self.stop_event.is_set(),
+                               timeout=ms / 1000.0)
+            return {"changed": changed(), "state": self._do("state", [])[0]}, []
         if verb == "received":
             return copy.deepcopy(self.received), []
         if verb == "textwindow":
@@ -278,9 +426,19 @@ class FakeBridge:
             self.selection, self.edit, self.tool, self.chain = [], None, None, []
             return None, []
         if verb == "answer-next":
-            if args[0] not in ("yes", "no", "ok", "cancel"):
-                raise FakeFail("answer yes, no, ok or cancel")
-            self.answer = args[0]
+            answers, i = [], 0
+            while i < len(args):
+                if args[i] in ("yes", "no", "ok", "cancel"):
+                    answers.append(["msg", args[i]])
+                    i += 1
+                elif args[i] == "file" and i + 1 < len(args):
+                    answers.append(["file", args[i + 1]])
+                    i += 2
+                else:
+                    raise FakeFail("answer yes, no, ok, cancel or file <path>")
+            if not answers:
+                raise FakeFail("answer-next what?")
+            self.answers = answers
             return None, []
         if verb == "click":
             window = args[0]
@@ -302,7 +460,7 @@ class FakeBridge:
                 self._push_undo()
                 s["poses"] = s.get("poses", 0) + 1
             elif link["text"] == "delete":
-                if answer == "yes":
+                if self._take("msg") == "yes":
                     self._push_undo()
                     s["dims"].pop(sorted(s["dims"])[-1])
                     msgs.append("dialog: Delete it? -> yes")
@@ -345,6 +503,14 @@ class FakeBridge:
                                ["Bad selection for this command.", "Select two points."])
             if args[0] == "warn":
                 return None, ["a note from SolveSpace"]
+            if args[0] == "export-step":  # a file dialog, then written there
+                path = self._take("file")
+                if path is None:
+                    return None, ["dialog: Export STEP File -> cancel"]
+                if not os.path.isabs(path):
+                    raise FakeFail("the fake's cwd isn't the tool's: %s" % path)
+                Path(path).write_text(json.dumps(s), encoding="utf-8")
+                return None, ["dialog: Export STEP File -> %s" % path]
             return None, []
         if verb == "set":
             c, value = args
@@ -385,8 +551,15 @@ class FakeBridge:
             self.undo_stack.append(json.dumps(s))
             self.sketch = json.loads(self.redo_stack.pop())
             return None, []
-        if verb in ("batch-begin", "batch-end"):
+        if verb == "batch-begin":
+            self.batch_mark = len(self.undo_stack)
             return None, []
+        if verb == "batch-end":
+            if self.old:
+                return "done", []
+            msgs = (["The undo history couldn't hold all of the batch: only the last of it "
+                     "can be undone in one step."] if self.batch_overflow else [])
+            return {"folded": len(self.undo_stack) - self.batch_mark}, msgs
         if verb == "fingerprint":
             return {"hash": sketch_hash(s)}, []
         if verb == "snapshot":
@@ -405,12 +578,20 @@ class FakeBridge:
 
 
 def fake_serve_main(argv: list[str]) -> int:
-    """`serve <file> --port 0 --idle-exit <minutes>`, as solvespace-cli would."""
+    """`serve <file> --port 0 --idle-exit <minutes> [--size <w>x<h>]`, as solvespace-cli
+    would; with FAKE_SERVE_NO_SIZE set, as an older one, which doesn't know --size."""
+    if "--size" in argv and os.environ.get("FAKE_SERVE_NO_SIZE"):
+        print("Unrecognized option '--size'.", file=sys.stderr, flush=True)
+        return 1
     file = argv[0]
     idle_minutes = float(argv[argv.index("--idle-exit") + 1])
     sketch = json.loads(Path(file).read_text(encoding="utf-8"))
     fb = FakeBridge(sb.bridge_dir(), token=secrets.token_hex(8), headless=True, file=file,
                     sketch=sketch)
+    fb.argv = list(argv)
+    if "--size" in argv:
+        w, h = argv[argv.index("--size") + 1].split("x")
+        fb.view["width"], fb.view["height"] = int(w), int(h)
     print("fake serve listening on", fb.port, flush=True)
     hard_stop = time.monotonic() + 120  # never outlive a test run by much
     while not fb.stop_event.wait(0.1):
@@ -529,6 +710,45 @@ class TestConnection(BridgeTestCase):
             self.assertEqual(c.last_messages, ["a note from SolveSpace"])
             c.call("ping")
             self.assertEqual(c.last_messages, [])
+
+    def test_wait_longer_than_the_read_timeout(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token, timeout=0.3) as c:
+            self.assertAlmostEqual(c.timeout_for("wait", ["600000"]), 600.3)
+            self.assertAlmostEqual(c.timeout_for("wait", [10 ** 9]), 600.3)  # held to 600 s
+            self.assertAlmostEqual(c.timeout_for("settle", []), 5.3)
+            self.assertAlmostEqual(c.timeout_for("ping", []), 0.3)
+            t0 = time.monotonic()
+            r = c.call("wait", 800)
+            self.assertGreaterEqual(time.monotonic() - t0, 0.7)
+            self.assertEqual(r["changed"], [])
+            self.assertEqual(c.call("ping"), "pong")  # still in step
+            # A shorter one given for the call still applies.
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("wait", 2000, timeout=0.2)
+            self.assertIn("within 0.2 s", cm.exception.error)
+
+    def test_wait_answered_when_another_connection_changes_things(self):
+        fb = self.fake()
+        got: list = []
+        with sb.Connection(fb.port, fb.token) as watcher, \
+                sb.Connection(fb.port, fb.token) as other:
+            t = threading.Thread(target=lambda: got.append(
+                watcher.call("wait", 10000, "selection")), daemon=True)
+            t0 = time.monotonic()
+            t.start()
+            for _ in range(100):  # until it's being waited on
+                if ["wait", "10000", "selection"] in fb.received:
+                    break
+                time.sleep(0.02)
+            other.call("set", "c:1", "3")  # the sketch: not watched
+            time.sleep(0.1)
+            self.assertEqual(got, [])
+            other.call("select", "e:30004")
+            t.join(5)
+            self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(got[0]["changed"], ["selection"])
+        self.assertEqual(got[0]["state"]["constraints"], 2)
 
     def test_answers_matched_by_id(self):
         fb = self.fake()
@@ -675,6 +895,8 @@ class TestSandbox(BridgeTestCase):
 
     def test_spawned_sandbox_lifecycle(self):
         live = self.fake(file=str(self.tmp / "my part.slvs"))
+        live.view.update(width=1234.0, height=567, projRight=[0, 1, 0], projUp=[0, 0, 1.0],
+                         offset=[1.5, -2, 3], scale=2.5)
         out = sb.sandbox_new("spawned", serve_prefix=[sys.executable, THIS_FILE], wait=20)
         pid = out["pid"]
         self.spawned.append(pid)
@@ -683,10 +905,22 @@ class TestSandbox(BridgeTestCase):
         self.assertTrue(out["matches_live"])
         self.assertNotIn("token", out)
         self.assertNotIn("warnings", out)
+        self.assertEqual(out["size"], "1234x567")
+        self.assertEqual(live.received[0], ["view"])  # read before the snapshot
         with sb._connect_sandbox("spawned", journal=False) as c:
-            # Sent home as soon as it was up, before the fingerprint; not journaled.
-            self.assertEqual([r[0] for r in c.call("received")],
-                             ["home", "fingerprint", "received"])
+            # Started with the live window's size; given its view, then sent
+            # home, as soon as it was up, before the fingerprint; not journaled.
+            argv = c.call("argv")
+            self.assertEqual(argv[argv.index("--size") + 1], "1234x567")
+            got = c.call("received")
+            self.assertEqual([r[0] for r in got], ["view", "home", "fingerprint", "argv",
+                                                   "received"])
+            self.assertEqual(got[0], ["view", "set", "projRight", "0", "1", "0",
+                                      "projUp", "0", "0", "1", "offset", "1.5", "-2", "3",
+                                      "scale", "2.5"])
+            view = c.call("view")
+            self.assertEqual((view["width"], view["height"], view["offset"], view["scale"]),
+                             (1234, 567, [1.5, -2.0, 3.0], 2.5))
         self.assertEqual(sb.load_sandbox("spawned")["journal"], [])
         rec = sb.load_sandbox("spawned")
         self.assertEqual(Path(rec["file"]).name, "my part.slvs")
@@ -715,6 +949,113 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(sb.sandbox_list(), [])
         with self.assertRaises(sb.SandboxError):
             sb.connect("spawned")
+
+    def test_sandbox_new_fallbacks(self):
+        # A solvespace-cli that doesn't know --size: started once more without it.
+        self.fake()
+        os.environ["FAKE_SERVE_NO_SIZE"] = "1"
+        try:
+            out = sb.sandbox_new("nosize", serve_prefix=[sys.executable, THIS_FILE], wait=20)
+        finally:
+            del os.environ["FAKE_SERVE_NO_SIZE"]
+        self.spawned.append(out["pid"])
+        self.assertTrue(out["matches_live"])
+        self.assertIsNone(out["size"])
+        self.assertEqual(len(out["warnings"]), 1)
+        self.assertIn("--size", out["warnings"][0])
+        with sb._connect_sandbox("nosize", journal=False) as c:
+            self.assertNotIn("--size", c.call("argv"))
+            self.assertEqual([r[0] for r in c.call("received")][:3], ["view", "home",
+                                                                       "fingerprint"])
+        log = (sb.sandboxes_dir() / "nosize" / "serve.log").read_text(errors="replace")
+        self.assertIn("Unrecognized option '--size'", log)
+        sb.sandbox_close("nosize")
+
+        # A live SolveSpace that doesn't know `view`: neither --size nor view set.
+        old = self.fake(token="tok-old", old=True, pid=os.getppid())
+        out = sb.sandbox_new("noview", "pid:%d" % old.pid,
+                             serve_prefix=[sys.executable, THIS_FILE], wait=20)
+        self.spawned.append(out["pid"])
+        self.assertTrue(out["matches_live"])
+        self.assertIsNone(out["size"])
+        self.assertIn("`view`", out["warnings"][0])
+        with sb._connect_sandbox("noview", journal=False) as c:
+            self.assertNotIn("--size", c.call("argv"))
+            self.assertEqual([r[0] for r in c.call("received")][:2], ["home", "fingerprint"])
+        sb.sandbox_close("noview")
+
+    def test_new_verbs_journaled_or_not(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            menu = c.call("context-menu", 1.0, 2.0, 0.0)  # only looks
+            self.assertEqual(menu["items"][1], {"label": None})
+            r = c.call("context-menu", 1.0, 2.0, 0.0, "choose", "Toggle Construction")
+            self.assertEqual(r["chosen"], "Toggle Construction")
+            for verb, *args in [("view",), ("view", "set", "scale", 2.0), ("view", "fit"),
+                                ("view", "iso"), ("view", "rotate", 10, 0), ("settle",),
+                                ("settle", 100), ("wait", 0), ("wait", 0, "selection"),
+                                ("count", "constraints"), ("tips", "property"),
+                                ("hover", "property", "edit", 2), ("icons",),
+                                ("list", "constraints", "limit", 1, "offset", 1),
+                                ("textwindow", "motion"), ("argv",)]:
+                c.call(verb, *args)
+            self.assertEqual(c.call("count", "constraints"), {"n": 2})
+            self.assertEqual([i["h"] for i in c.call("list", "constraints", "offset", 1)],
+                             ["c:2"])
+            c.call("scrub", 1.5)
+            c.call("click-icon", "workplanes")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["context-menu", "1", "2", "0", "choose", "Toggle Construction"],
+                          ["scrub", "1.5"], ["click-icon", "workplanes"]])
+        self.assertTrue(sb.is_journaled("context-menu", ["0", "0", "0", "choose", "x"]))
+        self.assertFalse(sb.is_journaled("context-menu", ["0", "0", "0"]))
+        self.assertFalse(sb.is_journaled("resize", ["640x480"]))
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(out["folded"], 1)  # the context-menu's change; the others aren't undone
+        self.assertTrue(live.sketch["construction"])
+        self.assertEqual((live.scrubbed, live.icons["workplanes"]), (1.5, False))
+        self.assertEqual(live.view["scale"], 1.0)  # the sandbox's view isn't applied
+
+    def test_answer_next_file_paths_made_absolute(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            expected = os.path.abspath(os.path.join("out", "part.step"))
+            (self.tmp / "out").mkdir()
+            with sb.connect("sb1") as c:
+                c.call("answer-next", "yes", "file", os.path.join("out", "part.step"))
+                c.call("command", "export-step")
+                self.assertIn("dialog: Export STEP File -> %s" % expected, c.last_messages)
+                self.assertIn("answer-next: not taken: yes", c.last_messages)
+        finally:
+            os.chdir(old)
+        self.assertTrue(Path(expected).exists())
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["answer-next", "yes", "file", expected], ["command", "export-step"]])
+        os.remove(expected)
+        out = sb.sandbox_apply("sb1")  # from another directory: the path is whole
+        self.assertTrue(out["match"])
+        self.assertTrue(Path(expected).exists())
+        self.assertIn("answer-next: not taken: yes", out["messages"])
+        self.assertEqual(sb.absolute_paths("answer-next", ["file", "file", "no"]),
+                         ["file", os.path.abspath("file"), "no"])
+
+    def test_apply_surfaces_batch_end_messages(self):
+        live = self.fake()
+        live.batch_overflow = True
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+            c.call("set", "c:2", "21")
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(out["folded"], 2)
+        self.assertEqual(len(out["warnings"]), 1)
+        self.assertTrue(out["warnings"][0].startswith("batch-end: The undo history"))
 
     def test_positional_click_journaled_by_label(self):
         live = self.fake()
@@ -777,6 +1118,7 @@ class TestSandbox(BridgeTestCase):
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"])
         self.assertIn("home", out["warnings"][0])
+        self.assertNotIn("folded", out)  # batch-end said "done"
         self.assertEqual([r[0] for r in live.received],
                          ["fingerprint", "home", "batch-begin", "set", "batch-end",
                           "fingerprint"])
@@ -852,6 +1194,28 @@ class TestCtl(BridgeTestCase):
             self.assertEqual(live.raw[-1], line)
         self.assertEqual(json.loads(out)["window"], "motion")
 
+    def test_answer_next_file_and_new_verbs(self):
+        live = self.fake()
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            code, out, err = self.run_ctl("answer-next", "yes", "file", "rel.step")
+            expected = os.path.abspath("rel.step")
+        finally:
+            os.chdir(old)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(live.received[-1], ["answer-next", "yes", "file", expected])
+        for argv, line in [
+                (("context-menu", "1", "2", "0", "choose", "Toggle Construction"),
+                 'context-menu 1 2 0 choose "Toggle Construction"'),
+                (("view", "set", "scale", "2"), "view set scale 2"),
+                (("--timeout", "0.2", "wait", "500", "view"), "wait 500 view"),
+                (("count", "entities"), "count entities"),
+                (("click-icon", "workplanes"), "click-icon workplanes")]:
+            code, out, err = self.run_ctl(*argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(live.raw[-1], line)
+
     def test_instances_hide_tokens(self):
         self.fake()
         code, out, err = self.run_ctl("instances")
@@ -902,7 +1266,7 @@ class TestMcp(BridgeTestCase):
         self.assertEqual(answer["id"], rid)
         return answer
 
-    def tool(self, name, **args) -> dict:
+    def tool(self, name, /, **args) -> dict:
         answer = self.request("tools/call", {"name": name, "arguments": args})
         self.assertIn("result", answer, answer)
         return answer["result"]
@@ -966,7 +1330,7 @@ class TestMcp(BridgeTestCase):
         window = tools["solvespace_textwindow"]["inputSchema"]["properties"]["window"]
         self.assertEqual(window["enum"], ["property", "motion"])
 
-        def ok(name, line, **args):
+        def ok(name, line, /, **args):
             r = self.tool(name, **args)
             self.assertFalse(r.get("isError", False), r)
             self.assertEqual(live.raw[-1], line)
@@ -1002,6 +1366,80 @@ class TestMcp(BridgeTestCase):
                            ("solvespace_click_link", {}),
                            ("solvespace_answer_next", {"answer": "maybe"}),
                            ("solvespace_textwindow", {"window": "other"})]:
+            r = self.tool(name, **args)
+            self.assertTrue(r.get("isError"), (name, args))
+        self.assertEqual(len(live.raw), sent)  # refused before anything was sent
+
+    def test_new_tools(self):
+        live = self.fake()
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        for name in ("solvespace_context_menu", "solvespace_view", "solvespace_settle",
+                     "solvespace_scrub", "solvespace_tips", "solvespace_hover_link",
+                     "solvespace_icons", "solvespace_click_icon", "solvespace_wait",
+                     "solvespace_count"):
+            self.assertIn(name, tools)
+            self.assertIn("target", tools[name]["inputSchema"]["properties"])
+        self.assertIn("offset", tools["solvespace_list"]["inputSchema"]["properties"])
+        self.assertIn("answers", tools["solvespace_answer_next"]["inputSchema"]["properties"])
+        init = self.request("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        for word in ("solvespace_wait", "solvespace_view", "solvespace_settle", "file:"):
+            self.assertIn(word, init["instructions"])
+
+        def ok(name, line, /, **args):
+            r = self.tool(name, **args)
+            self.assertFalse(r.get("isError", False), r)
+            self.assertEqual(live.raw[-1], line)
+            return json.loads(r["content"][0]["text"])
+
+        self.assertEqual(ok("solvespace_view", "view", action="get")["width"], 800)
+        ok("solvespace_view", "view fit", action="fit")
+        ok("solvespace_view", "view iso", action="named", name="iso")
+        ok("solvespace_view", "view rotate 30 0", action="rotate", about_up=30)
+        ok("solvespace_view", "view rotate 0 -12.5", action="rotate", about_right=-12.5)
+        ok("solvespace_view", "view zoom 2", action="zoom", factor=2)
+        ok("solvespace_view", "view center 1 2.5 0", action="center", point=[1, 2.5, 0])
+        ok("solvespace_view", "view set projRight 1 0 0 offset 0 0 -3 scale 2.5",
+           action="set", projRight=[1, 0, 0], offset=[0, 0, -3], scale=2.5)
+        ok("solvespace_answer_next", "answer-next no", answer="no")  # the older form
+        ok("solvespace_answer_next", "answer-next yes ok", answers=["yes", "ok"])
+        r = self.tool("solvespace_answer_next", answers=["no", "file:sub/rel.step"])
+        self.assertFalse(r.get("isError", False), r)
+        sent = live.received[-1]
+        self.assertEqual(sent[:3], ["answer-next", "no", "file"])
+        self.assertTrue(os.path.isabs(sent[3]), sent)
+        self.assertTrue(sent[3].endswith(os.path.join("sub", "rel.step")), sent)
+        ok("solvespace_context_menu", "context-menu 1 2 0", point=[1, 2, 0])
+        r = ok("solvespace_context_menu", 'context-menu 1 2 0 choose "Toggle Construction"',
+               point=[1, 2, 0], choose="Toggle Construction")
+        self.assertEqual(r["chosen"], "Toggle Construction")
+        ok("solvespace_scrub", "scrub 1.5", seconds=1.5)
+        ok("solvespace_tips", "tips property")
+        ok("solvespace_tips", "tips motion", window="motion")
+        ok("solvespace_hover_link", "hover property edit 2", text="edit", n=2)
+        ok("solvespace_icons", "icons")
+        ok("solvespace_click_icon", "click-icon workplanes", name="workplanes")
+        self.assertEqual(ok("solvespace_wait", "wait 50 selection view", ms=50,
+                            watch=["selection", "view"])["changed"], [])
+        self.assertEqual(ok("solvespace_count", "count constraints g:2", what="constraints",
+                            group="g:2"), {"n": 2})
+        ok("solvespace_list", "list constraints limit 1 offset 1", what="constraints",
+           limit=1, offset=1)
+        r = self.tool("solvespace_settle", ms=100)  # the live one isn't headless
+        self.assertTrue(r["isError"])
+        self.assertEqual(live.raw[-1], "settle 100")
+
+        sent = len(live.raw)
+        for name, args in [("solvespace_view", {"action": "set"}),
+                           ("solvespace_view", {"action": "zoom", "name": "top"}),
+                           ("solvespace_view", {"action": "named"}),
+                           ("solvespace_view", {"action": "spin"}),
+                           ("solvespace_view", {"action": "center", "point": [1, 2]}),
+                           ("solvespace_answer_next", {}),
+                           ("solvespace_answer_next", {"answers": ["file:"]}),
+                           ("solvespace_answer_next", {"answers": ["maybe"]}),
+                           ("solvespace_wait", {"watch": ["everything"]}),
+                           ("solvespace_scrub", {"seconds": -1}),
+                           ("solvespace_count", {"what": "groups"})]:
             r = self.tool(name, **args)
             self.assertTrue(r.get("isError"), (name, args))
         self.assertEqual(len(live.raw), sent)  # refused before anything was sent

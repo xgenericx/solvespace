@@ -18,9 +18,10 @@ import slvs_bridge as sb  # noqa: E402
 
 USAGE = __doc__.strip().split("\n\n")[1]
 
-# Verbs whose first argument is a path the server writes: made absolute here,
-# since the server's working directory isn't ours.
-_PATH_VERBS = ("screenshot", "snapshot")
+# Paths the server is to use (screenshot's, snapshot's, answer-next's
+# `file <path>`) are made absolute, from here, by Connection.call, since the
+# server's working directory isn't ours; and `wait` and `settle` are waited for
+# as long as they're given, plus --timeout.
 
 
 def _usage(msg: str = "") -> int:
@@ -104,8 +105,6 @@ def main(argv: list[str]) -> int:
             if isinstance(result, dict) and "messages" in result:
                 _print_messages(result.pop("messages"))
         else:
-            if verb in _PATH_VERBS and args:
-                args = [os.path.abspath(args[0])] + args[1:]
             target = sandbox if sandbox is not None else "live"
             with sb.connect(target, pid=pid, timeout=timeout) as conn:
                 result = conn.call(verb, *args)

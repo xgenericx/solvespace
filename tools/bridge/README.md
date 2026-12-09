@@ -86,6 +86,64 @@ then putting it in the user's sketch:
 If the user's SolveSpace is older and doesn't know `home`, apply goes on
 without it and says so in `warnings`.
 
+A sandbox is made with the live window's size and view (`serve --size`, then
+`view set`), so the mouse's points pick the same things in both; an older
+SolveSpace that can't say or take them is gone on without, with a warning.
+`sandbox apply` answers `folded` (how many steps were folded into the one
+undo step), and puts in `warnings` what `batch-end` said, as when the undo
+history couldn't hold it all.
+
+### File dialogs: saving, exporting, importing
+
+`answer-next` takes several answers, in order; each dialog during the next
+request takes the first it can: `yes`, `no`, `ok` or `cancel` for a message,
+`file <path>` for a file dialog. A relative path is made absolute here, before
+it's sent. Exporting a STEP file:
+
+    python slvs_ctl.py answer-next file out\part.step
+    python slvs_ctl.py command export-surfaces       # written to <here>\out\part.step
+
+Save As, import and link work the same way; only Exit, New and Open are left
+to the user. Answers nothing took are said among the messages, as
+`answer-next: not taken: ...`. In MCP, `solvespace_answer_next` takes
+`answers: ["yes", "file:C:/out/part.step"]`. In a sandbox the file is written
+when the command's done there, and again by apply.
+
+### The right button's menu
+
+    python slvs_ctl.py context-menu 10 5 0                       # what it would offer there
+    python slvs_ctl.py context-menu 10 5 0 choose "Toggle Construction"
+
+Without `choose` it only looks, and isn't recorded in a sandbox; with it, it's
+recorded and replayed.
+
+### The view, timers, the windows' other parts
+
+    python slvs_ctl.py view                           # projRight, projUp, offset, scale, width, height
+    python slvs_ctl.py view iso                       # or fit, top, front, ...; rotate 30 0; zoom 2
+    python slvs_ctl.py view set scale 2.5 offset 0 0 -10
+    python slvs_ctl.py --sandbox try1 settle 2000     # headless: let playing poses, walks... play out
+    python slvs_ctl.py scrub 1.5                      # the motion window's plots, to 1.5 s
+    python slvs_ctl.py tips property
+    python slvs_ctl.py hover property edit 2
+    python slvs_ctl.py icons
+    python slvs_ctl.py click-icon workplanes
+
+Changing the view moves the user's view; it isn't undone, and isn't recorded
+in a sandbox (nor are `settle`, `resize`, `tips`, `icons`, `hover`, `wait`,
+`count`). `scrub` and `click-icon` are recorded.
+
+### Following the user; big sketches
+
+`wait <ms> [selection] [sketch] [view] [screen] [any]` is answered as soon as
+the user changes one of those (any, if none's named), or when the time's up,
+with `{"changed": [...], "state": ...}`. The client waits for its answer as
+long as `ms`, plus `--timeout`:
+
+    python slvs_ctl.py wait 60000 selection           # tell me when they select something
+    python slvs_ctl.py count entities g:2             # {"n": ...}, without listing them
+    python slvs_ctl.py list entities g:2 limit 200 offset 400
+
 ## Claude Code (MCP)
 
 Register the server (use the full paths of your Python and of this folder):
@@ -107,7 +165,9 @@ or, for one project, a `.mcp.json` at its root:
 
 The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
 `solvespace_screenshot`, `solvespace_set_dimension`, `solvespace_click_link`,
-`solvespace_type`, `solvespace_mouse`, `solvespace_key`, `solvespace_sandbox_new`, and
-so on (`tools/list` has them all, with descriptions). Each takes an optional
+`solvespace_type`, `solvespace_mouse`, `solvespace_key`, `solvespace_context_menu`,
+`solvespace_view`, `solvespace_wait`, `solvespace_sandbox_new`, and so on
+(`tools/list` has them all, with descriptions). Each takes an optional
 `target`: `"live"` (the default; the SolveSpace the user has open), a sandbox
-name, or `"pid:<n>"`. The server logs to stderr only.
+name, or `"pid:<n>"`. The server logs to stderr only, and does one tool call at
+a time, so a `solvespace_wait` holds the others until it's answered.
