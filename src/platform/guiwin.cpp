@@ -468,6 +468,7 @@ HMENU MenuItemImplWin32::Handle() {
 }
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     auto menu = std::make_shared<MenuImplWin32>();
     // std::enable_shared_from_this fails for some reason, not sure why
     menu->weakThis = menu;

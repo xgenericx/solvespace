@@ -209,8 +209,15 @@ static bool Serve(const std::vector<std::string> &args) {
         return false;
     }
     fprintf(stderr, "Serving '%s' on port %d.\n", file.c_str(), SS.bridge.listening);
+    // What's scheduled from here on is done as it comes due, as in the GUI;
+    // not what was scheduled before, which was the bridge's polling, which
+    // this does, and autosaving, since a tool saves what it changes, or not.
+    Platform::ServeTimers(true);
     while(!SS.bridge.quit) {
-        SS.bridge.Wait(1000);
+        // Till a tool connects or sends something, or the next timer's due.
+        int64_t next = Platform::MillisecondsTillNextTimer();
+        SS.bridge.Wait((next < 0 || next > 1000) ? 1000 : (int)next);
+        Platform::RunDueTimers();
         SS.bridge.Poll();
         if(idleMinutes > 0 && SS.bridge.Tools() == 0 &&
            GetMilliseconds() - SS.bridge.lastHeard > (int64_t)idleMinutes * 60 * 1000) {
@@ -218,6 +225,7 @@ static bool Serve(const std::vector<std::string> &args) {
             break;
         }
     }
+    Platform::ServeTimers(false);
     SS.bridge.Stop();
     gw.window = nullptr;
     SS.TW.window = nullptr;

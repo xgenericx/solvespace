@@ -169,6 +169,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         bridgeview.cpp
         bridgemenu.cpp
         bridgewatch.cpp
+        bridgetimers.cpp
         bridge.cpp
         prod.cpp
         pins.cpp
