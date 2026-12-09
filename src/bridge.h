@@ -40,7 +40,7 @@ struct Verbs {
     size_t      n;
 };
 extern const Verbs seeVerbs, changeVerbs, windowsVerbs, mouseVerbs, viewVerbs, menuVerbs,
-                   watchVerbs, timersVerbs;
+                   watchVerbs, timersVerbs, actionsVerbs;
 
 // parts
 std::string Quote(const std::string &s);
@@ -143,6 +143,27 @@ void Watched(unsigned watched, uint64_t *seen);
 std::string WaitResult(unsigned changed);
 // The fingerprint of what's just been saved there, as an autosave is.
 bool FingerprintSaved(const Platform::Path &saved, std::string *hash);
+
+// actions
+// What the edit boxes and links do, done at once: by name, with what they're
+// done to and the value, checked as the user's typing would be. Each part's
+// in its own file.
+struct Action {
+    const char *name;
+    // What it takes, as it's shown, as g:<group> <text>.
+    const char *params;
+    const char *about;
+    bool      (*fn)(const Args &args, std::string *result, std::string *why);
+};
+struct Actions {
+    const Action *action;
+    size_t        n;
+};
+// The Property Browser's, and the motion window's.
+extern const Actions propertyActions, motionActions;
+// A request to edit, by the edit box's meaning, for what has no action yet;
+// and the meanings, by name. In bridgeactions.cpp.
+bool VerbEdit(const Args &args, std::string *result, std::string *why);
 
 }
 }

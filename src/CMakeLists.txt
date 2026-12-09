@@ -170,6 +170,9 @@ if(ENABLE_GUI OR ENABLE_CLI)
         bridgemenu.cpp
         bridgewatch.cpp
         bridgetimers.cpp
+        bridgeactions.cpp
+        bridgeactionsproperty.cpp
+        bridgeactionsmotion.cpp
         prod.cpp
         pins.cpp
         obstacle.cpp

@@ -279,6 +279,34 @@ commas (`type property "1, 0.5, 0"`).
 all that was remembered in the batch, `messages` says so, as only the last of
 it can then be undone in one step.
 
+### Being built: names that don't change
+
+**Links by what they do.** Each link in `textwindow`'s `links` also has an
+`id`: what clicking it does, named from the function it calls, and what it
+does it to, as `activate-group:2` or `constraint-set-alias:1f` (the number in
+hex), with `#2` after it if the same is linked twice on the screen. It doesn't
+change with the language, the screen's layout, or the text of the link.
+`click <window> id:<id>` and `hover <window> id:<id>` click and hover it; in a
+sandbox, clicks are recorded by id, and done again by id.
+
+**Actions.** What the edit boxes and links do, done at once, without clicking
+and typing: named, with what they're done to and the value, and checked as the
+user's typing would be.
+
+| verb | does |
+|---|---|
+| `actions` | `[{"name", "params", "about"}, ...]`: every action, `params` saying what it takes, as `g:<group> <text>` |
+| `act <name> <arg> ...` | does it; answers what it did to, described, as `describe` would |
+| `edit <meaning> [<handle> ...] [i <n>] <value>` | for what has no action yet: as the edit box for that meaning, opened for those, would take the value. The meanings are listed by `actions` too, as `edit:<meaning>` |
+
+In a sandbox, `act` and `edit` are recorded, and done again.
+
+**Codes.** Each message, as what's said by an error, a message or a question,
+has a code that doesn't change with the language: what it says in English, in
+short, as `bad-selection-for-horizontal-vertical-constraint`. Answers carry
+them beside `messages`, in the same order, as `"codes": [...]`; and a request
+that fails because of one has its code as `"code"`.
+
 ## Doing it to a copy first
 
 `slvs-ctl sandbox new <name>` saves a snapshot of the SolveSpace the user has

@@ -22,7 +22,7 @@ using namespace ForTool;
 namespace {
 
 const Verbs *parts[] = { &seeVerbs, &changeVerbs, &windowsVerbs, &mouseVerbs, &viewVerbs,
-                         &menuVerbs, &watchVerbs, &timersVerbs };
+                         &menuVerbs, &watchVerbs, &timersVerbs, &actionsVerbs };
 
 std::string Hello() {
     return Object()
