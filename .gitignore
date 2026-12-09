@@ -27,3 +27,6 @@ dist/
 *.slvs~
 /test/**/*.out.slvs
 /doc/docs/
+# Pictures the motion tests leave, of the moves they export
+/test/group/obstacles/1 main/
+/test/group/poses/2 set 2/
