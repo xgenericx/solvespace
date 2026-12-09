@@ -13,6 +13,7 @@
 // in the tables says what it is, and how it can be changed, if it can.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -1244,10 +1245,16 @@ void MotionWindow::ScreenExport(int link, uint32_t v) {
     }
     if(!dialog->RunModal()) return;
     dialog->FreezeChoices(settings, "PoseTrajectory");
-    Platform::Path csv = dialog->GetFilename();
+    Act::ExportTrajectory(hg, dialog->GetFilename());
+}
+
+// As a table, there, and as plots, beside it, as an SVG.
+bool Act::ExportTrajectory(hGroup hg, const Platform::Path &csv) {
     if(!SS.ExportPoseTrajectory(hg, csv, csv.WithExtension("svg"))) {
         Error(_("Couldn't export the trajectory to '%s'."), csv.raw.c_str());
+        return false;
     }
+    return true;
 }
 
 // Everything of every motion set, for analysis, into the folder of the page
@@ -1284,7 +1291,7 @@ void MotionWindow::ScreenAnalysisVideo(int link, uint32_t v) {
 }
 
 // How much faster than real time the moves play.
-bool MotionWindow::EditPlaySpeed(const std::string &s) {
+bool Act::SetPlaySpeed(const std::string &s) {
     Expr *e = Expr::From(s, /*popUpError=*/true);
     if(!e) return false;
     if(e->Eval() <= 0) {
@@ -1296,7 +1303,7 @@ bool MotionWindow::EditPlaySpeed(const std::string &s) {
 }
 
 // A move's time: seconds, or seconds and how long it speeds up for, or auto.
-bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
+bool Act::SetMoveTime(hGroup hg, int to, const std::string &s) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || to < 1 || to >= g->PoseCount()) return false;
     std::string t = s;
@@ -1328,7 +1335,7 @@ bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
 
 // How a move speeds up and slows down: how smoothly, from 0, a trapezoid, to
 // 1, an S-curve all the way; or by a cam law, by its name.
-bool MotionWindow::EditJerk(hGroup hg, int to, const std::string &s) {
+bool Act::SetMoveShape(hGroup hg, int to, const std::string &s) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || to < 1 || to >= g->PoseCount()) return false;
     std::string t;
@@ -1386,7 +1393,7 @@ bool MotionWindow::EditJerk(hGroup hg, int to, const std::string &s) {
 
 // How much the moves either side of a pose are blended: from 0, or stop, to
 // stop there, up.
-bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
+bool Act::SetBlend(hGroup hg, int at, const std::string &s) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || at < 1 || at + 1 >= g->PoseCount()) return false;
     std::string t = s;
@@ -1410,192 +1417,238 @@ bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
     return true;
 }
 
+// How long a move with its time typed speeds up for, and slows down for,
+// keeping its time.
+bool Act::SetMoveRamp(hGroup hg, int to, const std::string &s) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || to < 1 || to >= g->PoseCount() || g->poseTime[to] <= 0) return false;
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    double ta = e->Eval(), T = g->poseTime[to];
+    if(ta <= 0 || ta > T / 2 * (1 + 1e-9)) {
+        Error(_("A move speeds up for more than no time, and for at most half of its "
+                "time, which for %s is %s."),
+              g->PoseMoveName(to - 1).c_str(),
+              ssprintf("%.4g s", T / 2).c_str());
+        return false;
+    }
+    SS.UndoRemember();
+    g->poseAccel[to] = min(ta, T / 2) / T;
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
+// S moved to where it is at a time typed, as the moves are timed.
+bool Act::GoToTime(hGroup hg, const std::string &s) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || !g->PoseModeActive()) return false;
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    SS.UndoRemember();
+    double total = SS.PoseTimelineLength(hg);
+    if(total <= 0) return false;
+    SS.MovePoseToTime(hg, max(0.0, min(total, e->Eval())));
+    SS.ScheduleShowTW();
+    return true;
+}
+
+// A dimension's limit on its speed, or its acceleration, in the moves; none,
+// or zero, for none.
+bool Act::SetDimensionLimit(hConstraint hc, bool accel, const std::string &s) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c) return false;
+    double v = 0;
+    if(s.find_first_not_of(" \t") != std::string::npos &&
+       s.find("none") == std::string::npos) {
+        Expr *e = Expr::From(s, /*popUpError=*/true);
+        if(!e) return false;
+        v = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval();
+        if(v < 0) {
+            Error(_("A limit must be zero, for none, or more."));
+            return false;
+        }
+    }
+    SS.UndoRemember();
+    if(!accel) {
+        c->maxSpeed = v;
+    } else {
+        c->maxAccel = v;
+    }
+    SS.MarkGroupDirty(c->group);
+    return true;
+}
+
+// The top speed, or the acceleration, of a dimension that drives the move to
+// a pose, with its time typed: how long the move speeds up for, and slows
+// down for, in its time, for the peak typed; or if it can't have that, what
+// it can.
+bool Act::SetDimensionPeak(hConstraint hc, int to, bool accel, const std::string &s) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    Group *g = c ? SK.group.FindByIdNoOops(c->group) : NULL;
+    if(!c || !g) return false;
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    double want = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval(), lo, hi;
+    double ta = SS.PoseRampForPeak(g->h, to, c->h, accel, want, &lo, &hi);
+    if(ta < 0) {
+        if(lo <= 0) {
+            Error(_("Only the peaks of a dimension that drives a move, and changes "
+                    "in it, can be set, in a move with its time typed."));
+        } else if(!accel) {
+            Error(_("In the %s that %c to %c takes, as typed, the top speed of %s "
+                    "can be more than %s, and at most %s. For another, change the "
+                    "move's time."),
+                  ssprintf("%.4g s", g->poseTime[to]).c_str(),
+                  Group::PoseName(to - 1), Group::PoseName(to),
+                  c->DescriptionString().c_str(), RateString(c, lo, false).c_str(),
+                  RateString(c, hi, false).c_str());
+        } else {
+            Error(_("In the %s that %c to %c takes, as typed, the acceleration of "
+                    "%s can be %s, or more. For a gentler one, make the move take "
+                    "longer."),
+                  ssprintf("%.4g s", g->poseTime[to]).c_str(),
+                  Group::PoseName(to - 1), Group::PoseName(to),
+                  c->DescriptionString().c_str(), RateString(c, lo, true).c_str());
+        }
+        return false;
+    }
+    SS.UndoRemember();
+    g->poseAccel[to] = ta / g->poseTime[to];
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
+// A limit on how fast a point itself goes, or speeds up, in any direction,
+// which follows it; none, or zero, for none.
+bool Act::SetPointLimit(hGroup hg, hEntity point, bool accel, const std::string &s) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    double v = 0;
+    if(s.find_first_not_of(" \t") != std::string::npos &&
+       s.find("none") == std::string::npos) {
+        Expr *e = Expr::From(s, /*popUpError=*/true);
+        if(!e) return false;
+        v = SS.ExprToMm(e);
+        if(v < 0) {
+            Error(_("A limit must be zero, for none, or more."));
+            return false;
+        }
+    }
+    SS.UndoRemember();
+    Group::PointMotion *pm = g->AddPointMotion(point);
+    if(!pm) {
+        Error(_("A group can follow, and limit, at most %d points."),
+              (int)Group::MAX_POINT_MOTIONS);
+        return false;
+    }
+    if(!accel) {
+        pm->maxSpeed = v;
+    } else {
+        pm->maxAccel = v;
+    }
+    g->TidyPointMotions();
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
+// The top speed, or acceleration, of a point in the move to a pose, with its
+// time typed: as for a dimension, but found by trying, as the point's path
+// may bend.
+bool Act::SetPointPeak(hGroup hg, hEntity point, int to, bool accel, const std::string &s) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    double want = SS.ExprToMm(e), lo, hi;
+    double ta = SS.PoseRampForPointPeak(g->h, to, point, accel, want, &lo, &hi);
+    if(ta < 0) {
+        std::string name = PointName(point),
+                    time = ssprintf("%.4g s", g->poseTime[to]);
+        if(lo <= 0 && hi <= 0) {
+            Error(_("Only the peaks of a point that moves in a move, with its time "
+                    "typed, can be set."));
+        } else if(!accel) {
+            Error(_("In the %s that %c to %c takes, as typed, the top speed of %s can "
+                    "be from %s to %s. For another, change the move's time."),
+                  time.c_str(), Group::PoseName(to - 1), Group::PoseName(to),
+                  name.c_str(), RateString(MotionWindow::UNIT_DISTANCE, lo, false).c_str(),
+                  RateString(MotionWindow::UNIT_DISTANCE, hi, false).c_str());
+        } else {
+            Error(_("In the %s that %c to %c takes, as typed, the acceleration of %s "
+                    "can be %s, or more. For a gentler one, make the move take "
+                    "longer."),
+                  time.c_str(), Group::PoseName(to - 1), Group::PoseName(to),
+                  name.c_str(), RateString(MotionWindow::UNIT_DISTANCE, lo, true).c_str());
+        }
+        return false;
+    }
+    SS.UndoRemember();
+    g->poseAccel[to] = ta / g->poseTime[to];
+    SS.MarkGroupDirty(g->h);
+    return true;
+}
+
+bool MotionWindow::EditPlaySpeed(const std::string &s) {
+    return Act::SetPlaySpeed(s);
+}
+bool MotionWindow::EditMoveTime(hGroup hg, int to, const std::string &s) {
+    return Act::SetMoveTime(hg, to, s);
+}
+bool MotionWindow::EditBlend(hGroup hg, int at, const std::string &s) {
+    return Act::SetBlend(hg, at, s);
+}
+bool MotionWindow::EditJerk(hGroup hg, int to, const std::string &s) {
+    return Act::SetMoveShape(hg, to, s);
+}
+
 void MotionWindow::EditControlDone(std::string s) {
     using Edit = TextWindow::Edit;
     switch(edit.meaning) {
         case Edit::POSE_PLAY_SPEED:
-            EditPlaySpeed(s);
+            Act::SetPlaySpeed(s);
             break;
 
         case Edit::POSE_TIME:
-            EditMoveTime(edit.group, edit.i, s);
+            Act::SetMoveTime(edit.group, edit.i, s);
             break;
 
-        case Edit::POSE_RAMP: {
-            // Keeping the move's time.
-            Group *g = SK.group.FindByIdNoOops(edit.group);
-            int to = edit.i;
-            if(!g || to < 1 || to >= g->PoseCount() || g->poseTime[to] <= 0) break;
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) break;
-            double ta = e->Eval(), T = g->poseTime[to];
-            if(ta <= 0 || ta > T / 2 * (1 + 1e-9)) {
-                Error(_("A move speeds up for more than no time, and for at most half of its "
-                        "time, which for %s is %s."),
-                      g->PoseMoveName(to - 1).c_str(),
-                      ssprintf("%.4g s", T / 2).c_str());
-                break;
-            }
-            SS.UndoRemember();
-            g->poseAccel[to] = min(ta, T / 2) / T;
-            SS.MarkGroupDirty(g->h);
+        case Edit::POSE_RAMP:
+            Act::SetMoveRamp(edit.group, edit.i, s);
             break;
-        }
 
         case Edit::POSE_BLEND:
-            EditBlend(edit.group, edit.i, s);
+            Act::SetBlend(edit.group, edit.i, s);
             break;
 
         case Edit::POSE_JERK:
-            EditJerk(edit.group, edit.i, s);
+            Act::SetMoveShape(edit.group, edit.i, s);
             break;
 
-        case Edit::POSE_AT_TIME: {
-            Group *g = SK.group.FindByIdNoOops(edit.group);
-            if(!g || !g->PoseModeActive()) break;
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) break;
-            SS.UndoRemember();
-            ScrubTo(e->Eval());
+        case Edit::POSE_AT_TIME:
+            Act::GoToTime(edit.group, s);
             break;
-        }
 
         case Edit::DIM_MAX_SPEED:
-        case Edit::DIM_MAX_ACCEL: {
-            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
-            if(!c) break;
-            double v = 0;
-            if(s.find_first_not_of(" \t") != std::string::npos &&
-               s.find("none") == std::string::npos) {
-                Expr *e = Expr::From(s, /*popUpError=*/true);
-                if(!e) break;
-                v = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval();
-                if(v < 0) {
-                    Error(_("A limit must be zero, for none, or more."));
-                    break;
-                }
-            }
-            SS.UndoRemember();
-            if(edit.meaning == Edit::DIM_MAX_SPEED) {
-                c->maxSpeed = v;
-            } else {
-                c->maxAccel = v;
-            }
-            SS.MarkGroupDirty(c->group);
+        case Edit::DIM_MAX_ACCEL:
+            Act::SetDimensionLimit(edit.constraint, edit.meaning == Edit::DIM_MAX_ACCEL, s);
             break;
-        }
 
         case Edit::DIM_PEAK_SPEED:
-        case Edit::DIM_PEAK_ACCEL: {
-            // How long the move speeds up for, and slows down for, in its
-            // time, for the peak typed; or if it can't have that, what it can.
-            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
-            Group *g = SK.group.FindByIdNoOops(edit.group);
-            if(!c || !g) break;
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) break;
-            bool accel = (edit.meaning == Edit::DIM_PEAK_ACCEL);
-            int to = edit.i;
-            double want = c->ValueIsDistance() ? SS.ExprToMm(e) : e->Eval(), lo, hi;
-            double ta = SS.PoseRampForPeak(g->h, to, c->h, accel, want, &lo, &hi);
-            if(ta < 0) {
-                if(lo <= 0) {
-                    Error(_("Only the peaks of a dimension that drives a move, and changes "
-                            "in it, can be set, in a move with its time typed."));
-                } else if(!accel) {
-                    Error(_("In the %s that %c to %c takes, as typed, the top speed of %s "
-                            "can be more than %s, and at most %s. For another, change the "
-                            "move's time."),
-                          ssprintf("%.4g s", g->poseTime[to]).c_str(),
-                          Group::PoseName(to - 1), Group::PoseName(to),
-                          c->DescriptionString().c_str(), RateString(c, lo, false).c_str(),
-                          RateString(c, hi, false).c_str());
-                } else {
-                    Error(_("In the %s that %c to %c takes, as typed, the acceleration of "
-                            "%s can be %s, or more. For a gentler one, make the move take "
-                            "longer."),
-                          ssprintf("%.4g s", g->poseTime[to]).c_str(),
-                          Group::PoseName(to - 1), Group::PoseName(to),
-                          c->DescriptionString().c_str(), RateString(c, lo, true).c_str());
-                }
-                break;
-            }
-            SS.UndoRemember();
-            g->poseAccel[to] = ta / g->poseTime[to];
-            SS.MarkGroupDirty(g->h);
+        case Edit::DIM_PEAK_ACCEL:
+            Act::SetDimensionPeak(edit.constraint, edit.i, edit.meaning == Edit::DIM_PEAK_ACCEL,
+                                  s);
             break;
-        }
 
         case Edit::POINT_MAX_SPEED:
-        case Edit::POINT_MAX_ACCEL: {
-            Group *g = SK.group.FindByIdNoOops(edit.group);
-            if(!g) break;
-            double v = 0;
-            if(s.find_first_not_of(" \t") != std::string::npos &&
-               s.find("none") == std::string::npos) {
-                Expr *e = Expr::From(s, /*popUpError=*/true);
-                if(!e) break;
-                v = SS.ExprToMm(e);
-                if(v < 0) {
-                    Error(_("A limit must be zero, for none, or more."));
-                    break;
-                }
-            }
-            SS.UndoRemember();
-            Group::PointMotion *pm = g->AddPointMotion(edit.point);
-            if(!pm) {
-                Error(_("A group can follow, and limit, at most %d points."),
-                      (int)Group::MAX_POINT_MOTIONS);
-                break;
-            }
-            if(edit.meaning == Edit::POINT_MAX_SPEED) {
-                pm->maxSpeed = v;
-            } else {
-                pm->maxAccel = v;
-            }
-            g->TidyPointMotions();
-            SS.MarkGroupDirty(g->h);
+        case Edit::POINT_MAX_ACCEL:
+            Act::SetPointLimit(edit.group, edit.point, edit.meaning == Edit::POINT_MAX_ACCEL, s);
             break;
-        }
 
         case Edit::POINT_PEAK_SPEED:
-        case Edit::POINT_PEAK_ACCEL: {
-            // As for a dimension, but found by trying, as the point's path may
-            // bend.
-            Group *g = SK.group.FindByIdNoOops(edit.group);
-            if(!g) break;
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) break;
-            bool accel = (edit.meaning == Edit::POINT_PEAK_ACCEL);
-            int to = edit.i;
-            double want = SS.ExprToMm(e), lo, hi;
-            double ta = SS.PoseRampForPointPeak(g->h, to, edit.point, accel, want, &lo, &hi);
-            if(ta < 0) {
-                std::string name = PointName(edit.point),
-                            time = ssprintf("%.4g s", g->poseTime[to]);
-                if(lo <= 0 && hi <= 0) {
-                    Error(_("Only the peaks of a point that moves in a move, with its time "
-                            "typed, can be set."));
-                } else if(!accel) {
-                    Error(_("In the %s that %c to %c takes, as typed, the top speed of %s can "
-                            "be from %s to %s. For another, change the move's time."),
-                          time.c_str(), Group::PoseName(to - 1), Group::PoseName(to),
-                          name.c_str(), RateString(UNIT_DISTANCE, lo, false).c_str(),
-                          RateString(UNIT_DISTANCE, hi, false).c_str());
-                } else {
-                    Error(_("In the %s that %c to %c takes, as typed, the acceleration of %s "
-                            "can be %s, or more. For a gentler one, make the move take "
-                            "longer."),
-                          time.c_str(), Group::PoseName(to - 1), Group::PoseName(to),
-                          name.c_str(), RateString(UNIT_DISTANCE, lo, true).c_str());
-                }
-                break;
-            }
-            SS.UndoRemember();
-            g->poseAccel[to] = ta / g->poseTime[to];
-            SS.MarkGroupDirty(g->h);
+        case Edit::POINT_PEAK_ACCEL:
+            Act::SetPointPeak(edit.group, edit.point, edit.i,
+                              edit.meaning == Edit::POINT_PEAK_ACCEL, s);
             break;
-        }
 
         default:
             // Or one of the other tabs'.

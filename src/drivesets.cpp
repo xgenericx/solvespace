@@ -10,6 +10,7 @@
 // even move of each, or by the tip, a straight line, between the same poses.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -868,6 +869,24 @@ bool SolveSpaceUI::LoadDriveSetLine(const char *line, bool *unknown) {
         return false;
     }
     return true;
+}
+
+// As the links by the drive sets, and Motion > New Drive Set from Selected:
+// each by its place, from 0; to switch to, from 1, with 0 the free set.
+bool Act::NewDriveSet(hGroup hg, const std::vector<hConstraint> &dims) {
+    return SS.NewDriveSet(hg, dims);
+}
+
+bool Act::SwitchDriveSet(hGroup hg, int to) {
+    return SS.SwitchDriveSet(hg, to);
+}
+
+bool Act::RenameDriveSet(hGroup hg, int i, const std::string &name) {
+    return SS.RenameDriveSet(hg, i, name);
+}
+
+bool Act::DeleteDriveSet(hGroup hg, int i) {
+    return SS.DeleteDriveSet(hg, i);
 }
 
 } // namespace SolveSpace

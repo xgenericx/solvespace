@@ -6,6 +6,7 @@
 // sketch, each in a colour of its own, to see all of them at once.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -816,6 +817,37 @@ void SolveSpaceUI::ScheduleOtherMotionSets() {
         };
     }
     otherMotionSets.timer->RunAfter(300);
+}
+
+// As Motion > New Motion Set, or Copy Motion Set, and the links by the motion
+// sets: each made, or chosen, the group's own.
+bool Act::NewMotionSet(hGroup hg, bool copy) {
+    return SS.NewMotionSet(hg, copy);
+}
+
+bool Act::SwitchMotionSet(hGroup hg, int i) {
+    return SS.SwitchMotionSet(hg, i);
+}
+
+bool Act::RenameMotionSet(hGroup hg, int i, const std::string &name) {
+    return SS.RenameMotionSet(hg, i, name);
+}
+
+bool Act::DeleteMotionSet(hGroup hg, int i) {
+    return SS.DeleteMotionSet(hg, i);
+}
+
+// The others drawn over the sketch, each in its colour, or not.
+bool Act::ShowOtherMotionSets(hGroup hg, bool shown) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(shown) {
+        SS.ShowOtherMotionSets(hg);
+    } else if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) {
+        SS.HideOtherMotionSets();
+    }
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    return true;
 }
 
 } // namespace SolveSpace

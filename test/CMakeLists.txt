@@ -25,6 +25,7 @@ set(testsuite_SOURCES
     core/bridgelinks/test.cpp
     core/bridgeactions/test.cpp
     core/bridgemenu/test.cpp
+    core/bridgemotion/test.cpp
     core/bridgeview/test.cpp
     core/bridgewatch/test.cpp
     core/bridgefix/test.cpp
