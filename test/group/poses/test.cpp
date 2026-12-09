@@ -2180,6 +2180,8 @@ public:
     WindowsShown() {
         SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
         SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
+        // On its first tab, whatever a test before this left it on.
+        SS.MW.tab = MotionWindow::TAB_TIMING;
     }
     ~WindowsShown() {
         SS.TW.canvas = nullptr;
