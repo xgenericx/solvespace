@@ -1,0 +1,198 @@
+# The bridge: a running SolveSpace, seen and changed by other tools
+
+The bridge lets a tool on this computer (a script, `slvs-ctl`, the MCP server
+that Claude Code runs) see what a running SolveSpace has open, what's selected
+in it, and change it, as the user would; and lets the same be done to a copy,
+in a SolveSpace with no window (`solvespace-cli serve`), with what was done
+there applied afterwards to the one the user has open.
+
+It's off until it's turned on: in the GUI, *Configuration → bridge for other
+tools*; headless, by `solvespace-cli serve`. It listens on this computer only
+(127.0.0.1), and answers only a tool that first gives it a token, which only
+the same user can read.
+
+## Finding a running SolveSpace
+
+While it listens, each SolveSpace writes a file describing itself:
+
+    Windows: %LOCALAPPDATA%\SolveSpace\bridge\bridge-<pid>.json
+    others:  $XDG_RUNTIME_DIR/solvespace-bridge/bridge-<pid>.json,
+             or ~/.solvespace-bridge/bridge-<pid>.json
+
+    {"pid": 1234, "port": 5556, "token": "9f2c...", "headless": false,
+     "file": "C:\\Users\\me\\part.slvs", "exe": "C:\\...\\solvespace.exe",
+     "cli": "C:\\...\\solvespace-cli.exe", "version": "3.2.eric11~1d827371"}
+
+`file` is what it had open when it started listening, or null (it may have
+opened another since; `hello` and `state` say). The file is written whole, by a
+rename, and removed when it stops listening. One left behind by a SolveSpace
+that has crashed names a pid that's no longer running; tools ignore and may
+delete it.
+
+In the GUI, the setting is kept with the others (`BridgeEnabled`,
+`BridgePort`, 5556 by default). Headless:
+
+    solvespace-cli serve [--port <port>] [--idle-exit <minutes>] <file.slvs>
+
+listens on the port, or any if it's 0 (the default), and stops when a tool
+sends `quit`, or when no tool has been connected or heard from for that many
+minutes (60 by default; 0 for never). The process started is the one that
+listens.
+
+## Talking to it
+
+TCP, newline-delimited UTF-8. The first line a tool sends must be
+
+    hello <token>
+
+and is answered like any other request (with id 0). Anything else first, or a
+wrong token, is answered with an error, and the connection is closed. (That
+also keeps a web page from driving it: a browser's request starts `GET` or
+`POST`.)
+
+Each request is one line:
+
+    <id> <verb> [arg ...]
+
+`<id>` is a number the tool chooses, echoed in the answer. Arguments are
+separated by spaces; an argument with spaces is put in double quotes, with `\"`
+and `\\` inside them for a quote and a backslash. Any other backslash is
+itself, so that a Windows path can be quoted as it is.
+
+Each answer is one line of JSON:
+
+    {"id": 7, "ok": true, "result": ..., "messages": [...]}
+    {"id": 7, "ok": false, "error": "why", "messages": [...]}
+
+`messages` are what SolveSpace would have shown in a message box while doing
+it: they're captured, not shown, so that nothing waits for the user to dismiss
+a box. Any error among them makes the answer `ok: false`, with it as `error`.
+
+Requests are answered in order, one at a time, between the user's own clicks
+and keys, so the sketch is never changed under a request, or by one under the
+user.
+
+### Handles
+
+Everything in a sketch is named by its kind and number, in hex, as in the
+`.slvs` file: `e:30004` (an entity), `c:1f` (a constraint), `g:2` (a group),
+`r:3` (a request), `p:30010` (a parameter). The same numbers name the same
+things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
+
+## Verbs
+
+### Seeing
+
+| verb | result |
+|---|---|
+| `hello <token>` | `{"version", "pid", "headless", "file"}` |
+| `ping` | `"pong"` |
+| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, and the active group's solve result and degrees of freedom |
+| `selection` | `{"selected": [item...], "hover": item or null}` |
+| `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom |
+| `groups` | `[item ...]`, every group, in order |
+| `list entities\|constraints\|requests [g:<h>] [limit <n>]` | `[item ...]`, of the group if one's given; at most 1000, or `<n>` |
+| `textwindow` | `{"rows": ["...", ...]}`: the Property Browser's text, as shown, its check boxes as `[ ]` and `[x]`, its radio buttons as `( )` and `(o)` |
+| `commands` | `[{"name", "label", "menu"} ...]`: every menu command, by the name `command` takes |
+| `screenshot <path> [<width>x<height>] [fit]` | `{"path"}`: the view as it is, drawn to a PNG (by software, as `solvespace-cli thumbnail` does), the window's size if no size is given (800x600 headless); with `fit`, zoomed to fit the sketch for the picture only, the user's view left as it is |
+| `fingerprint` | `{"hash"}`: of the sketch as it would be saved, its numbers to within 1e-9, and without where dimensions' labels are, which a new one's are placed by the view's zoom; the same for the same sketch, and for what's loaded from a `snapshot` of it |
+
+An item is the short form: `{"h", "kind", "type", "desc", "group"}`.
+
+### Changing
+
+Each change can be undone in SolveSpace, as a change of the user's can.
+Changes are refused while a dialog is up or something is being dragged.
+
+| verb | does |
+|---|---|
+| `select <h> ...` | selects these, and nothing else |
+| `select-add <h> ...` | selects these too |
+| `unselect <h> ...` | unselects these |
+| `clear-selection` | selects nothing |
+| `command <name>` | as if the menu command were chosen, on what's selected: `command distance-diameter` with two points selected dimensions them. Commands that would open a file dialog, or quit, are refused. |
+| `set <c:h> <value>` | types the value into the dimension, as the user would: in the units shown, an expression, `+=2` or `-=2` |
+| `move <e:h> <x> <y> <z>` | drags the point to there (mm), as the mouse would, solving as it goes |
+| `activate <g:h>` | makes the group the active one |
+| `undo`, `redo` | as Edit → Undo and Redo |
+| `batch-begin`, `batch-end` | what's done between them is undone in one step |
+| `snapshot <path>` | `{"path", "hash"}`: the sketch saved as a copy there; what's open, and whether it's saved, are left as they were |
+| `save` | headless only: saved over the file it loaded |
+| `quit` | headless only: stops it |
+
+### The Property Browser and the motion window, as the user clicks them
+
+`<window>` is `property` (the Property Browser) or `motion` (the motion
+window). `textwindow [<window>]` (property if none is given) answers
+
+    {"window": "property", "rows": ["...", ...],
+     "links": [{"row": 3, "col": 6, "text": "edit", "n": 2}, ...],
+     "edit": null}
+
+with every link on the screen: its row and column, its text, and `n`, which of
+the links with that text it is, from the top, counting from 1. `edit`, while
+an edit box is open in that window, is `{"row", "col", "value"}`, `value`
+being what it was opened with.
+
+| verb | does |
+|---|---|
+| `click <window> <text> [<n>]` | clicks the link with that text (the `n`th, if there are several); answers `{"clicked": {"text", "n", "row", "col"}, "textwindow": ...}`, the window as it is afterwards |
+| `click <window> @<row>:<col>` | clicks what's there, answered the same |
+| `type <window> <text>` | types the text into the window's open edit box, and presses Enter; or, as `type sketch <value>`, into the box on the sketch for a dimension's value, which opens as one's made (if *edit newly added dimensions* is on) or double-clicked: `state`, `command` and the mouse's answers say which, as `"editing": "c:2"` |
+| `answer-next yes\|no\|ok\|cancel` | the dialogs that would wait for the user during the next request are answered so, where they can be |
+| `home` | as the user would start: nothing selected, nothing pending, the Property Browser at its home screen, and the motion window on its first tab |
+
+A dialog that would wait for the user during any request, as a link's asking
+whether to go on, isn't shown: it's answered as `answer-next` said, or
+otherwise cancelled (or answered no, or ok, whichever it has), and its text is
+added to `messages`, as `dialog: <text> -> <answer>`. A file dialog is always
+cancelled.
+
+### The mouse and the keys, over the sketch
+
+Points are in mm, in the sketch; each is put where it's drawn in the view, as
+it is now, and the mouse is moved, pressed and let go there, as the user's
+would be, so that what's under it is what's picked, and a point that's drawn
+lands where it was given, if that's in the workplane.
+
+| verb | does |
+|---|---|
+| `mouse move <x> <y> <z>` | moves the mouse there, without a button: what's under it is hovered |
+| `mouse click <x> <y> <z> [shift] [ctrl]` | moves it there and clicks: selects what's there, or, with a tool from the menus (`command line-segment`), puts a point there |
+| `mouse double-click <x> <y> <z>` | as a double click, which edits a dimension that's there |
+| `mouse drag <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | presses at the first, moves to the second in `n` steps (20), and lets go: drags what's there, as the user would, with what holds it, as pins and prods, holding it |
+| `key <key>` | as a key pressed in the sketch's window: `esc`, `del`, `enter`, `tab`, `backspace`, `f1` to `f12`, or a character, with `ctrl+` and `shift+` before it, as `ctrl+z` |
+
+Each answers `{"pos": [x, y, z], "hover": item or null, "pending": n,
+"editing": ..., "selected": [item ...]}`, `pos` being where the mouse is, in
+the sketch, and `pending` what the mouse is doing, as in `state`. The right
+button isn't offered: it opens a menu that waits for the user.
+
+A point that's beyond the window's edge, or under the toolbar, where the
+user's mouse couldn't press it, is pressed with the view panned, for as long
+as that takes, so that it's in the middle; and a drag too long for the window
+is done zoomed out, till it fits, which picks what's under the first point
+from a little further round it. The view's then put back. Where the window
+remembers the mouse was is kept where it was in the sketch, as the view's
+changed, since a point being drawn moves as far as the mouse does, from there.
+
+A click on a link, or any mouse action, first closes an edit box that's open,
+as Esc would, rather than doing only that, as the user's click would; and
+with the box on the sketch open, `key esc` closes it, and other keys are
+refused, since they'd be typed into it.
+
+## Doing it to a copy first
+
+`slvs-ctl sandbox new <name>` saves a snapshot of the SolveSpace the user has
+open, and starts `solvespace-cli serve` on it. What's sent to the sandbox
+(`slvs-ctl --sandbox <name> ...`) changes only the copy, and each change is
+recorded. `slvs-ctl sandbox apply <name>` then does the same, in order, to the
+one the user has open, as one step they can undo; but only if what they have
+open is still what was copied (by `fingerprint`), since the handles in what was
+recorded mean what they meant in the copy. Both start as `home` has them, so
+that a click on a link, which is recorded by its text and `n`, finds the same
+link in each: a sandbox is sent `home` when it's made, and the one the user has
+open is sent `home` before what was recorded is done to it. The mouse's points
+are in the sketch, not the window, so that they land on the same things,
+though the views differ; but what's picked within a few pixels of a point
+depends on how far the view is zoomed, so give points on what's meant.

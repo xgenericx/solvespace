@@ -1,0 +1,113 @@
+# SolveSpace bridge clients
+
+Python (3; tested on 3.11; standard library only) clients for the SolveSpace bridge, which
+lets a tool on this computer see and change a running SolveSpace: what's open,
+what's selected, dimensions, points, menu commands, screenshots. The protocol
+is in `developer_docs/bridge-protocol.md`.
+
+| file | what |
+|---|---|
+| `slvs_bridge.py` | the client library: discovery, `connect()`, `Connection.call()`, sandboxes |
+| `slvs_ctl.py` | a command line: one request, JSON out |
+| `slvs_mcp.py` | an MCP server (stdio), so Claude Code can use it |
+| `test_bridge.py` | tests, against a fake server: `python -m unittest test_bridge` |
+
+## Turning the bridge on
+
+- In SolveSpace: *Configuration → bridge for other tools*.
+- Without a window: `solvespace-cli serve part.slvs` (this is what sandboxes run).
+
+Each SolveSpace that's listening writes `bridge-<pid>.json` in
+`%LOCALAPPDATA%\SolveSpace\bridge` (Windows), `$XDG_RUNTIME_DIR/solvespace-bridge`
+or `~/.solvespace-bridge`. Set `SLVS_BRIDGE_DIR` to look somewhere else.
+
+## slvs_ctl
+
+    python slvs_ctl.py instances                      # who's listening
+    python slvs_ctl.py state
+    python slvs_ctl.py selection                      # what the user has selected
+    python slvs_ctl.py describe e:30004 c:1f
+    python slvs_ctl.py list constraints g:2 limit 20
+    python slvs_ctl.py select e:30004 e:30007
+    python slvs_ctl.py command distance-diameter
+    python slvs_ctl.py set c:1f 25                    # or "+=2", an expression...
+    python slvs_ctl.py move e:30004 10 20 0
+    python slvs_ctl.py screenshot view.png 1200x900   # relative paths are made absolute
+    python slvs_ctl.py --pid 1234 state               # when several are open
+
+Trying things on a copy first:
+
+    python slvs_ctl.py sandbox new try1               # copy what's open; start a headless serve on it
+    python slvs_ctl.py --sandbox try1 set c:1f 30     # changes only the copy, and is recorded
+    python slvs_ctl.py --sandbox try1 screenshot try1.png
+    python slvs_ctl.py sandbox journal try1           # what's been recorded
+    python slvs_ctl.py sandbox apply try1             # replay onto the user's sketch, one undo step
+    python slvs_ctl.py sandbox apply try1 --force     # even if the user's sketch has changed since
+    python slvs_ctl.py sandbox reset try1             # copy again from what's open now
+    python slvs_ctl.py sandbox close try1
+
+The result goes to stdout as JSON; messages SolveSpace would have shown go to
+stderr; the exit status is 1 on an error. Sandbox state is kept in
+`<bridge dir>/sandboxes/<name>/`.
+
+### Links, edit boxes, the mouse and keys
+
+The Property Browser (`property`) and the motion window (`motion`) can be
+clicked as the user clicks them, and the sketch used with the mouse and keys:
+
+    python slvs_ctl.py textwindow motion              # rows, links {row, col, text, n}, edit
+    python slvs_ctl.py click property edit 2          # the second link reading "edit"
+    python slvs_ctl.py click property @3:6            # whatever is at row 3, column 6
+    python slvs_ctl.py type property 25               # into the open edit box, then Enter
+    python slvs_ctl.py answer-next yes                # for the next request's question
+    python slvs_ctl.py home                           # nothing selected, windows at their first screens
+    python slvs_ctl.py mouse click 10 5 0             # mm in the sketch, not pixels
+    python slvs_ctl.py mouse drag 0 0 0 10 5 0 steps 20 shift
+    python slvs_ctl.py key esc                        # or del, f3, ctrl+z, ...
+
+A question that would wait for the user is cancelled (or answered no, or ok)
+and reported among the messages as `dialog: <text> -> <answer>`, unless
+`answer-next` came just before. The right mouse button isn't offered.
+
+In a sandbox these are recorded and replayed too. A click is recorded by the
+link it hit (its text and `n`), however it was sent, and both the sandbox and
+the user's SolveSpace are sent `home` first (when the sandbox is made, and
+before apply), so the same link is found in each. Drawing a line in a sandbox,
+then putting it in the user's sketch:
+
+    python slvs_ctl.py sandbox new draw
+    python slvs_ctl.py --sandbox draw command line-segment
+    python slvs_ctl.py --sandbox draw mouse click 0 0 0
+    python slvs_ctl.py --sandbox draw mouse click 40 20 0
+    python slvs_ctl.py --sandbox draw key esc         # end the chain
+    python slvs_ctl.py --sandbox draw screenshot draw.png fit
+    python slvs_ctl.py sandbox apply draw             # one step Undo takes back
+
+If the user's SolveSpace is older and doesn't know `home`, apply goes on
+without it and says so in `warnings`.
+
+## Claude Code (MCP)
+
+Register the server (use the full paths of your Python and of this folder):
+
+    claude mcp add solvespace -- <path to python> <path to>/tools/bridge/slvs_mcp.py
+
+or, for one project, a `.mcp.json` at its root:
+
+```json
+{
+  "mcpServers": {
+    "solvespace": {
+      "command": "<path to python>",
+      "args": ["<path to>/tools/bridge/slvs_mcp.py"]
+    }
+  }
+}
+```
+
+The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
+`solvespace_screenshot`, `solvespace_set_dimension`, `solvespace_click_link`,
+`solvespace_type`, `solvespace_mouse`, `solvespace_key`, `solvespace_sandbox_new`, and
+so on (`tools/list` has them all, with descriptions). Each takes an optional
+`target`: `"live"` (the default; the SolveSpace the user has open), a sandbox
+name, or `"pid:<n>"`. The server logs to stderr only.

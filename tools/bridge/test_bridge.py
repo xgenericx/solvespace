@@ -1,0 +1,1022 @@
+"""Tests for slvs_bridge, slvs_ctl and slvs_mcp, against a fake bridge server.
+
+    python -m unittest test_bridge        (from tools/bridge)
+
+Run as `python test_bridge.py serve <file> --port 0 --idle-exit <min>` this
+file is instead a fake headless `solvespace-cli serve`, which the sandbox
+tests spawn in place of the real one.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+import queue
+import secrets
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zlib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import slvs_bridge as sb  # noqa: E402
+import slvs_ctl  # noqa: E402
+
+THIS_FILE = str(Path(__file__).resolve())
+
+
+# ---------------------------------------------------------------------------
+# The fake server
+
+def fake_split(text: str) -> list[str]:
+    """The server's reading of a request's words (written apart from the client's quoting)."""
+    words, i, n = [], 0, len(text)
+    while i < n:
+        if text[i] == " ":
+            i += 1
+        elif text[i] == '"':
+            i += 1
+            buf = []
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            if i >= n:
+                raise ValueError("unterminated quote")
+            i += 1
+            words.append("".join(buf))
+        else:
+            j = i
+            while j < n and text[j] != " ":
+                j += 1
+            words.append(text[i:j])
+            i = j
+    return words
+
+
+def tiny_png() -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+            chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b""))
+
+
+def new_sketch() -> dict:
+    return {"dims": {"c:1": 10.0, "c:2": 5.0}, "points": {"e:30004": [0.0, 0.0, 0.0]},
+            "active": "g:2"}
+
+
+def sketch_hash(sketch: dict) -> str:
+    return hashlib.sha256(json.dumps(sketch, sort_keys=True).encode()).hexdigest()
+
+
+class FakeFail(Exception):
+    def __init__(self, error: str, messages=()):
+        super().__init__(error)
+        self.messages = list(messages)
+
+
+class FakeBridge:
+    """A bridge server with a tiny in-memory sketch: a few dimensions and a point."""
+
+    def __init__(self, bdir: Path | None, *, token: str = "tok-live", headless: bool = False,
+                 file: str = "", sketch: dict | None = None, pid: int | None = None,
+                 discovery: bool = True, cli: str = "fake-cli", old: bool = False):
+        self.token, self.headless, self.file = token, headless, file
+        self.old = old  # an older server: no `home`
+        self.sketch = sketch if sketch is not None else new_sketch()
+        self.selection: list[str] = []
+        self.undo_stack: list[str] = []
+        self.redo_stack: list[str] = []
+        self.received: list[list[str]] = []
+        self.raw: list[str] = []  # each request line as it came, without its id
+        self.edit: dict | None = None  # the open edit box, in the property window
+        self.edit_target: str | None = None
+        self.tool: str | None = None  # a pending drawing tool
+        self.chain: list[list[float]] = []
+        self.answer: str | None = None  # from answer-next, for the next request
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.last_activity = time.monotonic()
+        self.pid = pid or os.getpid()
+        self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(8)
+        self.srv.settimeout(0.1)
+        self.port = self.srv.getsockname()[1]
+        self.discovery_path = None
+        if discovery and bdir is not None:
+            self.discovery_path = Path(bdir) / ("bridge-%d.json" % self.pid)
+            info = {"pid": self.pid, "port": self.port, "token": token, "headless": headless,
+                    "file": file, "exe": "fake-exe", "cli": cli, "version": "fake"}
+            tmp = self.discovery_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(info), encoding="utf-8")
+            os.replace(tmp, self.discovery_path)
+        self.thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stop_event.set()
+        self.thread.join(2)
+        try:
+            self.srv.close()
+        except OSError:
+            pass
+        if self.discovery_path is not None:
+            try:
+                self.discovery_path.unlink()
+            except OSError:
+                pass
+
+    def _accept_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = self.srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            conn.settimeout(None)
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        def send(obj):
+            conn.sendall(json.dumps(obj).encode("utf-8") + b"\n")
+        with conn:
+            f = conn.makefile("rb")
+            first = f.readline().decode("utf-8").rstrip("\r\n").split(" ")
+            if len(first) != 2 or first[0] != "hello" or first[1] != self.token:
+                send({"id": 0, "ok": False, "error": "say hello with the right token first",
+                      "messages": []})
+                return
+            send({"id": 0, "ok": True, "messages": [],
+                  "result": {"version": "fake", "pid": self.pid, "headless": self.headless,
+                             "file": self.file}})
+            for raw in f:
+                if self.stop_event.is_set():
+                    return
+                line = raw.decode("utf-8").rstrip("\r\n")
+                rid, _, rest = line.partition(" ")
+                words = fake_split(rest)
+                verb, args = words[0], words[1:]
+                with self.lock:
+                    self.last_activity = time.monotonic()
+                    self.received.append([verb] + args)
+                    self.raw.append(rest)
+                    try:
+                        result, msgs = self.do(verb, args)
+                        answer = {"id": int(rid), "ok": True, "result": result, "messages": msgs}
+                    except FakeFail as e:
+                        answer = {"id": int(rid), "ok": False, "error": str(e),
+                                  "messages": e.messages}
+                if verb == "stray":
+                    send({"id": int(rid) + 1000, "ok": True, "result": "not yours", "messages": []})
+                send(answer)
+                if verb == "quit" and answer["ok"]:
+                    self.stop_event.set()
+                    return
+
+    # --- verbs ---
+
+    def _known(self, h: str) -> None:
+        if h not in self.sketch["dims"] and h not in self.sketch["points"] and h not in ("g:1", "g:2"):
+            raise FakeFail("there's nothing called %s" % h)
+
+    def _item(self, h: str) -> dict:
+        kind = {"c": "constraint", "e": "entity", "g": "group"}[h[0]]
+        return {"h": h, "kind": kind, "type": "fake", "desc": h, "group": "g:2"}
+
+    def _push_undo(self) -> None:
+        self.undo_stack.append(json.dumps(self.sketch))
+        self.redo_stack.clear()
+
+    # The property window: a dimension's "edit" link per dimension, then
+    # "teach pose" (a change) and "delete" (a change that asks first).
+    def _links(self, window: str) -> tuple[list[str], list[dict]]:
+        if window == "motion":
+            return ["motion: [tab1] [tab2]"], [{"row": 0, "col": 8, "text": "tab1", "n": 1},
+                                               {"row": 0, "col": 15, "text": "tab2", "n": 1}]
+        rows, links = ["fake text window"], []
+        for i, (c, v) in enumerate(sorted(self.sketch["dims"].items()), 1):
+            rows.append("%s %g [edit]" % (c, v))
+            links.append({"row": i, "col": 9, "text": "edit", "n": i})
+        rows.append("[teach pose] [delete]")
+        links += [{"row": len(rows) - 1, "col": 1, "text": "teach pose", "n": 1},
+                  {"row": len(rows) - 1, "col": 14, "text": "delete", "n": 1}]
+        return rows, links
+
+    def _textwindow(self, window: str) -> dict:
+        rows, links = self._links(window)
+        return {"window": window, "rows": rows, "links": links,
+                "edit": self.edit if window == "property" else None}
+
+    def _mouse_answer(self, pos) -> dict:
+        return {"pos": pos, "hover": None, "pending": 1 if self.tool else 0,
+                "selected": [self._item(h) for h in self.selection]}
+
+    def do(self, verb: str, args: list[str]):
+        s = self.sketch
+        answer = None
+        if verb != "answer-next":
+            answer, self.answer = self.answer, None  # used up by this request
+        if verb == "ping":
+            return "pong", []
+        if verb == "echo":
+            return args, []
+        if verb == "stray":
+            return "yours", []
+        if verb == "state":
+            return {"file": self.file, "unsaved": bool(self.undo_stack), "active_group": s["active"],
+                    "constraints": len(s["dims"]), "undo": len(self.undo_stack),
+                    "redo": len(self.redo_stack), "dialog": False}, []
+        if verb == "selection":
+            return {"selected": [self._item(h) for h in self.selection], "hover": None}, []
+        if verb in ("select", "select-add", "unselect"):
+            for h in args:
+                self._known(h)
+            if verb == "select":
+                self.selection = list(args)
+            elif verb == "select-add":
+                self.selection += [h for h in args if h not in self.selection]
+            else:
+                self.selection = [h for h in self.selection if h not in args]
+            return None, []
+        if verb == "clear-selection":
+            self.selection = []
+            return None, []
+        if verb == "describe":
+            for h in args:
+                self._known(h)
+            return [dict(self._item(h), value=s["dims"].get(h)) for h in args], []
+        if verb == "groups":
+            return [self._item("g:1"), self._item("g:2")], []
+        if verb == "list":
+            return [self._item(h) for h in s["dims"]], []
+        if verb == "received":
+            return copy.deepcopy(self.received), []
+        if verb == "textwindow":
+            return self._textwindow(args[0] if args else "property"), []
+        if verb == "home":
+            if self.old:
+                raise FakeFail("there's no verb home")
+            self.selection, self.edit, self.tool, self.chain = [], None, None, []
+            return None, []
+        if verb == "answer-next":
+            if args[0] not in ("yes", "no", "ok", "cancel"):
+                raise FakeFail("answer yes, no, ok or cancel")
+            self.answer = args[0]
+            return None, []
+        if verb == "click":
+            window = args[0]
+            rows, links = self._links(window)
+            if args[1].startswith("@"):
+                r, c = (int(v) for v in args[1][1:].split(":"))
+                hit = [l for l in links if l["row"] == r and l["col"] <= c < l["col"] + len(l["text"])]
+            else:
+                n = int(args[2]) if len(args) > 2 else 1
+                hit = [l for l in links if l["text"] == args[1] and l["n"] == n]
+            if not hit:
+                raise FakeFail("there's no link like that in the %s window" % window)
+            link, msgs = hit[0], []
+            if link["text"] == "edit":
+                target = sorted(s["dims"])[link["n"] - 1]
+                self.edit = {"row": link["row"], "col": link["col"], "value": "%g" % s["dims"][target]}
+                self.edit_target = target
+            elif link["text"] == "teach pose":
+                self._push_undo()
+                s["poses"] = s.get("poses", 0) + 1
+            elif link["text"] == "delete":
+                if answer == "yes":
+                    self._push_undo()
+                    s["dims"].pop(sorted(s["dims"])[-1])
+                    msgs.append("dialog: Delete it? -> yes")
+                else:
+                    msgs.append("dialog: Delete it? -> cancel")
+            return {"clicked": dict(link), "textwindow": self._textwindow(window)}, msgs
+        if verb == "type":
+            if args[0] != "property" or self.edit is None:
+                raise FakeFail("there's no edit box open in the %s window" % args[0])
+            try:
+                value = float(args[1])
+            except ValueError:
+                raise FakeFail("can't read %r" % args[1])
+            self._push_undo()
+            s["dims"][self.edit_target] = value
+            self.edit = self.edit_target = None
+            return None, []
+        if verb == "mouse":
+            action, nums = args[0], [float(v) for v in args[1:7] if v not in ("steps", "shift", "ctrl")]
+            pos = nums[3:6] if action == "drag" else nums[0:3]
+            if action == "click" and self.tool == "line":
+                self.chain.append(pos)
+                if len(self.chain) >= 2:
+                    self._push_undo()
+                    s.setdefault("lines", []).append(self.chain[-2:])
+            return self._mouse_answer(pos), []
+        if verb == "key":
+            if args[0] == "esc":
+                self.tool, self.chain = None, []
+            return self._mouse_answer([0.0, 0.0, 0.0]), []
+        if verb == "commands":
+            return [{"name": "distance-diameter", "label": "Distance / Diameter",
+                     "menu": "Constrain"}], []
+        if verb == "command":
+            if args[0] == "line-segment":
+                self.tool, self.chain = "line", []
+                return None, []
+            if args[0] == "fail":
+                raise FakeFail("Bad selection for this command.",
+                               ["Bad selection for this command.", "Select two points."])
+            if args[0] == "warn":
+                return None, ["a note from SolveSpace"]
+            return None, []
+        if verb == "set":
+            c, value = args
+            if c not in s["dims"]:
+                raise FakeFail("there's no constraint %s" % c, ["Can't find %s." % c])
+            try:
+                if value[:2] in ("+=", "-="):
+                    new = s["dims"][c] + float(value[2:]) * (1 if value[0] == "+" else -1)
+                else:
+                    new = float(value)
+            except ValueError:
+                raise FakeFail("can't read %r" % value)
+            self._push_undo()
+            s["dims"][c] = new
+            return None, []
+        if verb == "move":
+            e = args[0]
+            if e not in s["points"]:
+                raise FakeFail("there's no point %s" % e)
+            self._push_undo()
+            s["points"][e] = [float(v) for v in args[1:4]]
+            return None, []
+        if verb == "activate":
+            if args[0] not in ("g:1", "g:2"):
+                raise FakeFail("no group %s" % args[0])
+            self._push_undo()
+            s["active"] = args[0]
+            return None, []
+        if verb == "undo":
+            if not self.undo_stack:
+                raise FakeFail("nothing to undo")
+            self.redo_stack.append(json.dumps(s))
+            self.sketch = json.loads(self.undo_stack.pop())
+            return None, []
+        if verb == "redo":
+            if not self.redo_stack:
+                raise FakeFail("nothing to redo")
+            self.undo_stack.append(json.dumps(s))
+            self.sketch = json.loads(self.redo_stack.pop())
+            return None, []
+        if verb in ("batch-begin", "batch-end"):
+            return None, []
+        if verb == "fingerprint":
+            return {"hash": sketch_hash(s)}, []
+        if verb == "snapshot":
+            Path(args[0]).write_text(json.dumps(s), encoding="utf-8")
+            return {"path": args[0], "hash": sketch_hash(s)}, []
+        if verb == "screenshot":
+            Path(args[0]).write_bytes(tiny_png())
+            return {"path": args[0]}, []
+        if verb in ("save", "quit"):
+            if not self.headless:
+                raise FakeFail("%s is only for a headless SolveSpace" % verb)
+            if verb == "save":
+                Path(self.file).write_text(json.dumps(s), encoding="utf-8")
+            return None, []
+        raise FakeFail("no verb %s" % verb)
+
+
+def fake_serve_main(argv: list[str]) -> int:
+    """`serve <file> --port 0 --idle-exit <minutes>`, as solvespace-cli would."""
+    file = argv[0]
+    idle_minutes = float(argv[argv.index("--idle-exit") + 1])
+    sketch = json.loads(Path(file).read_text(encoding="utf-8"))
+    fb = FakeBridge(sb.bridge_dir(), token=secrets.token_hex(8), headless=True, file=file,
+                    sketch=sketch)
+    print("fake serve listening on", fb.port, flush=True)
+    hard_stop = time.monotonic() + 120  # never outlive a test run by much
+    while not fb.stop_event.wait(0.1):
+        now = time.monotonic()
+        if now > hard_stop or now - fb.last_activity > idle_minutes * 60:
+            break
+    fb.close()
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Tests
+
+class BridgeTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="slvs-bridge-test-")
+        self.tmp = Path(self._tmp.name)
+        self.bdir = self.tmp / "bridge"
+        self.bdir.mkdir()
+        self._old_env = os.environ.get("SLVS_BRIDGE_DIR")
+        os.environ["SLVS_BRIDGE_DIR"] = str(self.bdir)
+        self.fakes: list[FakeBridge] = []
+        self.spawned: list[int] = []
+
+    def tearDown(self) -> None:
+        for fb in self.fakes:
+            fb.close()
+        for pid in self.spawned:
+            if pid != os.getpid() and sb.pid_alive(pid):
+                os.kill(pid, signal.SIGTERM)
+        if self._old_env is None:
+            os.environ.pop("SLVS_BRIDGE_DIR", None)
+        else:
+            os.environ["SLVS_BRIDGE_DIR"] = self._old_env
+        self._tmp.cleanup()
+
+    def fake(self, **kw) -> FakeBridge:
+        fb = FakeBridge(self.bdir, **kw)
+        self.fakes.append(fb)
+        return fb
+
+    def inproc_sandbox(self, name: str, live: FakeBridge) -> FakeBridge:
+        """A sandbox whose 'serve' is a fake in this process, with a copy of live's sketch."""
+        box = self.fake(token="tok-" + name, headless=True, discovery=False,
+                        sketch=copy.deepcopy(live.sketch))
+        sb._save_sandbox({"name": name, "pid": os.getpid(), "port": box.port,
+                          "token": box.token, "base_hash": sketch_hash(live.sketch),
+                          "live_pid": live.pid, "file": str(self.tmp / "copy.slvs"),
+                          "journal": []})
+        return box
+
+
+class TestQuoting(BridgeTestCase):
+    TRICKY = ["plain", "", "two words", 'say "hi"', "back\\slash", 'both \\" mixed',
+              r"C:\Users\e191859\OneDrive - Applied Materials\x.slvs", "trailing\\",
+              "+=2", "-=2", "e:30004", "tab\there", "\u00e9l\u00e8ve 3\u00b0"]
+
+    def test_exact_forms(self):
+        self.assertEqual(sb.quote_arg("abc"), "abc")
+        self.assertEqual(sb.quote_arg(""), '""')
+        self.assertEqual(sb.quote_arg("a b"), '"a b"')
+        self.assertEqual(sb.quote_arg('say "hi"'), r'"say \"hi\""')
+        self.assertEqual(sb.quote_arg("C:\\x"), r'"C:\\x"')
+        self.assertEqual(sb.quote_arg(1.5), "1.5")
+        self.assertEqual(sb.quote_arg(2.0), "2")
+        self.assertEqual(sb.quote_arg(-0.0), "0")
+        self.assertEqual(sb.format_request(3, "set", ["c:1", "+=2"]), "3 set c:1 +=2")
+        with self.assertRaises(ValueError):
+            sb.quote_arg("two\nlines")
+
+    def test_round_trip_parse(self):
+        line = sb.format_request(9, "echo", self.TRICKY)
+        rid, _, rest = line.partition(" ")
+        self.assertEqual(rid, "9")
+        self.assertEqual(fake_split(rest), ["echo"] + self.TRICKY)
+
+    def test_round_trip_over_the_wire(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as c:
+            self.assertEqual(c.call("echo", *self.TRICKY), self.TRICKY)
+
+
+class TestConnection(BridgeTestCase):
+    def test_hello(self):
+        fb = self.fake(file="C:\\x\\part.slvs")
+        with sb.Connection(fb.port, fb.token) as c:
+            self.assertEqual(c.hello["pid"], os.getpid())
+            self.assertEqual(c.hello["file"], "C:\\x\\part.slvs")
+            self.assertEqual(c.call("ping"), "pong")
+
+    def test_handshake_failure(self):
+        fb = self.fake()
+        with self.assertRaises(sb.BridgeError) as cm:
+            sb.Connection(fb.port, "wrong-token")
+        self.assertIn("token", cm.exception.error)
+
+    def test_nobody_listening(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        with self.assertRaises(sb.BridgeError):
+            sb.Connection(port, "x", timeout=2)
+
+    def test_error_with_messages(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as c:
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call("command", "fail")
+            self.assertEqual(cm.exception.error, "Bad selection for this command.")
+            self.assertEqual(cm.exception.messages,
+                             ["Bad selection for this command.", "Select two points."])
+            # The connection is still good afterwards, and messages of a
+            # successful answer are kept too.
+            c.call("command", "warn")
+            self.assertEqual(c.last_messages, ["a note from SolveSpace"])
+            c.call("ping")
+            self.assertEqual(c.last_messages, [])
+
+    def test_answers_matched_by_id(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as c:
+            self.assertEqual(c.call("stray"), "yours")
+            self.assertEqual(c.call("ping"), "pong")
+
+
+class TestDiscovery(BridgeTestCase):
+    def test_stale_files_skipped_and_deleted(self):
+        fb = self.fake()
+        dead = 0x7FFFFFF0  # no such process
+        stale = self.bdir / ("bridge-%d.json" % dead)
+        stale.write_text(json.dumps({"pid": dead, "port": 1, "token": "t", "headless": False}))
+        garbage = self.bdir / "bridge-12.json"
+        garbage.write_text("{half written")
+        found = sb.list_instances()
+        self.assertEqual([i["pid"] for i in found], [fb.pid])
+        self.assertFalse(stale.exists())
+        self.assertTrue(garbage.exists())  # unreadable ones are left alone
+
+    def test_pid_alive(self):
+        self.assertTrue(sb.pid_alive(os.getpid()))
+        self.assertFalse(sb.pid_alive(0x7FFFFFF0))
+        self.assertFalse(sb.pid_alive(-1))
+        self.assertFalse(sb.pid_alive(None))
+
+    def test_live_target(self):
+        with self.assertRaises(sb.BridgeError) as cm:
+            sb.connect()
+        self.assertIn("no SolveSpace", cm.exception.error)
+        a = self.fake(token="tok-a")
+        # A headless one doesn't count as live.
+        self.fake(token="tok-h", headless=True, pid=os.getppid())
+        with sb.connect() as c:
+            self.assertEqual(c.hello["pid"], a.pid)
+
+    def test_live_target_ambiguous(self):
+        self.fake(token="tok-a", file="a.slvs")
+        b = self.fake(token="tok-b", file="b.slvs", pid=os.getppid())
+        with self.assertRaises(sb.BridgeError) as cm:
+            sb.connect("live")
+        msg = cm.exception.error
+        self.assertIn("pid %d" % os.getpid(), msg)
+        self.assertIn("pid %d" % os.getppid(), msg)
+        with sb.connect(pid=os.getppid()) as c:
+            self.assertEqual(c.hello["file"], "b.slvs")
+        with sb.connect("pid:%d" % b.pid) as c:
+            self.assertEqual(c.hello["file"], "b.slvs")
+        with self.assertRaises(sb.BridgeError):
+            sb.connect(pid=0x7FFFFFF0)
+
+
+class TestSandbox(BridgeTestCase):
+    def test_journal_records_successful_changes_only(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            self.assertIsInstance(c, sb.SandboxConnection)
+            c.call("select", "e:30004")
+            c.call("fingerprint")
+            c.call("set", "c:1", "20")
+            c.call("move", "e:30004", 1.5, 2.0, -3.25)
+            c.call("batch-begin")
+            c.call("batch-end")
+            with self.assertRaises(sb.BridgeError):
+                c.call("set", "c:99", "1")
+            c.call("state")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["select", "e:30004"], ["set", "c:1", "20"],
+                          ["move", "e:30004", "1.5", "2", "-3.25"]])
+        self.assertEqual(live.received, [])  # nothing reached the live one
+
+    def test_apply(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+            c.call("move", "e:30004", 1, 2, 3)
+        out = sb.sandbox_apply("sb1")
+        self.assertEqual(out["applied"], 2)
+        self.assertTrue(out["match"])
+        self.assertFalse(out["forced"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
+        self.assertEqual(live.sketch["points"]["e:30004"], [1.0, 2.0, 3.0])
+        verbs = [r[0] for r in live.received]
+        self.assertEqual(verbs, ["fingerprint", "home", "batch-begin", "set", "move",
+                                 "batch-end", "fingerprint"])
+        self.assertNotIn("warnings", out)
+        rec = sb.load_sandbox("sb1")
+        self.assertEqual(rec["journal"], [])
+        self.assertEqual(rec["base_hash"], sketch_hash(live.sketch))
+        self.assertEqual(rec["base_hash"], sketch_hash(box.sketch))
+        # And it can be done again from there.
+        with sb.connect("sb1") as c:
+            c.call("set", "c:2", "+=1")
+        self.assertTrue(sb.sandbox_apply("sb1")["match"])
+        self.assertEqual(live.sketch["dims"]["c:2"], 6.0)
+
+    def test_apply_refused_when_live_changed(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        with sb.connect("live") as c:
+            c.call("set", "c:2", "99")  # the user changes the sketch meanwhile
+        live.received.clear()
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("sb1")
+        self.assertIn("changed since", cm.exception.error)
+        self.assertEqual([r[0] for r in live.received], ["fingerprint"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
+        self.assertEqual(len(sb.load_sandbox("sb1")["journal"]), 1)
+
+    def test_apply_forced(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        with sb.connect("live") as c:
+            c.call("set", "c:2", "99")
+        out = sb.sandbox_apply("sb1", force=True)
+        self.assertTrue(out["forced"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
+        self.assertFalse(out["match"])  # live has c:2 = 99, the sandbox doesn't
+        self.assertIn("note", out)
+
+    def test_batch_end_sent_when_a_step_fails(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        rec = sb.load_sandbox("sb1")
+        rec["journal"] = [["set", "c:1", "20"], ["set", "c:99", "1"], ["set", "c:2", "7"]]
+        sb._save_sandbox(rec)
+        with self.assertRaises(sb.ApplyError) as cm:
+            sb.sandbox_apply("sb1")
+        e = cm.exception
+        self.assertEqual((e.step, e.applied, e.request), (2, 1, ["set", "c:99", "1"]))
+        self.assertIn("step 2 of 3", e.error)
+        self.assertIn("Can't find c:99.", e.messages)
+        self.assertEqual([r[0] for r in live.received],
+                         ["fingerprint", "home", "batch-begin", "set", "set", "batch-end"])
+        self.assertEqual(live.sketch["dims"]["c:2"], 5.0)
+        self.assertEqual(len(sb.load_sandbox("sb1")["journal"]), 3)  # kept
+
+    def test_spawned_sandbox_lifecycle(self):
+        live = self.fake(file=str(self.tmp / "my part.slvs"))
+        out = sb.sandbox_new("spawned", serve_prefix=[sys.executable, THIS_FILE], wait=20)
+        pid = out["pid"]
+        self.spawned.append(pid)
+        self.assertNotEqual(pid, os.getpid())
+        self.assertTrue(sb.pid_alive(pid))
+        self.assertTrue(out["matches_live"])
+        self.assertNotIn("token", out)
+        self.assertNotIn("warnings", out)
+        with sb._connect_sandbox("spawned", journal=False) as c:
+            # Sent home as soon as it was up, before the fingerprint; not journaled.
+            self.assertEqual([r[0] for r in c.call("received")],
+                             ["home", "fingerprint", "received"])
+        self.assertEqual(sb.load_sandbox("spawned")["journal"], [])
+        rec = sb.load_sandbox("spawned")
+        self.assertEqual(Path(rec["file"]).name, "my part.slvs")
+        self.assertEqual(rec["live_pid"], live.pid)
+        self.assertEqual(rec["base_hash"], sketch_hash(live.sketch))
+        # It's headless, so it doesn't make "live" ambiguous.
+        with sb.connect() as c:
+            self.assertEqual(c.hello["pid"], live.pid)
+        self.assertEqual([s["name"] for s in sb.sandbox_list()], ["spawned"])
+        with self.assertRaises(sb.SandboxError):
+            sb.sandbox_new("spawned", serve_prefix=[sys.executable, THIS_FILE])
+
+        with sb.connect("spawned") as c:
+            c.call("set", "c:1", "33")
+            self.assertTrue(c.hello["headless"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
+        applied = sb.sandbox_apply("spawned")
+        self.assertTrue(applied["match"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 33.0)
+
+        closed = sb.sandbox_close("spawned")
+        self.assertTrue(closed["was_running"])
+        self.assertTrue(closed["removed"])
+        self.assertFalse(sb.pid_alive(pid))
+        self.assertFalse((sb.sandboxes_dir() / "spawned").exists())
+        self.assertEqual(sb.sandbox_list(), [])
+        with self.assertRaises(sb.SandboxError):
+            sb.connect("spawned")
+
+    def test_positional_click_journaled_by_label(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            r = c.call("click", "property", "@2:10")  # the second "edit" link, by position
+            self.assertEqual(r["clicked"], {"row": 2, "col": 9, "text": "edit", "n": 2})
+            self.assertIsNotNone(r["textwindow"]["edit"])
+            c.call("type", "property", "7")
+            c.call("textwindow", "property")  # only looks: not recorded
+            c.call("click", "motion", "tab2")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["click", "property", "edit", "2"], ["type", "property", "7"],
+                          ["click", "motion", "tab2", "1"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["dims"]["c:2"], 7.0)
+        self.assertEqual(live.raw[1:5], ["home", "batch-begin", "click property edit 2",
+                                         "type property 7"])
+
+    def test_answer_next_kept_next_to_its_request(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("answer-next", "yes")
+            with self.assertRaises(sb.BridgeError):
+                c.call("click", "property", "no such link")
+            # Used up by the click that failed, so not kept for the next one.
+            self.assertEqual(sb.sandbox_journal("sb1")["journal"], [])
+            c.call("answer-next", "yes")
+            c.call("click", "property", "delete")
+            self.assertIn("dialog: Delete it? -> yes", c.last_messages)
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["answer-next", "yes"], ["click", "property", "delete", "1"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertNotIn("c:2", live.sketch["dims"])
+        self.assertIn("dialog: Delete it? -> yes", out["messages"])
+
+    def test_drawing_a_line_replays(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("command", "line-segment")
+            c.call("mouse", "click", 0.0, 0.0, 0.0)
+            self.assertEqual(c.call("mouse", "click", 10.0, 5.0, 0.0)["pending"], 1)
+            self.assertEqual(c.call("key", "esc")["pending"], 0)
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["command", "line-segment"], ["mouse", "click", "0", "0", "0"],
+                          ["mouse", "click", "10", "5", "0"], ["key", "esc"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["lines"], [[[0.0, 0.0, 0.0], [10.0, 5.0, 0.0]]])
+
+    def test_apply_on_a_server_without_home(self):
+        live = self.fake(old=True)
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertIn("home", out["warnings"][0])
+        self.assertEqual([r[0] for r in live.received],
+                         ["fingerprint", "home", "batch-begin", "set", "batch-end",
+                          "fingerprint"])
+
+    def test_bad_names(self):
+        for bad in ("", "live", "../x", "a b", ".hidden"):
+            with self.assertRaises(sb.SandboxError):
+                sb.load_sandbox(bad)
+
+    def test_close_tolerates_gone(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        box.close()
+        rec = sb.load_sandbox("sb1")
+        rec["pid"] = 0x7FFFFFF0
+        sb._save_sandbox(rec)
+        out = sb.sandbox_close("sb1")
+        self.assertFalse(out["was_running"])
+        self.assertTrue(out["removed"])
+
+
+class TestCtl(BridgeTestCase):
+    def run_ctl(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = slvs_ctl.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_verbs(self):
+        live = self.fake()
+        code, out, err = self.run_ctl("state")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["active_group"], "g:2")
+        code, out, err = self.run_ctl("set", "c:1", "-=2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(live.sketch["dims"]["c:1"], 8.0)
+        code, out, err = self.run_ctl("command", "warn")
+        self.assertEqual((code, err.strip()), (0, "a note from SolveSpace"))
+        code, out, err = self.run_ctl("command", "fail")
+        self.assertEqual(code, 1)
+        self.assertIn("error: Bad selection", err)
+        self.assertIn("Select two points.", err)
+        code, out, err = self.run_ctl("--sandbox", "nope", "ping")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.run_ctl()[0], 2)
+
+    def test_screenshot_path_made_absolute(self):
+        live = self.fake()
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            code, out, err = self.run_ctl("screenshot", "shot.png", "40x30")
+        finally:
+            os.chdir(old)
+        self.assertEqual(code, 0, err)
+        sent = live.received[-1]
+        self.assertEqual(sent[0], "screenshot")
+        self.assertTrue(os.path.isabs(sent[1]))
+        self.assertEqual(sent[2], "40x30")
+        self.assertTrue((self.tmp / "shot.png").read_bytes().startswith(b"\x89PNG"))
+
+    def test_mouse_key_click_pass_through(self):
+        live = self.fake()
+        for argv, line in [
+                (("mouse", "drag", "-1", "0", "0", "2.50", "3", "0", "steps", "5", "shift"),
+                 "mouse drag -1 0 0 2.50 3 0 steps 5 shift"),
+                (("key", "ctrl+z"), "key ctrl+z"),
+                (("click", "property", "@1:9"), "click property @1:9"),
+                (("click", "property", "teach pose"), 'click property "teach pose"'),
+                (("textwindow", "motion"), "textwindow motion")]:
+            code, out, err = self.run_ctl(*argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(live.raw[-1], line)
+        self.assertEqual(json.loads(out)["window"], "motion")
+
+    def test_instances_hide_tokens(self):
+        self.fake()
+        code, out, err = self.run_ctl("instances")
+        self.assertEqual(code, 0)
+        found = json.loads(out)
+        self.assertEqual(len(found), 1)
+        self.assertNotIn("token", found[0])
+
+
+class TestMcp(BridgeTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.proc = subprocess.Popen(
+            [sys.executable, str(HERE / "slvs_mcp.py")], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ))
+        self.lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self.proc.stderr.read, daemon=True).start()  # drain
+        self.next_id = 1
+
+    def tearDown(self) -> None:
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+            self.proc.wait(5)
+        self.proc.stdout.close()
+        self.proc.stderr.close()
+        super().tearDown()
+
+    def _read(self) -> None:
+        for line in self.proc.stdout:
+            self.lines.put(line)
+
+    def send(self, obj) -> None:
+        self.proc.stdin.write(json.dumps(obj).encode("utf-8") + b"\n")
+        self.proc.stdin.flush()
+
+    def request(self, method, params=None) -> dict:
+        rid = self.next_id
+        self.next_id += 1
+        msg = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        self.send(msg)
+        answer = json.loads(self.lines.get(timeout=15))
+        self.assertEqual(answer["id"], rid)
+        return answer
+
+    def tool(self, name, **args) -> dict:
+        answer = self.request("tools/call", {"name": name, "arguments": args})
+        self.assertIn("result", answer, answer)
+        return answer["result"]
+
+    def test_end_to_end(self):
+        live = self.fake()
+        live.selection = ["e:30004"]
+        init = self.request("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                           "clientInfo": {"name": "test", "version": "0"}})
+        self.assertEqual(init["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(init["result"]["capabilities"], {"tools": {}})
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.assertEqual(self.request("ping")["result"], {})
+
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        for name in ("solvespace_state", "solvespace_selection", "solvespace_screenshot",
+                     "solvespace_sandbox_apply", "solvespace_move_point"):
+            self.assertIn(name, tools)
+            self.assertEqual(tools[name]["inputSchema"]["type"], "object")
+        self.assertIn("target", tools["solvespace_state"]["inputSchema"]["properties"])
+
+        state = self.tool("solvespace_state")
+        self.assertFalse(state.get("isError", False))
+        self.assertEqual(json.loads(state["content"][0]["text"])["active_group"], "g:2")
+
+        sel = self.tool("solvespace_selection")
+        self.assertEqual(json.loads(sel["content"][0]["text"])["selected"][0]["h"], "e:30004")
+
+        shot = self.tool("solvespace_screenshot", width=64, height=48)
+        kinds = [c["type"] for c in shot["content"]]
+        self.assertEqual(kinds, ["text", "image"])
+        image = shot["content"][1]
+        self.assertEqual(image["mimeType"], "image/png")
+        self.assertEqual(__import__("base64").b64decode(image["data"]), tiny_png())
+        self.assertEqual(live.received[-1][2], "64x48")
+        self.assertFalse(os.path.exists(live.received[-1][1]))  # temp file removed
+
+        self.tool("solvespace_set_dimension", constraint="c:1", value="12")
+        self.assertEqual(live.sketch["dims"]["c:1"], 12.0)
+
+        bad = self.tool("solvespace_set_dimension", constraint="c:99", value="1")
+        self.assertTrue(bad["isError"])
+        self.assertIn("c:99", bad["content"][0]["text"])
+        self.assertIn("Can't find c:99.", bad["content"][-1]["text"])
+
+        missing = self.tool("solvespace_describe")
+        self.assertTrue(missing["isError"])
+
+        unknown = self.request("no/such/method")
+        self.assertEqual(unknown["error"]["code"], -32601)
+        unknown_tool = self.request("tools/call", {"name": "nope", "arguments": {}})
+        self.assertEqual(unknown_tool["error"]["code"], -32602)
+
+    def test_clicks_mouse_and_keys(self):
+        live = self.fake()
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        for name in ("solvespace_click_link", "solvespace_type", "solvespace_answer_next",
+                     "solvespace_home", "solvespace_mouse", "solvespace_key"):
+            self.assertIn(name, tools)
+            self.assertIn("target", tools[name]["inputSchema"]["properties"])
+        window = tools["solvespace_textwindow"]["inputSchema"]["properties"]["window"]
+        self.assertEqual(window["enum"], ["property", "motion"])
+
+        def ok(name, line, **args):
+            r = self.tool(name, **args)
+            self.assertFalse(r.get("isError", False), r)
+            self.assertEqual(live.raw[-1], line)
+            return json.loads(r["content"][0]["text"])
+
+        tw = ok("solvespace_textwindow", "textwindow")
+        self.assertEqual(tw["links"][0]["text"], "edit")
+        ok("solvespace_textwindow", "textwindow motion", window="motion")
+        ok("solvespace_mouse", "mouse drag 0 0 0 10 5 0 steps 20",
+           action="drag", point=[0, 0, 0], to=[10, 5, 0])
+        ok("solvespace_mouse", "mouse drag 0 0 0 1.25 -2 0 steps 3 shift ctrl",
+           action="drag", point=[0, 0, 0], to=[1.25, -2, 0], steps=3, shift=True, ctrl=True)
+        ok("solvespace_mouse", "mouse double-click 1.5 0 0", action="double_click",
+           point=[1.5, 0, 0])
+        ok("solvespace_mouse", "mouse click 0.000001 0 0 ctrl", action="click",
+           point=[1e-6, 0, 0], ctrl=True)
+        r = ok("solvespace_click_link", "click property @2:9", row=2, col=9)
+        self.assertEqual(r["clicked"]["n"], 2)
+        ok("solvespace_type", "type property 3.5", text="3.5")
+        self.assertEqual(live.sketch["dims"]["c:2"], 3.5)
+        ok("solvespace_click_link", 'click property "teach pose"', text="teach pose")
+        ok("solvespace_click_link", "click motion tab2 1", window="motion", text="tab2", n=1)
+        ok("solvespace_answer_next", "answer-next yes", answer="yes")
+        ok("solvespace_home", "home")
+        ok("solvespace_key", "key esc", key="esc")
+
+        sent = len(live.raw)
+        for name, args in [("solvespace_mouse", {"action": "drag", "point": [0, 0, 0]}),
+                           ("solvespace_mouse", {"action": "move", "point": [0, 0]}),
+                           ("solvespace_mouse", {"action": "move", "point": [0, 0, 0],
+                                                 "shift": True}),
+                           ("solvespace_click_link", {"text": "edit", "row": 1, "col": 9}),
+                           ("solvespace_click_link", {}),
+                           ("solvespace_answer_next", {"answer": "maybe"}),
+                           ("solvespace_textwindow", {"window": "other"})]:
+            r = self.tool(name, **args)
+            self.assertTrue(r.get("isError"), (name, args))
+        self.assertEqual(len(live.raw), sent)  # refused before anything was sent
+
+    def test_protocol_version_fallback(self):
+        init = self.request("initialize", {"protocolVersion": "1999-01-01"})
+        self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
+
+    def test_no_solvespace_is_a_tool_error(self):
+        result = self.tool("solvespace_state")
+        self.assertTrue(result["isError"])
+        self.assertIn("no SolveSpace", result["content"][0]["text"])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "serve":
+        sys.exit(fake_serve_main(sys.argv[2:]))
+    unittest.main()

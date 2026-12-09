@@ -102,6 +102,7 @@ void Request3DConnexionEventsForWindow(WindowRef window) {}
 //-----------------------------------------------------------------------------
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     return std::shared_ptr<MessageDialog>();
 }
 
@@ -110,10 +111,12 @@ MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
 //-----------------------------------------------------------------------------
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     return std::shared_ptr<FileDialog>();
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     return std::shared_ptr<FileDialog>();
 }
 

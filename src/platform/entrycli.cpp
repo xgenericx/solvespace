@@ -57,6 +57,11 @@ Commands:
         Reloads all imported files, regenerates the sketch, and saves it.
         Note that, although this is not an export command, it uses absolute
         chord tolerance, and can be used to prepare assemblies for export.
+    serve [--port <port>] [--idle-exit <minutes>] <filename>
+        Loads the sketch, and lets tools on this computer see and change it
+        through the bridge (see developer_docs/bridge-protocol.md), on the
+        port, or any if it's 0, the default; until a tool asks it to quit,
+        or none has been heard from for that many minutes (60; 0 for never).
 )");
 
     auto FormatListFromFileFilters = [](const std::vector<Platform::FileFilter> &filters) {
@@ -92,8 +97,137 @@ File formats:
     FormatListFromFileFilters(Platform::SurfaceFileFilters).c_str());
 }
 
+namespace {
+// A window that shows nothing, 800 by 600, so that what's done over the real
+// one can be done without it.
+class NullWindow : public Platform::Window {
+public:
+    double GetPixelDensity() override { return 96; }
+    double GetDevicePixelRatio() override { return 1; }
+    bool IsVisible() override { return true; }
+    void SetVisible(bool visible) override {}
+    void Focus() override {}
+    bool IsFullScreen() override { return false; }
+    void SetFullScreen(bool fullScreen) override {}
+    void SetTitle(const std::string &title) override {}
+    void SetMenuBar(Platform::MenuBarRef menuBar) override {}
+    void GetContentSize(double *width, double *height) override {
+        *width = 800;
+        *height = 600;
+    }
+    void SetMinContentSize(double width, double height) override {}
+    void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
+    void SetCursor(Cursor cursor) override {}
+    void SetTooltip(const std::string &text, double x, double y, double width,
+                    double height) override {}
+    // Shown and hidden as the real one is, since while it's shown the mouse
+    // does nothing over the sketch, and a click there only hides it.
+    bool editorShown = false;
+    bool IsEditorVisible() override { return editorShown; }
+    void ShowEditor(double x, double y, double fontHeight, double minWidth, bool isMonospace,
+                    const std::string &text) override { editorShown = true; }
+    void HideEditor() override { editorShown = false; }
+    void SetScrollbarVisible(bool visible) override {}
+    void ConfigureScrollbar(double min, double max, double pageSize) override {}
+    double GetScrollbarPosition() override { return 0; }
+    void SetScrollbarPosition(double pos) override {}
+    void Invalidate() override {}
+};
+
+class NullMenuItem : public Platform::MenuItem {
+public:
+    void SetAccelerator(Platform::KeyboardEvent accel) override {}
+    void SetIndicator(Indicator type) override {}
+    void SetEnabled(bool enabled) override {}
+    void SetActive(bool active) override {}
+};
+}
+
+// The sketch loaded, with no window, for tools to see and change through the
+// bridge, until one asks it to quit, or none has been heard from for so long.
+static bool Serve(const std::vector<std::string> &args) {
+    std::string file;
+    int port = 0, idleMinutes = 60;
+    for(size_t argn = 2; argn < args.size(); argn++) {
+        if(args[argn] == "--port" && argn + 1 < args.size()) {
+            port = atoi(args[++argn].c_str());
+        } else if(args[argn] == "--idle-exit" && argn + 1 < args.size()) {
+            idleMinutes = atoi(args[++argn].c_str());
+        } else if(file.empty() && args[argn][0] != '-') {
+            file = args[argn];
+        } else {
+            fprintf(stderr, "Unrecognized option '%s'.\n", args[argn].c_str());
+            return false;
+        }
+    }
+    if(file.empty()) {
+        fprintf(stderr, "An input file must be specified.\n");
+        return false;
+    }
+    if(port < 0 || port > 65535) {
+        fprintf(stderr, "A port is from 0 to 65535.\n");
+        return false;
+    }
+
+    SS.Init();
+    Platform::Path path = Platform::Path::From(file).Expand(/*fromCurrentDirectory=*/true);
+    if(!SS.LoadFromFile(path)) {
+        fprintf(stderr, "Cannot load '%s'!\n", file.c_str());
+        return false;
+    }
+    SS.AfterNewFile();
+    // As the GUI names what it's opened, without the \\?\ of a long path.
+    SS.saveFile = path;
+    if(path.raw.compare(0, 4, "\\\\?\\") == 0) SS.saveFile.raw = path.raw.substr(4);
+    // For the Property Browser's text and the motion window's, as they would
+    // be shown.
+    SS.TW.canvas = CreateRenderer();
+    SS.MW.canvas = CreateRenderer();
+    SS.ScheduleShowTW();
+
+    GraphicsWindow &gw = SS.GW;
+    gw.window = std::make_shared<NullWindow>();
+    SS.TW.window = std::make_shared<NullWindow>();
+    // With the window, the menus' items that it shows ticked, stood in for.
+    for(Platform::MenuItemRef *item :
+        { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,
+          &gw.explodeMenuItem, &gw.showToolbarMenuItem, &gw.showTextWndMenuItem,
+          &gw.showMotionWndMenuItem, &gw.fullScreenMenuItem, &gw.unitsMmMenuItem,
+          &gw.unitsMetersMenuItem, &gw.unitsInchesMenuItem, &gw.unitsFeetInchesMenuItem,
+          &gw.inWorkplaneMenuItem, &gw.in3dMenuItem, &gw.undoMenuItem, &gw.redoMenuItem }) {
+        if(!*item) *item = std::make_shared<NullMenuItem>();
+    }
+    gw.scale = gw.ZoomToFit(gw.GetCamera());
+
+    SS.bridge.headless = true;
+    SS.bridge.port     = port;
+    SS.bridge.Start();
+    if(!SS.bridge.error.empty()) {
+        fprintf(stderr, "Cannot serve: %s.\n", SS.bridge.error.c_str());
+        SS.bridge.Stop();
+        return false;
+    }
+    fprintf(stderr, "Serving '%s' on port %d.\n", file.c_str(), SS.bridge.listening);
+    while(!SS.bridge.quit) {
+        SS.bridge.Wait(1000);
+        SS.bridge.Poll();
+        if(idleMinutes > 0 && SS.bridge.Tools() == 0 &&
+           GetMilliseconds() - SS.bridge.lastHeard > (int64_t)idleMinutes * 60 * 1000) {
+            fprintf(stderr, "No tool for %d minutes; stopping.\n", idleMinutes);
+            break;
+        }
+    }
+    SS.bridge.Stop();
+    gw.window = nullptr;
+    SS.TW.window = nullptr;
+    return true;
+}
+
 static bool RunCommand(const std::vector<std::string> args) {
     if(args.size() < 2) return false;
+
+    if(args[1] == "serve") return Serve(args);
 
     for(const std::string &arg : args) {
         if(arg == "--help" || arg == "-h") {

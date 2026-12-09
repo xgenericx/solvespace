@@ -345,6 +345,7 @@ void TextGridWindow::ShowEditControl(int col, const std::string &str, int halfRo
     editControl.halfRow = halfRow;
     editControl.col = col;
     editControl.shown = true;
+    editControl.value = str;
     // Without a window, as when testing, there's nothing to edit it in.
     if(!window) return;
     // One already open, maybe for something else, is shown again afresh.

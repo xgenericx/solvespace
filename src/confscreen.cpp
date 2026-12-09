@@ -228,6 +228,20 @@ void TextWindow::ScreenChangeStreamPort(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::STREAM_PORT;
 }
 
+void TextWindow::ScreenChangeBridge(int link, uint32_t v) {
+    SS.bridge.enabled = !SS.bridge.enabled;
+    if(SS.bridge.enabled) {
+        SS.bridge.Start();
+    } else {
+        SS.bridge.Stop();
+    }
+}
+
+void TextWindow::ScreenChangeBridgePort(int link, uint32_t v) {
+    SS.TW.ShowEditControl(3, std::to_string(SS.bridge.port));
+    SS.TW.edit.meaning = Edit::BRIDGE_PORT;
+}
+
 void TextWindow::ShowConfiguration() {
     int i;
     Printf(true, "%Ft user color (r, g, b)");
@@ -407,6 +421,22 @@ void TextWindow::ShowConfiguration() {
         } else {
             int n = SS.stream.Readers();
             Printf(false, "   %Fslistening; %d %s reading%E", n, (n == 1) ? "tool" : "tools");
+        }
+    }
+    Printf(false, "");
+    Printf(false, "%Ft bridge for other tools, as Claude Code%E");
+    Printf(false, "  %Fd%f%Ll%s  let tools on this computer see and change%E",
+        &ScreenChangeBridge, SS.bridge.enabled ? CHECK_TRUE : CHECK_FALSE);
+    Printf(false, "      %Fdwhat's open and selected, as you would%E");
+    Printf(false, "%Ba   port %d %Fl%Ll%f[change]%E",
+        SS.bridge.port, &ScreenChangeBridgePort);
+    if(SS.bridge.enabled) {
+        if(!SS.bridge.error.empty()) {
+            Printf(false, "   %FxNot listening: %s.%E", SS.bridge.error.c_str());
+        } else {
+            int n = SS.bridge.Tools();
+            Printf(false, "   %Fslistening on %d; %d %s connected%E", SS.bridge.listening, n,
+                   (n == 1) ? "tool" : "tools");
         }
     }
 
@@ -611,6 +641,16 @@ bool TextWindow::EditControlDoneForConfiguration(const std::string &s) {
             if(port >= 1 && port <= 65535) {
                 SS.stream.port = port;
                 if(SS.stream.enabled) SS.stream.Start();
+            } else {
+                Error(_("Bad value: a port is from 1 to 65535"));
+            }
+            break;
+        }
+        case Edit::BRIDGE_PORT: {
+            int port = atoi(s.c_str());
+            if(port >= 1 && port <= 65535) {
+                SS.bridge.port = port;
+                if(SS.bridge.enabled) SS.bridge.Start();
             } else {
                 Error(_("Bad value: a port is from 1 to 65535"));
             }

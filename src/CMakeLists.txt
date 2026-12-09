@@ -160,6 +160,8 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motiontools.cpp
         rigid.cpp
         stream.cpp
+        bridge.cpp
+        bridge.cpp
         prod.cpp
         pins.cpp
         obstacle.cpp
