@@ -90,6 +90,88 @@ public:
         return false;
     }
 };
+
+// A label as it's shown: with each & that marks a mnemonic taken out, and
+// && as &.
+std::string Shown(const std::string &label) {
+    std::string shown;
+    for(size_t i = 0; i < label.size(); i++) {
+        if(label[i] == '&' && i + 1 < label.size()) i++;
+        shown += label[i];
+    }
+    return shown;
+}
+
+class MenuItemForTool final : public MenuItem {
+public:
+    std::string label;
+    bool        enabled = true;
+    bool        active  = false;
+
+    void SetAccelerator(KeyboardEvent accel) override {}
+    void SetIndicator(Indicator type) override {}
+    void SetEnabled(bool e) override { enabled = e; }
+    void SetActive(bool a) override { active = a; }
+};
+
+class MenuForTool final : public Menu {
+public:
+    // An item, or a submenu, or, with neither, a separator.
+    struct Entry {
+        std::shared_ptr<MenuItemForTool> item;
+        std::shared_ptr<MenuForTool>     submenu;
+        std::string                      label;
+    };
+    std::vector<Entry> entries;
+
+    MenuItemRef AddItem(const std::string &label, std::function<void()> onTrigger,
+                        bool mnemonics) override {
+        auto item = std::make_shared<MenuItemForTool>();
+        item->label     = mnemonics ? Shown(label) : label;
+        item->onTrigger = onTrigger;
+        entries.push_back({ item, nullptr, item->label });
+        return item;
+    }
+    MenuRef AddSubMenu(const std::string &label) override {
+        auto submenu = std::make_shared<MenuForTool>();
+        entries.push_back({ nullptr, submenu, Shown(label) });
+        return submenu;
+    }
+    void AddSeparator() override { entries.push_back({}); }
+
+    // Its items, as they're shown, kept; and the one to be chosen found.
+    void Keep(int depth, MenuItemForTool **choice) {
+        for(const Entry &e : entries) {
+            DialogsForTool::MenuItemShown shown = {};
+            shown.label     = e.label;
+            shown.separator = !e.item && !e.submenu;
+            shown.submenu   = (bool)e.submenu;
+            shown.enabled   = !e.item || e.item->enabled;
+            shown.checked   = e.item && e.item->active;
+            shown.depth     = depth;
+            dialogsForTool.menu.push_back(shown);
+            if(e.item && !*choice && e.item->enabled && !dialogsForTool.choose.empty() &&
+               e.label == dialogsForTool.choose) {
+                *choice = e.item.get();
+            }
+            if(e.submenu) e.submenu->Keep(depth + 1, choice);
+        }
+    }
+
+    void PopUp() override {
+        dialogsForTool.menuShown = true;
+        dialogsForTool.menu.clear();
+        MenuItemForTool *choice = NULL;
+        Keep(0, &choice);
+        if(!choice) return;
+        dialogsForTool.chosen = true;
+        // As the user's click on it would, while the menu's still up.
+        std::function<void()> onTrigger = choice->onTrigger;
+        if(onTrigger) onTrigger();
+    }
+
+    void Clear() override { entries.clear(); }
+};
 }
 
 MessageDialogRef CreateMessageDialogForTool() {
@@ -98,6 +180,86 @@ MessageDialogRef CreateMessageDialogForTool() {
 
 FileDialogRef CreateFileDialogForTool() {
     return std::make_shared<FileDialogForTool>();
+}
+
+MenuRef CreateMenuForTool() {
+    return std::make_shared<MenuForTool>();
+}
+
+//-----------------------------------------------------------------------------
+// Timers, headless
+//-----------------------------------------------------------------------------
+
+namespace {
+struct Armed {
+    int64_t  due;
+    uint64_t order;
+    Timer   *timer;
+};
+// Never destroyed, since timers that are may outlive it, at exit.
+std::vector<Armed> &AllArmed() {
+    static std::vector<Armed> *armed = new std::vector<Armed>();
+    return *armed;
+}
+bool     servingTimers = false;
+uint64_t armings       = 0;
+
+void Disarm(Timer *timer) {
+    std::vector<Armed> &armed = AllArmed();
+    armed.erase(std::remove_if(armed.begin(), armed.end(),
+                               [&](const Armed &a) { return a.timer == timer; }),
+                armed.end());
+}
+
+class TimerForHeadless final : public Timer {
+public:
+    void RunAfter(unsigned milliseconds) override {
+        Disarm(this);
+        if(!servingTimers) return;
+        AllArmed().push_back({ GetMilliseconds() + milliseconds, armings++, this });
+    }
+
+    ~TimerForHeadless() override { Disarm(this); }
+};
+}
+
+TimerRef CreateTimerForHeadless() {
+    return std::make_shared<TimerForHeadless>();
+}
+
+void ServeTimers(bool serve) {
+    servingTimers = serve;
+    if(!serve) AllArmed().clear();
+}
+
+void RunDueTimers() {
+    uint64_t before = armings;
+    for(;;) {
+        std::vector<Armed> &armed = AllArmed();
+        int64_t now = GetMilliseconds();
+        auto next = armed.end();
+        for(auto it = armed.begin(); it != armed.end(); it++) {
+            if(it->order >= before || it->due > now) continue;
+            if(next == armed.end() || it->due < next->due ||
+               (it->due == next->due && it->order < next->order)) {
+                next = it;
+            }
+        }
+        if(next == armed.end()) break;
+        Timer *timer = next->timer;
+        armed.erase(next);
+        // Copied, since what it does may destroy the timer, or arm it again.
+        std::function<void()> onTimeout = timer->onTimeout;
+        if(onTimeout) onTimeout();
+    }
+}
+
+int64_t MillisecondsTillNextTimer() {
+    std::vector<Armed> &armed = AllArmed();
+    if(armed.empty()) return -1;
+    int64_t due = armed[0].due;
+    for(const Armed &a : armed) due = std::min(due, a.due);
+    return std::max((int64_t)0, due - GetMilliseconds());
 }
 
 //-----------------------------------------------------------------------------

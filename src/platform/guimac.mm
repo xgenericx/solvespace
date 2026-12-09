@@ -299,6 +299,7 @@ public:
 };
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::make_shared<MenuImplCocoa>();
 }
 
@@ -1362,6 +1363,7 @@ public:
 };
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     std::shared_ptr<MessageDialogImplCocoa> dialog = std::make_shared<MessageDialogImplCocoa>();
     dialog->nsWindow = std::static_pointer_cast<WindowImplCocoa>(parentWindow)->nsWindow;
     return dialog;
@@ -1521,6 +1523,7 @@ public:
 };
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     NSOpenPanel *nsPanel = [NSOpenPanel openPanel];
     nsPanel.canSelectHiddenExtension = YES;
 
@@ -1531,6 +1534,7 @@ FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     NSSavePanel *nsPanel = [NSSavePanel savePanel];
     nsPanel.canSelectHiddenExtension = YES;
 

@@ -419,6 +419,7 @@ public:
 };
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::make_shared<MenuImplGtk>();
 }
 
@@ -1387,6 +1388,7 @@ public:
 };
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     return std::make_shared<MessageDialogImplGtk>(
                 std::static_pointer_cast<WindowImplGtk>(parentWindow)->gtkWindow);
 }
@@ -1582,11 +1584,13 @@ public:
 #endif
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     Gtk::Window &gtkParent = std::static_pointer_cast<WindowImplGtk>(parentWindow)->gtkWindow;
     return std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/false);
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     Gtk::Window &gtkParent = std::static_pointer_cast<WindowImplGtk>(parentWindow)->gtkWindow;
     return std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/true);
 }

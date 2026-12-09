@@ -65,13 +65,8 @@ SettingsRef GetSettings() {
 // Timers
 //-----------------------------------------------------------------------------
 
-class TimerImplDummy final : public Timer {
-public:
-    void RunAfter(unsigned milliseconds) override {}
-};
-
 TimerRef CreateTimer() {
-    return std::make_shared<TimerImplDummy>();
+    return CreateTimerForHeadless();
 }
 
 //-----------------------------------------------------------------------------
@@ -79,6 +74,7 @@ TimerRef CreateTimer() {
 //-----------------------------------------------------------------------------
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::shared_ptr<Menu>();
 }
 

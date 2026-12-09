@@ -40,7 +40,7 @@ struct Verbs {
     size_t      n;
 };
 extern const Verbs seeVerbs, changeVerbs, windowsVerbs, mouseVerbs, viewVerbs, menuVerbs,
-                   watchVerbs;
+                   watchVerbs, timersVerbs;
 
 // parts
 std::string Quote(const std::string &s);
@@ -102,6 +102,23 @@ bool ParsePoint(const Args &args, size_t i, Vector *p);
 void MouseTo(Vector p, bool leftDown, bool shift, bool ctrl);
 bool Reachable(Vector p);
 std::string MouseResult(const Vector *p);
+// While it lasts, the view as it was, to be put back as it ends: and
+// meanwhile, where the window remembers the mouse was kept where it was in
+// the sketch, as the view's changed, since a point being drawn moves as far
+// as the mouse does, on the screen, from there.
+class ViewKept {
+public:
+    ViewKept();
+    ~ViewKept();
+    void Set(Vector offset, double scale);
+    // The view panned, so that the middle's in the middle of the window, and
+    // zoomed out till each of the points is where the user could put the
+    // mouse, if they aren't; false if they can't be, however far it's zoomed.
+    bool Reach(const std::vector<Vector> &points, Vector middle);
+private:
+    Vector offset;
+    double scale;
+};
 
 }
 }

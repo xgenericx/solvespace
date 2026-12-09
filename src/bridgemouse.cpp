@@ -47,6 +47,41 @@ bool Reachable(Vector p) {
                                         NULL, &hit, NULL, NULL));
 }
 
+ViewKept::ViewKept() : offset(SS.GW.offset), scale(SS.GW.scale) {}
+
+ViewKept::~ViewKept() {
+    if(SS.GW.offset.Equals(offset) && SS.GW.scale == scale) return;
+    Set(offset, scale);
+    SS.GW.Invalidate();
+}
+
+void ViewKept::Set(Vector o, double s) {
+    Vector mouse = SS.GW.UnProjectPoint(SS.GW.orig.mouse),
+           down  = SS.GW.UnProjectPoint(SS.GW.orig.mouseOnButtonDown);
+    SS.GW.offset = o;
+    SS.GW.scale  = s;
+    SS.GW.orig.mouse             = SS.GW.ProjectPoint(mouse);
+    SS.GW.orig.mouseOnButtonDown = SS.GW.ProjectPoint(down);
+}
+
+bool ViewKept::Reach(const std::vector<Vector> &points, Vector middle) {
+    auto reachable = [&]() {
+        for(const Vector &p : points) {
+            if(!Reachable(p)) return false;
+        }
+        return true;
+    };
+    if(reachable()) return true;
+    Set(middle.ScaledBy(-1), SS.GW.scale);
+    // And what's longer than the window shows, zoomed out till it's shown,
+    // which picks what's nearest a point, as far as a few pixels go, from
+    // further around it.
+    for(int i = 0; i < 12 && !reachable(); i++) {
+        Set(SS.GW.offset, SS.GW.scale / 2);
+    }
+    return reachable();
+}
+
 std::string MouseResult(const Vector *p) {
     std::vector<std::string> items;
     for(const GraphicsWindow::Selection &s : SS.GW.selection) {
@@ -110,45 +145,10 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
     // since a pan moves nothing nearer or further on the screen.
     std::vector<Vector> path = { a };
     for(int i = 1; drag && i <= steps; i++) path.push_back(a.Plus(b.Minus(a).ScaledBy((double)i / steps)));
-    auto reachable = [&]() {
-        for(const Vector &p : path) {
-            if(!Reachable(p)) return false;
-        }
-        return true;
-    };
-    // Where the mouse was, as the window remembers it, kept where it was in
-    // the sketch as the view's changed, and changed back: a point being drawn
-    // moves as far as the mouse does, on the screen, from there.
-    struct View {
-        Vector offset = SS.GW.offset;
-        double scale  = SS.GW.scale;
-        void Set(Vector o, double s) {
-            Vector mouse = SS.GW.UnProjectPoint(SS.GW.orig.mouse),
-                   down  = SS.GW.UnProjectPoint(SS.GW.orig.mouseOnButtonDown);
-            SS.GW.offset = o;
-            SS.GW.scale  = s;
-            SS.GW.orig.mouse             = SS.GW.ProjectPoint(mouse);
-            SS.GW.orig.mouseOnButtonDown = SS.GW.ProjectPoint(down);
-        }
-        ~View() {
-            if(SS.GW.offset.Equals(offset) && SS.GW.scale == scale) return;
-            Set(offset, scale);
-            SS.GW.Invalidate();
-        }
-    } view;
-    if(!reachable()) {
-        Vector middle = drag ? a.Plus(b).ScaledBy(0.5) : a;
-        view.Set(middle.ScaledBy(-1), SS.GW.scale);
-        // And a drag longer than the window shows, zoomed out till it's
-        // shown, which picks what's nearest the point, as far as a few
-        // pixels go, from further around it.
-        for(int i = 0; i < 12 && !reachable(); i++) {
-            view.Set(SS.GW.offset, SS.GW.scale / 2);
-        }
-        if(!reachable()) {
-            *why = "the drag can't be shown in the window, however far it's zoomed out";
-            return false;
-        }
+    ViewKept view;
+    if(!view.Reach(path, drag ? a.Plus(b).ScaledBy(0.5) : a)) {
+        *why = "the drag can't be shown in the window, however far it's zoomed out";
+        return false;
     }
 
     Point2d at = SS.GW.ProjectPoint(a);

@@ -456,6 +456,7 @@ public:
 };
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::make_shared<MenuImplQt>(false); // false says -> menu has not Qtwidget as a parent
 }
 
@@ -972,17 +973,20 @@ WindowRef CreateWindow(Window::Kind kind, WindowRef parentWindow) {
 }
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     return std::make_shared<MessageDialogImplQt>(
                 std::static_pointer_cast<WindowImplQt>(parentWindow)->ssWindow);
 }
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     return std::make_shared<FileDialogImplQt>(
                 std::static_pointer_cast<WindowImplQt>(parentWindow)->ssWindow,
                 false);
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool();
     return std::make_shared<FileDialogImplQt>(
                 std::static_pointer_cast<WindowImplQt>(parentWindow)->ssWindow,
                 true);

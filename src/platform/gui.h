@@ -162,6 +162,18 @@ typedef std::shared_ptr<Timer> TimerRef;
 
 TimerRef CreateTimer();
 
+// Timers with no window to go off in, as headless: each kept, once it's
+// armed, till it's due, and gone off only as they're served, which only
+// solvespace-cli serve does, calling these. Till then, as in the tests, a
+// timer armed isn't kept, and never goes off.
+TimerRef CreateTimerForHeadless();
+void ServeTimers(bool serve);
+// Those armed that are due, gone off, as they came due; not one armed again
+// meanwhile, which waits for the next call.
+void RunDueTimers();
+// How long till the next one armed is due: 0 if one is, -1 if none is armed.
+int64_t MillisecondsTillNextTimer();
+
 // A native menu item.
 class MenuItem {
 public:
@@ -409,10 +421,27 @@ struct DialogsForTool {
     // "ok" or "cancel", for a message; or "file:" and a path, for a file.
     std::vector<std::string> answers;
     std::vector<std::string> said;
+    // A menu that pops up, as the right button opens one, isn't shown
+    // either: its items are kept, as they'd be shown, each submenu's after
+    // it, one deeper; and the item labelled as choose says is chosen from
+    // it, if there is one, and it isn't greyed.
+    struct MenuItemShown {
+        std::string label;
+        bool        separator;
+        bool        submenu;
+        bool        enabled;
+        bool        checked;
+        int         depth;
+    };
+    bool                       menuShown = false;
+    std::vector<MenuItemShown> menu;
+    std::string                choose;
+    bool                       chosen = false;
 };
 extern DialogsForTool dialogsForTool;
 MessageDialogRef CreateMessageDialogForTool();
 FileDialogRef CreateFileDialogForTool();
+MenuRef CreateMenuForTool();
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow);
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow);

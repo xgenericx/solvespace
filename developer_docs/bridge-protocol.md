@@ -201,7 +201,8 @@ can rely on, once it's there.
 
 **Timers, headless.** In `solvespace-cli serve`, what SolveSpace schedules to
 be done later is done when it's due, between requests, as in the GUI: playing
-poses, a walk through the moves done a slice at a time, a drag's slices. A
+poses, a walk through the moves done a slice at a time, a drag's slices; but
+not autosaving, since a tool saves what it changes, or doesn't. A
 headless-only verb waits for it:
 
 | verb | does |
@@ -212,11 +213,14 @@ headless-only verb waits for it:
 
 | verb | does |
 |---|---|
-| `context-menu <x> <y> <z>` | as the right button pressed and let go there (in mm, in the sketch, put in reach as the mouse's points are): the menu it would open, `{"items": [{"label", "enabled", "checked"}, ...]}`, a separator as `{"label": null}`, and nothing chosen from it |
-| `context-menu <x> <y> <z> choose <label>` | the same, and that item chosen, as if clicked; answers the items and `"chosen"` |
+| `context-menu <x> <y> <z>` | as the right button pressed and let go there (in mm, in the sketch, put in reach as the mouse's points are): the menu it would open, `{"items": [{"label", "enabled", "checked"}, ...], "chosen": null}`, a separator as `{"label": null}`, a submenu with its own as `"items"`, and nothing chosen from it |
+| `context-menu <x> <y> <z> choose <label>` | the same, and that item chosen, as if clicked, if it's on the menu or a submenu of it and isn't greyed; answers the items and `"chosen": <label>` |
 
 A label is matched as it's shown, with any `&` taken out. What the press
-selects, as the right button may, is as it would be.
+selects, as the right button may, is as it would be, whatever's chosen. An
+item that isn't there is an error that lists those that are; and one that's
+greyed, or no menu at all opening there (as when the press ends a line being
+drawn), is an error too; in each, nothing's chosen.
 
 **The view.** Changing it changes the user's view, as their mouse would; it
 isn't undone, and isn't recorded in a sandbox.
