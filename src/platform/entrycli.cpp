@@ -9,6 +9,7 @@
 
 #include "solvespace.h"
 #include "config.h"
+#include "bridge.h"
 
 using namespace SolveSpace;
 
@@ -57,11 +58,13 @@ Commands:
         Reloads all imported files, regenerates the sketch, and saves it.
         Note that, although this is not an export command, it uses absolute
         chord tolerance, and can be used to prepare assemblies for export.
-    serve [--port <port>] [--idle-exit <minutes>] <filename>
+    serve [--port <port>] [--idle-exit <minutes>] [--size <size>] <filename>
         Loads the sketch, and lets tools on this computer see and change it
         through the bridge (see developer_docs/bridge-protocol.md), on the
         port, or any if it's 0, the default; until a tool asks it to quit,
         or none has been heard from for that many minutes (60; 0 for never).
+        <size> is <width>x<height>, in pixels, of the window that isn't
+        there (800x600).
 )");
 
     auto FormatListFromFileFilters = [](const std::vector<Platform::FileFilter> &filters) {
@@ -98,10 +101,11 @@ File formats:
 }
 
 namespace {
-// A window that shows nothing, 800 by 600, so that what's done over the real
-// one can be done without it.
+// A window that shows nothing, 800 by 600 unless it's made another size, so
+// that what's done over the real one can be done without it.
 class NullWindow : public Platform::Window {
 public:
+    double width = 800, height = 600;
     double GetPixelDensity() override { return 96; }
     double GetDevicePixelRatio() override { return 1; }
     bool IsVisible() override { return true; }
@@ -112,8 +116,8 @@ public:
     void SetTitle(const std::string &title) override {}
     void SetMenuBar(Platform::MenuBarRef menuBar) override {}
     void GetContentSize(double *width, double *height) override {
-        *width = 800;
-        *height = 600;
+        *width = this->width;
+        *height = this->height;
     }
     void SetMinContentSize(double width, double height) override {}
     void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
@@ -148,12 +152,20 @@ public:
 // bridge, until one asks it to quit, or none has been heard from for so long.
 static bool Serve(const std::vector<std::string> &args) {
     std::string file;
-    int port = 0, idleMinutes = 60;
+    int port = 0, idleMinutes = 60, width = 800, height = 600;
     for(size_t argn = 2; argn < args.size(); argn++) {
         if(args[argn] == "--port" && argn + 1 < args.size()) {
             port = atoi(args[++argn].c_str());
         } else if(args[argn] == "--idle-exit" && argn + 1 < args.size()) {
             idleMinutes = atoi(args[++argn].c_str());
+        } else if(args[argn] == "--size" && argn + 1 < args.size()) {
+            char x;
+            argn++;
+            if(sscanf(args[argn].c_str(), "%d%c%d", &width, &x, &height) != 3 || x != 'x' ||
+               width < 1 || height < 1 || width > 16384 || height > 16384) {
+                fprintf(stderr, "A size is <width>x<height>, in pixels, as 800x600.\n");
+                return false;
+            }
         } else if(file.empty() && args[argn][0] != '-') {
             file = args[argn];
         } else {
@@ -187,8 +199,19 @@ static bool Serve(const std::vector<std::string> &args) {
     SS.ScheduleShowTW();
 
     GraphicsWindow &gw = SS.GW;
-    gw.window = std::make_shared<NullWindow>();
+    std::shared_ptr<NullWindow> window = std::make_shared<NullWindow>();
+    window->width  = width;
+    window->height = height;
+    gw.window = window;
     SS.TW.window = std::make_shared<NullWindow>();
+    // And made another size by a tool, as by the user, while it's there.
+    std::weak_ptr<NullWindow> resized = window;
+    ForTool::resizeWindow = [resized](int width, int height) {
+        if(std::shared_ptr<NullWindow> w = resized.lock()) {
+            w->width  = width;
+            w->height = height;
+        }
+    };
     // With the window, the menus' items that it shows ticked, stood in for.
     for(Platform::MenuItemRef *item :
         { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,

@@ -119,6 +119,23 @@ private:
     Vector offset;
     double scale;
 };
+// view
+std::string View();
+// How the window that isn't there, headless, is made another size; set by
+// solvespace-cli serve, and empty in the GUI.
+extern std::function<void(int width, int height)> resizeWindow;
+// The Property Browser's icons along its top, in order: each by a name that
+// stays as it is, whether what it shows is shown, which of its three ways it
+// is, for those that have three, and what's said over it; and one clicked, as
+// the mouse would. In textwin.cpp.
+struct Icon {
+    std::string name;
+    bool        on;
+    std::string state;
+    std::string tip;
+};
+std::vector<Icon> Icons();
+bool ClickIcon(const std::string &name);
 
 }
 }

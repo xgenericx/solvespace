@@ -94,11 +94,16 @@ std::string Window(const std::string &name) {
     }
     std::string edit = "null";
     if(w->editControl.shown) {
-        edit = Object()
-            .Add("row", Number(w->editControl.halfRow / 2))
-            .Add("col", Number(w->editControl.col))
-            .Add("value", Quote(w->editControl.value))
-            .Done();
+        Object o;
+        o.Add("row", Number(w->editControl.halfRow / 2))
+         .Add("col", Number(w->editControl.col))
+         .Add("value", Quote(w->editControl.value));
+        // With a colour picker, the colour it's at.
+        if(w->editControl.colorPicker.show) {
+            RgbaColor rgb = w->editControl.colorPicker.rgb;
+            o.Add("colour", Quote(ssprintf("#%02x%02x%02x", rgb.red, rgb.green, rgb.blue)));
+        }
+        edit = o.Done();
     }
     return Object()
         .Add("window", Quote(name))
@@ -133,40 +138,52 @@ bool VerbTextWindow(const Args &args, std::string *result, std::string *why) {
     return true;
 }
 
-bool VerbClick(const Args &args, std::string *result, std::string *why) {
-    std::string name;
-    if(args.size() < 2 || !WindowArg(args, 0, &name, why)) {
-        if(why->empty()) *why = "click <window> <text> [<n>], or click <window> @<row>:<col>";
+// The link a tool means, in the window it names: <text> [<n>], or
+// @<row>:<col>.
+static bool LinkArg(const Args &args, const char *usage, std::string *name, Link *found,
+                    std::string *why) {
+    if(args.size() < 2 || !WindowArg(args, 0, name, why)) {
+        if(why->empty()) *why = usage;
         return false;
     }
-    TextGridWindow *w = WindowNamed(name);
-    std::vector<Link> links = LinksOf(w);
-    const Link *found = NULL;
+    std::vector<Link> links = LinksOf(WindowNamed(*name));
     int row, col;
     if(sscanf(args[1].c_str(), "@%d:%d", &row, &col) == 2) {
         for(const Link &l : links) {
-            if(l.row == row && col >= l.col && col < l.end) found = &l;
+            if(l.row == row && col >= l.col && col < l.end) {
+                *found = l;
+                return true;
+            }
         }
-        if(!found) {
-            *why = ssprintf("there's no link at row %d, column %d", row, col);
-            return false;
-        }
-    } else {
-        int n = (args.size() > 2) ? atoi(args[2].c_str()) : 1;
-        int count = 0;
-        for(const Link &l : links) {
-            if(l.text != args[1]) continue;
-            count++;
-            if(l.n == n) found = &l;
-        }
-        if(!found) {
-            *why = (count == 0)
-                ? "there's no link '" + args[1] + "' in the " + name + " window; see textwindow"
-                : ssprintf("there are %d links '%s', not %d", count, args[1].c_str(), n);
-            return false;
-        }
+        *why = ssprintf("there's no link at row %d, column %d", row, col);
+        return false;
     }
-    Link clicked = *found;
+    int n = (args.size() > 2) ? atoi(args[2].c_str()) : 1;
+    int count = 0;
+    for(const Link &l : links) {
+        if(l.text != args[1]) continue;
+        count++;
+        if(l.n == n) *found = l;
+    }
+    if(count == 0) {
+        *why = "there's no link '" + args[1] + "' in the " + *name + " window; see textwindow";
+        return false;
+    }
+    if(found->text != args[1]) {
+        *why = ssprintf("there are %d links '%s', not %d", count, args[1].c_str(), n);
+        return false;
+    }
+    return true;
+}
+
+bool VerbClick(const Args &args, std::string *result, std::string *why) {
+    std::string name;
+    Link clicked = {};
+    if(!LinkArg(args, "click <window> <text> [<n>], or click <window> @<row>:<col>",
+                &name, &clicked, why)) {
+        return false;
+    }
+    TextGridWindow *w = WindowNamed(name);
     // Any edit box open closed first, as Esc would, rather than by this
     // click, as a click would; and the mouse over the link, where an edit
     // box it opens is put.
@@ -186,6 +203,38 @@ bool VerbClick(const Args &args, std::string *result, std::string *why) {
             .Done())
         .Add("textwindow", Window(name))
         .Done();
+    return true;
+}
+
+// A colour, as it's typed into a box with a colour picker: #rrggbb, or three
+// numbers from 0 to 255, given as one argument or three; as what the box
+// takes, three from 0 to 1, with commas, which is left as it is.
+static bool ColourTyped(const Args &args, std::string *text, std::string *why) {
+    std::string typed;
+    for(size_t i = 1; i < args.size(); i++) typed += (i > 1 ? " " : "") + args[i];
+    bool commas = (typed.find(',') != std::string::npos);
+    if(commas && args.size() == 2) {
+        *text = typed;
+        return true;
+    }
+    double rgb[3];
+    unsigned hex;
+    char rest;
+    bool isHex = typed.size() == 7 && typed[0] == '#' &&
+                 typed.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos &&
+                 sscanf(typed.c_str() + 1, "%x", &hex) == 1;
+    if(isHex) {
+        rgb[0] = (hex >> 16) & 0xff;
+        rgb[1] = (hex >> 8) & 0xff;
+        rgb[2] = hex & 0xff;
+    } else if(commas ||
+              sscanf(typed.c_str(), "%lf %lf %lf %c", &rgb[0], &rgb[1], &rgb[2], &rest) != 3 ||
+              !(rgb[0] >= 0 && rgb[0] <= 255 && rgb[1] >= 0 && rgb[1] <= 255 &&
+                rgb[2] >= 0 && rgb[2] <= 255)) {
+        *why = "a colour is #rrggbb, or r g b, each from 0 to 255";
+        return false;
+    }
+    *text = ssprintf("%.6f, %.6f, %.6f", rgb[0] / 255, rgb[1] / 255, rgb[2] / 255);
     return true;
 }
 
@@ -209,7 +258,7 @@ bool VerbType(const Args &args, std::string *result, std::string *why) {
         return true;
     }
     std::string name;
-    if(args.size() != 2 || !WindowArg(args, 0, &name, why)) {
+    if(args.size() < 2 || !WindowArg(args, 0, &name, why)) {
         if(why->empty()) *why = "type <window> <text>";
         return false;
     }
@@ -218,11 +267,18 @@ bool VerbType(const Args &args, std::string *result, std::string *why) {
         *why = "there's no edit box open in the " + name + " window; click a link that opens one";
         return false;
     }
+    std::string text = args[1];
+    if(w->editControl.colorPicker.show) {
+        if(!ColourTyped(args, &text, why)) return false;
+    } else if(args.size() != 2) {
+        *why = "type <window> <text>";
+        return false;
+    }
     // As when Enter is pressed in it.
     if(w == &SS.TW) {
-        SS.TW.EditControlDone(args[1]);
+        SS.TW.EditControlDone(text);
     } else {
-        SS.MW.EditControlDone(args[1]);
+        SS.MW.EditControlDone(text);
     }
     ShowAgain(w);
     *result = Window(name);
@@ -273,12 +329,151 @@ bool VerbAnswerNext(const Args &args, std::string *result, std::string *why) {
     return true;
 }
 
+bool VerbHover(const Args &args, std::string *result, std::string *why) {
+    std::string name;
+    Link hovered = {};
+    if(!LinkArg(args, "hover <window> <text> [<n>], or hover <window> @<row>:<col>",
+                &name, &hovered, why)) {
+        return false;
+    }
+    TextGridWindow *w = WindowNamed(name);
+    // While an edit box is open, the mouse does nothing over the window.
+    if(w->editControl.shown || (w == &SS.TW && SketchEditing() != "null")) {
+        *why = "an edit box is open, and till it's closed the mouse does nothing over the " +
+               name + " window";
+        return false;
+    }
+    // As the mouse moved over it: the link underlined, and what's hovered in
+    // the sketch what the link shows there, or nothing.
+    GraphicsWindow::Selection was = SS.GW.hover;
+    SS.GW.hover.Clear();
+    w->hoveredRow = hovered.row;
+    w->hoveredCol = hovered.col;
+    const auto &m = w->meta[hovered.row][hovered.col];
+    if(m.h) m.h(m.link, m.data);
+    std::string tip = "null";
+    if(w == &SS.MW) {
+        const MotionWindow::Tip *at = SS.MW.TipAt(hovered.row, hovered.col);
+        SS.MW.shownTip = at ? at->text : "";
+        if(at) tip = Quote(at->text);
+    }
+    if(!was.Equals(&SS.GW.hover)) SS.GW.Invalidate();
+    *result = Object()
+        .Add("hovered", Object()
+            .Add("text", Quote(hovered.text)).Add("n", Number(hovered.n))
+            .Add("row", Number(hovered.row)).Add("col", Number(hovered.col))
+            .Done())
+        .Add("hover", Item(SS.GW.hover))
+        .Add("tip", tip)
+        .Add("textwindow", Window(name))
+        .Done();
+    return true;
+}
+
+bool VerbTips(const Args &args, std::string *result, std::string *why) {
+    std::string name;
+    if(args.size() > 1 || !WindowArg(args, 0, &name, why)) {
+        if(why->empty()) *why = "tips <window>";
+        return false;
+    }
+    // Only the motion window's cells say what they are.
+    std::vector<std::string> tips;
+    if(name == "motion") {
+        for(const MotionWindow::Tip &t : SS.MW.tips) {
+            tips.push_back(Object()
+                .Add("row", Number(t.row)).Add("col0", Number(t.col0))
+                .Add("col1", Number(t.col1)).Add("text", Quote(t.text))
+                .Done());
+        }
+    }
+    *result = Array(tips);
+    return true;
+}
+
+bool VerbScrub(const Args &args, std::string *result, std::string *why) {
+    char *end = NULL;
+    double t = args.size() == 1 ? strtod(args[0].c_str(), &end) : 0;
+    if(args.size() != 1 || end == args[0].c_str() || *end != '\0' || !std::isfinite(t)) {
+        *why = "scrub <seconds>";
+        return false;
+    }
+    MotionWindow &mw = SS.MW;
+    Group *g = SK.group.FindByIdNoOops(mw.group);
+    if((mw.window && !mw.window->IsVisible()) || mw.tab != MotionWindow::TAB_TIMING ||
+       mw.plots.empty() || !(mw.totalTime > 0) || !g || !g->PoseModeActive()) {
+        *why = "the motion window shows no timing plots to drag along: they're on its timing "
+               "tab, for the active group in pose mode, once its moves are timed";
+        return false;
+    }
+    // Any edit box open closed first, as Esc would, rather than by the press,
+    // which would do only that. Then pressed on the plots where they start, at
+    // the first pose, and dragged along them to the time, as the user would,
+    // which remembers it to undo, and stops it playing.
+    CloseEditBoxes();
+    if(SS.posePlay.playing) SS.StopPosePlay();
+    SS.UndoRemember();
+    mw.scrubbing   = true;
+    mw.scrubColumn = MotionWindow::VALUE;
+    const int steps = 20;
+    for(int i = 0; i <= steps; i++) mw.ScrubTo(t * i / steps);
+    mw.scrubbing = false;
+    ShowAgain(&SS.MW);
+    *result = Window("motion");
+    return true;
+}
+
+static std::string IconsShown() {
+    std::vector<std::string> icons;
+    for(const Icon &icon : Icons()) {
+        Object o;
+        o.Add("name", Quote(icon.name)).Add("on", Boolean(icon.on));
+        if(!icon.state.empty()) o.Add("state", Quote(icon.state));
+        icons.push_back(o.Add("tip", Quote(icon.tip)).Done());
+    }
+    return Array(icons);
+}
+
+bool VerbIcons(const Args &args, std::string *result, std::string *why) {
+    if(!args.empty()) {
+        *why = "icons";
+        return false;
+    }
+    *result = IconsShown();
+    return true;
+}
+
+bool VerbClickIcon(const Args &args, std::string *result, std::string *why) {
+    std::vector<Icon> icons = Icons();
+    if(args.size() != 1 ||
+       std::none_of(icons.begin(), icons.end(),
+                    [&](const Icon &icon) { return icon.name == args[0]; })) {
+        *why = "click-icon <name>, one of:";
+        for(const Icon &icon : icons) *why += " " + icon.name;
+        return false;
+    }
+    // Any edit box open closed first, as Esc would, rather than by this
+    // click, as a click would.
+    CloseEditBoxes();
+    ClickIcon(args[0]);
+    ShowAgain(&SS.TW);
+    *result = Object()
+        .Add("clicked", Quote(args[0]))
+        .Add("icons", IconsShown())
+        .Done();
+    return true;
+}
+
 const Verb windowsList[] = {
     { "textwindow",      false, false, VerbTextWindow },
     { "click",           true,  false, VerbClick },
     { "type",            true,  false, VerbType },
     { "home",            true,  false, VerbHome },
     { "answer-next",     false, false, VerbAnswerNext },
+    { "hover",           true,  false, VerbHover },
+    { "tips",            false, false, VerbTips },
+    { "scrub",           true,  false, VerbScrub },
+    { "icons",           false, false, VerbIcons },
+    { "click-icon",      true,  false, VerbClickIcon },
 };
 const Verbs windowsVerbs = { windowsList, sizeof(windowsList) / sizeof(windowsList[0]) };
 
