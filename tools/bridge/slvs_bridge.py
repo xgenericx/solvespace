@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -40,8 +41,10 @@ IDLE_EXIT_MINUTES = 60
 # it does, when the server names one, else by its label and n, so that a click
 # sent by position replays as a click on the same link. `act` and `edit` (the
 # actions, done by name) are recorded as sent. `answer-next` is
-# recorded as sent (its file paths made absolute): it applies to the request
-# after it, and replaying in order keeps the two adjacent.
+# recorded as sent (its file paths made absolute): it applies to the next
+# request on the same connection only, and apply replays the whole journal
+# over one connection, so the two stay together as long as they're adjacent in
+# the journal (SandboxConnection keeps them so).
 #
 # `context-menu` is recorded whether it chooses an item or not: the right
 # button's press itself does what it does, choice or none, selecting what's
@@ -63,10 +66,46 @@ JOURNALED_VERBS = frozenset({
 _LONG_VERBS = {"wait": None, "settle": 5000}
 MAX_WAIT_MS = 600000
 
+# A request's id, as the server takes it: digits, no sign, no 0 before them
+# (but 0 itself), at most 18 of them. A Connection numbers its requests from 1.
+MAX_REQUEST_ID = 10 ** 18 - 1
+_REQUEST_ID_RE = re.compile(r"^(0|[1-9][0-9]{0,17})$")
+
+# The words answer-next takes for a message box; a file dialog's is
+# `file <path>`, given to answer_params as "file:<path>".
+ANSWER_WORDS = ("yes", "no", "ok", "cancel")
+# The code beside "answer-next: not taken: <answer>" in an answer's messages.
+NOT_TAKEN_CODE = "answer-next-not-taken"
+
 
 def is_journaled(verb: str, args: Sequence[Any] = ()) -> bool:
     """Whether a request that succeeded in a sandbox is recorded in its journal."""
     return verb in JOURNALED_VERBS
+
+
+def is_request_id(text: Any) -> bool:
+    """Whether this is an id the server takes, as it's written on the line."""
+    return isinstance(text, str) and bool(_REQUEST_ID_RE.match(text))
+
+
+def answer_params(answers: Iterable[Any]) -> list[str]:
+    """The arguments of `answer-next` for answers given as words: "yes", "no",
+    "ok", "cancel", or "file:<path>" (the path made absolute, from here, since
+    the server's working directory isn't ours). ValueError for anything else,
+    or for none."""
+    if isinstance(answers, str):
+        answers = [answers]
+    params: list[str] = []
+    for a in answers:
+        if isinstance(a, str) and a in ANSWER_WORDS:
+            params.append(a)
+        elif isinstance(a, str) and a.startswith("file:") and a[5:]:
+            params += ["file", os.path.abspath(a[5:])]
+        else:
+            raise ValueError("each answer is yes, no, ok, cancel or file:<path>, not %r" % (a,))
+    if not params:
+        raise ValueError("no answers given (yes, no, ok, cancel or file:<path>)")
+    return params
 
 
 class BridgeError(Exception):
@@ -223,7 +262,12 @@ def absolute_paths(verb: str, args: Sequence[Any]) -> list[Any]:
 
 
 def format_request(req_id: int, verb: str, args: Sequence[Any] = ()) -> str:
-    """The line (without its newline) for a request."""
+    """The line (without its newline) for a request. The id is an int from 0
+    to MAX_REQUEST_ID, written as the server takes it: digits only, no sign,
+    no 0 before them."""
+    if isinstance(req_id, bool) or not isinstance(req_id, int) or \
+            not 0 <= req_id <= MAX_REQUEST_ID:
+        raise ValueError("not a request id (an int from 0 to %d): %r" % (MAX_REQUEST_ID, req_id))
     if not verb or _NEEDS_QUOTES.search(verb):
         raise ValueError("not a verb: %r" % verb)
     return " ".join([str(req_id), verb] + [quote_arg(a) for a in args])
@@ -472,7 +516,15 @@ def public_instance(inst: dict) -> dict:
 # Connections
 
 class Connection:
-    """One connection to a SolveSpace: `call(verb, *args)` -> result."""
+    """One connection to a SolveSpace: `call(verb, *args)` -> result.
+
+    What the server keeps for a tool, it keeps for its connection: the answers
+    `answer-next` gives are for the next request on the same connection (and
+    dropped by it, used or not), and a batch begun on it is its own (others are
+    refused changes, and batch-end, till it ends; it ends, folded, when the
+    connection closes). So send an `answer-next` and the request it's for on
+    one Connection, as `call_answered` does, and a batch from begin to end.
+    """
 
     def __init__(self, port: int, token: str, host: str = "127.0.0.1",
                  timeout: float = DEFAULT_TIMEOUT):
@@ -489,6 +541,14 @@ class Connection:
         try:
             # The first line is `hello <token>`, with no id; it's answered with id 0.
             self.hello = self._exchange("hello " + quote_arg(token), 0, "hello")
+        except ConnectionLost as e:
+            self.close()
+            # A SolveSpace with as many tools connected as it takes (16) says
+            # so and closes at once, before it reads the hello: what's seen
+            # then may be only the connection's being reset.
+            raise BridgeError("SolveSpace closed the connection before answering hello (%s); "
+                              "perhaps as many tools are connected as may be (16 at once)"
+                              % e.error) from e
         except BaseException:
             self.close()
             raise
@@ -524,6 +584,36 @@ class Connection:
         req_id = self._next_id
         self._next_id += 1
         return self._exchange(format_request(req_id, verb, args), req_id, verb, timeout)
+
+    def call_answered(self, answers: Iterable[Any] | None, verb: str, *args: Any,
+                      timeout: float | None = None) -> Any:
+        """`call(verb, *args)`, with `answer-next` sent just before it on this
+        connection when there are `answers` (as answer_params takes them:
+        "yes", "no", "ok", "cancel", "file:<path>"), so that the dialogs the
+        request raises are answered so. If answer-next is refused, the request
+        isn't sent. `last_messages` (or a failure's messages) are the
+        answer-next's then the request's, among them an
+        "answer-next: not taken: ..." for each answer no dialog took."""
+        params = answer_params(answers) if answers else []
+        if not params:
+            return self.call(verb, *args, timeout=timeout)
+        try:
+            self.call("answer-next", *params)
+        except ConnectionLost:
+            raise
+        except BridgeError as e:
+            raise BridgeError("answer-next was refused (%s), so %s wasn't sent" % (e.error, verb),
+                              e.messages, code=e.code, codes=e.codes) from e
+        said, said_codes = self.last_messages, self.last_codes
+        try:
+            result = self.call(verb, *args, timeout=timeout)
+        except BridgeError as e:
+            e.messages = said + e.messages
+            e.codes = said_codes + e.codes
+            raise
+        self.last_messages = said + self.last_messages
+        self.last_codes = said_codes + self.last_codes
+        return result
 
     def timeout_for(self, verb: str, args: Sequence[Any]) -> float:
         """How long to wait for the answer to a request: longer for `wait` and `settle`."""
@@ -583,26 +673,56 @@ class SandboxConnection(Connection):
     answer (timed out, or the connection was lost), and one refused (ok:false)
     that changed the undo or redo depth all the same, as `state` says them
     just before and just after.
+
+    An `answer-next` is for the next request on the same connection only, and
+    apply replays the journal over one connection; so it's kept in the journal
+    just before the request that took it. While it waits for that request it's
+    the journal's last step, and the record names this connection as its
+    (`answer_conn`), so that another connection's changes are recorded before
+    it rather than after. If this connection's next request isn't recorded (it
+    only looked, or it failed), or the connection closes first, the server has
+    dropped the answers, and the answer-next is dropped from the journal too.
     """
 
     sandbox_name: str = ""
+
+    def __init__(self, *a: Any, **kw: Any):
+        # Before connecting: close() looks at them, if the hello fails.
+        self.conn_id = "%d-%s" % (os.getpid(), secrets.token_hex(6))
+        self._answering = False  # this connection's answer-next waits for its request
+        self._answer_depths: tuple[int, int] | None = None  # the depths just before it
+        super().__init__(*a, **kw)
+
+    def close(self) -> None:
+        if getattr(self, "_answering", False):
+            # The server drops a connection's answers with it.
+            self._answering = False
+            _drop_answer(self.sandbox_name, self.conn_id)
+        super().close()
 
     def call(self, verb: str, *args: Any, timeout: float | None = None) -> Any:
         args = tuple(absolute_paths(verb, args))  # and recorded so: absolute
         name = self.sandbox_name
         recorded = is_journaled(verb, args)
-        before = self._depths_before() if recorded else None
+        # Whatever this request is, it takes this connection's answers, or
+        # drops them. The depths before a request that follows an answer-next
+        # aren't asked for between the two, since asking would use the answers
+        # up: they're those asked for just before the answer-next.
+        waiting, self._answering = self._answering, False
+        before = None
+        if recorded:
+            before = self._answer_depths if waiting else self._depths()
         try:
             result = super().call(verb, *args, timeout=timeout)
         except ConnectionLost as e:
-            # Every request drops the answers given by answer-next before it,
-            # whether it succeeds or not; so a trailing answer-next is gone.
-            _drop_trailing_answer(name)
+            if waiting:
+                _drop_answer(name, self.conn_id)
             if recorded:
                 _mark_diverged(name, "%s got no answer: %s" % (verb, e.error))
             raise
         except BridgeError as e:
-            _drop_trailing_answer(name)
+            if waiting:
+                _drop_answer(name, self.conn_id)
             if before is not None:
                 after = self._depths()
                 if after is not None and after != before:
@@ -610,10 +730,11 @@ class SandboxConnection(Connection):
                                          "depth from %s to %s" % (verb, e.error, before, after))
             raise
         if recorded:
-            fields = {"answer_depths": list(before)} if verb == "answer-next" and before else {}
-            _append_journal(name, journal_step(verb, args, result), **fields)
-        else:
-            _drop_trailing_answer(name)
+            _record(name, journal_step(verb, args, result), self.conn_id, waiting)
+            if verb == "answer-next":
+                self._answering, self._answer_depths = True, before
+        elif waiting:
+            _drop_answer(name, self.conn_id)
         return result
 
     def _depths(self) -> tuple[int, int] | None:
@@ -628,21 +749,6 @@ class SandboxConnection(Connection):
         if isinstance(st, dict) and _num(st.get("undo")) and _num(st.get("redo")):
             return int(st["undo"]), int(st["redo"])
         return None
-
-    def _depths_before(self) -> tuple[int, int] | None:
-        """The undo and redo depths before a recorded request. Not asked for
-        between an answer-next and the request after it, since asking would use
-        up the answers: then they're those asked for just before the answer-next."""
-        try:
-            rec = load_sandbox(self.sandbox_name)
-        except SandboxError:
-            return None
-        if rec["journal"] and rec["journal"][-1][:1] == ["answer-next"]:
-            d = rec.get("answer_depths")
-            if isinstance(d, list) and len(d) == 2 and all(_num(x) for x in d):
-                return int(d[0]), int(d[1])
-            return None
-        return self._depths()
 
 
 def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
@@ -819,11 +925,69 @@ def _save_sandbox(rec: dict) -> None:
     os.replace(tmp, d / "sandbox.json")
 
 
-def _append_journal(name: str, step: list[str], **fields: Any) -> None:
+def _trailing_answer(rec: dict) -> bool:
+    j = rec["journal"]
+    return bool(j) and j[-1][:1] == ["answer-next"]
+
+
+_INTERLEAVED = ("another tool's changes were recorded between an answer-next and the "
+                "request it was for, so the two can't be replayed together")
+
+
+def _record(name: str, step: list[str], conn_id: str, waiting: bool) -> None:
+    """Add a step that succeeded, sent on the connection `conn_id`, to the
+    journal; `waiting`: that connection's answer-next was the request just
+    before it, whose answers it took.
+
+    It goes last; but before another connection's answer-next that's last,
+    waiting for that connection's next request, which on replay would
+    otherwise answer this one's dialogs. An answer-next last that's no
+    connection's (as one an older slvs_bridge left, or one whose connection
+    went without closing) is let go: the server dropped it with its connection."""
     rec = load_sandbox(name)
-    rec["journal"].append(step)
-    rec.update(fields)
+    j = rec["journal"]
+    trailing = _trailing_answer(rec)
+    owner = rec.get("answer_conn") if trailing else None
+    is_answer = step[:1] == ["answer-next"]
+    if waiting and owner != conn_id:
+        # Its answer-next isn't last any more (another's came after it):
+        # replayed, its answers would go to another's step.
+        if not rec.get("diverged"):
+            rec["diverged"] = _INTERLEAVED
+        j.append(step)
+    elif trailing and owner not in (None, conn_id) and not is_answer:
+        j.insert(len(j) - 1, step)
+    else:
+        if trailing and owner is None:
+            j.pop()
+        j.append(step)
+    if is_answer:
+        rec["answer_conn"] = conn_id  # whose the last answer-next is
+    rec.pop("answer_depths", None)  # an older slvs_bridge's; the connection keeps them now
     _save_sandbox(rec)
+
+
+def _drop_answer(name: str, conn_id: str) -> None:
+    """The answer-next the connection `conn_id` sent last was dropped by the
+    server unused: by a request that isn't recorded (one that failed, even
+    another answer-next, or one that only looked), or by the connection's
+    closing. Drop it from the journal too, or on replay it would answer the
+    next recorded step's dialogs. (If an apply has taken it already, as the
+    journal's last step, it was replayed with nothing after it to answer.) If
+    it isn't last any more, another connection's answer-next having come after
+    it, it can't be told which it is: the sandbox is marked diverged."""
+    try:
+        rec = load_sandbox(name)
+    except SandboxError:
+        return
+    if rec.get("answer_conn") == conn_id:
+        if _trailing_answer(rec):
+            rec["journal"].pop()
+        rec.pop("answer_conn", None)
+        _save_sandbox(rec)
+    elif not rec.get("diverged"):
+        rec["diverged"] = _INTERLEAVED
+        _save_sandbox(rec)
 
 
 def _mark_diverged(name: str, why: str) -> None:
@@ -835,20 +999,6 @@ def _mark_diverged(name: str, why: str) -> None:
         return
     if not rec.get("diverged"):
         rec["diverged"] = why
-        _save_sandbox(rec)
-
-
-def _drop_trailing_answer(name: str) -> None:
-    """An `answer-next` last in the journal was used up by a request that isn't
-    recorded (one that failed, even another answer-next, or only looked): the
-    server drops the answers at the start of every request. Drop it, or on
-    replay it would answer the next recorded step's dialogs instead."""
-    try:
-        rec = load_sandbox(name)
-    except SandboxError:
-        return
-    if rec["journal"] and rec["journal"][-1][:1] == ["answer-next"]:
-        rec["journal"].pop()
         _save_sandbox(rec)
 
 
@@ -869,7 +1019,8 @@ def _send_home(conn: Connection) -> str | None:
 
 
 def _public_sandbox(rec: dict) -> dict:
-    out = {k: v for k, v in rec.items() if k not in ("token", "journal", "answer_depths")}
+    out = {k: v for k, v in rec.items()
+           if k not in ("token", "journal", "answer_depths", "answer_conn")}
     out["steps"] = len(rec.get("journal") or [])
     out["running"] = _sandbox_running(rec)
     return out
@@ -1162,6 +1313,11 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                   timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Replay a sandbox's journal onto the user's SolveSpace, as one undoable step.
 
+    All of it over one connection (`live`'s, if it's a Connection): the
+    fingerprint, `home`, `batch-begin`, every step and `batch-end`; since the
+    server keeps a batch, and what answer-next gives, for the connection
+    they're sent on.
+
     Refused if the user's sketch has changed since it was copied, unless
     `force`; and, whatever `force` is, if the sandbox has diverged (a change
     sent to it got no answer, or was refused but changed it all the same), as
@@ -1217,7 +1373,16 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
             heard()
             if w:
                 warnings.append(w)
-            conn.call("batch-begin")
+            # The batch is this connection's: begun, replayed into and ended
+            # on it, with every answer-next and the request after it, so that
+            # each finds the answers it was given. (Were the connection lost,
+            # the server would end the batch, folded, itself.)
+            try:
+                conn.call("batch-begin")
+            except BridgeError as e:
+                raise SandboxError("couldn't begin a batch on the live SolveSpace (%s); "
+                                   "nothing was applied" % e.error,
+                                   e.messages, code=e.code, codes=e.codes) from e
             heard()
             try:
                 for i, step in enumerate(journal, 1):
@@ -1239,7 +1404,9 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                     end_messages = ["batch-end: " + m for m in
                                     coded_lines(conn.last_messages, conn.last_codes)]
                 except BridgeError as e:
-                    end_messages = ["batch-end failed: %s" % e]
+                    gone = isinstance(e, ConnectionLost) or conn._sock is None
+                    end_messages = ["batch-end failed: %s%s" % (
+                        e, " (the batch ends, folded, as the connection does)" if gone else "")]
         warnings += end_messages
         if failure:
             i, step, e = failure

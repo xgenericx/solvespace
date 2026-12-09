@@ -7,6 +7,13 @@ Register it with Claude Code:
 It speaks JSON-RPC 2.0, one message per line, on stdin/stdout; it logs only to
 stderr. Each tool call opens its own connection over the bridge (see
 slvs_bridge.py and developer_docs/bridge-protocol.md).
+
+The server keeps what `answer-next` gives for the connection it came on, for
+that connection's next request; so solvespace_answer_next sends nothing: the
+answers are kept here, for their target, and sent with the next tool call on
+that target, just before its request, on its connection (and let go then,
+whether a dialog took them or not). The tools that may raise dialogs also take
+`answers` themselves.
 """
 from __future__ import annotations
 
@@ -50,15 +57,20 @@ solvespace_textwindow shows one, with its clickable links; solvespace_click_link
 one (teach pose, edit, toggles, group settings, tabs), best by its id from \
 solvespace_textwindow's links (as activate-group:2: what it does, the same whatever the \
 language or layout), rather than its text; if that opens an edit box, \
-solvespace_type types into it. A question a click would ask is cancelled unless \
-solvespace_answer_next comes just before it. solvespace_home starts from nothing selected \
+solvespace_type types into it. A question a click would ask is cancelled unless it's \
+given answers: pass answers (e.g. ["yes"]) to the call itself, or call \
+solvespace_answer_next just before it on the same target. solvespace_home starts from \
+nothing selected \
 and the windows at their first screens. solvespace_tips, solvespace_hover_link, \
 solvespace_icons and solvespace_click_icon do the rest of what the mouse does there; \
 solvespace_scrub drags along the motion window's timing plots.
 - File dialogs: Save, Save As, exports, import and link work through solvespace_command \
-when solvespace_answer_next first gives the file, as "file:<full path>" (e.g. answers \
-["file:C:/out/part.step"], then command export-surfaces). Without a file answer the file \
-dialog is cancelled. Only Exit, New and Open are left to the user.
+given the file as an answer, "file:<full path>" (e.g. solvespace_command name \
+export-surfaces, answers ["file:C:/out/part.step"]; or solvespace_answer_next first). \
+Without a file answer the file dialog is cancelled. Only Exit, New and Open are left to \
+the user. Answers are for the one call they go with (or, from solvespace_answer_next, the \
+next call on that target), and let go after it: any no dialog took are reported as \
+"answer-next-not-taken: answer-next: not taken: ...".
 - The mouse and keys work over the sketch: solvespace_mouse moves, clicks, double-clicks \
 or drags at points given in mm in the sketch (not pixels); solvespace_key presses a key. \
 To draw, start a tool with solvespace_command (e.g. line-segment), click the points, then \
@@ -104,22 +116,83 @@ HANDLES_PROP = {
 }
 
 
+ANSWERS_PROP = {
+    "type": "array", "minItems": 1,
+    "items": {"type": "string", "description": "yes, no, ok, cancel, or file:<path>"},
+    "description": ("How to answer the dialogs this call would raise, in order: each takes "
+                    "the first it can, a message box \"yes\", \"no\", \"ok\" or \"cancel\" "
+                    "(one with only OK takes none), a file dialog \"file:<full path>\". Sent "
+                    "just before this call's request, on its connection; any no dialog takes "
+                    "are reported as answer-next: not taken. Replaces any kept by "
+                    "solvespace_answer_next for this target."),
+}
+
+# Answers solvespace_answer_next gave, by target (as _target_key has it), for
+# the next tool call on that target: the server keeps answers for the
+# connection they come on, and each call has a connection of its own.
+PENDING_ANSWERS: dict[str, list[str]] = {}
+
+
+def _target_key(target: Any) -> str:
+    """The target as answers are kept for it: "live", "pid:<n>", or a sandbox's
+    name in lower case (as it's kept); a target that isn't any, as given."""
+    try:
+        kind, value = sb.parse_target(target or None)
+        if kind == "live":
+            return "live"
+        if kind == "pid":
+            return "pid:%d" % value
+        return sb.sandbox_name(value)
+    except sb.BridgeError:
+        return str(target)
+
+
+def _answers_arg(args: dict, key: str = "answers") -> list[str]:
+    """Answers as given ("yes", ..., "file:<path>"), checked, file paths made
+    absolute (from this server's working directory), as they'll be sent."""
+    answers = args.get(key)
+    if isinstance(answers, str):
+        answers = [answers]
+    if not isinstance(answers, list) or not answers:
+        raise ToolInputError("%s must be a non-empty list of yes, no, ok, cancel or "
+                             "file:<path>" % key)
+    out = []
+    for a in answers:
+        try:
+            sb.answer_params([a])
+        except ValueError:
+            raise ToolInputError("each answer is yes, no, ok, cancel or file:<path>, "
+                                 "not %r" % (a,))
+        out.append("file:" + os.path.abspath(a[5:]) if a.startswith("file:") else a)
+    return out
+
+
 class Ctx:
     """Per tool call: the messages SolveSpace captured along the way, and their
-    codes (one for each, None for one without)."""
+    codes (one for each, None for one without); and the answers to send just
+    before its first request, on the same connection."""
 
-    def __init__(self) -> None:
+    def __init__(self, key: str | None = None) -> None:
         self.messages: list[str] = []
         self.codes: list[str | None] = []
+        self.key = key            # the target, as answers are kept for it
+        self.answers: list[str] = []  # not sent yet
 
     def heard(self, messages: list[str], codes: list[Any] | None = None) -> None:
         self.messages += messages
         self.codes += sb.aligned_codes(codes, len(messages))
 
+    def not_taken(self, answers: list[str], why: str) -> None:
+        """Answers that were never sent, said as the server says those no dialog took."""
+        self.heard(["answer-next: not taken: %s (not sent: %s)" % (a, why) for a in answers],
+                   [sb.NOT_TAKEN_CODE] * len(answers))
+
     def call(self, args: dict, verb: str, *params: Any) -> Any:
         with sb.connect(args.get("target") or "live") as conn:
+            # Answers go with this request, on this connection, or not at all.
+            answers, self.answers = self.answers, []
             # A failure's messages are the error's, which call_tool adds.
-            result = conn.call(verb, *params)
+            result = conn.call_answered(answers, verb, *params)
             self.heard(conn.last_messages, conn.last_codes)
             return result
 
@@ -139,10 +212,13 @@ TOOLS: dict[str, dict] = {}
 
 def tool(name: str, description: str, properties: dict | None = None,
          required: tuple[str, ...] = (), target: bool = True,
-         may_be_empty: tuple[str, ...] = ()) -> Callable:
+         may_be_empty: tuple[str, ...] = (), answers: bool = False) -> Callable:
     """`may_be_empty`: those of `required` that may be "" (a value typed as
-    nothing, say), though not left out."""
+    nothing, say), though not left out. `answers`: it may raise dialogs, and
+    takes `answers` for them."""
     props = dict(properties or {})
+    if answers:
+        props["answers"] = ANSWERS_PROP
     if target:
         props["target"] = TARGET_PROP
 
@@ -151,7 +227,8 @@ def tool(name: str, description: str, properties: dict | None = None,
         if required:
             schema["required"] = list(required)
         TOOLS[name] = {"name": name, "description": description, "inputSchema": schema,
-                       "handler": fn, "required": required, "may_be_empty": may_be_empty}
+                       "handler": fn, "required": required, "may_be_empty": may_be_empty,
+                       "target": target, "answers": answers}
         return fn
     return register
 
@@ -344,11 +421,11 @@ def _clear_selection(args: dict, ctx: Ctx) -> Any:
 @tool("solvespace_command",
       "Run a menu command by name (see solvespace_commands), as if the user chose it, on "
       "what's selected: e.g. distance-diameter with two points selected dimensions them. "
-      "Save, Save As, the exports, import and link work: call solvespace_answer_next with "
-      "the file first (answers [\"file:<full path>\"]), or the file dialog is cancelled and "
-      "the command does nothing more. Only Exit, New and Open are refused on the user's "
+      "Save, Save As, the exports, import and link work: give the file in answers "
+      "([\"file:<full path>\"]), or the file dialog is cancelled and the command does "
+      "nothing more; a question it asks, as yes or no. Only Exit, New and Open are refused on the user's "
       "SolveSpace (they'd put away what's open).",
-      {"name": {"type": "string"}}, required=("name",))
+      {"name": {"type": "string"}}, required=("name",), answers=True)
 def _command(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "command", _str(args, "name"))
 
@@ -436,15 +513,15 @@ def _link_id(args: dict) -> str:
       "solvespace_textwindow lists them. Answers what was clicked, {text, n, row, col, "
       "id}, and the window as it is afterwards. If the click opens an edit box (the "
       "window's edit isn't null), follow with solvespace_type. A question the click would "
-      "ask is cancelled and reported in the messages, unless solvespace_answer_next was "
-      "called just before.",
+      "ask is cancelled and reported in the messages, unless it's given answers (or "
+      "solvespace_answer_next was called just before, on the same target).",
       {"window": WINDOW_PROP,
        "id": LINK_ID_PROP,
        "text": {"type": "string", "description": "The link's text, as in links[].text."},
        "n": {"type": "integer", "minimum": 1, "default": 1,
              "description": "Which of the links with that text, from the top."},
        "row": {"type": "integer", "minimum": 0, "description": "With col, instead of text."},
-       "col": {"type": "integer", "minimum": 0}})
+       "col": {"type": "integer", "minimum": 0}}, answers=True)
 def _click_link(args: dict, ctx: Ctx) -> Any:
     window = _window(args)
     has_id = args.get("id") not in (None, "")
@@ -479,7 +556,7 @@ def _click_link(args: dict, ctx: Ctx) -> Any:
                   "description": "property: the Property Browser; motion: the motion "
                                  "window; sketch: a dimension's value box on the sketch."},
        "text": {"type": "string", "description": "What's typed; \"\" types nothing."}},
-      required=("text",), may_be_empty=("text",))
+      required=("text",), may_be_empty=("text",), answers=True)
 def _type(args: dict, ctx: Ctx) -> Any:
     w = args.get("window") or "property"
     if w not in ("property", "motion", "sketch"):
@@ -490,45 +567,36 @@ def _type(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "type", w, text)
 
 
-_ANSWER_WORDS = ("yes", "no", "ok", "cancel")
-
-
 @tool("solvespace_answer_next",
-      "Say how to answer the dialogs that would wait for the user during the NEXT call "
-      "(a click, command, key...): message boxes and file dialogs. answers is a list, in "
-      "order; each dialog takes the first answer it can: a message box \"yes\", \"no\", "
-      "\"ok\" or \"cancel\", a file dialog \"file:<path>\" (give a full path; a relative "
-      "one is taken from this server's working directory), which it's then given as if "
-      "the user had chosen it. So [\"file:C:/out/part.step\"] then solvespace_command "
-      "export-surfaces exports there; [\"yes\", \"file:C:/x.slvs\"] answers a question, "
-      "then Save As. Answers no dialog takes are reported in the messages as "
-      "'answer-next: not taken: ...'. Without an answer, message boxes are cancelled (or "
-      "answered no, or ok) and file dialogs cancelled, reported as 'dialog: <text> -> "
-      "<answer>'. (answer, one word, is the older form of answers.)",
+      "Say how to answer the dialogs that would wait for the user during the NEXT call on "
+      "the same target (a click, command, key...): message boxes and file dialogs. (Or "
+      "give answers to that call itself: command, click_link, type, act, edit, mouse, key "
+      "and context_menu take them too.) Nothing is sent now: they're kept here, and sent "
+      "with the next call on that target, just before its request, then let go, whether "
+      "a dialog took them or not. answers is a list, in order; each dialog takes the "
+      "first answer it can: a message box \"yes\", \"no\", \"ok\" or \"cancel\" (one "
+      "with only OK takes none: it asks nothing), a file dialog \"file:<path>\" (give a "
+      "full path; a relative one is taken from this server's working directory), which "
+      "it's then given as if the user had chosen it. So [\"file:C:/out/part.step\"] then "
+      "solvespace_command export-surfaces exports there; [\"yes\", \"file:C:/x.slvs\"] "
+      "answers a question, then Save As. Answers no dialog takes are reported in the "
+      "messages as 'answer-next: not taken: ...'. Without an answer, message boxes are "
+      "cancelled (or answered no, or ok) and file dialogs cancelled, reported as "
+      "'dialog: <text> -> <answer>'. (answer, one word, is the older form of answers.)",
       {"answers": {"type": "array", "minItems": 1,
                    "items": {"type": "string",
                              "description": "yes, no, ok, cancel, or file:<path>"}},
-       "answer": {"type": "string", "enum": list(_ANSWER_WORDS),
+       "answer": {"type": "string", "enum": list(sb.ANSWER_WORDS),
                   "description": "Older form: one answer; use answers."}})
 def _answer_next(args: dict, ctx: Ctx) -> Any:
-    answers = args.get("answers")
-    if answers in (None, []) and args.get("answer") not in (None, ""):
-        answers = [args["answer"]]
-    if isinstance(answers, str):
-        answers = [answers]
-    if not isinstance(answers, list) or not answers:
-        raise ToolInputError("answers must be a non-empty list of yes, no, ok, cancel or "
-                             "file:<path>")
-    params: list[str] = []
-    for a in answers:
-        if isinstance(a, str) and a in _ANSWER_WORDS:
-            params.append(a)
-        elif isinstance(a, str) and a.startswith("file:") and a[5:]:
-            params += ["file", a[5:]]  # made absolute by Connection.call
-        else:
-            raise ToolInputError("each answer is yes, no, ok, cancel or file:<path>, "
-                                 "not %r" % (a,))
-    return ctx.call(args, "answer-next", *params)
+    if args.get("answers") in (None, []) and args.get("answer") not in (None, ""):
+        answers = _answers_arg(args, "answer")
+    else:
+        answers = _answers_arg(args)
+    PENDING_ANSWERS[ctx.key or "live"] = answers
+    return {"answers": answers, "target": ctx.key,
+            "kept": "for the next call on this target: sent just before its request, on "
+                    "its connection, and let go after it"}
 
 
 @tool("solvespace_home",
@@ -643,7 +711,7 @@ def _actions(args: dict, ctx: Ctx) -> Any:
        "args": {"type": "array", "items": {"type": "string"},
                 "description": "Its arguments, in order: handles as kind:hex, values as "
                                "strings (each one argument, spaces and all)."}},
-      required=("name",))
+      required=("name",), answers=True)
 def _act(args: dict, ctx: Ctx) -> Any:
     name = _str(args, "name")
     rest = args.get("args")
@@ -675,7 +743,7 @@ def _act(args: dict, ctx: Ctx) -> Any:
        "i": {"type": "integer", "minimum": 0,
              "description": "Which of several boxes for the same, where there are several."},
        "value": {"type": "string", "description": "What's typed into it, as text."}},
-      required=("meaning", "value"), may_be_empty=("value",))
+      required=("meaning", "value"), may_be_empty=("value",), answers=True)
 def _edit(args: dict, ctx: Ctx) -> Any:
     meaning = _str(args, "meaning")
     if meaning.startswith("edit:"):
@@ -727,7 +795,7 @@ def _point(args: dict, key: str) -> list[str]:
                  "description": "drag only: how many moves between press and release."},
        "shift": {"type": "boolean", "description": "click or drag with shift held"},
        "ctrl": {"type": "boolean", "description": "click or drag with ctrl held"}},
-      required=("action", "point"))
+      required=("action", "point"), answers=True)
 def _mouse(args: dict, ctx: Ctx) -> Any:
     action = _str(args, "action")
     verb = _MOUSE_VERBS.get(action)
@@ -753,7 +821,7 @@ def _mouse(args: dict, ctx: Ctx) -> Any:
       "character; ctrl+ and shift+ before it for those held, as ctrl+z. Answers {pos, "
       "hover, pending, selected}.",
       {"key": {"type": "string", "description": "e.g. esc, del, f3, ctrl+z, shift+a, l"}},
-      required=("key",))
+      required=("key",), answers=True)
 def _key(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "key", _str(args, "key"))
 
@@ -768,7 +836,7 @@ def _key(args: dict, ctx: Ctx) -> Any:
       "replayed either way.",
       {"point": _POINT_PROP,
        "choose": {"type": "string", "description": "The label of the item to choose."}},
-      required=("point",))
+      required=("point",), answers=True)
 def _context_menu(args: dict, ctx: Ctx) -> Any:
     params: list[Any] = _point(args, "point")
     if args.get("choose") not in (None, ""):
@@ -972,8 +1040,23 @@ def call_tool(name: str, args: dict) -> dict:
         raise RpcError(-32602, "unknown tool: %s" % name)
     if not isinstance(args, dict):
         raise RpcError(-32602, "arguments must be an object")
-    ctx = Ctx()
+    # Answers kept by solvespace_answer_next for this target are this call's,
+    # whatever it is, and let go after it, as the server lets go of a
+    # connection's after its next request.
+    ctx = Ctx(_target_key(args.get("target")) if spec["target"] else None)
+    kept = PENDING_ANSWERS.pop(ctx.key, []) if ctx.key is not None else []
     try:
+        if kept and name == "solvespace_answer_next":
+            ctx.not_taken(kept, "replaced by these")
+            kept = []
+        elif spec["answers"] and args.get("answers") not in (None, []):
+            given = _answers_arg(args)
+            if kept:
+                ctx.not_taken(kept, "replaced by this call's answers")
+                kept = []
+            ctx.answers = given
+        else:
+            ctx.answers, kept = kept, []
         missing = [k for k in spec["required"]
                    if args.get(k) is None or
                    (args.get(k) in ("", []) and k not in spec["may_be_empty"])]
@@ -993,6 +1076,10 @@ def call_tool(name: str, args: dict) -> dict:
         log.error("tool %s failed:\n%s", name, traceback.format_exc())
         content = [_text("%s: %s" % (type(e).__name__, e))]
         is_error = True
+    unsent = kept + ctx.answers
+    if unsent:
+        ctx.not_taken(unsent, "this call sent SolveSpace no request for them to go with"
+                      if not is_error else "this call failed before its request was sent")
     if ctx.messages:
         content.append(_text("SolveSpace said:\n" +
                              "\n".join(sb.coded_lines(ctx.messages, ctx.codes))))

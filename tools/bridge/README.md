@@ -93,7 +93,7 @@ clicked as the user clicks them, and the sketch used with the mouse and keys:
     python slvs_ctl.py click property edit 2          # the second link reading "edit"
     python slvs_ctl.py click property @3:6            # whatever is at row 3, column 6
     python slvs_ctl.py type property 25               # into the open edit box, then Enter
-    python slvs_ctl.py answer-next yes                # for the next request's question
+    python slvs_ctl.py --answer yes click property delete   # its question answered yes
     python slvs_ctl.py home                           # nothing selected, windows at their first screens
     python slvs_ctl.py mouse click 10 5 0             # mm in the sketch, not pixels
     python slvs_ctl.py mouse drag 0 0 0 10 5 0 steps 20 shift
@@ -101,9 +101,11 @@ clicked as the user clicks them, and the sketch used with the mouse and keys:
 
 A question that would wait for the user is cancelled (or answered no, or ok)
 and reported among the messages as `dialog: <text> -> <answer>`, unless
-`answer-next` came just before. The right mouse button is `context-menu`
-(below). A request that fails, even another `answer-next`, uses the answers up
-as one that succeeds does, so a sandbox's journal then drops them too.
+`answer-next` came just before it on the same connection (`--answer`; see
+below). The right mouse button is `context-menu` (below). A request that
+fails, even another `answer-next`, or one refused before it's done, uses the
+answers up as one that succeeds does (they're said to be `not taken`), so a
+sandbox's journal then drops them too.
 
 In a sandbox these are recorded and replayed too. A click is recorded by the
 link it hit (its id, or, from an older SolveSpace, its text and `n`), however
@@ -134,17 +136,59 @@ history couldn't hold it all.
 
 `answer-next` takes several answers, in order; each dialog during the next
 request takes the first it can: `yes`, `no`, `ok` or `cancel` for a message,
-`file <path>` for a file dialog. A relative path is made absolute here, before
-it's sent. Exporting a STEP file:
+`file <path>` for a file dialog. A box with only OK takes none, since it asks
+nothing: the answers are left for the dialogs after it. A relative path is
+made absolute here, before it's sent. Exporting a STEP file, and Save As:
 
-    python slvs_ctl.py answer-next file out\part.step
-    python slvs_ctl.py command export-surfaces       # written to <here>\out\part.step
+    python slvs_ctl.py --answer file:out\part.step command export-surfaces   # to <here>\out\part.step
+    python slvs_ctl.py --answer yes --answer file:C:\x.slvs command save-as  # a question, then the file
 
-Save As, import and link work the same way; only Exit, New and Open are left
-to the user. Answers nothing took are said among the messages, as
-`answer-next: not taken: ...`. In MCP, `solvespace_answer_next` takes
-`answers: ["yes", "file:C:/out/part.step"]`. In a sandbox the file is written
-when the command's done there, and again by apply.
+Import and link work the same way; only Exit, New and Open are left to the
+user. Answers nothing took are said among the messages, as
+`answer-next: not taken: ...` (code `answer-next-not-taken`). In MCP, the
+tools that may raise dialogs take `answers: ["yes", "file:C:/out/part.step"]`
+(see below). In a sandbox the file is written when the command's done there,
+and again by apply.
+
+### What lasts only as long as a connection
+
+SolveSpace keeps two things for the connection they came on, not the tool:
+
+- **What `answer-next` gives** is for the next request on the same connection,
+  and only that one: another connection's requests don't take it; the next
+  request drops it whether or not a dialog took it (even one refused before
+  it's done); and it goes when the connection closes.
+- **A batch** is the connection's that began it: till it ends, other
+  connections' changes, and their `batch-end`, are refused ("another tool's
+  batch is open"); and it ends, folded, when that connection closes.
+
+Each run of `slvs_ctl` is a connection of its own, so `--answer <a>`
+(repeatable, in order: `yes`, `no`, `ok`, `cancel`, `file:<path>`) sends
+`answer-next` just before the verb, on the same connection. `slvs_ctl
+answer-next ...` by itself, or `slvs_ctl batch-begin`, is still sent, with a
+warning on stderr that it ends as slvs_ctl exits.
+
+In the library one `Connection` is one connection:
+`conn.call_answered(["yes"], "click", "property", "delete")` sends
+`answer-next yes`, then the click, on it (and not the click, if `answer-next`
+is refused); and a batch is begun, used and ended on one `Connection`.
+`sandbox apply` does all it does, from its first `fingerprint` to `batch-end`,
+on one connection, so that each recorded `answer-next` reaches the request
+after it.
+
+In a sandbox's journal an `answer-next` is kept just before the request that
+took it. While it waits for that request, another connection's changes are
+recorded before it rather than after; if its connection's next request isn't
+recorded (it only looked, or failed), or the connection closes first, it's
+dropped from the journal, as the server drops it. Two connections'
+answer-nexts one after the other, then a request, can't be kept apart: the
+sandbox is marked diverged.
+
+Request ids are digits only, without a sign or a 0 before them (but `0`), at
+most 18; a `Connection` numbers its requests from 1. SolveSpace takes at most
+16 connections at once (another is told so and closed, which may be seen only
+as the connection's being reset as it opens), and closes one that hasn't said
+hello within 5 s.
 
 ### The right button's menu
 
@@ -241,6 +285,18 @@ or, for one project, a `.mcp.json` at its root:
   }
 }
 ```
+
+Each tool call is a connection of its own; so `solvespace_answer_next` sends
+nothing: it keeps the answers, for its target, and the next tool call on that
+target sends `answer-next` just before its request, on its connection, and
+lets them go after it, taken or not. Any no dialog took are reported as
+`answer-next: not taken: ...`; any never sent (the call failed first, or sent
+no request of its own) as `... (not sent: <why>)`. The tools that may raise
+dialogs (`solvespace_command`, `solvespace_click_link`, `solvespace_type`,
+`solvespace_act`, `solvespace_edit`, `solvespace_mouse`, `solvespace_key`,
+`solvespace_context_menu`) take `answers` themselves, which replace any kept:
+`solvespace_command` with `name: "export-surfaces"` and
+`answers: ["file:C:/out/part.step"]`.
 
 The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
 `solvespace_screenshot`, `solvespace_set_dimension`, `solvespace_click_link`,

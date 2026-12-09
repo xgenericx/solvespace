@@ -15,6 +15,7 @@ import io
 import json
 import os
 import queue
+import re
 import secrets
 import signal
 import socket
@@ -123,18 +124,31 @@ class FakeBridge:
         self.batch_overflow = False  # batch-end says the undo history overflowed
         self.batch_mark = 0
         self.batching = False  # between batch-begin and batch-end
+        self.batch_by = 0  # the connection whose batch it is
+        self.batches_ended_by_going = 0  # ended, folded, as their connection closed
         self.change_log: list[str] = []  # what each change changed, for `wait`
         self.selection: list[str] = []
         self.undo_stack: list[str] = []
         self.redo_stack: list[str] = []
         self.received: list[list[str]] = []
         self.raw: list[str] = []  # each request line as it came, without its id
+        self.log: list[tuple[int, str]] = []  # (connection, line without its id), each
+        self.ids: list[str] = []  # each request's id, as it came
+        self.bad_ids: list[str] = []  # ids refused, as they came
         self.edit: dict | None = None  # the open edit box, in the property window
         self.edit_target: str | None = None
         self.tool: str | None = None  # a pending drawing tool
         self.chain: list[list[float]] = []
-        self.answers: list[list[str]] | None = None  # from answer-next, for the next request
-        self.pending: list[list[str]] = []  # the answers the request being done may take
+        # As the real one: what answer-next gives is kept for the connection it
+        # came on, for that connection's next request, which takes or drops it.
+        self.conn_answers: dict[int, list[list[str]]] = {}
+        # The request being done, in its connection's thread: its connection,
+        # and the answers it may still take.
+        self.tl = threading.local()
+        self.serials = 0
+        self.open_tools = 0
+        self.max_tools = 16       # as the real one: more are refused
+        self.hello_timeout = 5.0  # and one that doesn't say hello by then is let go
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)  # `wait` lets go of the lock
         self.stop_event = threading.Event()
@@ -179,21 +193,49 @@ class FakeBridge:
                 continue
             except OSError:
                 return
-            conn.settimeout(None)
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+            with self.lock:
+                full = self.open_tools >= self.max_tools
+                if not full:
+                    self.open_tools += 1
+                    self.serials += 1
+                    serial = self.serials
+            if full:
+                # As the real one: said, and let go.
+                try:
+                    conn.sendall(b'{"id": 0, "ok": false, "error": "as many tools are '
+                                 b'connected as may be", "messages": []}\n')
+                finally:
+                    conn.close()
+                continue
+            threading.Thread(target=self._serve, args=(conn, serial), daemon=True).start()
 
-    def _serve(self, conn: socket.socket) -> None:
+    def _serve(self, conn: socket.socket, serial: int) -> None:
         try:
-            self._serve_one(conn)
+            self._serve_one(conn, serial)
         except OSError:
             pass  # the tool hung up (as one does that's given up on a `wait`)
+        finally:
+            with self.lock:
+                self.open_tools -= 1
+                # What it was given by answer-next goes with it; and a batch it
+                # began ends, folded, whatever it was in the middle of.
+                self.conn_answers.pop(serial, None)
+                if self.batching and self.batch_by == serial:
+                    self.batching, self.batch_by = False, 0
+                    self.batches_ended_by_going += 1
 
-    def _serve_one(self, conn: socket.socket) -> None:
+    def _serve_one(self, conn: socket.socket, serial: int) -> None:
         def send(obj):
             conn.sendall(json.dumps(obj).encode("utf-8") + b"\n")
         with conn:
             f = conn.makefile("rb")
-            first = f.readline().decode("utf-8").rstrip("\r\n").split(" ")
+            conn.settimeout(self.hello_timeout)  # let go if it says nothing by then
+            try:
+                hello = f.readline()
+            except (socket.timeout, OSError):
+                return
+            conn.settimeout(None)
+            first = hello.decode("utf-8").rstrip("\r\n").split(" ")
             if len(first) != 2 or first[0] != "hello" or first[1] != self.token:
                 send({"id": 0, "ok": False, "error": "say hello with the right token first",
                       "messages": []})
@@ -212,7 +254,19 @@ class FakeBridge:
                     self.last_activity = time.monotonic()
                     self.received.append([verb] + args)
                     self.raw.append(rest)
+                    self.log.append((serial, rest))
+                    self.tl.serial = serial
+                    # Whatever the request, it takes this connection's answers,
+                    # or they're not taken; refused before it's done too.
+                    self.tl.pending = self.conn_answers.pop(serial, None) or []
+                    self.ids.append(rid)
+                    # As the real one takes them (written apart from the client's).
+                    good_id = re.fullmatch(r"0|[1-9][0-9]{0,17}", rid) is not None
                     try:
+                        if not good_id:
+                            self.bad_ids.append(rid)
+                            raise FakeFail("the id is a number, of digits, as 7 or 0, up to "
+                                           "18 of them")
                         result, msgs = self.do(verb, args)
                         answer = {"id": int(rid), "ok": True, "result": result}
                         answer.update(self._said(msgs))
@@ -221,10 +275,18 @@ class FakeBridge:
                             self.change_log.append(kind)
                             self.cond.notify_all()
                     except FakeFail as e:
-                        answer = {"id": int(rid), "ok": False, "error": str(e)}
+                        answer = {"id": int(rid) if good_id else None, "ok": False,
+                                  "error": str(e)}
                         answer.update(self._said(e.messages))
                         if e.code and not self.old:
                             answer["code"] = e.code
+                    # What no dialog took, said, as the real one says it.
+                    left = self._said([("answer-next-not-taken",
+                                        "answer-next: not taken: %s" % a)
+                                       for a in self.tl.pending])
+                    self.tl.pending = []
+                    for k, v in left.items():
+                        answer[k] = answer.get(k, []) + v
                 if verb == "stray":
                     send({"id": int(rid) + 1000, "ok": True, "result": "not yours", "messages": []})
                 send(answer)
@@ -316,27 +378,50 @@ class FakeBridge:
             return "screen"
         return None
 
-    def _take(self, kind: str) -> str | None:
-        """The first answer of that kind (msg or file) the request may take, used up."""
-        for a in self.pending:
-            if a[0] == kind:
-                self.pending.remove(a)
-                return a[1]
+    def _take_file(self) -> str | None:
+        """The first file answer the request may still take, used up, as a file
+        dialog takes it."""
+        for a in self.tl.pending:
+            if a.startswith("file:"):
+                self.tl.pending.remove(a)
+                return a[5:]
         return None
 
+    def _message_box(self, text: str, offered: tuple[str, ...]) -> tuple[str, str]:
+        """A message box, answered as the real one: the first answer it offers,
+        used up; but one that offers only ok takes none, as it asks nothing;
+        without one, cancel, or no, or ok. (its answer, what's said of it)"""
+        answer = None
+        if offered != ("ok",):
+            for a in self.tl.pending:
+                if a in offered:
+                    self.tl.pending.remove(a)
+                    answer = a
+                    break
+        if answer is None:
+            answer = next(a for a in ("cancel", "no", "ok") if a in offered or a == "ok")
+        return answer, "dialog: %s -> %s" % (text, answer)
+
+    def _delete_last(self) -> str:
+        """Asks "Delete it?" (yes or cancel); deletes the last dimension if yes."""
+        answer, said = self._message_box("Delete it?", ("yes", "cancel"))
+        if answer == "yes" and self.sketch["dims"]:
+            self._push_undo()
+            self.sketch["dims"].pop(sorted(self.sketch["dims"])[-1])
+        return said
+
+    # Verbs that change things, as the real one has them: refused while
+    # another connection's batch is open.
+    CHANGES = frozenset({
+        "act", "edit", "select", "select-add", "unselect", "clear-selection", "command", "set",
+        "move", "activate", "undo", "redo", "batch-begin", "save", "context-menu", "mouse",
+        "key", "settle", "resize", "click", "type", "home", "hover", "scrub", "click-icon"})
+
     def do(self, verb: str, args: list[str]):
-        if verb == "answer-next":
-            # As every request does, it drops the answers given before it,
-            # whether it then succeeds or not.
-            self.answers = None
-            return self._do(verb, args)
-        self.answers, self.pending = None, self.answers or []  # used up by this request
-        result, msgs = self._do(verb, args)
-        msgs = msgs + [("answer-next-not-taken",
-                        "answer-next: not taken: %s" % " ".join(a[1:] if a[0] == "msg" else a))
-                       for a in self.pending]
-        self.pending = []
-        return result, msgs
+        if verb in self.CHANGES and self.batching and self.batch_by != self.tl.serial:
+            raise FakeFail("another tool's batch is open; till it ends, only that tool "
+                           "changes anything")
+        return self._do(verb, args)
 
     def _items(self, what: str) -> list[dict]:
         hs = {"entities": self.sketch["points"], "constraints": self.sketch["dims"],
@@ -552,20 +637,26 @@ class FakeBridge:
             self.selection, self.edit, self.tool, self.chain = [], None, None, []
             return None, []
         if verb == "answer-next":
-            answers, i = [], 0
+            # For this connection's next request; those it had before are
+            # dropped by this one, as by any request (said not taken).
+            answers, said, i = [], [], 0
             while i < len(args):
                 if args[i] in ("yes", "no", "ok", "cancel"):
-                    answers.append(["msg", args[i]])
+                    answers.append(args[i])
+                    said.append(args[i])
                     i += 1
                 elif args[i] == "file" and i + 1 < len(args):
-                    answers.append(["file", args[i + 1]])
+                    answers.append("file:" + args[i + 1])
+                    said.append("file " + args[i + 1])
                     i += 2
                 else:
-                    raise FakeFail("answer yes, no, ok, cancel or file <path>")
+                    raise FakeFail("answer-next yes, no, ok, cancel or file <path>, as many "
+                                   "as there'll be dialogs, in order")
             if not answers:
-                raise FakeFail("answer-next what?")
-            self.answers = answers
-            return None, []
+                raise FakeFail("answer-next yes, no, ok, cancel or file <path>, as many as "
+                               "there'll be dialogs, in order")
+            self.conn_answers[self.tl.serial] = answers
+            return said, []
         if verb == "click":
             window = args[0]
             link, msgs = self._find_link(window, args[1:]), []
@@ -579,12 +670,7 @@ class FakeBridge:
                 self._push_undo()
                 s["poses"] = s.get("poses", 0) + 1
             elif link["text"] == "delete":
-                if self._take("msg") == "yes":
-                    self._push_undo()
-                    s["dims"].pop(sorted(s["dims"])[-1])
-                    msgs.append("dialog: Delete it? -> yes")
-                else:
-                    msgs.append("dialog: Delete it? -> cancel")
+                msgs.append(self._delete_last())
             return {"clicked": dict(link), "textwindow": self._textwindow(window)}, msgs
         if verb == "type":
             if args[0] != "property" or self.edit is None:
@@ -630,6 +716,11 @@ class FakeBridge:
                                code="bad-selection-for-command")
             if args[0] == "warn":
                 return None, [("a-note", "a note from SolveSpace")]
+            if args[0] == "notice":  # a box with only OK: it takes no answer
+                return None, [self._message_box("Nothing to do.", ("ok",))[1]]
+            if args[0] == "notice-then-delete":  # an OK box, then a question
+                return None, [self._message_box("Nothing to do.", ("ok",))[1],
+                              self._delete_last()]
             if args[0] == "half-fail":  # refused, but after it had changed the sketch
                 self._push_undo()
                 s["dims"]["c:1"] += 1
@@ -638,7 +729,7 @@ class FakeBridge:
                 time.sleep(float(args[1]) if len(args) > 1 else 1.0)
                 return None, []
             if args[0] == "export-step":  # a file dialog, then written there
-                path = self._take("file")
+                path = self._take_file()
                 if path is None:
                     return None, ["dialog: Export STEP File -> cancel"]
                 if not os.path.isabs(path):
@@ -694,17 +785,21 @@ class FakeBridge:
         if verb == "batch-begin":
             if self.batching:
                 raise FakeFail("a batch has begun already")
-            # As the real one: what could be redone before is let go of.
+            # As the real one: what could be redone before is let go of. The
+            # batch is this connection's.
             self.batching, self.batch_mark = True, len(self.undo_stack)
+            self.batch_by = self.tl.serial
             self.redo_stack.clear()
             return "batching", []
         if verb == "batch-end":
-            self.batching = False
+            if self.batching and self.batch_by != self.tl.serial:
+                raise FakeFail("another tool's batch is open; only that tool ends it")
+            was, self.batching, self.batch_by = self.batching, False, 0
             if self.old:
                 return "done", []
             msgs = (["The undo history couldn't hold all of the batch: only the last of it "
-                     "can be undone in one step."] if self.batch_overflow else [])
-            return {"folded": len(self.undo_stack) - self.batch_mark}, msgs
+                     "can be undone in one step."] if self.batch_overflow and was else [])
+            return {"folded": len(self.undo_stack) - self.batch_mark if was else 0}, msgs
         if verb == "fingerprint":
             return {"hash": sketch_hash(s)}, []
         if verb == "snapshot":
@@ -764,6 +859,9 @@ class BridgeTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         for fb in self.fakes:
             fb.close()
+        # The tools only ever send ids the server takes: digits, from 1, no 0 before them.
+        bad = [rid for fb in self.fakes if not getattr(fb, "bad_ids_expected", False)
+               for rid in fb.bad_ids]
         for pid in self.spawned:
             if pid != os.getpid() and sb.pid_alive(pid):
                 os.kill(pid, signal.SIGTERM)
@@ -772,6 +870,7 @@ class BridgeTestCase(unittest.TestCase):
         else:
             os.environ["SLVS_BRIDGE_DIR"] = self._old_env
         self._tmp.cleanup()
+        self.assertEqual(bad, [], "ids the server would refuse were sent")
 
     def fake(self, **kw) -> FakeBridge:
         fb = FakeBridge(self.bdir, **kw)
@@ -955,6 +1054,152 @@ class TestConnection(BridgeTestCase):
         with sb.Connection(fb.port, fb.token) as c:
             self.assertEqual(c.call("stray"), "yours")
             self.assertEqual(c.call("ping"), "pong")
+
+
+class TestPerConnection(BridgeTestCase):
+    """What the server keeps for a connection: answer-next's answers, a batch."""
+
+    def raw_lines(self, fb: FakeBridge, lines: list[str]) -> list[dict]:
+        with socket.create_connection(("127.0.0.1", fb.port), timeout=5) as s:
+            f = s.makefile("rb")
+            s.sendall(("hello %s\n" % fb.token).encode())
+            json.loads(f.readline())
+            out = []
+            for line in lines:
+                s.sendall(line.encode() + b"\n")
+                out.append(json.loads(f.readline()))
+            return out
+
+    def test_request_ids(self):
+        for good in (0, 1, 7, sb.MAX_REQUEST_ID):
+            self.assertTrue(sb.is_request_id(sb.format_request(good, "ping").split()[0]))
+        for bad in (-1, sb.MAX_REQUEST_ID + 1, True, "1", 1.0, None):
+            with self.assertRaises(ValueError):
+                sb.format_request(bad, "ping")
+        for text, ok in [("0", True), ("1", True), ("123456789012345678", True), ("01", False),
+                         ("-1", False), ("+1", False), ("1234567890123456789", False),
+                         ("", False), ("1.0", False), ("x", False), (" 1", False)]:
+            self.assertEqual(sb.is_request_id(text), ok, text)
+        fb = self.fake()
+        fb.bad_ids_expected = True
+        got = self.raw_lines(fb, ["01 ping", "-1 ping", "1234567890123456789 ping", "x ping",
+                                  "7 ping"])
+        self.assertEqual([(a["id"], a["ok"]) for a in got],
+                         [(None, False)] * 4 + [(7, True)])
+        self.assertIn("the id is a number", got[0]["error"])
+        # A Connection numbers its requests from 1, as the server takes them.
+        fb2 = self.fake(token="tok-2", pid=os.getppid())
+        with sb.Connection(fb2.port, fb2.token) as c:
+            for _ in range(3):
+                c.call("ping")
+        self.assertEqual(fb2.ids, ["1", "2", "3"])
+
+    def test_answer_next_is_per_connection(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as a, sb.Connection(fb.port, fb.token) as b:
+            a.call("answer-next", "yes")
+            b.call("click", "property", "delete")  # another connection: not its answers
+            self.assertEqual(b.last_messages, ["dialog: Delete it? -> cancel"])
+            a.call("click", "property", "delete")
+            self.assertEqual(a.last_messages, ["dialog: Delete it? -> yes"])
+            self.assertEqual(fb.sketch["dims"], {"c:1": 10.0})
+            # Refused before it's done, as a verb there's no such: not taken.
+            a.call("answer-next", "yes", "file", str(self.tmp / "x.step"))
+            with self.assertRaises(sb.BridgeError) as cm:
+                a.call("no-such-verb")
+            self.assertEqual(cm.exception.messages,
+                             ["answer-next: not taken: yes",
+                              "answer-next: not taken: file:%s" % (self.tmp / "x.step")])
+            self.assertEqual(cm.exception.codes, [sb.NOT_TAKEN_CODE] * 2)
+            a.call("click", "property", "delete")
+            self.assertEqual(a.last_messages, ["dialog: Delete it? -> cancel"])
+        # A connection's answers go with it.
+        with sb.Connection(fb.port, fb.token) as c:
+            c.call("answer-next", "yes")
+        with sb.Connection(fb.port, fb.token) as c:
+            c.call("click", "property", "delete")
+            self.assertEqual(c.last_messages, ["dialog: Delete it? -> cancel"])
+        self.assertEqual(fb.sketch["dims"], {"c:1": 10.0})
+
+    def test_call_answered(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as c:
+            c.call_answered(["yes"], "click", "property", "delete")
+            self.assertEqual(c.last_messages, ["dialog: Delete it? -> yes"])
+            self.assertEqual([line for _, line in fb.log[-2:]],
+                             ["answer-next yes", "click property delete"])
+            self.assertEqual(fb.log[-1][0], fb.log[-2][0])  # on the one connection
+            # An OK-only box takes none: what's asked for is left for the next.
+            c.call_answered(["ok"], "command", "notice")
+            self.assertEqual((c.last_messages, c.last_codes),
+                             (["dialog: Nothing to do. -> ok", "answer-next: not taken: ok"],
+                              [None, sb.NOT_TAKEN_CODE]))
+            c.call_answered(["yes"], "command", "notice-then-delete")
+            self.assertEqual(c.last_messages, ["dialog: Nothing to do. -> ok",
+                                               "dialog: Delete it? -> yes"])
+            self.assertEqual(fb.sketch["dims"], {})
+            # The request's failure carries what was said of the answers too.
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call_answered(["no"], "set", "c:9", "1")
+            self.assertEqual(cm.exception.messages,
+                             ["Can't find c:9.", "answer-next: not taken: no"])
+            sent = len(fb.raw)
+            with self.assertRaises(ValueError):
+                c.call_answered(["maybe"], "ping")
+            self.assertEqual(len(fb.raw), sent)
+            self.assertEqual(c.call_answered(None, "ping"), "pong")
+            self.assertEqual(fb.raw[-1], "ping")
+        self.assertEqual(sb.answer_params(["yes", "file:rel.step"]),
+                         ["yes", "file", os.path.abspath("rel.step")])
+        for bad in ([], ["file:"], ["YES"], [3]):
+            with self.assertRaises(ValueError):
+                sb.answer_params(bad)
+
+    def test_batch_is_its_connections(self):
+        fb = self.fake()
+        with sb.Connection(fb.port, fb.token) as b:
+            with sb.Connection(fb.port, fb.token) as a:
+                a.call("batch-begin")
+                with self.assertRaises(sb.BridgeError) as cm:
+                    b.call("set", "c:1", "3")
+                self.assertIn("another tool's batch is open", cm.exception.error)
+                with self.assertRaises(sb.BridgeError) as cm:
+                    b.call("batch-end")
+                self.assertIn("only that tool ends it", cm.exception.error)
+                b.call("state")  # looking isn't refused
+                a.call("set", "c:1", "4")
+            # Its connection gone, the batch is ended.
+            for _ in range(100):
+                if not fb.batching:
+                    break
+                time.sleep(0.02)
+            self.assertEqual((fb.batching, fb.batches_ended_by_going), (False, 1))
+            b.call("set", "c:1", "5")
+            self.assertEqual(b.call("batch-end"), {"folded": 0})  # none open: nothing folded
+        self.assertEqual(fb.sketch["dims"]["c:1"], 5.0)
+
+    def test_at_most_so_many_tools_and_hello_soon(self):
+        fb = self.fake()
+        fb.max_tools, fb.hello_timeout = 2, 0.3
+        a = sb.Connection(fb.port, fb.token)
+        try:
+            with sb.Connection(fb.port, fb.token):
+                with self.assertRaises(sb.BridgeError) as cm:
+                    sb.Connection(fb.port, fb.token, timeout=5)
+                self.assertIn("as many tools are connected", cm.exception.error)
+            for _ in range(100):  # till the server has let it go
+                if fb.open_tools < 2:
+                    break
+                time.sleep(0.02)
+            with sb.Connection(fb.port, fb.token) as c:
+                self.assertEqual(c.call("ping"), "pong")
+        finally:
+            a.close()
+        # One that says nothing is let go.
+        with socket.create_connection(("127.0.0.1", fb.port), timeout=5) as s:
+            t0 = time.monotonic()
+            self.assertEqual(s.recv(100), b"")
+            self.assertLess(time.monotonic() - t0, 3)
 
 
 class TestDiscovery(BridgeTestCase):
@@ -1426,6 +1671,87 @@ class TestSandbox(BridgeTestCase):
         self.assertTrue(out["match"])
         self.assertNotIn("c:2", live.sketch["dims"])
         self.assertIn("dialog: Delete it? -> yes", out["messages"])
+        # All of apply over one connection: begun, replayed and ended on it.
+        self.assertEqual(len({serial for serial, _ in live.log}), 1)
+        self.assertEqual([line for _, line in live.log],
+                         ["fingerprint", "home", "batch-begin", "answer-next yes",
+                          "click property id:delete-last-constraint", "batch-end",
+                          "fingerprint"])
+
+    def test_answer_next_dropped_with_its_connection(self):
+        # As slvs_ctl answer-next by itself: the server lets the answers go
+        # as the connection closes, and so the journal does.
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("answer-next", "yes")
+            self.assertEqual(sb.sandbox_journal("sb1")["journal"], [["answer-next", "yes"]])
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"], [])
+        self.assertNotIn("answer_conn", sb.load_sandbox("sb1"))
+        with sb.connect("sb1") as c:
+            c.call("click", "property", "delete")
+            self.assertEqual(c.last_messages, ["dialog: Delete it? -> cancel"])
+        self.assertIn("c:2", box.sketch["dims"])
+        # One an older slvs_bridge left last is let go by the next step.
+        rec = sb.load_sandbox("sb1")
+        rec["journal"].append(["answer-next", "yes"])
+        rec["answer_depths"] = [0, 0]
+        sb._save_sandbox(rec)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "3")
+        rec = sb.load_sandbox("sb1")
+        self.assertEqual(rec["journal"], [["click", "property", "id:delete-last-constraint"],
+                                          ["set", "c:1", "3"]])
+        self.assertNotIn("answer_depths", rec)
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertIn("c:2", live.sketch["dims"])
+
+    def test_answer_next_kept_with_its_request_across_connections(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as a, sb.connect("sb1") as b:
+            a.call("answer-next", "yes")
+            b.call("set", "c:1", "20")  # recorded before a's answer-next, not after it
+            b.call("state")             # looks only: a's answer-next stays
+            self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                             [["set", "c:1", "20"], ["answer-next", "yes"]])
+            a.call("click", "property", "delete")
+            self.assertIn("dialog: Delete it? -> yes", a.last_messages)
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["set", "c:1", "20"], ["answer-next", "yes"],
+                          ["click", "property", "id:delete-last-constraint"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["dims"], {"c:1": 20.0})
+        # Two connections' answer-nexts, one after the other: which goes with
+        # which can't be kept, so it's said to have diverged.
+        self.inproc_sandbox("sb2", live)
+        with sb.connect("sb2") as a, sb.connect("sb2") as b:
+            a.call("answer-next", "yes")
+            b.call("answer-next", "no")
+            a.call("click", "property", "delete")
+        self.assertIn("between an answer-next and the request", sb.load_sandbox("sb2")["diverged"])
+
+    def test_apply_refused_while_another_tools_batch_is_open(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        with sb.connect("live") as other:
+            other.call("batch-begin")
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb.sandbox_apply("sb1")
+            self.assertIn("another tool's batch is open", cm.exception.error)
+            self.assertIn("nothing was applied", cm.exception.error)
+            self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
+            self.assertEqual(len(sb.load_sandbox("sb1")["journal"]), 1)
+        for _ in range(100):  # its batch ends as it goes
+            if not live.batching:
+                break
+            time.sleep(0.02)
+        self.assertTrue(sb.sandbox_apply("sb1")["match"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
 
     def test_drawing_a_line_replays(self):
         live = self.fake()
@@ -1827,6 +2153,53 @@ class TestCtl(BridgeTestCase):
         self.assertEqual(err.splitlines(), ["a-note: a note from SolveSpace"])
         self.assertNotIn("codes", json.loads(out))
 
+    def test_answer_option_on_the_same_connection(self):
+        live = self.fake()
+        code, out, err = self.run_ctl("--answer", "yes", "click", "property", "delete")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line for _, line in live.log[-2:]],
+                         ["answer-next yes", "click property delete"])
+        self.assertEqual(live.log[-1][0], live.log[-2][0])
+        self.assertEqual(err.splitlines(), ["dialog: Delete it? -> yes"])
+        self.assertEqual(live.sketch["dims"], {"c:1": 10.0})
+        # Several, in order; a file's made absolute from here.
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            code, out, err = self.run_ctl("--answer", "no", "--answer", "file:out.step",
+                                          "command", "export-step")
+            expected = os.path.abspath("out.step")
+        finally:
+            os.chdir(old)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(live.received[-2], ["answer-next", "no", "file", expected])
+        self.assertTrue(Path(expected).exists())
+        self.assertEqual(err.splitlines(), ["dialog: Export STEP File -> %s" % expected,
+                                            "answer-next-not-taken: answer-next: not taken: no"])
+        # Refused here: a bad answer, or with what isn't a request.
+        sent = len(live.raw)
+        for argv in (("--answer", "maybe", "ping"), ("--answer", "file:", "ping"),
+                     ("--answer", "yes", "instances"), ("--answer", "yes", "sandbox", "list"),
+                     ("--answer", "yes", "answer-next", "yes")):
+            self.assertEqual(self.run_ctl(*argv)[0], 2, argv)
+        self.assertEqual(len(live.raw), sent)
+        # Sent by itself, answer-next lasts no longer than its run: said so.
+        live.sketch["dims"]["c:2"] = 5.0
+        code, out, err = self.run_ctl("answer-next", "yes")
+        self.assertEqual(code, 0, err)
+        self.assertIn("warning: answer-next lasts only for the connection", err)
+        self.assertIn("--answer yes", err)
+        code, out, err = self.run_ctl("click", "property", "delete")
+        self.assertEqual(err.splitlines(), ["dialog: Delete it? -> cancel"])
+        code, out, err = self.run_ctl("batch-begin")
+        self.assertEqual(code, 0, err)
+        self.assertIn("warning: a batch is its connection's", err)
+        for _ in range(100):  # ended, folded, as slvs_ctl's connection closed
+            if not live.batching:
+                break
+            time.sleep(0.02)
+        self.assertEqual(live.batches_ended_by_going, 1)
+
     def test_instances_hide_tokens(self):
         self.fake()
         code, out, err = self.run_ctl("instances")
@@ -1973,9 +2346,18 @@ class TestMcp(BridgeTestCase):
         self.assertNotIn("bad arguments", r["content"][0]["text"])
         ok("solvespace_click_link", 'click property "teach pose"', text="teach pose")
         ok("solvespace_click_link", "click motion tab2 1", window="motion", text="tab2", n=1)
-        ok("solvespace_answer_next", "answer-next yes", answer="yes")
-        ok("solvespace_home", "home")
+        sent = len(live.raw)
+        r = self.tool("solvespace_answer_next", answer="yes")  # kept: nothing sent yet
+        self.assertEqual(json.loads(r["content"][0]["text"])["answers"], ["yes"])
+        self.assertEqual(len(live.raw), sent)
+        r = self.tool("solvespace_home")  # sent with the next call, on its connection
+        self.assertEqual(live.log[-2][1:], ("answer-next yes",))
+        self.assertEqual(live.log[-1][1:], ("home",))
+        self.assertEqual(live.log[-1][0], live.log[-2][0])
+        self.assertIn("answer-next-not-taken: answer-next: not taken: yes",
+                      r["content"][-1]["text"])
         ok("solvespace_key", "key esc", key="esc")
+        self.assertNotIn("answer-next", live.raw[-2])  # and let go after it
 
         sent = len(live.raw)
         for name, args in [("solvespace_mouse", {"action": "drag", "point": [0, 0, 0]}),
@@ -2020,15 +2402,22 @@ class TestMcp(BridgeTestCase):
         ok("solvespace_view", "view center 1 2.5 0", action="center", point=[1, 2.5, 0])
         ok("solvespace_view", "view set projRight 1 0 0 offset 0 0 -3 scale 2.5",
            action="set", projRight=[1, 0, 0], offset=[0, 0, -3], scale=2.5)
-        ok("solvespace_answer_next", "answer-next no", answer="no")  # the older form
-        ok("solvespace_answer_next", "answer-next yes ok", answers=["yes", "ok"])
+        sent = len(live.raw)
+        r = self.tool("solvespace_answer_next", answer="no")  # the older form
+        self.assertEqual(json.loads(r["content"][0]["text"])["answers"], ["no"])
+        r = self.tool("solvespace_answer_next", answers=["yes", "ok"])  # replaces them
+        self.assertEqual(r["content"][-1]["text"], "SolveSpace said:\nanswer-next-not-taken: "
+                         "answer-next: not taken: no (not sent: replaced by these)")
         r = self.tool("solvespace_answer_next", answers=["no", "file:sub/rel.step"])
         self.assertFalse(r.get("isError", False), r)
-        sent = live.received[-1]
+        kept = json.loads(r["content"][0]["text"])["answers"]
+        self.assertEqual(len(live.raw), sent)  # none of them sent
+        ok("solvespace_context_menu", "context-menu 1 2 0", point=[1, 2, 0])
+        sent = live.received[-2]
         self.assertEqual(sent[:3], ["answer-next", "no", "file"])
         self.assertTrue(os.path.isabs(sent[3]), sent)
         self.assertTrue(sent[3].endswith(os.path.join("sub", "rel.step")), sent)
-        ok("solvespace_context_menu", "context-menu 1 2 0", point=[1, 2, 0])
+        self.assertEqual(kept, ["no", "file:" + sent[3]])
         r = ok("solvespace_context_menu", 'context-menu 1 2 0 choose "Toggle Construction"',
                point=[1, 2, 0], choose="Toggle Construction")
         self.assertEqual(r["chosen"], "Toggle Construction")
@@ -2074,7 +2463,8 @@ class TestMcp(BridgeTestCase):
         self.assertEqual(act["properties"]["args"]["items"], {"type": "string"})
         self.assertEqual(act["required"], ["name"])
         edit = tools["solvespace_edit"]["inputSchema"]
-        self.assertEqual(set(edit["properties"]), {"meaning", "handles", "i", "value", "target"})
+        self.assertEqual(set(edit["properties"]),
+                         {"meaning", "handles", "i", "value", "answers", "target"})
         self.assertEqual(edit["required"], ["meaning", "value"])
         for name in ("solvespace_click_link", "solvespace_hover_link"):
             self.assertIn("id", tools[name]["inputSchema"]["properties"])
@@ -2150,6 +2540,79 @@ class TestMcp(BridgeTestCase):
             r = self.tool(name, **args)
             self.assertTrue(r.get("isError"), (name, args))
         self.assertEqual(len(live.raw), sent)  # refused before anything was sent
+
+    def test_answers_sent_with_the_next_call_on_its_target(self):
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        self.assertEqual(sorted(n for n, t in tools.items()
+                                if "answers" in t["inputSchema"]["properties"]),
+                         ["solvespace_act", "solvespace_answer_next", "solvespace_click_link",
+                          "solvespace_command", "solvespace_context_menu", "solvespace_edit",
+                          "solvespace_key", "solvespace_mouse", "solvespace_type"])
+
+        def said(r):
+            return r["content"][-1]["text"] if len(r["content"]) > 1 else ""
+
+        def same_connection(fb, *lines):
+            got = fb.log[-len(lines):]
+            self.assertEqual([line for _, line in got], list(lines))
+            self.assertEqual(len({serial for serial, _ in got}), 1, got)
+
+        # Kept for the target they're given for: a call on another doesn't take them.
+        self.tool("solvespace_answer_next", answers=["yes"], target="SB1")
+        self.tool("solvespace_click_link", text="delete")  # live
+        self.assertEqual(live.raw[-1], "click property delete")
+        self.assertIn("c:2", live.sketch["dims"])
+        r = self.tool("solvespace_click_link", text="delete", target="sb1")
+        self.assertFalse(r.get("isError", False), r)
+        same_connection(box, "answer-next yes", "click property delete")
+        self.assertIn("dialog: Delete it? -> yes", said(r))
+        self.assertEqual(box.sketch["dims"], {"c:1": 10.0})
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["answer-next", "yes"],
+                          ["click", "property", "id:delete-last-constraint"]])
+        self.tool("solvespace_click_link", text="delete", target="sb1")  # let go after it
+        self.assertEqual(box.raw[-2:], ["state", "click property delete"])  # the depths' state
+
+        # A call's own answers.
+        r = self.tool("solvespace_click_link", text="delete", answers=["yes"])
+        same_connection(live, "answer-next yes", "click property delete")
+        self.assertEqual(live.sketch["dims"], {"c:1": 10.0})
+        r = self.tool("solvespace_command", name="notice", answers=["ok"])  # OK only: none taken
+        same_connection(live, "answer-next ok", "command notice")
+        self.assertIn("answer-next-not-taken: answer-next: not taken: ok", said(r))
+        # ... which replace those kept.
+        self.tool("solvespace_answer_next", answers=["no"])
+        r = self.tool("solvespace_command", name="notice-then-delete", answers=["yes"])
+        same_connection(live, "answer-next yes", "command notice-then-delete")
+        self.assertEqual(said(r), "SolveSpace said:\n"
+                         "answer-next-not-taken: answer-next: not taken: no (not sent: replaced "
+                         "by this call's answers)\n"
+                         "dialog: Nothing to do. -> ok\ndialog: Delete it? -> yes")
+        self.assertEqual(live.sketch["dims"], {})
+
+        # Kept ones are let go by the next call even if it fails before sending.
+        self.tool("solvespace_answer_next", answers=["yes"])
+        sent = len(live.raw)
+        r = self.tool("solvespace_click_link")
+        self.assertTrue(r["isError"])
+        self.assertIn("answer-next: not taken: yes (not sent: this call failed before its "
+                      "request was sent)", said(r))
+        self.assertEqual(len(live.raw), sent)
+        self.tool("solvespace_state")
+        self.assertEqual(live.raw[-1:], ["state"])
+        self.assertEqual(len(live.raw), sent + 1)
+        # And bad answers given to a call are refused before anything's sent.
+        r = self.tool("solvespace_key", key="esc", answers=["maybe"])
+        self.assertTrue(r["isError"])
+        self.assertEqual(len(live.raw), sent + 1)
+        # A call that sends no request of its own takes them too, unsent.
+        self.tool("solvespace_answer_next", answers=["cancel"])
+        r = self.tool("solvespace_sandbox_apply", name="sb1", force=True)
+        self.assertIn("answer-next: not taken: cancel (not sent: this call sent SolveSpace "
+                      "no request for them to go with)", said(r))
+        self.assertNotIn("answer-next cancel", live.raw)
 
     def test_protocol_version_fallback(self):
         init = self.request("initialize", {"protocolVersion": "1999-01-01"})
