@@ -52,7 +52,8 @@ made as the user would make them, and each can be undone by the user with Edit -
 motion window's edit boxes and links do, and solvespace_act does one at once (e.g. \
 rename-group with args ["g:2", "arm"]): direct, checked as the user's typing would be, \
 and not dependent on what the screen shows. For an edit box with no action yet \
-(edit:<meaning> in the list), solvespace_edit. Click and type only for what has neither.
+(edit:<meaning> in the list), solvespace_edit. Click and type only for what has neither. \
+solvespace_operations says, for every link (or one, by its id), how it's done by name.
 - The Property Browser and the motion window can be used as the user uses them: \
 solvespace_textwindow shows one, with its clickable links; solvespace_click_link clicks \
 one (teach pose, edit, toggles, group settings, tabs), best by its id from \

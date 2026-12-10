@@ -427,6 +427,8 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         *result = With(*result, "brush", BrushPending() ? Number(gw.pushBrush.radius)
                                                        : std::string("null"));
     }
+    // Looked up again, since the drag may have changed the list it's in.
+    if(c) c = SK.constraint.FindByIdNoOops(label);
     if(c) *result = With(*result, "label", Point(c->GetLabelPos(gw.GetCamera())));
     return true;
 }
