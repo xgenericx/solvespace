@@ -1406,6 +1406,39 @@ void TextWindow::DescribeSelection() {
                                           : "(follow its motion, in the motion window)");
             }
         }
+        // And where it is, a point, a line, or both, copied to the poses
+        // ticked, as the poses' page does it, which isn't shown while
+        // anything's selected.
+        int from = active->PoseHere();
+        bool others = false;
+        for(int i : active->TickedPoses()) {
+            others = others || (from >= 0 && active->PoseRoot(i) != active->PoseRoot(from));
+        }
+        if(others && gs.n > 0 && gs.n == gs.points + gs.lineSegments && gs.points <= 1 &&
+           gs.lineSegments <= 1) {
+            Printf(true, "%Fl%Lw%D%f(copy where it is at %s to the poses ticked)%E",
+                   active->h.v, &TextWindow::ScreenPoseCopyTicked,
+                   active->PoseTitle(from).c_str());
+        }
+    }
+
+    // And with only dimensions selected, all of a group with drive sets, a
+    // new set of them, or a set's made them, as the group's page does it,
+    // which isn't shown while anything's selected.
+    if(gs.n == 0 && gs.constraints > 0) {
+        hGroup hg = SK.GetConstraint(gs.constraint[0])->group;
+        bool one = true;
+        for(hConstraint hc : gs.constraint) one = one && SK.GetConstraint(hc)->group == hg;
+        Group *g = SK.group.FindByIdNoOops(hg);
+        if(one && g && hg != Group::HGROUP_REFERENCES && !g->driveSets.empty()) {
+            Printf(true, "%Ftdrive sets%E  %Fl%Ln%D%f[new from selected]%E",
+                   PoseLink(hg, 0), &TextWindow::ScreenDriveSet);
+            for(int i = 0; i < (int)g->driveSets.size(); i++) {
+                Printf(false, "   %s  %Fl%Lm%D%f[set to selected]%E",
+                       g->DriveSetName(i).c_str(), PoseLink(hg, i + 1),
+                       &TextWindow::ScreenDriveSet);
+            }
+        }
     }
 
     // And how free the shape of what's selected is, as a body, by its own

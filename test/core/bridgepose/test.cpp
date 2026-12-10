@@ -140,8 +140,8 @@ TEST_CASE(poses_ticked_and_copied_to) {
         SS.bridge.Answer("3 undo");
         CHECK_EQ_STR(Print(), was);
     }
-    // Where the tip is, as with it selected, which the link takes; but the
-    // selection's page hides it, so it's called.
+    // Where the tip is, as with it selected, which the link takes; called
+    // here, as from the poses' page, and clicked from the selection's below.
     {
         CHECK_LOAD("blend_demo.slvs");
         Windows windows;
@@ -482,13 +482,65 @@ TEST_CASE(branch_flips_made) {
     Fresh();
 }
 
+// A flip that can't be made in every pose, as one isn't kept as it was
+// taught: refused, with nothing to undo, and the sketch as it was.
+TEST_CASE(branch_flip_refused_nothing_to_undo) {
+    CHECK_LOAD("blend_demo.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Fresh();
+    Windows windows;
+    Flippable();
+    G()->poseConfig[G()->PoseRoot(3)].clear();
+    std::string was = Print();
+    int steps = SS.undo.cnt;
+    std::string answer = SS.bridge.Answer("1 act make-branch-flip 1");
+    CHECK_TRUE(Has(answer, "\"ok\": false"));
+    CHECK_TRUE(Has(answer, "isn't kept as it was taught yet"));
+    CHECK_TRUE(SS.undo.cnt == steps);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 act branch-arrangement next"), "\"ok\": false"));
+    CHECK_TRUE(SS.undo.cnt == steps);
+    CHECK_EQ_STR(Print(), was);
+    Fresh();
+}
+
+// What was found is of the sketch it was found in: opened again, or made
+// new, none are found, for the page of what's selected or for a tool.
+TEST_CASE(branch_flips_forgotten_with_the_sketch) {
+    InEnglish();
+    StubUndoMenus();
+    {
+        CHECK_LOAD("blend_demo.slvs");
+        Fresh();
+        Windows windows;
+        Flippable();
+        CHECK_TRUE(Has(SS.bridge.Answer("1 textwindow"), "(flip)"));
+    }
+    CHECK_LOAD("blend_demo.slvs");
+    Windows windows;
+    CHECK_FALSE(SS.branchFlips.found);
+    std::string was = Print();
+    CHECK_TRUE(Has(SS.bridge.Answer("2 act make-branch-flip 1"), "no branch flips are found"));
+    SS.bridge.Answer("3 select e:40001");
+    std::string shown = SS.bridge.Answer("4 textwindow");
+    CHECK_TRUE(Has(shown, "(find the flips)"));
+    CHECK_FALSE(Has(shown, "(flip)"));
+    CHECK_EQ_STR(Print(), was);
+    Flippable();
+    CHECK_TRUE(SS.branchFlips.found);
+    SS.NewFile();
+    SS.AfterNewFile();
+    CHECK_FALSE(SS.branchFlips.found);
+    Fresh();
+}
+
 //-----------------------------------------------------------------------------
 // Drive sets, and the drivers added from the poses
 //-----------------------------------------------------------------------------
 
 // The tip's set made of the shoulder and how far out the tip is, as with
-// those selected and its link clicked, which the selection's page hides, so
-// it's called.
+// those selected and its link clicked, called here, as from the group's
+// page, and clicked from the selection's below.
 TEST_CASE(drive_set_dimensions_made_those) {
     InEnglish();
     StubUndoMenus();
@@ -562,4 +614,61 @@ TEST_CASE(pose_drivers_added) {
         SS.GenerateAll(SolveSpaceUI::Generate::ALL);
         SS.bridge.Answer("0 home");
     });
+}
+
+//-----------------------------------------------------------------------------
+// What's done with the selection, from the page that's shown with it
+//-----------------------------------------------------------------------------
+
+// Where the tip is copied to the poses ticked, by the link on the page of
+// what's selected, which is the page shown, with it selected; the same as the
+// action.
+TEST_CASE(copied_where_the_selected_is_by_its_page) {
+    InEnglish();
+    StubUndoMenus();
+    SameEitherWay(helper, { { "act tick-pose g:2 C on", "select e:60002" },
+                            { "pose-copy-ticked.w:2" }, "copy-pose-to-ticked g:2 e:60002" }, 1);
+    // Not offered for what it can't be of: the tip and the elbow together.
+    CHECK_LOAD("blend_demo.slvs");
+    Windows windows;
+    SS.bridge.Answer("1 act tick-pose g:2 C on");
+    SS.bridge.Answer("2 select e:60002 e:50002");
+    CHECK_TRUE(Has(SS.bridge.Answer("3 click property id:pose-copy-ticked.w:2"),
+                   "\"ok\": false"));
+}
+
+// A drive set's dimensions made those selected, and a new set made of them,
+// by the links on the page of what's selected; the same as the actions.
+TEST_CASE(drive_sets_from_the_selected_by_its_page) {
+    InEnglish();
+    StubUndoMenus();
+    const char *sets[] = { "1 act new-drive-set g:2 c:7 c:8", "2 act new-drive-set g:2 c:b c:c" };
+    std::string set, made;
+    {
+        CHECK_LOAD("blend_demo.slvs");
+        Windows windows;
+        for(const char *s : sets) CHECK_TRUE(Ok(SS.bridge.Answer(s)));
+        CHECK_TRUE(Ok(SS.bridge.Answer("3 act set-drive-set-dimensions g:2 2 c:7 c:c")));
+        set = Print();
+        CHECK_TRUE(Ok(SS.bridge.Answer("4 act new-drive-set g:2 c:8 c:b")));
+        made = Print();
+    }
+    CHECK_LOAD("blend_demo.slvs");
+    Windows windows;
+    for(const char *s : sets) SS.bridge.Answer(s);
+    SS.bridge.Answer("3 select c:7 c:c");
+    int steps = SS.undo.cnt;
+    std::string answer = SS.bridge.Answer(
+        ssprintf("4 click property id:drive-set.m:%x", TextWindow::PoseLink(hGroup{ 2 }, 2)));
+    if(!Ok(answer)) fprintf(stderr, "%s\n", answer.c_str());
+    CHECK_TRUE(Ok(answer));
+    CHECK_TRUE(SS.undo.cnt == steps + 1);
+    CHECK_EQ_STR(Print(), set);
+    SS.bridge.Answer("5 select c:8 c:b");
+    answer = SS.bridge.Answer(
+        ssprintf("6 click property id:drive-set.n:%x", TextWindow::PoseLink(hGroup{ 2 }, 0)));
+    if(!Ok(answer)) fprintf(stderr, "%s\n", answer.c_str());
+    CHECK_TRUE(Ok(answer));
+    CHECK_TRUE(SS.undo.cnt == steps + 2);
+    CHECK_EQ_STR(Print(), made);
 }

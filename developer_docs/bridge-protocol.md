@@ -420,7 +420,8 @@ given no handles, is of what's selected.
 Of the poses' actions, a pin is named by its pose and what it holds
 (`unpin-pose g:2 A e:60002`), and a branch flip by its number from 1, as
 listed, of those found last by `command find-branch-flips-of-selected` while
-they're still of the sketch as it is. What takes the selection for the user
+they're still of the sketch as it is; none are, once a sketch is opened or
+made new. What takes the selection for the user
 takes handles for a tool: `copy-pose-to-ticked g:2 e:<point> [e:<line>]`,
 `set-drive-set-dimensions g:2 <set> c:...`. What isn't saved answers what it
 changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
@@ -430,7 +431,12 @@ changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
 the page does. `select-moving` answers the selection, as `selection` does.
 Ticks, the loop, the envelope and every-pose aren't remembered to undo;
 showing only what drives, or only what has an alias, is saved with the group,
-and is.
+and is. In a sandbox, what isn't saved is the copy's own, as in a sketch just
+opened: no poses ticked, no flips found, every-pose off. Apply does what's
+recorded with the user's own, so a tool that copies to the poses ticked, or
+makes a flip while a pose is edited, sets those first, in what's recorded
+(`untick-poses`, then `tick-pose`; `branch-flips-every-pose`); else the
+replay may differ, which apply then says, the sandbox diverged.
 
 `act export-analysis g:<group> <path> [overwrite]` writes the analysis as its
 link does, a page there and beside it a folder for each motion set not left
