@@ -7,6 +7,7 @@
 // the same as poses are put in and deleted before it.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -217,6 +218,12 @@ void SolveSpaceUI::RemovePosePin(hGroup hg, int i) {
     prodBlocked = {};
     GW.Invalidate();
     ScheduleShowTW();
+}
+
+// A pin, or none, of the point or line, as above; or the point held on the
+// line, if one's given.
+bool Act::TogglePin(hEntity he, hEntity onLine) {
+    return SS.TogglePosePin(he, onLine);
 }
 
 } // namespace SolveSpace

@@ -65,13 +65,8 @@ SettingsRef GetSettings() {
 // Timers
 //-----------------------------------------------------------------------------
 
-class TimerImplDummy final : public Timer {
-public:
-    void RunAfter(unsigned milliseconds) override {}
-};
-
 TimerRef CreateTimer() {
-    return std::make_shared<TimerImplDummy>();
+    return CreateTimerForHeadless();
 }
 
 //-----------------------------------------------------------------------------
@@ -79,6 +74,7 @@ TimerRef CreateTimer() {
 //-----------------------------------------------------------------------------
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::shared_ptr<Menu>();
 }
 
@@ -111,12 +107,12 @@ MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
 //-----------------------------------------------------------------------------
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     return std::shared_ptr<FileDialog>();
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     return std::shared_ptr<FileDialog>();
 }
 

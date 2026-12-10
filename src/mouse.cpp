@@ -1090,7 +1090,11 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
             []() { MenuView(Command::ZOOM_TO_FIT); });
     }
 
-    menu->PopUp();
+    {
+        // As a dialog is: its items hold what's in the sketch as it is now.
+        Platform::DialogUp up;
+        menu->PopUp();
+    }
 
     context.active = false;
     SS.ScheduleShowTW();
@@ -1198,6 +1202,10 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
 
     switch(event.type) {
         case MouseEvent::Type::MOTION:
+            // Moved with none held, neither is, wherever it was let go; but
+            // with the left held too, which is what's said of the two, the
+            // middle may still be.
+            if(event.button == MouseEvent::Button::NONE) orig.middleOrRightDown = false;
             this->MouseMoved(event.x, event.y,
                              event.button == MouseEvent::Button::LEFT,
                              event.button == MouseEvent::Button::MIDDLE,
@@ -1211,6 +1219,7 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
                 this->MouseLeftDown(event.x, event.y, event.shiftDown, event.controlDown);
             } else if(event.button == MouseEvent::Button::MIDDLE ||
                       event.button == MouseEvent::Button::RIGHT) {
+                orig.middleOrRightDown = true;
                 this->MouseMiddleOrRightDown(event.x, event.y);
             }
             break;
@@ -1222,6 +1231,7 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
             break;
 
         case MouseEvent::Type::RELEASE:
+            if(event.button != MouseEvent::Button::LEFT) orig.middleOrRightDown = false;
             if(event.button == MouseEvent::Button::LEFT) {
                 this->MouseLeftUp(event.x, event.y, event.shiftDown, event.controlDown);
             } else if(event.button == MouseEvent::Button::RIGHT) {
@@ -1258,6 +1268,9 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
             break;
 
         case MouseEvent::Type::LEAVE:
+            // Nor, gone from the window, which then hears nothing of it, as
+            // where it's let go; as the motion window's scrubbing isn't.
+            orig.middleOrRightDown = false;
             this->MouseLeave();
             break;
     }
@@ -1938,9 +1951,11 @@ std::string Constraint::NudgedText(double direction) const {
 bool Constraint::Nudge(double direction) {
     if(!CanNudge()) return false;
     // Held down, or by the wheel, one step on from the last is undone with
-    // it, as one.
+    // it, as one; but not one asked for by a tool, which may ask for them
+    // as fast as it likes, each its own step, nor the user's after it.
     int64_t now = GetMilliseconds();
-    bool continues = SS.lastNudge.h.v == h.v && now - SS.lastNudge.at < 1000;
+    bool continues = SS.lastNudge.h.v == h.v && now - SS.lastNudge.at < 1000 &&
+                     !SS.bridge.Answering();
     SS.lastNudge.h = h;
     hConstraint hc = h;
     SS.nudgeContinues = continues;
@@ -1955,7 +1970,7 @@ bool Constraint::Nudge(double direction) {
         done = !to.empty() && ApplyEditedValue(to);
     }
     SS.nudgeContinues = false;
-    SS.lastNudge.h = hc;
+    SS.lastNudge.h = SS.bridge.Answering() ? hConstraint{} : hc;
     SS.lastNudge.at = GetMilliseconds();
     return done;
 }

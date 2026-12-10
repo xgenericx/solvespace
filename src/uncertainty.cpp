@@ -15,6 +15,7 @@
 // Then everything's put back just as it was, nothing regenerated.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 #include <Eigen/Dense>
 
 namespace SolveSpace {
@@ -818,14 +819,25 @@ void SolveSpaceUI::ToggleConstraintActuated(hConstraint hc) {
 // or a rigid body by any of those; or, if all of it is already, untracked.
 bool SolveSpaceUI::TrackSelectedUncertainty() {
     GW.GroupSelection();
-    Group *g = SK.group.FindByIdNoOops(GW.activeGroup);
-    if(!g) return false;
-    std::vector<hEntity> picked, selected = GW.gs.point;
+    std::vector<hEntity> selected = GW.gs.point;
     selected.insert(selected.end(), GW.gs.entity.begin(), GW.gs.entity.end());
-    for(hEntity he : selected) {
+    if(!Act::TrackUncertainty(GW.activeGroup, selected)) return false;
+    GW.ClearSelection();
+    return true;
+}
+
+// Those of the group given tracked, as above; or if all of them are, those
+// untracked.
+bool Act::TrackUncertainty(hGroup hg, const std::vector<hEntity> &entities) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    std::vector<hEntity> picked;
+    for(hEntity he : entities) {
         Entity *e = SK.entity.FindByIdNoOops(he);
         if(!e || e->group != g->h) continue;
         if(!e->IsPoint() && ConstraintBase::CurvePoints(e) < 1) continue;
+        // Each once, however often it's given.
+        if(std::find(picked.begin(), picked.end(), he) != picked.end()) continue;
         picked.push_back(he);
     }
     if(picked.empty()) {
@@ -839,32 +851,46 @@ bool SolveSpaceUI::TrackSelectedUncertainty() {
         all = all && std::find(g->uncTracked.begin(), g->uncTracked.end(), he) !=
                          g->uncTracked.end();
     }
-    UndoRemember();
-    g = SK.GetGroup(GW.activeGroup);
+    SS.UndoRemember();
+    g = SK.GetGroup(hg);
     for(hEntity he : picked) {
         auto it = std::find(g->uncTracked.begin(), g->uncTracked.end(), he);
         if(all) {
-            g->uncTracked.erase(it);
+            if(it != g->uncTracked.end()) g->uncTracked.erase(it);
         } else if(it == g->uncTracked.end()) {
             g->uncTracked.push_back(he);
         }
     }
-    GW.ClearSelection();
-    ScheduleUncertainty();
-    ScheduleShowMW();
-    GW.Invalidate();
+    SS.ScheduleUncertainty();
+    SS.ScheduleShowMW();
+    SS.GW.Invalidate();
     return true;
 }
 
 void SolveSpaceUI::UntrackUncertainty(hGroup hg, size_t index) {
+    Act::UntrackUncertainty(hg, index);
+}
+
+// What's tracked, by its place in the list, from 0, untracked.
+bool Act::UntrackUncertainty(hGroup hg, size_t index) {
     Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || index >= g->uncTracked.size()) return;
-    UndoRemember();
+    if(!g || index >= g->uncTracked.size()) return false;
+    SS.UndoRemember();
     g = SK.GetGroup(hg);
     g->uncTracked.erase(g->uncTracked.begin() + index);
-    ScheduleUncertainty();
-    ScheduleShowMW();
-    GW.Invalidate();
+    SS.ScheduleUncertainty();
+    SS.ScheduleShowMW();
+    SS.GW.Invalidate();
+    return true;
+}
+
+// Whether a dimension's ± is spread evenly, or as a normal distribution,
+// three standard deviations wide.
+bool Act::SetUncertaintySpread(hConstraint hc, bool evenly) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->CanHaveUncertainty()) return false;
+    if((c->uncUniform != 0) != evenly) SS.ToggleConstraintUncUniform(hc);
+    return true;
 }
 
 } // namespace SolveSpace

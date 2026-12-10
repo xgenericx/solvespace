@@ -60,6 +60,16 @@ void AssertFailure(const char *file, unsigned line, const char *function,
 __attribute__((__format__ (__printf__, 1, 2)))
 #endif
 std::string ssprintf(const char *fmt, ...);
+// The same, onto the end of a string, for the formats a file's written with:
+// %s, %c, %d, %x, %08x, %.20f, %20.20f, %.17g and %.12g, each written
+// exactly as printf would, and much faster.
+#if defined(__GNUC__)
+__attribute__((__format__ (__printf__, 2, 3)))
+#endif
+void ssappendf(std::string *s, const char *fmt, ...);
+// Numbers, so: as "%.<precision>f" and "%.<precision>g" print them.
+void AppendFixed(std::string *s, double v, int precision);
+void AppendGeneral(std::string *s, double v, int precision);
 
 inline bool IsReasonable(double x) {
     return std::isnan(x) || x > 1e11 || x < -1e11;
@@ -88,6 +98,20 @@ template<class T, size_t N>
 inline constexpr size_t arraylen(const T (&)[N]) {
     return N;
 }
+
+// Something set aside, an empty one in its place, for as long as this lasts;
+// put back however that ends, as by an exception.
+template<class T>
+class SetAside {
+public:
+    explicit SetAside(T &kept) : kept(kept), aside() { std::swap(aside, kept); }
+    ~SetAside() { std::swap(aside, kept); }
+    SetAside(const SetAside &) = delete;
+    SetAside &operator=(const SetAside &) = delete;
+private:
+    T &kept;
+    T  aside;
+};
 
 void MakeMatrix(double *mat, double a11, double a12, double a13, double a14,
                              double a21, double a22, double a23, double a24,

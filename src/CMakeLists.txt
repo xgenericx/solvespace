@@ -113,6 +113,17 @@ if(ENABLE_GUI OR ENABLE_CLI)
     set(solvespace_core_gl_SOURCES
         solvespace.cpp)
 
+    # What the bridge names the windows' links by, made from ui.h.
+    add_custom_command(
+        OUTPUT  ${CMAKE_CURRENT_BINARY_DIR}/linknames.inc
+        COMMAND ${CMAKE_COMMAND} -DUI_H=${CMAKE_CURRENT_SOURCE_DIR}/ui.h
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/linknames.inc
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/GenerateLinkNames.cmake
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ui.h
+                ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/GenerateLinkNames.cmake
+        COMMENT "Naming the windows' links"
+        VERBATIM)
+
     add_library(solvespace-core STATIC
         leastchange.h
         overlapgeom.h
@@ -161,7 +172,20 @@ if(ENABLE_GUI OR ENABLE_CLI)
         rigid.cpp
         stream.cpp
         bridge.cpp
-        bridge.cpp
+        bridgeparts.cpp
+        bridgesee.cpp
+        bridgechange.cpp
+        bridgewindows.cpp
+        bridgemouse.cpp
+        bridgeview.cpp
+        bridgemenu.cpp
+        bridgewatch.cpp
+        bridgetimers.cpp
+        bridgeactions.cpp
+        bridgeactionsproperty.cpp
+        bridgeactionsmotion.cpp
+        bridgelinks.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/linknames.inc
         prod.cpp
         pins.cpp
         obstacle.cpp

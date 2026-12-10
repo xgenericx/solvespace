@@ -381,6 +381,32 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         Error(_("Every motion set is left out of the analysis; tick at least one to export."));
         return false;
     }
+    // Where a tool chose the page, each set's folder beside it written into
+    // only if it's new or empty, unless the page was to be written over; and
+    // then not over the sketch, nor what it links or shows, in it.
+    if(Platform::dialogsForTool.active) {
+        for(int i : chosen) {
+            Platform::Path dir = folder.Join(
+                ssprintf("%d %s", i + 1, FileNameOf(g->MotionSetName(i)).c_str()));
+            std::vector<Platform::Path> there;
+            bool listed = Platform::ListDirectory(dir, &there);
+            std::string why;
+            if(!Platform::PathExists(dir) || (listed && there.empty())) continue;
+            if(!Platform::dialogsForTool.overwrite) {
+                why = "won't write into " + dir.raw + ", which has files in it already, "
+                      "unless told to overwrite them";
+            } else if(!listed) {
+                why = "won't write into " + dir.raw + ": can't tell what's in it";
+            }
+            for(const Platform::Path &file : there) {
+                if(why.empty()) Platform::MayWriteBeside(file, &why);
+            }
+            if(!why.empty()) {
+                Error("no analysis exported: %s", why.c_str());
+                return false;
+            }
+        }
+    }
     // Nothing chosen or under the mouse in the images; and the paths previewed,
     // of the points followed, if they weren't already.
     GW.ClearSelection();

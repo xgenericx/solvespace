@@ -7,6 +7,7 @@
 #include <png.h>
 #include <regex>
 #include "solvespace.h"
+#include <unordered_map>
 
 namespace SolveSpace {
 
@@ -1556,10 +1557,21 @@ bool SetLocale(uint16_t lcid) {
     });
 }
 
+// What's been translated, by what it was in English, so that what's said in
+// another language can be known by a name that doesn't change.
+static std::unordered_map<std::string, std::string> untranslated;
+
+static const std::string &Noted(const std::string &translated, const char *msgid) {
+    if(translated != msgid && untranslated.find(translated) == untranslated.end()) {
+        untranslated.emplace(translated, msgid);
+    }
+    return translated;
+}
+
 const std::string &Translate(const char *msgid) {
     TranslationKey key = {};
     key.ident      = msgid;
-    return currentTranslation->Translate(key);
+    return Noted(currentTranslation->Translate(key), msgid);
 }
 
 const std::string &Translate(const char *msgctxt, const char *msgid) {
@@ -1567,13 +1579,13 @@ const std::string &Translate(const char *msgctxt, const char *msgid) {
     key.hasContext = true;
     key.context    = msgctxt;
     key.ident      = msgid;
-    return currentTranslation->Translate(key);
+    return Noted(currentTranslation->Translate(key), msgid);
 }
 
 const std::string &TranslatePlural(const char *msgid, unsigned n) {
     TranslationKey key = {};
     key.ident      = msgid;
-    return currentTranslation->TranslatePlural(key, n);
+    return Noted(currentTranslation->TranslatePlural(key, n), msgid);
 }
 
 const std::string &TranslatePlural(const char *msgctxt, const char *msgid, unsigned n) {
@@ -1581,7 +1593,45 @@ const std::string &TranslatePlural(const char *msgctxt, const char *msgid, unsig
     key.hasContext = true;
     key.context    = msgctxt;
     key.ident      = msgid;
-    return currentTranslation->TranslatePlural(key, n);
+    return Noted(currentTranslation->TranslatePlural(key, n), msgid);
+}
+
+std::string Untranslated(const std::string &text) {
+    auto it = untranslated.find(text);
+    return (it == untranslated.end()) ? text : it->second;
+}
+
+std::string MessageCode(const std::string &english) {
+    // Its first sentence, as the message box shows it: up to a full stop or
+    // a colon with a space after it, or the end.
+    size_t end = english.size();
+    for(size_t i = 0; i < english.size(); i++) {
+        if((english[i] == '.' || english[i] == ':') &&
+           (i + 1 == english.size() || isspace((unsigned char)english[i + 1]))) {
+            end = i;
+            break;
+        }
+    }
+    // Its words, without what's put into it, as %s, or apostrophes.
+    std::string code;
+    bool apart = false;
+    for(size_t i = 0; i < end && code.size() < 60; i++) {
+        unsigned char ch = (unsigned char)english[i];
+        if(ch == '%' && i + 1 < end && english[i + 1] != '%') {
+            while(i + 1 < end && !isalpha((unsigned char)english[i + 1])) i++;
+            i++;
+            apart = true;
+        } else if(ch == '\'') {
+            continue;
+        } else if(ch < 0x80 && isalnum(ch)) {
+            if(apart && !code.empty()) code += '-';
+            apart = false;
+            code += (char)tolower(ch);
+        } else {
+            apart = true;
+        }
+    }
+    return code.empty() ? "message" : code;
 }
 
 }

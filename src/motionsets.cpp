@@ -6,6 +6,7 @@
 // sketch, each in a colour of its own, to see all of them at once.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -398,25 +399,26 @@ bool SolveSpaceUI::WalkMotionSet(hGroup hg, int i, const std::vector<PoseOverrid
 // that's read.
 //-----------------------------------------------------------------------------
 // Where everything is at a pose, so many to a line.
-static void SaveConfigLines(FILE *f, const char *key, int pose, const Group::Config &config) {
+static void SaveConfigLines(std::string *out, const char *key, int pose,
+                            const Group::Config &config) {
     const size_t perLine = 24;
     for(size_t at = 0; at < config.size(); at += perLine) {
-        fprintf(f, "%s=%d", key, pose);
+        ssappendf(out, "%s=%d", key, pose);
         for(size_t i = at; i < config.size() && i < at + perLine; i++) {
-            fprintf(f, " %08x %.17g", config[i].first, config[i].second);
+            ssappendf(out, " %08x %.17g", config[i].first, config[i].second);
         }
-        fprintf(f, "\n");
+        ssappendf(out, "\n");
     }
 }
 
 // A pin, on a line: the number of its pose, what's pinned, where, and the way
 // it points, if it's a line; and for a point held on a line, the line it's
 // held on, after, which those that don't know of that leave out.
-static void SavePinLine(FILE *f, const char *key, const Group::PosePin &pin) {
-    fprintf(f, "%s=%d %08x %.17g %.17g %.17g %.17g %.17g %.17g", key, pin.poseId,
+static void SavePinLine(std::string *out, const char *key, const Group::PosePin &pin) {
+    ssappendf(out, "%s=%d %08x %.17g %.17g %.17g %.17g %.17g %.17g", key, pin.poseId,
             pin.entity.v, pin.at.x, pin.at.y, pin.at.z, pin.dir.x, pin.dir.y, pin.dir.z);
-    if(pin.onLine) fprintf(f, " %08x", pin.line.v);
-    fprintf(f, "\n");
+    if(pin.onLine) ssappendf(out, " %08x", pin.line.v);
+    ssappendf(out, "\n");
 }
 
 static bool LoadPinLine(const char *val, std::vector<Group::PosePin> *pins) {
@@ -453,98 +455,98 @@ static bool LoadConfigValues(const char *val, Group::Config *configs) {
     return *p == '\0';
 }
 
-void SolveSpaceUI::SaveMotionSets(FILE *f) {
+void SolveSpaceUI::SaveMotionSets(std::string *out) {
     for(const Group &g : SK.group) {
         for(size_t set = 0; set < g.motionSets.size(); set++) {
             const Group::MotionSet &ms = g.motionSets[set];
-            fprintf(f, "MotionSet.group=%08x\n", g.h.v);
-            if(!ms.name.empty()) fprintf(f, "MotionSet.name=%s\n", ms.name.c_str());
-            if(ms.leftOut) fprintf(f, "MotionSet.leftOut=1\n");
+            ssappendf(out, "MotionSet.group=%08x\n", g.h.v);
+            if(!ms.name.empty()) ssappendf(out, "MotionSet.name=%s\n", ms.name.c_str());
+            if(ms.leftOut) ssappendf(out, "MotionSet.leftOut=1\n");
             // And which poses are locked, as chosen, if any, after that, which
             // is all that a version from before reads.
             if(ms.poseLockOn != 0 || ms.poseLockOff != 0) {
-                fprintf(f, "MotionSet.posesTaught=%d %d %d\n", ms.posesTaught, ms.poseLockOn,
-                        ms.poseLockOff);
+                ssappendf(out, "MotionSet.posesTaught=%d %d %d\n", ms.posesTaught,
+                          ms.poseLockOn, ms.poseLockOff);
             } else {
-                fprintf(f, "MotionSet.posesTaught=%d\n", ms.posesTaught);
+                ssappendf(out, "MotionSet.posesTaught=%d\n", ms.posesTaught);
             }
-            fprintf(f, "MotionSet.poseS=%.17g\n", ms.poseS);
+            ssappendf(out, "MotionSet.poseS=%.17g\n", ms.poseS);
             for(int i = 0; i < Group::MAX_POSES; i++) {
                 if(ms.poseTime[i] == 0 && ms.poseAccel[i] == 0 && ms.poseJerk[i] == 0 &&
                    ms.poseBlend[i] == 0 && ms.poseLaw[i] == 0 && ms.poseId[i] == 0 &&
                    ms.poseLink[i] == 0) {
                     continue;
                 }
-                fprintf(f, "MotionSet.pose=%d %.17g %.17g %.17g %.17g %d %d %d\n", i,
+                ssappendf(out, "MotionSet.pose=%d %.17g %.17g %.17g %.17g %d %d %d\n", i,
                         ms.poseTime[i], ms.poseAccel[i], ms.poseJerk[i], ms.poseBlend[i],
                         ms.poseLaw[i], ms.poseId[i], ms.poseLink[i]);
             }
             for(int i = 0; i < Group::MAX_POSES; i++) {
                 if(ms.poseAlias[i].empty()) continue;
-                fprintf(f, "MotionSet.alias=%d %s\n", i, ms.poseAlias[i].c_str());
+                ssappendf(out, "MotionSet.alias=%d %s\n", i, ms.poseAlias[i].c_str());
             }
             for(int i = 0; i < Group::MAX_POINT_MOTIONS; i++) {
                 const Group::PointMotion &pm = ms.pointMotion[i];
                 if(pm.point.v == 0 && !pm.follow && pm.maxSpeed == 0 && pm.maxAccel == 0) continue;
-                fprintf(f, "MotionSet.point=%d %08x %d %.17g %.17g\n", i, pm.point.v,
+                ssappendf(out, "MotionSet.point=%d %08x %d %.17g %.17g\n", i, pm.point.v,
                         pm.follow, pm.maxSpeed, pm.maxAccel);
             }
             for(const Group::MotionSetDimension &d : ms.dimensions) {
                 int k = Group::MAX_POSES;
                 while(k > 0 && d.poseValue[k - 1] == 0) k--;
                 std::string values;
-                for(int i = 0; i < k; i++) values += ssprintf(" %.17g", d.poseValue[i]);
+                for(int i = 0; i < k; i++) ssappendf(&values, " %.17g", d.poseValue[i]);
                 // And which poses it defines, as chosen, if any, after all of
                 // that, which is all that a version from before reads; and
                 // then where it's soft or hard, as chosen, if anywhere.
                 bool soft = d.poseSoftOn != 0 || d.poseSoftOff != 0;
                 if(d.poseDefinesOn != 0 || d.poseDefinesOff != 0 || soft) {
-                    values += ssprintf(" %d %d", d.poseDefinesOn, d.poseDefinesOff);
+                    ssappendf(&values, " %d %d", d.poseDefinesOn, d.poseDefinesOff);
                 }
-                if(soft) values += ssprintf(" %d %d", d.poseSoftOn, d.poseSoftOff);
-                fprintf(f, "MotionSet.dimension=%08x %d %d %d %d%s\n", d.constraint,
+                if(soft) ssappendf(&values, " %d %d", d.poseSoftOn, d.poseSoftOff);
+                ssappendf(out, "MotionSet.dimension=%08x %d %d %d %d%s\n", d.constraint,
                         d.poseTaught, d.poseFree, d.poseHeld, k, values.c_str());
             }
             for(const auto &p : ms.params) {
-                fprintf(f, "MotionSet.param=%08x %.17g\n", p.first, p.second);
+                ssappendf(out, "MotionSet.param=%08x %.17g\n", p.first, p.second);
             }
             for(const auto &v : ms.values) {
-                fprintf(f, "MotionSet.value=%08x %.17g\n", v.first, v.second);
+                ssappendf(out, "MotionSet.value=%08x %.17g\n", v.first, v.second);
             }
             for(const auto &s : ms.senses) {
-                fprintf(f, "MotionSet.sense=%08x %d\n", s.first, s.second);
+                ssappendf(out, "MotionSet.sense=%08x %d\n", s.first, s.second);
             }
             // And where everything is at its poses, and its pins; but the
             // group's own's are the group's, saved with it.
             if((int)set != g.activeMotionSet) {
                 for(int i = 0; i < Group::MAX_POSES; i++) {
-                    SaveConfigLines(f, "MotionSet.config", i, ms.poseConfig[i]);
+                    SaveConfigLines(out, "MotionSet.config", i, ms.poseConfig[i]);
                 }
-                for(const Group::PosePin &pin : ms.posePins) SavePinLine(f, "MotionSet.pin", pin);
+                for(const Group::PosePin &pin : ms.posePins) SavePinLine(out, "MotionSet.pin", pin);
             }
-            fprintf(f, "AddMotionSet\n\n");
+            ssappendf(out, "AddMotionSet\n\n");
         }
     }
 }
 
 // Each group's own, after everything they're of; and its pins.
-void SolveSpaceUI::SavePoseConfigs(FILE *f) {
+void SolveSpaceUI::SavePoseConfigs(std::string *out) {
     for(const Group &g : SK.group) {
         bool any = !g.posePins.empty() || !g.linkedStyle.empty() || !g.uncTracked.empty();
         for(int i = 0; i < Group::MAX_POSES; i++) any = any || !g.poseConfig[i].empty();
         if(!any) continue;
-        fprintf(f, "PoseConfig.group=%08x\n", g.h.v);
+        ssappendf(out, "PoseConfig.group=%08x\n", g.h.v);
         for(int i = 0; i < Group::MAX_POSES; i++) {
-            SaveConfigLines(f, "PoseConfig.pose", i, g.poseConfig[i]);
+            SaveConfigLines(out, "PoseConfig.pose", i, g.poseConfig[i]);
         }
-        for(const Group::PosePin &pin : g.posePins) SavePinLine(f, "PoseConfig.pin", pin);
+        for(const Group::PosePin &pin : g.posePins) SavePinLine(out, "PoseConfig.pin", pin);
         // And the styles given to what's linked in, with the group's other
         // own lists, though not of its poses.
         for(const auto &styled : g.linkedStyle) {
-            fprintf(f, "PoseConfig.linkedStyle=%08x %08x\n", styled.first, styled.second);
+            ssappendf(out, "PoseConfig.linkedStyle=%08x %08x\n", styled.first, styled.second);
         }
-        for(hEntity he : g.uncTracked) fprintf(f, "PoseConfig.uncTracked=%08x\n", he.v);
-        fprintf(f, "\n");
+        for(hEntity he : g.uncTracked) ssappendf(out, "PoseConfig.uncTracked=%08x\n", he.v);
+        ssappendf(out, "\n");
     }
 }
 
@@ -816,6 +818,40 @@ void SolveSpaceUI::ScheduleOtherMotionSets() {
         };
     }
     otherMotionSets.timer->RunAfter(300);
+}
+
+// As Motion > New Motion Set, or Copy Motion Set, and the links by the motion
+// sets: each made, or chosen, the group's own.
+bool Act::NewMotionSet(hGroup hg, bool copy) {
+    return SS.NewMotionSet(hg, copy);
+}
+
+bool Act::SwitchMotionSet(hGroup hg, int i) {
+    return SS.SwitchMotionSet(hg, i);
+}
+
+bool Act::RenameMotionSet(hGroup hg, int i, const std::string &name) {
+    return SS.RenameMotionSet(hg, i, name);
+}
+
+bool Act::DeleteMotionSet(hGroup hg, int i) {
+    return SS.DeleteMotionSet(hg, i);
+}
+
+// The others drawn over the sketch, each in its colour, or not.
+bool Act::ShowOtherMotionSets(hGroup hg, bool shown) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    // Not walked again, if they're shown already.
+    if(shown) {
+        if(!SS.otherMotionSets.shown || SS.otherMotionSets.group != hg) {
+            SS.ShowOtherMotionSets(hg);
+        }
+    } else if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) {
+        SS.HideOtherMotionSets();
+    }
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    return true;
 }
 
 } // namespace SolveSpace

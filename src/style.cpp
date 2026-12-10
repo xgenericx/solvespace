@@ -6,6 +6,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -734,13 +735,52 @@ void TextWindow::ScreenChangeStyleYesNo(int link, uint32_t v) {
     SS.GW.Invalidate(/*clearPersistent=*/true);
 }
 
+bool Act::SetStyleSize(hStyle hs, StyleSize what, double size) {
+    SS.UndoRemember();
+    Style *s = Style::Get(hs);
+    size = max(0.0, size);
+    switch(what) {
+        case StyleSize::TEXT_HEIGHT:    s->textHeight = size; break;
+        case StyleSize::STIPPLE_PERIOD: s->stippleScale = size; break;
+        case StyleSize::WIDTH:          s->width = size; break;
+    }
+    SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
+    return true;
+}
+
+bool Act::SetStyleColor(hStyle hs, Vector rgb, bool fill) {
+    rgb = rgb.ClampWithin(0, 1);
+    SS.UndoRemember();
+    Style *s = Style::Get(hs);
+    if(fill) {
+        s->fillColor = RGBf(rgb.x, rgb.y, rgb.z);
+    } else {
+        s->color = RGBf(rgb.x, rgb.y, rgb.z);
+    }
+    SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
+    return true;
+}
+
+bool Act::RenameStyle(hStyle hs, const std::string &name) {
+    if(name.empty()) {
+        Error(_("Style name cannot be empty"));
+        return false;
+    }
+    SS.UndoRemember();
+    Style::Get(hs)->name = name;
+    SS.GW.persistentDirty = true;
+    SS.GW.previewDirty = true;
+    return true;
+}
+
 bool TextWindow::EditControlDoneForStyles(const std::string &str) {
     Style *s;
     switch(edit.meaning) {
         case Edit::STYLE_STIPPLE_PERIOD:
         case Edit::STYLE_TEXT_HEIGHT:
         case Edit::STYLE_WIDTH: {
-            SS.UndoRemember();
             s = Style::Get(edit.style);
 
             double v;
@@ -751,14 +791,10 @@ bool TextWindow::EditControlDoneForStyles(const std::string &str) {
             } else {
                 v = atof(str.c_str());
             }
-            v = max(0.0, v);
-            if(edit.meaning == Edit::STYLE_TEXT_HEIGHT) {
-                s->textHeight = v;
-            } else if(edit.meaning == Edit::STYLE_STIPPLE_PERIOD) {
-                s->stippleScale = v;
-            } else {
-                s->width = v;
-            }
+            Act::SetStyleSize(edit.style,
+                (edit.meaning == Edit::STYLE_TEXT_HEIGHT)    ? Act::StyleSize::TEXT_HEIGHT :
+                (edit.meaning == Edit::STYLE_STIPPLE_PERIOD) ? Act::StyleSize::STIPPLE_PERIOD :
+                                                               Act::StyleSize::WIDTH, v);
             break;
         }
         case Edit::STYLE_TEXT_ANGLE:
@@ -772,17 +808,11 @@ bool TextWindow::EditControlDoneForStyles(const std::string &str) {
         case Edit::STYLE_COLOR: {
             Vector rgb;
             if(sscanf(str.c_str(), "%lf, %lf, %lf", &rgb.x, &rgb.y, &rgb.z)==3) {
-                rgb = rgb.ClampWithin(0, 1);
-                if(edit.meaning == Edit::STYLE_COLOR) {
-                    SS.UndoRemember();
-                    s = Style::Get(edit.style);
-                    s->color = RGBf(rgb.x, rgb.y, rgb.z);
-                } else if(edit.meaning == Edit::STYLE_FILL_COLOR) {
-                    SS.UndoRemember();
-                    s = Style::Get(edit.style);
-                    s->fillColor = RGBf(rgb.x, rgb.y, rgb.z);
-                } else {
+                if(edit.meaning == Edit::BACKGROUND_COLOR) {
+                    rgb = rgb.ClampWithin(0, 1);
                     SS.backgroundColor = RGBf(rgb.x, rgb.y, rgb.z);
+                } else {
+                    Act::SetStyleColor(edit.style, rgb, edit.meaning == Edit::STYLE_FILL_COLOR);
                 }
             } else {
                 Error(_("Bad format: specify color as r, g, b"));
@@ -790,13 +820,7 @@ bool TextWindow::EditControlDoneForStyles(const std::string &str) {
             break;
         }
         case Edit::STYLE_NAME:
-            if(str.empty()) {
-                Error(_("Style name cannot be empty"));
-            } else {
-                SS.UndoRemember();
-                s = Style::Get(edit.style);
-                s->name = str;
-            }
+            Act::RenameStyle(edit.style, str);
             break;
 
         default: return false;

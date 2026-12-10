@@ -10,6 +10,7 @@
 // between, each says how to begin.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -310,8 +311,19 @@ void MotionWindow::ScreenSweepOther(int link, uint32_t v) {
     if(vars.empty()) return;
     auto &sw = SS.designSweep;
     size_t i = std::find(vars.begin(), vars.end(), sw.var) - vars.begin();
-    sw.var = vars[(i + 1) % vars.size()];
-    sw.count = 0;
+    Act::SweepVariable(vars[(i + 1) % vars.size()]);
+}
+
+// The design variable swept, over its range till another's typed.
+bool Act::SweepVariable(hConstraint var) {
+    Constraint *c = SK.constraint.FindByIdNoOops(var);
+    if(!c || c->group != SS.GW.activeGroup || !c->designVar || !c->CanBeDesignVariable()) {
+        Error(_("Only a design variable of the active group can be swept."));
+        return false;
+    }
+    SS.designSweep.var = var;
+    SS.designSweep.count = 0;
+    return true;
 }
 
 void MotionWindow::ScreenSweepFrom(int link, uint32_t v) {
@@ -340,16 +352,26 @@ void MotionWindow::ScreenSweepCount(int link, uint32_t v) {
 }
 
 void MotionWindow::ScreenSweepRun(int link, uint32_t v) {
+    Act::RunSweep(!SS.designSweep.running);
+}
+
+// The sweep run, as it's set, or stopped.
+bool Act::RunSweep(bool run) {
     auto &sw = SS.designSweep;
-    if(sw.running) {
+    if(!run) {
         SS.StopDesignSweep();
-        return;
+        return true;
     }
-    SS.StartDesignSweep(sw.var, sw.from, sw.to, sw.count);
+    return SS.StartDesignSweep(sw.var, sw.from, sw.to, sw.count);
 }
 
 void MotionWindow::ScreenSweepApply(int link, uint32_t v) {
-    SS.ApplyDesignSweep(v);
+    Act::ApplySweep(v);
+}
+
+// The design variable given the value of one of the sweep's runs, from 0.
+bool Act::ApplySweep(size_t run) {
+    return SS.ApplyDesignSweep(run);
 }
 
 void MotionWindow::ScreenSweepClear(int link, uint32_t v) {
@@ -715,8 +737,15 @@ void MotionWindow::ScreenClearanceShown(int link, uint32_t v) {
 }
 
 void MotionWindow::ScreenPushToGoals(int link, uint32_t v) {
-    SS.PushToGoals(SS.GW.activeGroup, hEntity{ v });
+    Act::PushToGoals(SS.GW.activeGroup, hEntity{ v });
+}
+
+// Of the obstacles with goals, or the one given, each kept as clear as its
+// goal, by the poses' soft values; what came of it said under the heading.
+bool Act::PushToGoals(hGroup hg, hEntity only) {
+    bool pushed = SS.PushToGoals(hg, only);
     SS.GW.Invalidate();
+    return pushed;
 }
 
 void MotionWindow::ScreenChangeObstacleGoal(int link, uint32_t v) {
@@ -926,7 +955,11 @@ void MotionWindow::ShowOutput(hGroup hg) {
 }
 
 void MotionWindow::ScreenPathsAsSplines(int link, uint32_t v) {
-    SS.MakePathsIntoSplines(hGroup{ v });
+    Act::PathsAsSplines(hGroup{ v });
+}
+
+bool Act::PathsAsSplines(hGroup hg) {
+    return SS.MakePathsIntoSplines(hg);
 }
 
 void MotionWindow::ScreenChangeExportEvery(int link, uint32_t v) {
@@ -971,56 +1004,98 @@ void MotionWindow::ScreenExportAs(int link, uint32_t v) {
     }
     if(!dialog->RunModal()) return;
     dialog->FreezeChoices(settings, "PoseTrajectoryAs");
-    SS.ExportPoseTrajectoryAs(hGroup{ v }, format, SS.exportEvery, dialog->GetFilename());
+    Act::ExportTrajectoryAs(hGroup{ v }, format, dialog->GetFilename());
+}
+
+// Sampled as often as set on the tab.
+bool Act::ExportTrajectoryAs(hGroup hg, SolveSpaceUI::TrajectoryFormat format,
+                             const Platform::Path &path) {
+    return SS.ExportPoseTrajectoryAs(hg, format, SS.exportEvery, path);
 }
 
 //-----------------------------------------------------------------------------
 // What's typed in the tabs; and the Motion menu.
 //-----------------------------------------------------------------------------
 
+// A design variable's value, typed in its units, everywhere, at every pose
+// too.
+bool Act::SetDesignValue(hConstraint hc, const std::string &s) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    double v;
+    if(!c || !ValueTyped(c, s, &v)) return false;
+    return SS.SetDesignValue(c->h, v);
+}
+
+// Where the sweep starts, or ends, typed in the design variable's units.
+bool Act::SetSweepEnd(bool to, const std::string &s) {
+    Constraint *c = SK.constraint.FindByIdNoOops(SS.designSweep.var);
+    double v;
+    if(!c || !ValueTyped(c, s, &v)) return false;
+    if(!to) SS.designSweep.from = v; else SS.designSweep.to = v;
+    return true;
+}
+
+// How many values the sweep tries.
+bool Act::SetSweepCount(const std::string &s) {
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    int n = (int)floor(e->Eval() + 0.5);
+    if(n < 2 || n > 50) {
+        Error(_("A sweep is of from 2 to 50 values."));
+        return false;
+    }
+    SS.designSweep.count = n;
+    return true;
+}
+
+// How often the moves are sampled for a controller.
+bool Act::SetExportEvery(const std::string &s) {
+    Expr *e = Expr::From(s, /*popUpError=*/true);
+    if(!e) return false;
+    double dt = e->Eval();
+    if(!(dt >= 1e-4 && dt <= 10)) {
+        Error(_("Sample the moves every 0.0001 s to 10 s."));
+        return false;
+    }
+    SS.exportEvery = dt;
+    return true;
+}
+
+// How near singular counts, against how it usually is through the moves; or
+// never; and the moves walked again, to show where.
+bool Act::SetNearSingularBelow(const std::string &s) {
+    std::string t = s;
+    t.erase(0, t.find_first_not_of(" \t"));
+    double f = 0;
+    if(t.find("never") != 0) {
+        Expr *e = Expr::From(s, /*popUpError=*/true);
+        if(!e) return false;
+        f = e->Eval();
+    }
+    if(f < 0 || f >= 1) {
+        Error(_("Near singular is from 0, for never, up to 1, as near as usual."));
+        return false;
+    }
+    SS.poseWalk.singularBelow = f;
+    SS.ForgetPoseWalkCache();
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    return true;
+}
+
 // True if it's one of the tabs', and done.
 bool MotionWindow::EditTabDone(const std::string &s) {
-    auto &sw = SS.designSweep;
+    using Edit = TextWindow::Edit;
     switch(edit.meaning) {
-        case TextWindow::Edit::DESIGN_VALUE: {
-            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
-            double v;
-            if(c && ValueTyped(c, s, &v)) SS.SetDesignValue(c->h, v);
-            return true;
-        }
-        case TextWindow::Edit::SWEEP_FROM:
-        case TextWindow::Edit::SWEEP_TO: {
-            Constraint *c = SK.constraint.FindByIdNoOops(edit.constraint);
-            double v;
-            if(!c || !ValueTyped(c, s, &v)) return true;
-            if(edit.meaning == TextWindow::Edit::SWEEP_FROM) sw.from = v; else sw.to = v;
-            return true;
-        }
-        case TextWindow::Edit::SWEEP_COUNT: {
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) return true;
-            int n = (int)floor(e->Eval() + 0.5);
-            if(n < 2 || n > 50) {
-                Error(_("A sweep is of from 2 to 50 values."));
-                return true;
-            }
-            sw.count = n;
-            return true;
-        }
-        case TextWindow::Edit::EXPORT_EVERY: {
-            Expr *e = Expr::From(s, /*popUpError=*/true);
-            if(!e) return true;
-            double dt = e->Eval();
-            if(!(dt >= 1e-4 && dt <= 10)) {
-                Error(_("Sample the moves every 0.0001 s to 10 s."));
-                return true;
-            }
-            SS.exportEvery = dt;
-            return true;
-        }
-        case TextWindow::Edit::CLEARANCE_GOAL:
-        case TextWindow::Edit::CLEARANCE_OF: {
-            bool goal = (edit.meaning == TextWindow::Edit::CLEARANCE_GOAL);
+        case Edit::DESIGN_VALUE:   Act::SetDesignValue(edit.constraint, s); return true;
+        case Edit::SWEEP_FROM:     Act::SetSweepEnd(/*to=*/false, s); return true;
+        case Edit::SWEEP_TO:       Act::SetSweepEnd(/*to=*/true, s); return true;
+        case Edit::SWEEP_COUNT:    Act::SetSweepCount(s); return true;
+        case Edit::EXPORT_EVERY:   Act::SetExportEvery(s); return true;
+        case Edit::SINGULAR_BELOW: Act::SetNearSingularBelow(s); return true;
+        case Edit::CLEARANCE_GOAL:
+        case Edit::CLEARANCE_OF: {
+            bool goal = (edit.meaning == Edit::CLEARANCE_GOAL);
             double v;
             if(!DistanceTyped(s, goal, &v)) return true;
             if(goal) {
@@ -1032,28 +1107,7 @@ bool MotionWindow::EditTabDone(const std::string &s) {
             }
             return true;
         }
-        case TextWindow::Edit::SINGULAR_BELOW: {
-            std::string t = s;
-            t.erase(0, t.find_first_not_of(" \t"));
-            double f = 0;
-            if(t.find("never") != 0) {
-                Expr *e = Expr::From(s, /*popUpError=*/true);
-                if(!e) return true;
-                f = e->Eval();
-            }
-            if(f < 0 || f >= 1) {
-                Error(_("Near singular is from 0, for never, up to 1, as near as usual."));
-                return true;
-            }
-            SS.poseWalk.singularBelow = f;
-            // Walked again, to show where.
-            SS.ForgetPoseWalkCache();
-            SS.poseWalk.dirty = true;
-            SS.UpdatePoseWalk();
-            return true;
-        }
-        default:
-            return false;
+        default:                   return false;
     }
 }
 
@@ -1067,13 +1121,13 @@ void MotionWindow::MenuMotion(Command id) {
     };
     switch(id) {
         case Command::MOTION_PLAY:
-            if(moving()) SS.TogglePosePlay(g->h);
+            if(moving()) Act::PlayPoses(g->h, !SS.posePlay.playing);
             break;
         case Command::MOTION_STEP_BACK:
-            if(moving()) SS.StepPose(g->h, -1);
+            if(moving()) Act::StepPose(g->h, -1);
             break;
         case Command::MOTION_STEP_FORWARD:
-            if(moving()) SS.StepPose(g->h, 1);
+            if(moving()) Act::StepPose(g->h, 1);
             break;
         case Command::MOTION_WATCH:
             ScreenWatchSelected(0, 0);
@@ -1090,7 +1144,7 @@ void MotionWindow::MenuMotion(Command id) {
             if(SS.TrackSelectedUncertainty()) ShowTab(TAB_UNCERTAINTY);
             break;
         case Command::MOTION_SPLINES:
-            if(moving()) SS.MakePathsIntoSplines(g->h);
+            if(moving()) Act::PathsAsSplines(g->h);
             break;
         case Command::MOTION_MAKE_SIGNED: {
             // The distance selected, and the line it's along, if that's too.
@@ -1203,12 +1257,7 @@ void MotionWindow::MenuMotion(Command id) {
                         "and one square to a track, the track too."));
                 break;
             }
-            std::string report;
-            if(!SS.MirrorMotionSet(SS.GW.activeGroup, gs.entity[0], &report)) {
-                Error("%s", report.c_str());
-            } else {
-                Message("%s", report.c_str());
-            }
+            Act::MirrorMotionSet(SS.GW.activeGroup, gs.entity[0]);
             break;
         }
         case Command::MOTION_TOGGLE_PIN: {
@@ -1230,12 +1279,12 @@ void MotionWindow::MenuMotion(Command id) {
                         "point on the line."));
                 break;
             }
-            SS.TogglePosePin(he, on);
+            Act::TogglePin(he, on);
             break;
         }
         case Command::MOTION_SET_NEW:
         case Command::MOTION_SET_COPY:
-            if(g) SS.NewMotionSet(g->h, id == Command::MOTION_SET_COPY);
+            if(g) Act::NewMotionSet(g->h, id == Command::MOTION_SET_COPY);
             break;
         case Command::MOTION_SET_NEXT:
             if(!g || g->MotionSetCount() < 2) {
@@ -1243,7 +1292,7 @@ void MotionWindow::MenuMotion(Command id) {
                         "Motion > New Motion Set."));
                 break;
             }
-            SS.SwitchMotionSet(g->h, (g->activeMotionSet + 1) % g->MotionSetCount());
+            Act::SwitchMotionSet(g->h, (g->activeMotionSet + 1) % g->MotionSetCount());
             break;
         case Command::MOTION_SET_OTHERS:
             if(!g) break;
@@ -1258,13 +1307,26 @@ void MotionWindow::MenuMotion(Command id) {
         case Command::MOTION_DRIVE_SET_NEW:
             if(!g) break;
             SS.GW.GroupSelection();
-            if(SS.NewDriveSet(g->h, SS.GW.gs.constraint)) SS.GW.ClearSelection();
+            if(Act::NewDriveSet(g->h, SS.GW.gs.constraint)) SS.GW.ClearSelection();
             break;
         case Command::MOTION_DRIVE_SET_NEXT:
             if(g) SS.NextDriveSet(g->h);
             break;
         default: ssassert(false, "Unexpected menu ID");
     }
+}
+
+// The poses of the group's motion set mirrored across a line, in its
+// workplane: their dimensions, as the mirror has them; and what was mirrored,
+// said.
+bool Act::MirrorMotionSet(hGroup hg, hEntity line) {
+    std::string report;
+    if(!SS.MirrorMotionSet(hg, line, &report)) {
+        Error("%s", report.c_str());
+        return false;
+    }
+    Message("%s", report.c_str());
+    return true;
 }
 
 //-----------------------------------------------------------------------------

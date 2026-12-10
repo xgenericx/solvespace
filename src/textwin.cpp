@@ -6,6 +6,7 @@
 #include <new>
 #include <cstdarg>
 #include "solvespace.h"
+#include "bridge.h"
 
 namespace SolveSpace {
 
@@ -210,6 +211,58 @@ static Button *buttons[] = {
     &spacerButton,
     &occludedLinesButton,
 };
+
+// For the bridge, the icons by name: what each shows, shown or not; or for
+// those with three ways, which, by name, and the way that shows nothing.
+static const struct NamedButton {
+    Button         *button;
+    const char     *name;
+    bool           *shown;
+    TriStateButton *tri;
+    const char     *states[TriStateButton::tri];
+    unsigned        off;
+} namedButtons[] = {
+    { &workplanesButton,    "workplanes",     &SS.GW.showWorkplanes,   NULL, {}, 0 },
+    { &normalsButton,       "normals",        &SS.GW.showNormals,      NULL, {}, 0 },
+    { &pointsButton,        "points",         &SS.GW.showPoints,       NULL, {}, 0 },
+    { &constructionButton,  "construction",   &SS.GW.showConstruction, NULL, {}, 0 },
+    { &constraintsButton,   "constraints",    NULL, &constraintsButton,
+      { "all", "dimensions", "none" },
+      (unsigned)GraphicsWindow::ShowConstraintMode::SCM_NOSHOW },
+    { &facesButton,         "faces",          &SS.GW.showFaces,        NULL, {}, 0 },
+    { &shadedButton,        "shaded",         &SS.GW.showShaded,       NULL, {}, 0 },
+    { &edgesButton,         "edges",          &SS.GW.showEdges,        NULL, {}, 0 },
+    { &outlinesButton,      "outlines",       &SS.GW.showOutlines,     NULL, {}, 0 },
+    { &meshButton,          "mesh",           &SS.GW.showMesh,         NULL, {}, 0 },
+    { &occludedLinesButton, "occluded-lines", NULL, &occludedLinesButton,
+      { "invisible", "stippled", "visible" },
+      (unsigned)GraphicsWindow::DrawOccludedAs::INVISIBLE },
+};
+
+std::vector<ForTool::Icon> ForTool::Icons() {
+    std::vector<Icon> icons;
+    for(const NamedButton &n : namedButtons) {
+        Icon icon = { n.name, true, "", n.button->Tooltip() };
+        if(n.shown) icon.on = *n.shown;
+        if(n.tri) {
+            for(size_t k = 0; k < TriStateButton::tri; k++) {
+                if(*n.tri->variable == n.tri->states[k]) icon.state = n.states[k];
+            }
+            icon.on = (*n.tri->variable != n.off);
+        }
+        icons.push_back(icon);
+    }
+    return icons;
+}
+
+bool ForTool::ClickIcon(const std::string &name) {
+    for(const NamedButton &n : namedButtons) {
+        if(name != n.name) continue;
+        n.button->Click();
+        return true;
+    }
+    return false;
+}
 
 /** Foreground color codes. */
 const TextGridWindow::Color TextGridWindow::fgColors[] = {

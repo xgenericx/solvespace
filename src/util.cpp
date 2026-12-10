@@ -42,6 +42,272 @@ std::string ssprintf(const char *fmt, ...)
     return result;
 }
 
+// The decimal digits of a whole number, the first first; how many.
+static int WholeDigits(uint64_t v, char *digits) {
+    char backwards[20];
+    int n = 0;
+    do {
+        backwards[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while(v);
+    for(int i = 0; i < n; i++) digits[i] = backwards[n - 1 - i];
+    return n;
+}
+
+#if defined(__SIZEOF_INT128__)
+// A double as m * 2^-shift, m a whole number below 2^53; and what's after the
+// point of a number below 2^64, to as many as 120 binary places, as the whole
+// number rest / 2^shift, which ten times over is still below 2^128.
+typedef unsigned __int128 Wide;
+struct Binary {
+    bool     negative;
+    uint64_t m;
+    int      shift;
+};
+
+static Binary Decompose(double v) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    Binary b;
+    b.negative = (bits >> 63) != 0;
+    int exponent = (int)((bits >> 52) & 0x7ff);
+    b.m = bits & ((1ull << 52) - 1);
+    if(exponent == 0) {
+        b.shift = 1074;
+    } else {
+        b.m |= 1ull << 52;
+        b.shift = 1075 - exponent;
+    }
+    return b;
+}
+
+// The next decimal digit after the point, and what's left after it.
+static char NextDigit(Wide *rest, int shift, Wide mask) {
+    *rest *= 10;
+    char digit = (char)('0' + (int)(*rest >> shift));
+    *rest &= mask;
+    return digit;
+}
+
+// Digits rounded up by one in the last, carried; false if it carries out of
+// the first, all of them nines, now zeros.
+static bool RoundUp(char *digits, int n) {
+    for(int i = n - 1; i >= 0; i--) {
+        if(digits[i] != '9') {
+            digits[i]++;
+            return true;
+        }
+        digits[i] = '0';
+    }
+    return false;
+}
+#endif
+
+void AppendFixed(std::string *s, double v, int precision) {
+#if defined(__SIZEOF_INT128__)
+    // Below 2^64, exactly, rounded half to even as printf rounds; with what's
+    // below 2^-120 being nothing to twenty places.
+    if(std::isfinite(v) && fabs(v) < 18446744073709551616.0 &&
+       precision >= 1 && precision <= 20) {
+        Binary b = Decompose(v);
+        uint64_t whole = 0;
+        bool fraction = false;
+        Wide rest = 0, half = 0, mask = 0;
+        if(b.shift <= 0) {
+            whole = b.m << -b.shift;
+        } else if(b.shift <= 120) {
+            whole    = (b.shift < 64) ? (b.m >> b.shift) : 0;
+            mask     = ((Wide)1 << b.shift) - 1;
+            rest     = b.m & mask;
+            half     = (Wide)1 << (b.shift - 1);
+            fraction = true;
+        }
+        char places[20];
+        for(int i = 0; i < precision; i++) {
+            places[i] = fraction ? NextDigit(&rest, b.shift, mask) : '0';
+        }
+        if(fraction && (rest > half || (rest == half && (places[precision - 1] & 1)))) {
+            if(!RoundUp(places, precision)) whole++;
+        }
+        char digits[20];
+        int n = WholeDigits(whole, digits);
+        if(b.negative) s->push_back('-');
+        s->append(digits, n);
+        s->push_back('.');
+        s->append(places, precision);
+        return;
+    }
+#endif
+    *s += ssprintf("%.*f", precision, v);
+}
+
+void AppendGeneral(std::string *s, double v, int precision) {
+#if defined(__SIZEOF_INT128__)
+    // The same, its first so many digits, and where the point is after them.
+    if(std::isfinite(v) && fabs(v) < 18446744073709551616.0 &&
+       precision >= 1 && precision <= 17) {
+        Binary b = Decompose(v);
+        if(b.m == 0) {
+            if(b.negative) s->push_back('-');
+            s->push_back('0');
+            return;
+        }
+        if(b.shift <= 120) {
+            const int p = precision;
+            char digits[40];
+            int n = 0, exponent;
+            // Whether what's after those digits is more than half of the
+            // last, or exactly half.
+            bool more = false, half = false;
+            if(b.shift <= 0) {
+                char all[20];
+                int k = WholeDigits(b.m << -b.shift, all);
+                exponent = k - 1;
+                for(n = 0; n < p; n++) digits[n] = (n < k) ? all[n] : '0';
+                if(k > p) {
+                    bool after = false;
+                    for(int i = p + 1; i < k; i++) after = after || (all[i] != '0');
+                    more = all[p] > '5' || (all[p] == '5' && after);
+                    half = all[p] == '5' && !after;
+                }
+            } else {
+                uint64_t whole = (b.shift < 64) ? (b.m >> b.shift) : 0;
+                Wide mask = ((Wide)1 << b.shift) - 1;
+                Wide rest = b.m & mask, halfway = (Wide)1 << (b.shift - 1);
+                char all[20];
+                int k = 0;
+                if(whole) {
+                    k = WholeDigits(whole, all);
+                    exponent = k - 1;
+                } else {
+                    exponent = -1;
+                    char first;
+                    while((first = NextDigit(&rest, b.shift, mask)) == '0') exponent--;
+                    all[k++] = first;
+                }
+                if(k > p) {
+                    bool after = (rest != 0);
+                    for(int i = p + 1; i < k; i++) after = after || (all[i] != '0');
+                    more = all[p] > '5' || (all[p] == '5' && after);
+                    half = all[p] == '5' && !after;
+                    k = p;
+                } else {
+                    while(k < p) all[k++] = NextDigit(&rest, b.shift, mask);
+                    more = rest > halfway;
+                    half = rest == halfway;
+                }
+                for(n = 0; n < p; n++) digits[n] = all[n];
+            }
+            if(more || (half && (digits[p - 1] & 1))) {
+                if(!RoundUp(digits, p)) {
+                    digits[0] = '1';
+                    exponent++;
+                }
+            }
+            // Then as %g has it: with an exponent if it's small or large, and
+            // without the zeros at the end, nor the point if that's all.
+            if(b.negative) s->push_back('-');
+            int last = p - 1;
+            if(exponent < -4 || exponent >= p) {
+                while(last > 0 && digits[last] == '0') last--;
+                s->push_back(digits[0]);
+                if(last > 0) {
+                    s->push_back('.');
+                    s->append(digits + 1, last);
+                }
+                s->push_back('e');
+                s->push_back(exponent < 0 ? '-' : '+');
+                int e = abs(exponent);
+                if(e < 10) s->push_back('0');
+                char ed[20];
+                s->append(ed, WholeDigits(e, ed));
+            } else if(exponent >= 0) {
+                while(last > exponent && digits[last] == '0') last--;
+                s->append(digits, exponent + 1);
+                if(last > exponent) {
+                    s->push_back('.');
+                    s->append(digits + exponent + 1, last - exponent);
+                }
+            } else {
+                while(digits[last] == '0') last--;
+                s->append("0.");
+                s->append(-exponent - 1, '0');
+                s->append(digits, last + 1);
+            }
+            return;
+        }
+    }
+#endif
+    *s += ssprintf("%.*g", precision, v);
+}
+
+void ssappendf(std::string *s, const char *fmt, ...) {
+    va_list va;
+    va_start(va, fmt);
+    const char *p = fmt;
+    while(*p) {
+        const char *percent = strchr(p, '%');
+        if(!percent) {
+            s->append(p);
+            break;
+        }
+        s->append(p, percent - p);
+        p = percent + 1;
+        bool zeros = false;
+        int width = 0, precision = -1;
+        if(*p == '0') {
+            zeros = true;
+            p++;
+        }
+        while(*p >= '0' && *p <= '9') width = width * 10 + (*p++ - '0');
+        if(*p == '.') {
+            p++;
+            precision = 0;
+            while(*p >= '0' && *p <= '9') precision = precision * 10 + (*p++ - '0');
+        }
+        size_t at = s->size();
+        switch(*p) {
+            case '%': s->push_back('%'); break;
+            case 'c': s->push_back((char)va_arg(va, int)); break;
+            case 's': s->append(va_arg(va, const char *)); break;
+            case 'd': {
+                int v = va_arg(va, int);
+                unsigned u = (v < 0) ? 0u - (unsigned)v : (unsigned)v;
+                char digits[20];
+                if(v < 0) s->push_back('-');
+                s->append(digits, WholeDigits(u, digits));
+                break;
+            }
+            case 'x': {
+                unsigned v = va_arg(va, unsigned);
+                char digits[8];
+                int n = 0;
+                do {
+                    digits[7 - n++] = "0123456789abcdef"[v & 15];
+                    v >>= 4;
+                } while(v);
+                s->append(digits + 8 - n, n);
+                break;
+            }
+            case 'f':
+                AppendFixed(s, va_arg(va, double), (precision < 0) ? 6 : precision);
+                break;
+            case 'g':
+                AppendGeneral(s, va_arg(va, double), (precision < 0) ? 6 : precision);
+                break;
+            default: ssassert(false, "Unexpected format");
+        }
+        ssassert(precision < 0 || *p == 'f' || *p == 'g', "Unexpected precision");
+        p++;
+        size_t n = s->size() - at;
+        if((int)n < width) {
+            if(zeros && n > 0 && (*s)[at] == '-') at++;
+            s->insert(at, width - n, zeros ? '0' : ' ');
+        }
+    }
+    va_end(va);
+}
+
 char32_t utf8_iterator::operator*()
 {
     const uint8_t *it = (const uint8_t*) this->p;
@@ -125,8 +391,21 @@ static void MessageBox(const char *fmt, va_list va, bool error,
 
     vsnprintf(&text[0], size + 1, fmt, va);
 
+    // Of an autosave, which happens by itself, every few minutes: said once
+    // a session for each thing it says, and not over a drag; else logged.
+    if(error && SS.autosaving) {
+        dbp("Autosave: %s", text.c_str());
+        bool dragging = SS.GW.orig.mouseDown || SS.GW.orig.middleOrRightDown ||
+                        SS.MW.scrubbing;
+        if(dragging || !SS.autosaveSaid.insert(fmt).second) return;
+    }
+
     // Asked for by a tool, through the bridge: answered with it, instead.
-    if(SS.bridge.Capture(text, error)) {
+    // By what it says before what's put into it, in English, as its code; or,
+    // if that's nothing, as for "%s", by what it says.
+    std::string code = MessageCode(Untranslated(fmt));
+    if(code == "message") code = "";
+    if(SS.bridge.Capture(text, error, code)) {
         if(onDismiss) {
             onDismiss();
         }

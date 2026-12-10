@@ -468,6 +468,7 @@ HMENU MenuItemImplWin32::Handle() {
 }
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     auto menu = std::make_shared<MenuImplWin32>();
     // std::enable_shared_from_this fails for some reason, not sure why
     menu->weakThis = menu;
@@ -1760,7 +1761,7 @@ public:
 };
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     std::shared_ptr<FileDialogImplWin32> dialog = std::make_shared<FileDialogImplWin32>();
     dialog->ofn.hwndOwner = std::static_pointer_cast<WindowImplWin32>(parentWindow)->hWindow;
     dialog->isSaveDialog = false;
@@ -1768,7 +1769,7 @@ FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     std::shared_ptr<FileDialogImplWin32> dialog = std::make_shared<FileDialogImplWin32>();
     dialog->ofn.hwndOwner = std::static_pointer_cast<WindowImplWin32>(parentWindow)->hWindow;
     dialog->isSaveDialog = true;

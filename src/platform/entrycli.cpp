@@ -9,6 +9,7 @@
 
 #include "solvespace.h"
 #include "config.h"
+#include "bridge.h"
 
 using namespace SolveSpace;
 
@@ -57,11 +58,16 @@ Commands:
         Reloads all imported files, regenerates the sketch, and saves it.
         Note that, although this is not an export command, it uses absolute
         chord tolerance, and can be used to prepare assemblies for export.
-    serve [--port <port>] [--idle-exit <minutes>] <filename>
+    serve [--port <port>] [--idle-exit <minutes>] [--size <size>]
+          [--protect <path> ...] <filename>
         Loads the sketch, and lets tools on this computer see and change it
         through the bridge (see developer_docs/bridge-protocol.md), on the
         port, or any if it's 0, the default; until a tool asks it to quit,
         or none has been heard from for that many minutes (60; 0 for never).
+        <size> is <width>x<height>, in pixels, of the window that isn't
+        there (800x600). Each file given by --protect, which may be given
+        again and again, is never written for a tool, even told to
+        overwrite it, as the sketch's own file isn't.
 )");
 
     auto FormatListFromFileFilters = [](const std::vector<Platform::FileFilter> &filters) {
@@ -98,10 +104,11 @@ File formats:
 }
 
 namespace {
-// A window that shows nothing, 800 by 600, so that what's done over the real
-// one can be done without it.
+// A window that shows nothing, 800 by 600 unless it's made another size, so
+// that what's done over the real one can be done without it.
 class NullWindow : public Platform::Window {
 public:
+    double width = 800, height = 600;
     double GetPixelDensity() override { return 96; }
     double GetDevicePixelRatio() override { return 1; }
     bool IsVisible() override { return true; }
@@ -112,8 +119,8 @@ public:
     void SetTitle(const std::string &title) override {}
     void SetMenuBar(Platform::MenuBarRef menuBar) override {}
     void GetContentSize(double *width, double *height) override {
-        *width = 800;
-        *height = 600;
+        *width = this->width;
+        *height = this->height;
     }
     void SetMinContentSize(double width, double height) override {}
     void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
@@ -148,12 +155,23 @@ public:
 // bridge, until one asks it to quit, or none has been heard from for so long.
 static bool Serve(const std::vector<std::string> &args) {
     std::string file;
-    int port = 0, idleMinutes = 60;
+    int port = 0, idleMinutes = 60, width = 800, height = 600;
     for(size_t argn = 2; argn < args.size(); argn++) {
         if(args[argn] == "--port" && argn + 1 < args.size()) {
             port = atoi(args[++argn].c_str());
         } else if(args[argn] == "--idle-exit" && argn + 1 < args.size()) {
             idleMinutes = atoi(args[++argn].c_str());
+        } else if(args[argn] == "--protect" && argn + 1 < args.size()) {
+            ForTool::protectedFiles.push_back(
+                Platform::Path::From(args[++argn]).Expand(/*fromCurrentDirectory=*/true));
+        } else if(args[argn] == "--size" && argn + 1 < args.size()) {
+            char x;
+            argn++;
+            if(sscanf(args[argn].c_str(), "%d%c%d", &width, &x, &height) != 3 || x != 'x' ||
+               width < 1 || height < 1 || width > 16384 || height > 16384) {
+                fprintf(stderr, "A size is <width>x<height>, in pixels, as 800x600.\n");
+                return false;
+            }
         } else if(file.empty() && args[argn][0] != '-') {
             file = args[argn];
         } else {
@@ -180,6 +198,9 @@ static bool Serve(const std::vector<std::string> &args) {
     // As the GUI names what it's opened, without the \\?\ of a long path.
     SS.saveFile = path;
     if(path.raw.compare(0, 4, "\\\\?\\") == 0) SS.saveFile.raw = path.raw.substr(4);
+    // What the user's file links or shows is the copy's too: never written,
+    // for as long as this lasts, whatever's relinked in it.
+    ForTool::ProtectWhatItLinks();
     // For the Property Browser's text and the motion window's, as they would
     // be shown.
     SS.TW.canvas = CreateRenderer();
@@ -187,8 +208,19 @@ static bool Serve(const std::vector<std::string> &args) {
     SS.ScheduleShowTW();
 
     GraphicsWindow &gw = SS.GW;
-    gw.window = std::make_shared<NullWindow>();
+    std::shared_ptr<NullWindow> window = std::make_shared<NullWindow>();
+    window->width  = width;
+    window->height = height;
+    gw.window = window;
     SS.TW.window = std::make_shared<NullWindow>();
+    // And made another size by a tool, as by the user, while it's there.
+    std::weak_ptr<NullWindow> resized = window;
+    ForTool::resizeWindow = [resized](int width, int height) {
+        if(std::shared_ptr<NullWindow> w = resized.lock()) {
+            w->width  = width;
+            w->height = height;
+        }
+    };
     // With the window, the menus' items that it shows ticked, stood in for.
     for(Platform::MenuItemRef *item :
         { &gw.showGridMenuItem, &gw.dimSolidModelMenuItem, &gw.perspectiveProjMenuItem,
@@ -209,8 +241,15 @@ static bool Serve(const std::vector<std::string> &args) {
         return false;
     }
     fprintf(stderr, "Serving '%s' on port %d.\n", file.c_str(), SS.bridge.listening);
+    // What's scheduled from here on is done as it comes due, as in the GUI;
+    // not what was scheduled before, which was the bridge's polling, which
+    // this does, and autosaving, since a tool saves what it changes, or not.
+    Platform::ServeTimers(true);
     while(!SS.bridge.quit) {
-        SS.bridge.Wait(1000);
+        // Till a tool connects or sends something, or the next timer's due.
+        int64_t next = Platform::MillisecondsTillNextTimer();
+        SS.bridge.Wait((next < 0 || next > 1000) ? 1000 : (int)next);
+        Platform::RunDueTimers();
         SS.bridge.Poll();
         if(idleMinutes > 0 && SS.bridge.Tools() == 0 &&
            GetMilliseconds() - SS.bridge.lastHeard > (int64_t)idleMinutes * 60 * 1000) {
@@ -218,6 +257,7 @@ static bool Serve(const std::vector<std::string> &args) {
             break;
         }
     }
+    Platform::ServeTimers(false);
     SS.bridge.Stop();
     gw.window = nullptr;
     SS.TW.window = nullptr;

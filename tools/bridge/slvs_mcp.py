@@ -7,6 +7,13 @@ Register it with Claude Code:
 It speaks JSON-RPC 2.0, one message per line, on stdin/stdout; it logs only to
 stderr. Each tool call opens its own connection over the bridge (see
 slvs_bridge.py and developer_docs/bridge-protocol.md).
+
+The server keeps what `answer-next` gives for the connection it came on, for
+that connection's next request; so solvespace_answer_next sends nothing: the
+answers are kept here, for their target, and sent with the next tool call on
+that target, just before its request, on its connection (and let go then,
+whether a dialog took them or not). The tools that may raise dialogs also take
+`answers` themselves.
 """
 from __future__ import annotations
 
@@ -14,6 +21,7 @@ import base64
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import traceback
@@ -40,23 +48,67 @@ running on this computer, usually the one the user has open.
 from solvespace_state to see what's open.
 - Changes you make (selecting, menu commands, dimension values, dragging points) are \
 made as the user would make them, and each can be undone by the user with Edit -> Undo.
+- Prefer actions: solvespace_actions lists, by name, what the Property Browser's and the \
+motion window's edit boxes and links do, and solvespace_act does one at once (e.g. \
+rename-group with args ["g:2", "arm"]): direct, checked as the user's typing would be, \
+and not dependent on what the screen shows. For an edit box with no action yet \
+(edit:<meaning> in the list), solvespace_edit. Click and type only for what has neither.
 - The Property Browser and the motion window can be used as the user uses them: \
 solvespace_textwindow shows one, with its clickable links; solvespace_click_link clicks \
-one (teach pose, edit, toggles, group settings, tabs); if that opens an edit box, \
-solvespace_type types into it. A question a click would ask is cancelled unless \
-solvespace_answer_next comes just before it. solvespace_home starts from nothing selected \
-and the windows at their first screens.
+one (teach pose, edit, toggles, group settings, tabs), best by its id from \
+solvespace_textwindow's links (as activate-group:2: what it does, the same whatever the \
+language or layout), rather than its text; if that opens an edit box, \
+solvespace_type types into it. A question a click would ask is cancelled unless it's \
+given answers: pass answers (e.g. ["yes"]) to the call itself, or call \
+solvespace_answer_next just before it on the same target. solvespace_home starts from \
+nothing selected \
+and the windows at their first screens. solvespace_tips, solvespace_hover_link, \
+solvespace_icons and solvespace_click_icon do the rest of what the mouse does there; \
+solvespace_scrub drags along the motion window's timing plots.
+- File dialogs: Save, Save As, exports, import and link work through solvespace_command \
+given the file as an answer, "file:<full path>" (e.g. solvespace_command name \
+export-surfaces, answers ["file:C:/out/part.step"]; or solvespace_answer_next first). \
+Without a file answer the file dialog is cancelled. Only Exit, New and Open are left to \
+the user. Answers are for the one call they go with (or, from solvespace_answer_next, the \
+next call on that target), and let go after it: any no dialog took are reported as \
+"answer-next-not-taken: answer-next: not taken: ...".
 - The mouse and keys work over the sketch: solvespace_mouse moves, clicks, double-clicks \
 or drags at points given in mm in the sketch (not pixels); solvespace_key presses a key. \
 To draw, start a tool with solvespace_command (e.g. line-segment), click the points, then \
 key esc. A new dimension opens a value box on the sketch (editing: c:N): solvespace_type \
-window sketch, or key esc.
+window sketch, or key esc. solvespace_context_menu lists, or chooses from, the menu the \
+right button opens at a point.
+- solvespace_view reads or changes the view (fit, top/front/iso..., rotate, zoom, center, \
+or set exactly). Changing it moves the USER's view, isn't undoable and isn't recorded in a \
+sandbox; screenshot with fit doesn't need it.
+- To follow along with the user, solvespace_wait blocks until they change the selection, \
+the sketch, the view or what the Property Browser shows (or the time is up), and says \
+what changed; call it again to keep following.
+- Big sketches: solvespace_count counts entities, constraints or requests without \
+listing them; solvespace_list pages with limit and offset.
+- What SolveSpace says (errors, messages, questions) comes with a code, as \
+"<code>: <text>", e.g. bad-selection-for-horizontal-vertical-constraint; a failed call's \
+text starts with its code. Codes are stable across languages: go by the code, not the \
+words.
 - For anything risky or many-stepped, work in a sandbox first: solvespace_sandbox_new \
-copies what's open into a SolveSpace with no window; pass its name as `target` to the \
-other tools; check the result (solvespace_state, solvespace_screenshot); then \
-solvespace_sandbox_apply replays what you did onto the user's sketch as one undoable step. \
-That includes clicks on links (replayed by their text and n), typing, answers, the mouse \
-and keys; both start from home, so links are found the same in each.
+copies what's open into a SolveSpace with no window, with the same settings (units...), \
+window size and view; pass its name as `target` to the other tools; check the result \
+(solvespace_state, solvespace_screenshot); then solvespace_sandbox_apply replays what you \
+did onto the user's sketch as one undoable step. That includes actions (act and edit), \
+clicks on links (replayed by their id, or by their text and n where SolveSpace gives no \
+id), typing, answers, the mouse and keys, the right button's presses (with a choice or \
+without), undo and redo, scrubs and icon clicks; both start from home, so links are found \
+the same in each. Apply is refused if the user's sketch or settings have changed since \
+(force overrides), and while the sandbox is left drawing a line (key esc there first). \
+A sandbox refuses, before sending: an undo or redo with nothing in its \
+journal to undo or redo (one past what was applied already, or a no-op), New and Open, \
+and batch-begin/batch-end (apply makes the batch). If a change sent to a sandbox gets no \
+answer, or is refused but changes it anyway, or an apply was forced or didn't leave the \
+two the same, the sandbox is marked diverged and won't apply until \
+solvespace_sandbox_reset copies what's open again. A sandbox runs what SolveSpace \
+schedules (playing poses, a walk through the moves, a drag's slices) between requests, as \
+it comes due, as the user's does: after something that plays out over time, call \
+solvespace_settle, which waits until nothing more is due, before checking the result.
 """
 
 TARGET_PROP = {
@@ -71,30 +123,109 @@ HANDLES_PROP = {
 }
 
 
-class Ctx:
-    """Per tool call: the messages SolveSpace captured along the way."""
+ANSWERS_PROP = {
+    "type": "array", "minItems": 1,
+    "items": {"type": "string", "description": "yes, no, ok, cancel, or file:<path>"},
+    "description": ("How to answer the dialogs this call would raise, in order: each takes "
+                    "the first it can, a message box \"yes\", \"no\", \"ok\" or \"cancel\" "
+                    "(one with only OK takes none), a file dialog \"file:<full path>\". Sent "
+                    "just before this call's request, on its connection; any no dialog takes "
+                    "are reported as answer-next: not taken. Replaces any kept by "
+                    "solvespace_answer_next for this target."),
+}
 
-    def __init__(self) -> None:
+# Answers solvespace_answer_next gave, by target (as _target_key has it), for
+# the next tool call on that target: the server keeps answers for the
+# connection they come on, and each call has a connection of its own.
+PENDING_ANSWERS: dict[str, list[str]] = {}
+
+
+def _target_key(target: Any) -> str:
+    """The target as answers are kept for it: "live", "pid:<n>", or a sandbox's
+    name in lower case (as it's kept); a target that isn't any, as given."""
+    try:
+        kind, value = sb.parse_target(target or None)
+        if kind == "live":
+            return "live"
+        if kind == "pid":
+            return "pid:%d" % value
+        return sb.sandbox_name(value)
+    except sb.BridgeError:
+        return str(target)
+
+
+def _answers_arg(args: dict, key: str = "answers") -> list[str]:
+    """Answers as given ("yes", ..., "file:<path>"), checked, file paths made
+    absolute (from this server's working directory), as they'll be sent."""
+    answers = args.get(key)
+    if isinstance(answers, str):
+        answers = [answers]
+    if not isinstance(answers, list) or not answers:
+        raise ToolInputError("%s must be a non-empty list of yes, no, ok, cancel or "
+                             "file:<path>" % key)
+    out = []
+    for a in answers:
+        try:
+            sb.answer_params([a])
+        except ValueError:
+            raise ToolInputError("each answer is yes, no, ok, cancel or file:<path>, "
+                                 "not %r" % (a,))
+        out.append("file:" + os.path.abspath(a[5:]) if a.startswith("file:") else a)
+    return out
+
+
+class Ctx:
+    """Per tool call: the messages SolveSpace captured along the way, and their
+    codes (one for each, None for one without); and the answers to send just
+    before its first request, on the same connection."""
+
+    def __init__(self, key: str | None = None) -> None:
         self.messages: list[str] = []
+        self.codes: list[str | None] = []
+        self.key = key            # the target, as answers are kept for it
+        self.answers: list[str] = []  # not sent yet
+
+    def heard(self, messages: list[str], codes: list[Any] | None = None) -> None:
+        self.messages += messages
+        self.codes += sb.aligned_codes(codes, len(messages))
+
+    def not_taken(self, answers: list[str], why: str) -> None:
+        """Answers that were never sent, said as the server says those no dialog took."""
+        self.heard(["answer-next: not taken: %s (not sent: %s)" % (a, why) for a in answers],
+                   [sb.NOT_TAKEN_CODE] * len(answers))
 
     def call(self, args: dict, verb: str, *params: Any) -> Any:
         with sb.connect(args.get("target") or "live") as conn:
-            try:
-                return conn.call(verb, *params)
-            finally:
-                self.messages += conn.last_messages
+            # Answers go with this request, on this connection, or not at all.
+            answers, self.answers = self.answers, []
+            # A failure's messages are the error's, which call_tool adds.
+            result = conn.call_answered(answers, verb, *params)
+            self.heard(conn.last_messages, conn.last_codes)
+            return result
 
 
 class ToolInputError(Exception):
     pass
 
 
+class Content(list):
+    """What a tool returns when it's MCP content blocks already (an image, say),
+    rather than a result to be sent as JSON text; a plain list (groups, list,
+    describe...) is a result."""
+
+
 TOOLS: dict[str, dict] = {}
 
 
 def tool(name: str, description: str, properties: dict | None = None,
-         required: tuple[str, ...] = (), target: bool = True) -> Callable:
+         required: tuple[str, ...] = (), target: bool = True,
+         may_be_empty: tuple[str, ...] = (), answers: bool = False) -> Callable:
+    """`may_be_empty`: those of `required` that may be "" (a value typed as
+    nothing, say), though not left out. `answers`: it may raise dialogs, and
+    takes `answers` for them."""
     props = dict(properties or {})
+    if answers:
+        props["answers"] = ANSWERS_PROP
     if target:
         props["target"] = TARGET_PROP
 
@@ -103,7 +234,8 @@ def tool(name: str, description: str, properties: dict | None = None,
         if required:
             schema["required"] = list(required)
         TOOLS[name] = {"name": name, "description": description, "inputSchema": schema,
-                       "handler": fn, "required": required}
+                       "handler": fn, "required": required, "may_be_empty": may_be_empty,
+                       "target": target, "answers": answers}
         return fn
     return register
 
@@ -169,21 +301,41 @@ def _groups(args: dict, ctx: Ctx) -> Any:
 
 @tool("solvespace_list",
       "List entities, constraints or requests in short form ({h, kind, type, desc, group}), "
-      "optionally only those of one group; at most 1000, or `limit`.",
+      "optionally only those of one group; at most 1000, or `limit`, starting from the "
+      "`offset`th (0 is the first). For a big sketch, solvespace_count first, then page "
+      "with limit and offset.",
       {"what": {"type": "string", "enum": ["entities", "constraints", "requests"]},
        "group": {"type": "string", "description": "A group handle like g:2."},
-       "limit": {"type": "integer", "minimum": 1}},
+       "limit": {"type": "integer", "minimum": 1},
+       "offset": {"type": "integer", "minimum": 0}},
       required=("what",))
 def _list(args: dict, ctx: Ctx) -> Any:
+    params = _what_group(args)
+    if args.get("limit") is not None:
+        params += ["limit", _int(args, "limit", 1)]
+    if args.get("offset") is not None:
+        params += ["offset", _int(args, "offset", 0)]
+    return ctx.call(args, "list", *params)
+
+
+def _what_group(args: dict) -> list[Any]:
     what = _str(args, "what")
     if what not in ("entities", "constraints", "requests"):
         raise ToolInputError("what must be entities, constraints or requests")
     params: list[Any] = [what]
     if args.get("group"):
         params.append(_str(args, "group"))
-    if args.get("limit") is not None:
-        params += ["limit", int(args["limit"])]
-    return ctx.call(args, "list", *params)
+    return params
+
+
+@tool("solvespace_count",
+      "How many entities, constraints or requests there are (of one group, if given), "
+      "without listing them: {n}.",
+      {"what": {"type": "string", "enum": ["entities", "constraints", "requests"]},
+       "group": {"type": "string", "description": "A group handle like g:2."}},
+      required=("what",))
+def _count(args: dict, ctx: Ctx) -> Any:
+    return ctx.call(args, "count", *_what_group(args))
 
 
 WINDOW_PROP = {
@@ -203,9 +355,11 @@ def _window(args: dict) -> str:
       "The Property Browser (window property, the default) or the motion window (window "
       "motion), as the user sees it: {window, rows, links, edit}. rows are its lines of "
       "text, check boxes as [ ] / [x], radio buttons as ( ) / (o); links are what can be "
-      "clicked, each {row, col, text, n} (n: which of the links with that text, from the "
-      "top, counting from 1), for solvespace_click_link; edit is {row, col, value} while "
-      "an edit box is open there (type into it with solvespace_type), else null.",
+      "clicked, each {row, col, text, n, id} (n: which of the links with that text, from "
+      "the top, counting from 1; id: what clicking it does, and to what, as "
+      "activate-group:2, which doesn't change with the language, the layout or the "
+      "link's text), for solvespace_click_link, best by id; edit is {row, col, value} "
+      "while an edit box is open there (type into it with solvespace_type), else null.",
       {"window": WINDOW_PROP})
 def _textwindow(args: dict, ctx: Ctx) -> Any:
     if args.get("window"):
@@ -227,8 +381,10 @@ def _commands(args: dict, ctx: Ctx) -> Any:
        "height": {"type": "integer", "minimum": 16, "maximum": 4096},
        "fit": {"type": "boolean", "description": "zoom to fit the whole sketch (default false)"}})
 def _screenshot(args: dict, ctx: Ctx) -> Any:
-    fd, path = tempfile.mkstemp(prefix="slvs-shot-", suffix=".png")
-    os.close(fd)
+    # A folder of our own, and in it a .png that isn't there yet: the server
+    # writes over nothing that's there unless told to, and here nothing is.
+    folder = tempfile.mkdtemp(prefix="slvs-shot-")
+    path = os.path.join(folder, "view.png")
     try:
         params: list[Any] = [path]
         if args.get("width") or args.get("height"):
@@ -239,13 +395,11 @@ def _screenshot(args: dict, ctx: Ctx) -> Any:
         with open(path, "rb") as f:
             data = f.read()
     finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    return [{"type": "text", "text": "Screenshot of the SolveSpace view (%d bytes PNG)." % len(data)},
-            {"type": "image", "data": base64.b64encode(data).decode("ascii"),
-             "mimeType": "image/png"}]
+        shutil.rmtree(folder, ignore_errors=True)
+    return Content([
+        {"type": "text", "text": "Screenshot of the SolveSpace view (%d bytes PNG)." % len(data)},
+        {"type": "image", "data": base64.b64encode(data).decode("ascii"),
+         "mimeType": "image/png"}])
 
 
 # --- changing -----------------------------------------------------------------
@@ -273,8 +427,12 @@ def _clear_selection(args: dict, ctx: Ctx) -> Any:
 @tool("solvespace_command",
       "Run a menu command by name (see solvespace_commands), as if the user chose it, on "
       "what's selected: e.g. distance-diameter with two points selected dimensions them. "
-      "Commands that open a file dialog or quit are refused.",
-      {"name": {"type": "string"}}, required=("name",))
+      "Save, Save As, the exports, import and link work: give the file in answers "
+      "([\"file:<full path>\"]), or the file dialog is cancelled and the command does "
+      "nothing more; a question it asks, as yes or no. Only Exit, New and Open are refused "
+      "on the user's SolveSpace (they'd put away what's open), and so in a sandbox too "
+      "(they couldn't be applied).",
+      {"name": {"type": "string"}}, required=("name",), answers=True)
 def _command(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "command", _str(args, "name"))
 
@@ -288,7 +446,7 @@ def _command(args: dict, ctx: Ctx) -> Any:
 def _set_dimension(args: dict, ctx: Ctx) -> Any:
     value = args.get("value")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        value = sb.format_arg(float(value))
+        value = sb.expression_number(value)  # fixed notation, every digit
     if not isinstance(value, str) or not value:
         raise ToolInputError("value must be a non-empty string")
     return ctx.call(args, "set", _str(args, "constraint"), value)
@@ -315,17 +473,25 @@ def _activate_group(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "activate", _str(args, "group"))
 
 
-@tool("solvespace_undo", "Edit -> Undo.")
+@tool("solvespace_undo",
+      "Edit -> Undo. In a sandbox, refused (not sent) when there's nothing in its journal "
+      "to undo: nothing done in it since it was made, or last applied.")
 def _undo(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "undo")
 
 
-@tool("solvespace_redo", "Edit -> Redo.")
+@tool("solvespace_redo",
+      "Edit -> Redo. In a sandbox, refused (not sent) when nothing's been undone in it "
+      "since its journal began.")
 def _redo(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "redo")
 
 
 # --- the Property Browser and the motion window, as the user clicks them -------
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
 
 def _int(args: dict, key: str, minimum: int = 0) -> int:
     v = args.get(key)
@@ -334,35 +500,55 @@ def _int(args: dict, key: str, minimum: int = 0) -> int:
     return int(v)
 
 
+LINK_ID_PROP = {
+    "type": "string",
+    "description": ("The link's id, as in links[].id (e.g. activate-group:2): what it does, "
+                    "which doesn't change with the language or the layout. Preferred over "
+                    "text."),
+}
+
+
+def _link_id(args: dict) -> str:
+    """`id:<id>`, as click and hover take it (an id given as id:<id> already is kept)."""
+    v = _str(args, "id")
+    return v if v.startswith("id:") else "id:" + v
+
+
 @tool("solvespace_click_link",
       "Click a link in the Property Browser (window property, the default) or the motion "
       "window (window motion), as the user would: teach pose, edit, check boxes and other "
-      "toggles, a group's settings, tabs, and so on. Give the link's text (and n, which of "
-      "the links with that text, from the top, default 1), or its row and col, as "
-      "solvespace_textwindow lists them. Answers what was clicked, {text, n, row, col}, "
-      "and the window as it is afterwards. If the click opens an edit box (the window's "
-      "edit isn't null), follow with solvespace_type. A question the click would ask is "
-      "cancelled and reported in the messages, unless solvespace_answer_next was called "
-      "just before.",
+      "toggles, a group's settings, tabs, and so on. If solvespace_actions has an action "
+      "for what you mean, use solvespace_act instead. Give the link's id (best: it "
+      "doesn't change with the language or the layout), or its text (and n, which of the "
+      "links with that text, from the top, default 1), or its row and col, as "
+      "solvespace_textwindow lists them. Answers what was clicked, {text, n, row, col, "
+      "id}, and the window as it is afterwards. If the click opens an edit box (the "
+      "window's edit isn't null), follow with solvespace_type. A question the click would "
+      "ask is cancelled and reported in the messages, unless it's given answers (or "
+      "solvespace_answer_next was called just before, on the same target).",
       {"window": WINDOW_PROP,
+       "id": LINK_ID_PROP,
        "text": {"type": "string", "description": "The link's text, as in links[].text."},
        "n": {"type": "integer", "minimum": 1, "default": 1,
              "description": "Which of the links with that text, from the top."},
        "row": {"type": "integer", "minimum": 0, "description": "With col, instead of text."},
-       "col": {"type": "integer", "minimum": 0}})
+       "col": {"type": "integer", "minimum": 0}}, answers=True)
 def _click_link(args: dict, ctx: Ctx) -> Any:
     window = _window(args)
+    has_id = args.get("id") not in (None, "")
     has_text = args.get("text") not in (None, "")
     has_pos = args.get("row") is not None or args.get("col") is not None
-    if has_text == has_pos:
-        raise ToolInputError("give either text (and optionally n), or row and col")
+    if has_id + has_text + has_pos != 1:
+        raise ToolInputError("give one of: id; text (and optionally n); or row and col")
+    if args.get("n") is not None and not has_text:
+        raise ToolInputError("n goes with text, not with id or row and col")
+    if has_id:
+        return ctx.call(args, "click", window, _link_id(args))
     if has_text:
         params: list[Any] = [_str(args, "text")]
         if args.get("n") is not None:
             params.append(_int(args, "n", 1))
         return ctx.call(args, "click", window, *params)
-    if args.get("n") is not None:
-        raise ToolInputError("n goes with text, not with row and col")
     return ctx.call(args, "click", window,
                     "@%d:%d" % (_int(args, "row"), _int(args, "col")))
 
@@ -375,32 +561,53 @@ def _click_link(args: dict, ctx: Ctx) -> Any:
       "made with solvespace_command (its answer, and solvespace_state, say editing: c:N) "
       "or double-clicked. While the sketch's box is open the mouse does nothing over the "
       "sketch: type its value, or solvespace_key esc to close it; a click or mouse "
-      "action closes it first.",
+      "action closes it first. text may be empty, to clear the box.",
       {"window": {"type": "string", "enum": ["property", "motion", "sketch"],
                   "default": "property",
                   "description": "property: the Property Browser; motion: the motion "
                                  "window; sketch: a dimension's value box on the sketch."},
-       "text": {"type": "string"}}, required=("text",))
+       "text": {"type": "string", "description": "What's typed; \"\" types nothing."}},
+      required=("text",), may_be_empty=("text",), answers=True)
 def _type(args: dict, ctx: Ctx) -> Any:
     w = args.get("window") or "property"
     if w not in ("property", "motion", "sketch"):
         raise ToolInputError("window must be property, motion or sketch")
-    return ctx.call(args, "type", w, _str(args, "text"))
+    text = args.get("text")
+    if not isinstance(text, str):
+        raise ToolInputError("text must be a string")
+    return ctx.call(args, "type", w, text)
 
 
 @tool("solvespace_answer_next",
-      "Say how to answer the questions (message boxes that would wait for the user) that "
-      "the NEXT call asks: yes, no, ok or cancel. Use it just before a click or command "
-      "known to ask one (e.g. whether to go on). Without it, such dialogs are cancelled "
-      "(or answered no, or ok) and reported in the messages as 'dialog: <text> -> "
-      "<answer>'.",
-      {"answer": {"type": "string", "enum": ["yes", "no", "ok", "cancel"]}},
-      required=("answer",))
+      "Say how to answer the dialogs that would wait for the user during the NEXT call on "
+      "the same target (a click, command, key...): message boxes and file dialogs. (Or "
+      "give answers to that call itself: command, click_link, type, act, edit, mouse, key "
+      "and context_menu take them too.) Nothing is sent now: they're kept here, and sent "
+      "with the next call on that target, just before its request, then let go, whether "
+      "a dialog took them or not. answers is a list, in order; each dialog takes the "
+      "first answer it can: a message box \"yes\", \"no\", \"ok\" or \"cancel\" (one "
+      "with only OK takes none: it asks nothing), a file dialog \"file:<path>\" (give a "
+      "full path; a relative one is taken from this server's working directory), which "
+      "it's then given as if the user had chosen it. So [\"file:C:/out/part.step\"] then "
+      "solvespace_command export-surfaces exports there; [\"yes\", \"file:C:/x.slvs\"] "
+      "answers a question, then Save As. Answers no dialog takes are reported in the "
+      "messages as 'answer-next: not taken: ...'. Without an answer, message boxes are "
+      "cancelled (or answered no, or ok) and file dialogs cancelled, reported as "
+      "'dialog: <text> -> <answer>'. (answer, one word, is the older form of answers.)",
+      {"answers": {"type": "array", "minItems": 1,
+                   "items": {"type": "string",
+                             "description": "yes, no, ok, cancel, or file:<path>"}},
+       "answer": {"type": "string", "enum": list(sb.ANSWER_WORDS),
+                  "description": "Older form: one answer; use answers."}})
 def _answer_next(args: dict, ctx: Ctx) -> Any:
-    answer = _str(args, "answer")
-    if answer not in ("yes", "no", "ok", "cancel"):
-        raise ToolInputError("answer must be yes, no, ok or cancel")
-    return ctx.call(args, "answer-next", answer)
+    if args.get("answers") in (None, []) and args.get("answer") not in (None, ""):
+        answers = _answers_arg(args, "answer")
+    else:
+        answers = _answers_arg(args)
+    PENDING_ANSWERS[ctx.key or "live"] = answers
+    return {"answers": answers, "target": ctx.key,
+            "kept": "for the next call on this target: sent just before its request, on "
+                    "its connection, and let go after it"}
 
 
 @tool("solvespace_home",
@@ -408,6 +615,160 @@ def _answer_next(args: dict, ctx: Ctx) -> Any:
       "Property Browser at its home screen, and the motion window on its first tab.")
 def _home(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "home")
+
+
+@tool("solvespace_tips",
+      "The tips the Property Browser (window property, the default) or the motion window "
+      "(window motion) shows when the mouse is over things: [{row, col0, col1, text}], "
+      "row and the columns from col0 to col1 being where the mouse shows it.",
+      {"window": WINDOW_PROP})
+def _tips(args: dict, ctx: Ctx) -> Any:
+    return ctx.call(args, "tips", _window(args))
+
+
+@tool("solvespace_hover_link",
+      "Put the mouse over a link in the Property Browser (window property, the default) or "
+      "the motion window, without clicking, as the user would: what it points at is "
+      "hovered (highlighted) in the sketch. Give its id (best), or its text and n (which "
+      "of the links with that text, from the top, default 1), as solvespace_textwindow "
+      "lists them.",
+      {"window": WINDOW_PROP,
+       "id": LINK_ID_PROP,
+       "text": {"type": "string", "description": "The link's text, as in links[].text."},
+       "n": {"type": "integer", "minimum": 1, "default": 1}})
+def _hover_link(args: dict, ctx: Ctx) -> Any:
+    window = _window(args)
+    has_id = args.get("id") not in (None, "")
+    has_text = args.get("text") not in (None, "")
+    if has_id == has_text:
+        raise ToolInputError("give either id, or text (and optionally n)")
+    if has_id:
+        if args.get("n") is not None:
+            raise ToolInputError("n goes with text, not with id")
+        return ctx.call(args, "hover", window, _link_id(args))
+    params: list[Any] = [window, _str(args, "text")]
+    if args.get("n") is not None:
+        params.append(_int(args, "n", 1))
+    return ctx.call(args, "hover", *params)
+
+
+@tool("solvespace_icons",
+      "The icons along the top of the Property Browser (show/hide workplanes, normals, "
+      "points, constraints, faces, outlines, mesh, hidden lines...): [{name, on}]. Click "
+      "one with solvespace_click_icon.")
+def _icons(args: dict, ctx: Ctx) -> Any:
+    return ctx.call(args, "icons")
+
+
+@tool("solvespace_click_icon",
+      "Click one of the Property Browser's icons along its top, by name as "
+      "solvespace_icons lists it, as the user would (usually toggles showing something).",
+      {"name": {"type": "string", "description": "As in solvespace_icons' name."}},
+      required=("name",))
+def _click_icon(args: dict, ctx: Ctx) -> Any:
+    return ctx.call(args, "click-icon", _str(args, "name"))
+
+
+@tool("solvespace_scrub",
+      "Drag along the motion window's timing plots to a time, in seconds from the first "
+      "pose, as the user would: the robot is put where it is then, through the moves. "
+      "Answers the motion window as solvespace_textwindow window motion does.",
+      {"seconds": {"type": "number", "minimum": 0}}, required=("seconds",))
+def _scrub(args: dict, ctx: Ctx) -> Any:
+    t = args.get("seconds")
+    if not _is_num(t) or t < 0:
+        raise ToolInputError("seconds must be a number >= 0")
+    return ctx.call(args, "scrub", sb.format_arg(float(t)))
+
+
+# --- actions: what the edit boxes and links do, by name ---------------------------
+
+def _arg_text(v: Any, what: str) -> str:
+    """One argument of act or edit, as a string: strings as they are, numbers
+    written out (a float in fixed notation, every digit, as the expression
+    parser reads it)."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, int) and not isinstance(v, bool):
+        return str(v)
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")):
+            raise ToolInputError("%s must be finite numbers, not %r" % (what, v))
+        return sb.expression_number(v)
+    raise ToolInputError("%s must be strings (handles as kind:hex, values as text), "
+                         "not %r" % (what, v))
+
+
+@tool("solvespace_actions",
+      "Every action: what the Property Browser's and the motion window's edit boxes and "
+      "links do, done at once by name, [{name, params, about}], params saying what it "
+      "takes (as g:<group> <text>). Prefer an action, with solvespace_act, over clicking "
+      "links and typing whenever there's one for what you mean: it's direct, it's checked "
+      "as the user's typing would be, and it doesn't depend on what the screen shows. "
+      "Names edit:<meaning> are edit boxes with no action of their own: use "
+      "solvespace_edit with that meaning.")
+def _actions(args: dict, ctx: Ctx) -> Any:
+    return ctx.call(args, "actions")
+
+
+@tool("solvespace_act",
+      "Do an action by name (from solvespace_actions), with its arguments in the order its "
+      "params give them: handles as kind:hex (g:2, c:1f), values as strings, e.g. name "
+      "rename-group, args [\"g:2\", \"arm\"]. Checked as the user's typing would be; "
+      "undoable; answers what it did it to, described as solvespace_describe would. "
+      "Recorded and replayed in a sandbox.",
+      {"name": {"type": "string", "description": "The action's name, as solvespace_actions "
+                                                 "lists it."},
+       "args": {"type": "array", "items": {"type": "string"},
+                "description": "Its arguments, in order: handles as kind:hex, values as "
+                               "strings (each one argument, spaces and all)."}},
+      required=("name",), answers=True)
+def _act(args: dict, ctx: Ctx) -> Any:
+    name = _str(args, "name")
+    rest = args.get("args")
+    if rest is None:
+        rest = []
+    elif isinstance(rest, str):
+        rest = [rest]
+    if not isinstance(rest, list):
+        raise ToolInputError("args must be a list of strings")
+    params = [_arg_text(a, "args") for a in rest]
+    if name.startswith("edit:"):  # listed by actions, but done by edit
+        if not name[5:]:
+            raise ToolInputError("edit: needs a meaning after it")
+        return ctx.call(args, "edit", name[5:], *params)
+    return ctx.call(args, "act", name, *params)
+
+
+@tool("solvespace_edit",
+      "For an edit box that has no action of its own (solvespace_actions lists them as "
+      "edit:<meaning>): give the value as that edit box, opened for those handles (and "
+      "the i-th of them, for a box that's one of several, like a joint of a pose), would "
+      "take it, checked as the user's typing would be; undoable. Prefer solvespace_act "
+      "where there's an action. Recorded and replayed in a sandbox.",
+      {"meaning": {"type": "string",
+                   "description": "As solvespace_actions lists it, after edit: (either form "
+                                  "is taken)."},
+       "handles": {"type": "array", "items": {"type": "string"},
+                   "description": "What the box is opened for: handles like g:2, c:1f."},
+       "i": {"type": "integer", "minimum": 0,
+             "description": "Which of several boxes for the same, where there are several."},
+       "value": {"type": "string", "description": "What's typed into it, as text."}},
+      required=("meaning", "value"), may_be_empty=("value",), answers=True)
+def _edit(args: dict, ctx: Ctx) -> Any:
+    meaning = _str(args, "meaning")
+    if meaning.startswith("edit:"):
+        meaning = meaning[5:]
+    if not meaning:
+        raise ToolInputError("meaning must be a non-empty string")
+    params: list[Any] = [meaning]
+    hs = args.get("handles")
+    if hs not in (None, []):
+        params += _handles(args)
+    if args.get("i") is not None:
+        params += ["i", _int(args, "i", 0)]
+    params.append(_arg_text(args.get("value"), "value"))
+    return ctx.call(args, "edit", *params)
 
 
 # --- the mouse and the keys, over the sketch -----------------------------------
@@ -435,9 +796,9 @@ def _point(args: dict, key: str) -> list[str]:
       "line-segment), put a point there; click at each end, then solvespace_key esc to "
       "finish a chain. double_click: edit a dimension that's there. drag: press at point, "
       "move to `to` in `steps` steps (default 20), let go: moves what's under the first "
-      "point the way the user would, with what holds it (pins, prods) still holding. The "
-      "right button isn't available (its menu waits for the user). Answers {pos, hover, "
-      "pending, selected}.",
+      "point the way the user would, with what holds it (pins, prods) still holding. For "
+      "the right button, use solvespace_context_menu. Answers {pos, hover, pending, "
+      "selected}.",
       {"action": {"type": "string", "enum": ["move", "click", "double_click", "drag"]},
        "point": _POINT_PROP,
        "to": dict(_POINT_PROP, description="drag only: where to let go, [x, y, z] in mm."),
@@ -445,7 +806,7 @@ def _point(args: dict, key: str) -> list[str]:
                  "description": "drag only: how many moves between press and release."},
        "shift": {"type": "boolean", "description": "click or drag with shift held"},
        "ctrl": {"type": "boolean", "description": "click or drag with ctrl held"}},
-      required=("action", "point"))
+      required=("action", "point"), answers=True)
 def _mouse(args: dict, ctx: Ctx) -> Any:
     action = _str(args, "action")
     verb = _MOUSE_VERBS.get(action)
@@ -471,21 +832,158 @@ def _mouse(args: dict, ctx: Ctx) -> Any:
       "character; ctrl+ and shift+ before it for those held, as ctrl+z. Answers {pos, "
       "hover, pending, selected}.",
       {"key": {"type": "string", "description": "e.g. esc, del, f3, ctrl+z, shift+a, l"}},
-      required=("key",))
+      required=("key",), answers=True)
 def _key(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "key", _str(args, "key"))
 
 
+@tool("solvespace_context_menu",
+      "The menu the right mouse button opens at a point of the sketch ([x, y, z] in mm, "
+      "as solvespace_mouse takes): {items: [{label, enabled, checked}], a separator being "
+      "label null}. Without choose, nothing is chosen from it, but the press still does "
+      "what the right button does: it may select what's there, and while a line is being "
+      "drawn it ends it (and no menu opens). With choose, that item (its label as listed) "
+      "is chosen, as if clicked; the answer adds chosen. In a sandbox it's recorded and "
+      "replayed either way.",
+      {"point": _POINT_PROP,
+       "choose": {"type": "string", "description": "The label of the item to choose."}},
+      required=("point",), answers=True)
+def _context_menu(args: dict, ctx: Ctx) -> Any:
+    params: list[Any] = _point(args, "point")
+    if args.get("choose") not in (None, ""):
+        params += ["choose", _str(args, "choose")]
+    return ctx.call(args, "context-menu", *params)
+
+
+# --- the view, timers, following the user --------------------------------------
+
+_VEC_PROP = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+_NAMED_VIEWS = ("top", "bottom", "left", "right", "front", "back", "iso")
+# The parameters each view action takes (besides action and target).
+_VIEW_PARAMS = {"get": (), "fit": (), "named": ("name",),
+                "set": ("projRight", "projUp", "offset", "scale"),
+                "rotate": ("about_up", "about_right"), "zoom": ("factor",),
+                "center": ("point",)}
+
+
+@tool("solvespace_view",
+      "See or change the view of the sketch. This moves the USER's view, as their mouse "
+      "would (not undoable; not recorded in a sandbox, so a sandbox's view isn't applied). "
+      "action get: {projRight, projUp, offset, scale, perspective, width, height} (the "
+      "window's size in pixels). fit: Zoom to Fit. named: look along name (top, bottom, "
+      "left, right, front, back, iso). rotate: about_up and about_right, degrees, as "
+      "dragging with the middle button. zoom: factor (2 is twice as close). center: put "
+      "point [x, y, z] mm in the middle. set: any of projRight, projUp, offset ([x, y, z] "
+      "each) and scale, as get gives them.",
+      {"action": {"type": "string", "enum": list(_VIEW_PARAMS)},
+       "name": {"type": "string", "enum": list(_NAMED_VIEWS)},
+       "about_up": {"type": "number", "description": "rotate: degrees about the up axis"},
+       "about_right": {"type": "number",
+                       "description": "rotate: degrees about the right axis"},
+       "factor": {"type": "number", "exclusiveMinimum": 0},
+       "point": dict(_POINT_PROP, description="center: [x, y, z] in mm."),
+       "projRight": dict(_VEC_PROP, description="set: the screen's right, in the model"),
+       "projUp": dict(_VEC_PROP, description="set: the screen's up, in the model"),
+       "offset": dict(_VEC_PROP, description="set: as get gives it"),
+       "scale": {"type": "number", "exclusiveMinimum": 0, "description": "set: zoom"}},
+      required=("action",))
+def _view(args: dict, ctx: Ctx) -> Any:
+    action = _str(args, "action")
+    if action not in _VIEW_PARAMS:
+        raise ToolInputError("action must be one of " + ", ".join(_VIEW_PARAMS))
+    extra = [k for k in args if k not in ("action", "target") + _VIEW_PARAMS[action]
+             and args[k] is not None]
+    if extra:
+        raise ToolInputError("%s doesn't go with action %s" % (", ".join(sorted(extra)), action))
+    params: list[Any] = []
+    if action == "get":
+        return ctx.call(args, "view")
+    if action == "fit":
+        params = ["fit"]
+    elif action == "named":
+        name = _str(args, "name")
+        if name not in _NAMED_VIEWS:
+            raise ToolInputError("name must be one of " + ", ".join(_NAMED_VIEWS))
+        params = [name]
+    elif action == "rotate":
+        if args.get("about_up") is None and args.get("about_right") is None:
+            raise ToolInputError("rotate needs about_up or about_right (degrees)")
+        degs = [args.get(k) or 0 for k in ("about_up", "about_right")]
+        if not all(_is_num(d) for d in degs):
+            raise ToolInputError("about_up and about_right must be numbers (degrees)")
+        params = ["rotate"] + [sb.format_arg(float(d)) for d in degs]
+    elif action == "zoom":
+        f = args.get("factor")
+        if not _is_num(f) or f <= 0:
+            raise ToolInputError("factor must be a number > 0")
+        params = ["zoom", sb.format_arg(float(f))]
+    elif action == "center":
+        params = ["center"] + _point(args, "point")
+    else:  # set
+        params = ["set"]
+        for k in ("projRight", "projUp", "offset"):
+            if args.get(k) is not None:
+                params += [k] + _point(args, k)
+        if args.get("scale") is not None:
+            s = args["scale"]
+            if not _is_num(s) or s <= 0:
+                raise ToolInputError("scale must be a number > 0")
+            params += ["scale", sb.format_arg(float(s))]
+        if len(params) == 1:
+            raise ToolInputError("set needs projRight, projUp, offset or scale")
+    return ctx.call(args, "view", *params)
+
+
+@tool("solvespace_settle",
+      "Sandbox (headless) only: let what SolveSpace has scheduled play out (playing poses, a "
+      "walk through the moves, a drag's slices) until nothing more is due, or for at most "
+      "ms (default 5000). A sandbox does what's due between requests too, but only as it "
+      "comes due, so call this before checking the result of anything that happens over "
+      "time. Answers {settled, ms}.",
+      {"ms": {"type": "integer", "minimum": 0, "maximum": sb.MAX_WAIT_MS}})
+def _settle(args: dict, ctx: Ctx) -> Any:
+    if args.get("ms") is None:
+        return ctx.call(args, "settle")
+    return ctx.call(args, "settle", _int(args, "ms", 0))
+
+
+_WATCH = ("selection", "sketch", "view", "screen", "any")
+
+
+@tool("solvespace_wait",
+      "Follow along with the user: blocks until they change something, or until ms is up "
+      "(default 30000, at most 600000), then answers {changed: [...], state}, changed "
+      "naming what changed (empty if nothing did, i.e. time ran out). watch picks what "
+      "counts: selection (what's selected or hovered), sketch (the sketch itself), view, "
+      "screen (what the Property Browser shows), any (all; the default). Call it again to "
+      "keep following. This server answers nothing else meanwhile, so keep ms modest.",
+      {"ms": {"type": "integer", "minimum": 0, "maximum": sb.MAX_WAIT_MS, "default": 30000},
+       "watch": {"type": "array", "items": {"type": "string", "enum": list(_WATCH)}}})
+def _wait(args: dict, ctx: Ctx) -> Any:
+    ms = 30000 if args.get("ms") is None else _int(args, "ms", 0)
+    watch = args.get("watch") or []
+    if isinstance(watch, str):
+        watch = [watch]
+    if not isinstance(watch, list) or not all(w in _WATCH for w in watch):
+        raise ToolInputError("watch must be a list of " + ", ".join(_WATCH))
+    return ctx.call(args, "wait", min(ms, sb.MAX_WAIT_MS), *watch)
+
+
 # --- sandboxes ----------------------------------------------------------------
 
-_NAME_PROP = {"type": "string", "description": "Sandbox name: letters, digits, _ . -"}
+_NAME_PROP = {"type": "string",
+              "description": ("Sandbox name: letters, digits, _ . - (kept in lower case; not "
+                              "ending in '.', and not a Windows device name as con or nul)")}
 
 
 @tool("solvespace_sandbox_new",
       "Copy what's open in SolveSpace into a new sandbox: a SolveSpace with no window, "
-      "loaded with the copy. Pass the name as `target` to other tools to work on the copy; "
-      "changes there are recorded, and solvespace_sandbox_apply replays them onto the "
-      "user's sketch. `target` here is which SolveSpace to copy (default live).",
+      "loaded with the copy, with the same settings (units, so what's typed is read the "
+      "same), window size and view (so the mouse's points pick the same things). Pass the "
+      "name as `target` to other tools to work on the copy; changes there are recorded, "
+      "and solvespace_sandbox_apply replays them onto the user's sketch. `target` here is "
+      "which SolveSpace to copy (default live). warnings say if an older SolveSpace "
+      "couldn't give the settings, size or view, or a setting wasn't taken.",
       {"name": _NAME_PROP}, required=("name",))
 def _sandbox_new(args: dict, ctx: Ctx) -> Any:
     return sb.sandbox_new(_str(args, "name"), args.get("target") or None)
@@ -493,16 +991,22 @@ def _sandbox_new(args: dict, ctx: Ctx) -> Any:
 
 @tool("solvespace_sandbox_apply",
       "Replay what was done in a sandbox onto the user's SolveSpace, in order, as one step "
-      "they can undo. Refused if the user's sketch has changed since the copy was made "
-      "(the handles might mean other things), unless force is true. Reports whether the "
-      "live sketch then matches the sandbox. `target` is which SolveSpace to apply to "
-      "(default: the one copied from).",
+      "they can undo. Refused, with nothing changed, if the user's sketch has changed since "
+      "the copy was made (the handles might mean other things), or its settings differ "
+      "from those the sandbox began with (said which; what was done in the sandbox may "
+      "change its own, and is replayed), unless force is true; and refused whatever force "
+      "is while the sandbox has a line or curve being drawn (finish it there first: key "
+      "esc, or a right-press). While the user is dragging something, it waits for them, up "
+      "to 30 s, and says so in warnings. Reports whether the live sketch and its settings "
+      "then match the sandbox's; if they don't, or force was needed, the sandbox is marked "
+      "diverged, to be reset before it's applied again. `target` is which SolveSpace to "
+      "apply to (default: the one copied from).",
       {"name": _NAME_PROP, "force": {"type": "boolean", "default": False}},
       required=("name",))
 def _sandbox_apply(args: dict, ctx: Ctx) -> Any:
     result = sb.sandbox_apply(_str(args, "name"), force=bool(args.get("force")),
                               live=args.get("target") or None)
-    ctx.messages += result.pop("messages", [])
+    ctx.heard(result.pop("messages", []), result.pop("codes", None))
     return result
 
 
@@ -516,6 +1020,16 @@ def _sandbox_list(args: dict, ctx: Ctx) -> Any:
       {"name": _NAME_PROP}, required=("name",), target=False)
 def _sandbox_close(args: dict, ctx: Ctx) -> Any:
     return sb.sandbox_close(_str(args, "name"))
+
+
+@tool("solvespace_sandbox_reset",
+      "Stop a sandbox, drop what was recorded in it, and copy what's open in SolveSpace "
+      "into it again, as solvespace_sandbox_new does. The way to go on with a sandbox that "
+      "apply refuses as diverged, or after the user's sketch has changed. `target` is "
+      "which SolveSpace to copy (default: the one it was copied from).",
+      {"name": _NAME_PROP}, required=("name",))
+def _sandbox_reset(args: dict, ctx: Ctx) -> Any:
+    return sb.sandbox_reset(_str(args, "name"), args.get("target") or None)
 
 
 @tool("solvespace_sandbox_journal",
@@ -545,17 +1059,34 @@ def call_tool(name: str, args: dict) -> dict:
         raise RpcError(-32602, "unknown tool: %s" % name)
     if not isinstance(args, dict):
         raise RpcError(-32602, "arguments must be an object")
-    ctx = Ctx()
+    # Answers kept by solvespace_answer_next for this target are this call's,
+    # whatever it is, and let go after it, as the server lets go of a
+    # connection's after its next request.
+    ctx = Ctx(_target_key(args.get("target")) if spec["target"] else None)
+    kept = PENDING_ANSWERS.pop(ctx.key, []) if ctx.key is not None else []
     try:
-        missing = [k for k in spec["required"] if args.get(k) in (None, "", [])]
+        if kept and name == "solvespace_answer_next":
+            ctx.not_taken(kept, "replaced by these")
+            kept = []
+        elif spec["answers"] and args.get("answers") not in (None, []):
+            given = _answers_arg(args)
+            if kept:
+                ctx.not_taken(kept, "replaced by this call's answers")
+                kept = []
+            ctx.answers = given
+        else:
+            ctx.answers, kept = kept, []
+        missing = [k for k in spec["required"]
+                   if args.get(k) is None or
+                   (args.get(k) in ("", []) and k not in spec["may_be_empty"])]
         if missing:
             raise ToolInputError("missing: " + ", ".join(missing))
         out = spec["handler"](args, ctx)
-        content = out if isinstance(out, list) else [_text(out)]
+        content = list(out) if isinstance(out, Content) else [_text(out)]
         is_error = False
     except sb.BridgeError as e:
-        content = [_text(e.error)]
-        ctx.messages += e.messages
+        content = [_text(e.coded_error)]  # starts with its code, if it has one
+        ctx.heard(e.messages, e.codes)
         is_error = True
     except ToolInputError as e:
         content = [_text("bad arguments: %s" % e)]
@@ -564,8 +1095,13 @@ def call_tool(name: str, args: dict) -> dict:
         log.error("tool %s failed:\n%s", name, traceback.format_exc())
         content = [_text("%s: %s" % (type(e).__name__, e))]
         is_error = True
+    unsent = kept + ctx.answers
+    if unsent:
+        ctx.not_taken(unsent, "this call sent SolveSpace no request for them to go with"
+                      if not is_error else "this call failed before its request was sent")
     if ctx.messages:
-        content.append(_text("SolveSpace said:\n" + "\n".join(ctx.messages)))
+        content.append(_text("SolveSpace said:\n" +
+                             "\n".join(sb.coded_lines(ctx.messages, ctx.codes))))
     result: dict[str, Any] = {"content": content}
     if is_error:
         result["isError"] = True

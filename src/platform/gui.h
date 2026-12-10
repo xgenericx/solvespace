@@ -162,6 +162,18 @@ typedef std::shared_ptr<Timer> TimerRef;
 
 TimerRef CreateTimer();
 
+// Timers with no window to go off in, as headless: each kept, once it's
+// armed, till it's due, and gone off only as they're served, which only
+// solvespace-cli serve does, calling these. Till then, as in the tests, a
+// timer armed isn't kept, and never goes off.
+TimerRef CreateTimerForHeadless();
+void ServeTimers(bool serve);
+// Those armed that are due, gone off, as they came due; not one armed again
+// meanwhile, which waits for the next call.
+void RunDueTimers();
+// How long till the next one armed is due: 0 if one is, -1 if none is armed.
+int64_t MillisecondsTillNextTimer();
+
 // A native menu item.
 class MenuItem {
 public:
@@ -401,16 +413,51 @@ typedef std::shared_ptr<FileDialog> FileDialogRef;
 // While a tool's request is answered, through the bridge, a dialog that would
 // wait for the user isn't shown: it's answered as the tool asked, or else
 // cancelled (or answered no, or ok, whichever it offers); and what it said,
-// and how it was answered, are kept for the tool. A file dialog is cancelled.
+// and how it was answered, are kept for the tool. A file dialog is given the
+// file the tool asked for, or cancelled.
 struct DialogsForTool {
     bool                     active = false;
-    // "yes", "no", "ok" or "cancel"; or empty, for cancelled.
-    std::string              answer;
+    // In order, each taken by the first dialog it can answer: "yes", "no",
+    // "ok" or "cancel", for a message; or "file:" and a path, for a file,
+    // or "file-overwrite:" and one, to be written over if it's there.
+    std::vector<std::string> answers;
+    // Whether the file last chosen for saving was to be written over, as
+    // what's written beside it may be, then.
+    bool                     overwrite = false;
     std::vector<std::string> said;
+    // Each of what's said, by a name that doesn't change with the language.
+    std::vector<std::string> codes;
+    // A menu that pops up, as the right button opens one, isn't shown
+    // either: its items are kept, as they'd be shown, each submenu's after
+    // it, one deeper; and the item labelled as choose says is chosen from
+    // it, if there is one, and it isn't greyed.
+    struct MenuItemShown {
+        std::string label;
+        bool        separator;
+        bool        submenu;
+        bool        enabled;
+        bool        checked;
+        int         depth;
+    };
+    bool                       menuShown = false;
+    std::vector<MenuItemShown> menu;
+    std::string                choose;
+    bool                       chosen = false;
 };
 extern DialogsForTool dialogsForTool;
 MessageDialogRef CreateMessageDialogForTool();
-FileDialogRef CreateFileDialogForTool();
+// One for saving takes only a file the bridge says a tool may have written.
+FileDialogRef CreateFileDialogForTool(bool save);
+// Whether a tool may have the file chosen in a dialog for saving written: as
+// the bridge says, the sketch's own too, if it's the sketch's own dialog,
+// that Save As shows. Why not, if not.
+bool MayChooseToSave(const Path &path, bool sketch, bool overwrite, std::string *why);
+// Whether what an export writes beside the file chosen for it, as plots or
+// materials, may be written there: while a tool's answered, as the bridge
+// says, and over what's there only if the file chosen was to be written
+// over; and always for the user's own. Why not, if not.
+bool MayWriteBeside(const Path &path, std::string *why);
+MenuRef CreateMenuForTool();
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow);
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow);

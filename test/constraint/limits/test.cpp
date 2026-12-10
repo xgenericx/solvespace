@@ -339,6 +339,9 @@ TEST_CASE(moves_past_limits_flagged) {
     CHECK_TRUE(Get(gap)->ShownLabel().find("GAP ") == 0);
     CHECK_TRUE(Get(gap)->ShownLabel().find(" > REF") != std::string::npos);
 
+    // In English, on the timing tab, whatever the tests before left them at.
+    SetLocale("en_US");
+    SS.MW.tab = MotionWindow::TAB_TIMING;
     SS.MW.canvas = std::make_shared<CairoPixmapRenderer>();
     SS.MW.Show();
     bool said = false;

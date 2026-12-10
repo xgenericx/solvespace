@@ -708,7 +708,9 @@ void SolveSpaceUI::Autosave()
 
     if(!saveFile.IsEmpty() && unsaved) {
         Platform::Path saveFileName = saveFile.WithExtension(BACKUP_EXT);
+        autosaving = true;
         SaveToFile(saveFileName, /*autosave=*/true);
+        autosaving = false;
         if (this->OnSaveFinished) {
             this->OnSaveFinished(saveFileName, false, true);
         }
@@ -886,6 +888,14 @@ void SolveSpaceUI::MenuFile(Command id) {
             if(!dialog->RunModal()) break;
             dialog->FreezeChoices(settings, "ExportMesh");
 
+            // An OBJ's materials beside it, where a tool chose it, held to
+            // what the OBJ is.
+            std::string why;
+            if(dialog->GetFilename().HasExtension("obj") &&
+               !Platform::MayWriteBeside(dialog->GetFilename().WithExtension("mtl"), &why)) {
+                Error("no mesh exported: %s", why.c_str());
+                break;
+            }
             SS.ExportMeshTo(dialog->GetFilename());
             if (SS.OnSaveFinished) {
                 SS.OnSaveFinished(dialog->GetFilename(), false, false);

@@ -13,6 +13,7 @@
 #include <climits>
 #include <set>
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -1387,6 +1388,31 @@ void SolveSpaceUI::StopPosePlay() {
     ScheduleShowTW();
 }
 
+// A step either way, as the motion window's arrows, or the menu, take.
+bool Act::StepPose(hGroup hg, int direction) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    if(!g->PoseModeActive()) {
+        Error(_("Teach the active group two poses or more, and turn on pose mode, to move "
+                "between them."));
+        return false;
+    }
+    SS.StepPose(hg, direction);
+    return true;
+}
+
+// Playing the moves, as above, or not; whatever was playing stopped first.
+bool Act::PlayPoses(hGroup hg, bool play) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(SS.posePlay.playing) {
+        if(play && SS.posePlay.group == hg) return true;
+        SS.StopPosePlay();
+    }
+    if(!play) return true;
+    SS.TogglePosePlay(hg);
+    return SS.posePlay.playing;
+}
+
 // Choose what a dimension does in the move that its group is in, or the move
 // to the pose being edited: drive it, be held through it, or be free.
 void SolveSpaceUI::SetPoseState(hConstraint hc, int state) {
@@ -1601,38 +1627,51 @@ void SolveSpaceUI::ClearPosePreview() {
 // of the ends of the selected lines and arcs, if any. Or stop.
 void SolveSpaceUI::TogglePosePreview(hGroup hg) {
     if(posePreview.group == hg) {
-        ClearPosePreview();
-        GW.Invalidate();
+        Act::PreviewPaths(hg, /*on=*/false, {});
         return;
     }
-    Group *g = SK.GetGroup(hg);
+    GW.GroupSelection();
+    std::vector<hEntity> of = GW.gs.point;
+    of.insert(of.end(), GW.gs.entity.begin(), GW.gs.entity.end());
+    if(Act::PreviewPaths(hg, /*on=*/true, of)) GW.ClearSelection();
+}
+
+// The preview, as above, of the points given, and of the ends of the lines
+// and arcs, and the middles of the circles, given; or none.
+bool Act::PreviewPaths(hGroup hg, bool on, const std::vector<hEntity> &of) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    auto &preview = SS.posePreview;
+    if(!on) {
+        if(preview.group == hg) SS.ClearPosePreview();
+        SS.GW.Invalidate();
+        return true;
+    }
     if(!g->PoseModeActive()) {
         if(!g->poseMode) Error(_("Turn on pose mode to preview the paths between the poses."));
-        return;
+        return false;
     }
 
-    GW.GroupSelection();
     std::vector<hEntity> points;
     auto add = [&](hEntity he) {
         if(std::find(points.begin(), points.end(), he) == points.end()) points.push_back(he);
     };
-    for(hEntity he : GW.gs.point) add(he);
-    for(hEntity he : GW.gs.entity) {
+    for(hEntity he : of) {
         Entity *e = SK.GetEntity(he);
         switch(e->type) {
             case Entity::Type::LINE_SEGMENT:  add(e->point[0]); add(e->point[1]); break;
             case Entity::Type::ARC_OF_CIRCLE: add(e->point[1]); add(e->point[2]); break;
             case Entity::Type::CIRCLE:        add(e->point[0]); break;
-            default: break;
+            default: if(e->IsPoint()) add(he); break;
         }
     }
-    ClearPosePreview();
-    posePreview.group = hg;
-    posePreview.points = points;
-    poseWalk.dirty = true;
-    UpdatePoseWalk();
-    GW.ClearSelection();
-    GW.Invalidate();
+    SS.ClearPosePreview();
+    preview.group = hg;
+    preview.points = points;
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    SS.GW.Invalidate();
+    return true;
 }
 
 bool SolveSpaceUI::Dragging() {
@@ -1861,6 +1900,12 @@ struct WalkCache {
     std::vector<std::pair<hConstraint, int>>    nearOf;
     double                                      nearBand = 0;
     std::vector<std::vector<SolveSpaceUI::ObstacleNearAt>> nearAt;
+    // And whether what defines each pose is enough, and agrees, and where
+    // it puts the group together otherwise, as found from the poses as they
+    // were taught, which are kept with it.
+    std::vector<double>                     definedFrom;
+    std::vector<int>                        definedFree;
+    std::vector<char>                       definedAgree, assembledOtherwise;
     // Whether it's all of a walk, every step of it found as it then was, and
     // nothing put off: as it settles, once nothing more is changing.
     bool                                    settled = false;
@@ -1922,6 +1967,22 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
     walksKept.clear();
     poseBlendsSolved.clear();
+}
+
+// Nothing of what was found walking another sketch's moves, as a sketch is
+// opened or made: as which of its poses are put together otherwise.
+void SolveSpaceUI::ForgetPoseWalk() {
+    ForgetPoseWalkCache();
+    poseTiming = {};
+    poseWalk.group = {};
+    poseWalk.mismatch.clear();
+    poseWalk.offDefined.clear();
+    poseWalk.definedFree.clear();
+    poseWalk.definedAgree.clear();
+    poseWalk.assembledOtherwise.clear();
+    poseWalk.inProgress = false;
+    poseWalk.deferred = false;
+    poseWalk.dirty = true;
 }
 
 void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
@@ -3199,8 +3260,26 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // is enough to tell where the group is there, and agrees: solved by that
     // alone, from where it was taught. Again only when the walk has found
     // something again, as after a change; and not while dragging.
+    // Or as the walk it's of found it, kept with it, if the poses are as
+    // they were taught then, as after an undo.
     if(own && P < 0 && !Dragging()) {
-        if(solvedHere > 0 || !sameShape || (int)poseWalk.definedFree.size() != n) {
+        std::vector<double> definedFrom;
+        Group *gk = SK.GetGroup(hg);
+        for(int i = 0; i < n; i++) {
+            if(gk->PoseRoot(i) != i) continue;
+            definedFrom.push_back(i);
+            definedFrom.push_back((double)gk->poseConfig[i].size());
+            for(const auto &kept : gk->poseConfig[i]) {
+                definedFrom.push_back(kept.first);
+                definedFrom.push_back(kept.second);
+            }
+        }
+        if(solvedHere == 0 && sameShape && (int)walkCache.definedFree.size() == n &&
+           SameValues(walkCache.definedFrom, definedFrom)) {
+            poseWalk.definedFree = walkCache.definedFree;
+            poseWalk.definedAgree = walkCache.definedAgree;
+            poseWalk.assembledOtherwise = walkCache.assembledOtherwise;
+        } else {
             poseWalk.definedFree.assign(n, -1);
             poseWalk.definedAgree.assign(n, 1);
             poseWalk.assembledOtherwise.assign(n, 0);
@@ -3246,6 +3325,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
                 poseWalk.definedAgree[i] = poseWalk.definedAgree[root];
                 poseWalk.assembledOtherwise[i] = poseWalk.assembledOtherwise[root];
             }
+            walkCache.definedFrom = definedFrom;
+            walkCache.definedFree = poseWalk.definedFree;
+            walkCache.definedAgree = poseWalk.definedAgree;
+            walkCache.assembledOtherwise = poseWalk.assembledOtherwise;
         }
     }
     // Shown at the pose as arriving otherwise, as found now or before.

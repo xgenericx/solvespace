@@ -299,6 +299,7 @@ public:
 };
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::make_shared<MenuImplCocoa>();
 }
 
@@ -1352,6 +1353,7 @@ public:
     }
 
     Response RunModal() override {
+        DialogUp up;
         // FIXME(platform/gui): figure out a way to run the alert as a sheet
         NSModalResponse nsResponse = [nsAlert runModal];
         ssassert(nsResponse >= NSAlertFirstButtonReturn &&
@@ -1362,6 +1364,7 @@ public:
 };
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     std::shared_ptr<MessageDialogImplCocoa> dialog = std::make_shared<MessageDialogImplCocoa>();
     dialog->nsWindow = std::static_pointer_cast<WindowImplCocoa>(parentWindow)->nsWindow;
     return dialog;
@@ -1441,6 +1444,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         if([nsPanel runModal] == NSModalResponseOK) {
             return true;
         } else {
@@ -1521,6 +1525,7 @@ public:
 };
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     NSOpenPanel *nsPanel = [NSOpenPanel openPanel];
     nsPanel.canSelectHiddenExtension = YES;
 
@@ -1531,6 +1536,7 @@ FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     NSSavePanel *nsPanel = [NSSavePanel savePanel];
     nsPanel.canSelectHiddenExtension = YES;
 

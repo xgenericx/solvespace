@@ -634,6 +634,16 @@ public:
     static const int POLL_MS      = 20;
     // As much as a tool may send in a line.
     static const size_t MOST_LINE = 1024 * 1024;
+    // As much as is read from a tool each time it's polled.
+    static const size_t MOST_READ = MOST_LINE + 4096;
+    // As many tools as may be connected at once; and how long one has to say
+    // hello, before it's let go.
+    static const int    MOST_TOOLS = 16;
+    static const int    HELLO_MS   = 5000;
+    // How long a tool that's said all it will is kept, for what it asked to
+    // be answered; and one refused, for what it's told to reach it.
+    static const int    ENDED_MS   = 30000;
+    static const int    LINGER_MS  = 2000;
 
     bool        enabled   = false;
     int         port      = DEFAULT_PORT;
@@ -649,10 +659,37 @@ public:
     // does to the line a tool has begun; and forgotten as the batch ends.
     bool        batching  = false;
     int         batchUndo = 0;
+    // Which tool began it, as Asking() says; only that one changes anything
+    // till it's ended, as it is when that tool goes.
+    unsigned    batchBy   = 0;
+    // How many of the oldest steps the undo history, full, has let go of since
+    // the batch began: if as many as were before it, the step remembered as
+    // it began is gone too.
+    int         batchLost = 0;
+    // The steps counted as it began, after the one it remembered: the same
+    // as it ends, if nothing's been done in it.
+    uint64_t    batchSteps = 0;
+    // The batch of a tool that's gone, or of the bridge stopped, while the
+    // user was dragging or drawing: ended once they aren't, so that what
+    // they're in the middle of isn't folded into it, half done.
+    bool        batchLeft  = false;
     // Asked by a tool to stop, headless.
     bool        quit      = false;
     // When a tool last connected or sent anything.
     int64_t     lastHeard = 0;
+
+    // What a wait watches, and till when: answered by Poll once any of it
+    // changes, or then; and what its tool asks after it, after it.
+    enum { WATCH_SELECTION = 1, WATCH_SKETCH = 2, WATCH_VIEW = 4, WATCH_SCREEN = 8,
+           WATCHES = 4 };
+    struct Watch {
+        unsigned    watched;
+        int64_t     until;
+        uint64_t    seen[WATCHES];
+    };
+    // Asked for by the request being answered, for Poll to keep.
+    bool        parking   = false;
+    Watch       parked    = {};
 
     void Init();
     void Start();
@@ -662,26 +699,48 @@ public:
     void Poll();
     // Headless: until a tool sends something or connects, or that long.
     void Wait(int milliseconds);
-    int Tools() const { return (int)tools.size(); }
+    // The tools that have said hello.
+    int Tools() const;
+    // Which tool's request is being answered: a number for each connection,
+    // and 0 for one asked by other than a tool, as by a test.
+    unsigned Asking() const { return asking; }
+    // Whether a request is being answered, a tool's or a test's.
+    bool Answering() const { return answering; }
     // While a request is answered: a message, kept for the answer, rather
     // than shown; false when none is being answered.
-    bool Capture(const std::string &text, bool isError);
+    bool Capture(const std::string &text, bool isError, const std::string &code = "");
     // What's been remembered since the batch began forgotten, so that it's
-    // undone in one step.
-    void EndBatch();
+    // undone in one step; how many steps that was, and whether the history
+    // had let go of where the batch began, so that only the last of them are.
+    int EndBatch(bool *overflowed = NULL);
     // The answer to a request, for a tool that's said hello.
     std::string Answer(const std::string &line);
 
 private:
     struct Tool {
         intptr_t    socket;
+        unsigned    serial;
+        // When it connected.
+        int64_t     since;
         std::string got;
         std::string pending;
         bool        greeted;
+        // What its answer-next asked for, for its next request.
+        std::vector<std::string> answersNext;
+        // A wait it's asked for, and its id: until it's answered, what the
+        // tool asks after it is kept, in got.
+        bool        waiting;
+        std::string waitId;
+        Watch       wait;
+        // What answer-next asked for before the wait, which it didn't take.
+        std::vector<std::string> notTaken;
+        // When it was found to have said all it will; or 0.
+        int64_t     ended;
     };
     struct Captured {
         bool        isError;
         std::string text;
+        std::string code;
     };
     intptr_t              listener  = -1;
     std::vector<Tool>     tools;
@@ -689,9 +748,36 @@ private:
     Platform::Path        infoFile;
     Platform::TimerRef    tick;
     bool                  answering = false;
+    // Answering a tool's request, which may wait; not one from a test. And
+    // the id of the one that's waiting, if it's to.
+    bool                  fromTool  = false;
+    std::string           parkedId;
+    std::vector<std::string> parkedNotTaken;
+    // Those refused, being let go of, and since when.
+    std::vector<std::pair<intptr_t, int64_t>> closing;
+    unsigned              asking    = 0;
+    unsigned              serials   = 0;
+    // Changed by each Start and Stop, so that Poll knows, once a request's
+    // answered, whether the tools it was going through are still there.
+    unsigned              generation = 0;
     std::vector<Captured> captured;
+    // The undo history as last seen, for what it's let go of in a batch.
+    int                   undoCnt   = 0;
+    int                   undoWrite = 0;
 
     void WriteInfo();
+    void NoteUndo();
+    // The batch ended, as its tool's gone; or, while the user's dragging or
+    // drawing, left to be ended once they aren't.
+    void LeaveBatch();
+    void LetGo(intptr_t s, int64_t now);
+    // An answer, with what was captured while it was worked out.
+    std::string Reply(const std::string &id, bool ok, const std::string &result,
+                      std::string why);
+    // A wait that's done: what changed, and the state; and what answer-next
+    // asked for before it, not taken.
+    std::string Waited(const std::string &id, unsigned changed,
+                       const std::vector<std::string> &notTaken);
 };
 
 class SolveSpaceUI {
@@ -711,6 +797,11 @@ public:
         ParamList                       param;
         IdList<Style,hStyle>            style;
         hGroup                          activeGroup;
+        // The groups' motion sets, kept apart from them, by their groups, in
+        // order; each shared with any other state whose group has the same,
+        // rather than copied.
+        std::vector<std::pair<hGroup, std::shared_ptr<std::vector<Group::MotionSet>>>>
+                                        motionSets;
 
         void Clear() {
             group.Clear();
@@ -718,6 +809,7 @@ public:
             constraint.Clear();
             param.Clear();
             style.Clear();
+            motionSets.clear();
         }
     } UndoState;
     enum { MAX_UNDO = 100 };
@@ -728,6 +820,12 @@ public:
     } UndoStack;
     UndoStack   undo;
     UndoStack   redo;
+    // Each step remembered, undone or redone, counted, since the sketch was
+    // opened or made; as the history, once it's full, doesn't count them.
+    uint64_t    undoSteps;
+    // What could be redone as a tool's batch began, set aside, to be put
+    // back if it ends with nothing done.
+    UndoStack   redoAside;
 
     std::map<Platform::Path, std::shared_ptr<Pixmap>, Platform::PathLess> images;
     bool ReloadLinkedImage(const Platform::Path &saveFile, Platform::Path *filename,
@@ -858,9 +956,15 @@ public:
         void       *ptr;
     } SaveTable;
     static const SaveTable SAVED[];
-    void SaveUsingTable(const Platform::Path &filename, int type);
+    // Onto the end of what's saved, as it's written in a file saved there; or
+    // with paths as they are, if it's saved nowhere.
+    void SaveUsingTable(std::string *out, const Platform::Path &filename, int type);
     // False if it doesn't know the key.
     bool LoadUsingTable(const Platform::Path &filename, char *key, char *val);
+    // Of a key in the table, its format, as 'f' for a number; or 0 if it
+    // isn't one. And of a number, whether one that's not in a file is
+    // loaded as 0, as most are.
+    static char SavedFormat(const char *key, bool *absentIsZero);
     struct {
         Group        g;
         Request      r;
@@ -871,6 +975,11 @@ public:
     } sv;
     static void MenuFile(Command id);
     void Autosave();
+    // While an autosave's made, which happens by itself: what goes wrong is
+    // said once a session for each thing it is, and not while something's
+    // dragged, but only logged otherwise.
+    bool                  autosaving;
+    std::set<std::string> autosaveSaid;
     void RemoveAutosave();
     static constexpr size_t MAX_RECENT = 8;
     static constexpr const char *SKETCH_EXT = "slvs";
@@ -884,6 +993,9 @@ public:
     void ClearExisting();
     void NewFile();
     bool SaveToFile(const Platform::Path &filename, bool autosave = false);
+    // What that writes, made in memory; or, saved nowhere, its paths as they
+    // are, rather than relative to where it's saved.
+    bool SaveToText(const Platform::Path &filename, bool autosave, std::string *text);
     bool LoadAutosaveFor(const Platform::Path &filename);
     std::function<void(const Platform::Path &filename, bool is_saveAs, bool is_autosave)> OnSaveFinished;
     bool LoadFromFile(const Platform::Path &filename, bool canCancel = false);
@@ -989,6 +1101,9 @@ public:
     static bool Dragging();
     // Walking the moves next time from the start, all of them.
     void ForgetPoseWalkCache();
+    // And of what was found walking the moves, of another sketch, as one's
+    // opened or made.
+    void ForgetPoseWalk();
     // And if own, the group's own moves, as they are, whose results are kept:
     // not as another motion set's, or with things otherwise, as for the
     // motion tools.
@@ -1910,12 +2025,12 @@ public:
     // Before anything else is done, everything put back as it was.
     void SettleFreedomShake();
     bool SaveEntitiesToFile(const Platform::Path &filename, const std::vector<Entity> &entities);
-    void SaveMotionSets(FILE *f);
+    void SaveMotionSets(std::string *out);
     // False if it can't be read; and if that's because it doesn't know what
     // the line is, as one a newer version writes, unknown is set.
     bool LoadMotionSetLine(const char *line, bool *unknown);
     // Where everything is at each group's poses, as the same.
-    void SavePoseConfigs(FILE *f);
+    void SavePoseConfigs(std::string *out);
     bool LoadPoseConfigLine(const char *line, bool *unknown);
     void PruneMotionSets();
 
@@ -1982,7 +2097,7 @@ public:
     // Whether which set drives says whether this dimension drives; if so,
     // it says so, for what would make it drive or only measure by itself.
     bool DriveSetsDecide(hConstraint hc);
-    void SaveDriveSets(FILE *f);
+    void SaveDriveSets(std::string *out);
     bool LoadDriveSetLine(const char *line, bool *unknown);
     // What's kept of the dimensions that have been deleted since.
     void PruneDriveSets();

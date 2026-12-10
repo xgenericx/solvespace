@@ -419,6 +419,7 @@ public:
 };
 
 MenuRef CreateMenu() {
+    if(dialogsForTool.active) return CreateMenuForTool();
     return std::make_shared<MenuImplGtk>();
 }
 
@@ -1382,11 +1383,13 @@ public:
     }
 
     Response RunModal() override {
+        DialogUp up;
         return ProcessResponse(gtkDialog.run());
     }
 };
 
 MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateMessageDialogForTool();
     return std::make_shared<MessageDialogImplGtk>(
                 std::static_pointer_cast<WindowImplGtk>(parentWindow)->gtkWindow);
 }
@@ -1527,6 +1530,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         CheckForUntitledFile();
         if(gtkDialog.run() == Gtk::RESPONSE_OK) {
             return true;
@@ -1564,6 +1568,7 @@ public:
     }
 
     bool RunModal() override {
+        DialogUp up;
         CheckForUntitledFile();
         if(gtkNative->run() == Gtk::RESPONSE_ACCEPT) {
             return true;
@@ -1582,11 +1587,13 @@ public:
 #endif
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     Gtk::Window &gtkParent = std::static_pointer_cast<WindowImplGtk>(parentWindow)->gtkWindow;
     return std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/false);
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     Gtk::Window &gtkParent = std::static_pointer_cast<WindowImplGtk>(parentWindow)->gtkWindow;
     return std::make_shared<FILE_DIALOG_IMPL>(gtkParent, /*isSave=*/true);
 }

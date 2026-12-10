@@ -22,6 +22,13 @@ set(testsuite_SOURCES
     analysis/export/test.cpp
     core/assemble/test.cpp
     core/bridge/test.cpp
+    core/bridgelinks/test.cpp
+    core/bridgeactions/test.cpp
+    core/bridgemenu/test.cpp
+    core/bridgemotion/test.cpp
+    core/bridgeview/test.cpp
+    core/bridgewatch/test.cpp
+    core/bridgefix/test.cpp
     core/expr/test.cpp
     core/idlist/test.cpp
     core/leastchange/test.cpp
@@ -29,7 +36,9 @@ set(testsuite_SOURCES
     core/newer/test.cpp
     core/path/test.cpp
     core/prune/test.cpp
+    core/save/test.cpp
     core/stream/test.cpp
+    core/undo/test.cpp
     constraint/points_coincident/test.cpp
     constraint/pt_pt_distance/test.cpp
     constraint/pt_plane_distance/test.cpp

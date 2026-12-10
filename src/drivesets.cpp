@@ -10,6 +10,7 @@
 // even move of each, or by the tip, a straight line, between the same poses.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -807,20 +808,20 @@ void SolveSpaceUI::SettleDriveSetsOutOfPoseMode(hGroup hg) {
 // them, its dimensions so many to a line, each well within the length of a
 // line that's read.
 //-----------------------------------------------------------------------------
-void SolveSpaceUI::SaveDriveSets(FILE *f) {
+void SolveSpaceUI::SaveDriveSets(std::string *out) {
     for(const Group &g : SK.group) {
         for(const Group::DriveSet &ds : g.driveSets) {
-            fprintf(f, "DriveSet.group=%08x\n", g.h.v);
-            if(!ds.name.empty()) fprintf(f, "DriveSet.name=%s\n", ds.name.c_str());
+            ssappendf(out, "DriveSet.group=%08x\n", g.h.v);
+            if(!ds.name.empty()) ssappendf(out, "DriveSet.name=%s\n", ds.name.c_str());
             const size_t perLine = 24;
             for(size_t at = 0; at < ds.dims.size(); at += perLine) {
-                fprintf(f, "DriveSet.dims=");
+                ssappendf(out, "DriveSet.dims=");
                 for(size_t i = at; i < ds.dims.size() && i < at + perLine; i++) {
-                    fprintf(f, (i == at) ? "%08x" : " %08x", ds.dims[i]);
+                    ssappendf(out, (i == at) ? "%08x" : " %08x", ds.dims[i]);
                 }
-                fprintf(f, "\n");
+                ssappendf(out, "\n");
             }
-            fprintf(f, "AddDriveSet\n\n");
+            ssappendf(out, "AddDriveSet\n\n");
         }
     }
 }
@@ -868,6 +869,24 @@ bool SolveSpaceUI::LoadDriveSetLine(const char *line, bool *unknown) {
         return false;
     }
     return true;
+}
+
+// As the links by the drive sets, and Motion > New Drive Set from Selected:
+// each by its place, from 0; to switch to, from 1, with 0 the free set.
+bool Act::NewDriveSet(hGroup hg, const std::vector<hConstraint> &dims) {
+    return SS.NewDriveSet(hg, dims);
+}
+
+bool Act::SwitchDriveSet(hGroup hg, int to) {
+    return SS.SwitchDriveSet(hg, to);
+}
+
+bool Act::RenameDriveSet(hGroup hg, int i, const std::string &name) {
+    return SS.RenameDriveSet(hg, i, name);
+}
+
+bool Act::DeleteDriveSet(hGroup hg, int i) {
+    return SS.DeleteDriveSet(hg, i);
 }
 
 } // namespace SolveSpace
