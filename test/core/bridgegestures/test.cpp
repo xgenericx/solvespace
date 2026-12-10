@@ -32,6 +32,11 @@ TEST_CASE(a_box_drawn_selects_whats_in_it) {
     CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
     // Nothing moved.
     CHECK_TRUE(PointAt(0x40000).Equals(a) && PointAt(0x50000).Equals(b));
+    // In one step, the box as far as it's dragged too, as the user's is,
+    // whose mouse moves on once the box is begun.
+    SS.bridge.Answer("1 clear-selection");
+    answer = SS.bridge.Answer("1 mouse select-box " + At(from) + " " + At(to) + " steps 1");
+    CHECK_TRUE(SS.GW.IsSelected(hEntity{ 0x40000 }) && SS.GW.IsSelected(hEntity{ 0x50000 }));
     // Not from over a point, which a drag would drag; nor a box too small
     // to be one; nor with a tool waiting for the mouse.
     SS.bridge.Answer("2 clear-selection");
@@ -72,6 +77,14 @@ TEST_CASE(a_labels_dragged_from_where_its_drawn) {
     CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
     SS.bridge.Answer("2 undo");
     CHECK_TRUE(SK.GetConstraint(hc)->disp.offset.Equals(offset));
+    // In one step, as far: the move that begins the drag moves nothing, and
+    // the user's mouse moves on from there.
+    undos = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("2 mouse drag-label c:1 " + At(to) + " steps 1"),
+                   "\"ok\": true"));
+    CHECK_TRUE(SK.GetConstraint(hc)->GetLabelPos(SS.GW.GetCamera()).Equals(to, 0.05));
+    CHECK_TRUE(SS.undo.cnt == undos + 1);
+    SS.bridge.Answer("2 undo");
     // Not one that isn't there, nor one with no label to drag.
     CHECK_TRUE(Has(SS.bridge.Answer("3 mouse drag-label c:99 0 0 0"), "there's no c:99"));
     Constraint horizontal = {};
@@ -123,6 +136,14 @@ TEST_CASE(the_wheel_zooms_about_where_it_is) {
     SS.bridge.Answer("6 mouse wheel " + At(p) + " 1 ctrl");
     CHECK_EQ_EPS(SS.GW.pushBrush.radius, 1.2);
     CHECK_TRUE(Near(SS.GW.scale, scale * 1.2));
+    // Off the window, panned to for as long as it takes, and then put back;
+    // the view answered as it's left.
+    Vector off = p.Plus(SS.GW.projRight.ScaledBy(1e5 / SS.GW.scale));
+    Vector offset = SS.GW.offset;
+    answer = SS.bridge.Answer("7 mouse wheel " + At(off) + " 1");
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(SS.GW.offset.Equals(offset));
+    CHECK_TRUE(Has(answer, "\"view\": " + ForTool::View()));
     SS.GW.ClearPending();
 }
 
@@ -148,6 +169,14 @@ TEST_CASE(a_stroke_through_several_points) {
     CHECK_TRUE(Has(SS.bridge.Answer("3 mouse path " + At(a)), "mouse move|click"));
     CHECK_TRUE(Has(SS.bridge.Answer("4 mouse path " + At(a) + " " + At(end) + " 1 2"),
                    "mouse move|click"));
+    // So many moves at most, all of it, as a drag has.
+    std::string many;
+    for(int i = 0; i < 12; i++) many += " " + At(a.Plus(Vector::From(0, i % 2, 0)));
+    undos = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("5 mouse path" + many + " steps 1000"),
+                   "a stroke is 10000 moves at most"));
+    CHECK_TRUE(SS.undo.cnt == undos);
+    CHECK_TRUE(PointAt(0x50000).Equals(a));
 }
 
 // A planar arm, as group/obstacles has it: a fixed base line along x to the
@@ -294,6 +323,21 @@ TEST_CASE(the_push_brush_stroked) {
     SS.bridge.Answer("3 undo");
     CHECK_TRUE(SK.request.n == requests);
     CHECK_TRUE(EXACT(PoseValues(arm.shoulderAngle)[1] == shoulder[1]));
+}
+
+// Refused, not begun, nor anything it begins with done: what's selected kept.
+TEST_CASE(the_push_brush_not_begun_if_refused) {
+    CHECK_LOAD("../../group/poses/workplane.slvs");
+    InEnglish();
+    Windows windows;
+    Arm arm = ThreePoses();
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.shoulderAngle);
+    std::string answer = SS.bridge.Answer("1 mouse brush 1 0 0 0 " +
+                                          At(Vector::From(1e9, 0, 0)));
+    CHECK_TRUE(Has(answer, "can't be shown in the window"));
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    CHECK_TRUE(SS.GW.selection.n == 1);
 }
 
 TEST_CASE(the_push_brush_only_in_pose_mode) {

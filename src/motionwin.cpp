@@ -1303,6 +1303,8 @@ bool Act::LeaveOutOfAnalysis(hGroup hg, int set, bool out) {
         Error(_("There's no such motion set to leave out of the analysis."));
         return false;
     }
+    // As it is already, nothing to remember.
+    if(g->motionSets[set].leftOut == out) return true;
     SS.UndoRemember();
     g = SK.GetGroup(hg);
     g->motionSets[set].leftOut = out;

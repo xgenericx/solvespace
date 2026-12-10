@@ -205,8 +205,11 @@ void Stroke(const std::vector<Vector> &path, bool shift, bool ctrl, bool onlyLet
     int64_t prodBudget = SS.prodDrag.budget, pinBudget = SS.pinDrag.budget;
     SS.prodDrag.budget = 0;
     SS.pinDrag.budget  = 0;
-    for(size_t i = 1; i < path.size(); i++) {
-        MouseTo(path[i], true, held, ctrl);
+    // And at the last once more: the move that begins a drag, or a box,
+    // moves nothing, and the user's mouse moves on from there, however
+    // little; so that it's let go where it's dragged to.
+    for(size_t i = 1; i < path.size() + (path.size() > 1 ? 1 : 0); i++) {
+        MouseTo(path[min(i, path.size() - 1)], true, held, ctrl);
         SS.prodDrag.budget = 0;
         SS.pinDrag.budget  = 0;
     }
@@ -287,6 +290,13 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         *why = mouseUsage;
         return false;
     }
+    // A stroke, all of it, no more moves than a long drag takes ten of.
+    if((action == "path" || action == "brush") &&
+       (points.size() - 1) * (size_t)steps > 10000) {
+        *why = "a stroke is 10000 moves at most, all of it, from each point to the next; give "
+               "fewer points, or fewer steps";
+        return false;
+    }
     if(!SS.GW.window) {
         *why = "there's no window for the mouse to be over";
         return false;
@@ -314,14 +324,14 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
                         "press would be its; key esc first", (int)gw.pending.operation);
         return false;
     }
-    if(action == "brush" && !BrushPending()) {
-        // Begun, as its command begins it; which says why not, if it can't.
-        gw.StartPushBrush();
-        if(!BrushPending()) {
-            *why = "the push brush pushes the moves between poses: in pose mode, with two "
-                   "poses or more, and none being edited";
-            return false;
-        }
+    // Begun, as its command begins it, once nothing's left to refuse it; and
+    // refused as it would be.
+    bool beginBrush = (action == "brush" && !BrushPending());
+    Group *active = SK.group.FindByIdNoOops(gw.activeGroup);
+    if(beginBrush && !(active && active->PosesMove())) {
+        *why = "the push brush pushes the moves between poses: in pose mode, with two "
+               "poses or more, and none being edited";
+        return false;
     }
 
     // Any edit box open closed first, as Esc would, rather than by the
@@ -334,11 +344,14 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
     bool stroke = (action == "drag" || action == "select-box" || action == "path" ||
                    action == "brush" || action == "drag-label");
     std::vector<Vector> path = stroke ? Through(points, steps) : points;
-    ViewKept view;
-    if(!view.Reach(path, stroke ? Middle(points) : points[0])) {
+    // Put back before it's answered, so that what's answered is of the view
+    // as it's left.
+    std::unique_ptr<ViewKept> view(new ViewKept);
+    if(!view->Reach(path, stroke ? Middle(points) : points[0])) {
         *why = "the drag can't be shown in the window, however far it's zoomed out";
         return false;
     }
+    if(beginBrush) gw.StartPushBrush();
     if(c) {
         // Where it's drawn, as it's reached, which zooming out may change.
         points[0] = c->GetLabelPos(gw.GetCamera());
@@ -407,6 +420,7 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         // The push brush left as a post, with shift, as it's let go.
         Stroke(path, shift, ctrl, /*onlyLettingGo=*/action == "brush");
     }
+    view.reset();
     *result = MouseResult(&points.back());
     if(action == "wheel") *result = With(*result, "view", View());
     if(action == "wheel" || action == "brush") {
