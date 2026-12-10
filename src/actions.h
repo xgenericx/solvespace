@@ -132,6 +132,40 @@ bool TogglePin(hEntity he, hEntity onLine);
 
 // analysis
 // The motion window's analysis, uncertainty, clearances and sweeps.
+// Everything of the motion sets not left out, for analysis: the page there,
+// and a folder for each set beside it; and a set, by its place from 0, left
+// out, or not; and whether it has a video of the moves. In motionwin.cpp.
+bool ExportAnalysis(hGroup hg, const Platform::Path &page);
+bool LeaveOutOfAnalysis(hGroup hg, int set, bool out);
+bool SetAnalysisVideo(bool on);
+// Whether the uncertainty's shown in the sketch. In motiontabs.cpp, as the
+// rest.
+bool ShowUncertainty(bool shown);
+// The design sweep's runs cleared; and whether it walks every motion set.
+bool ClearSweep();
+bool SetSweepEverySet(bool on);
+// The clearance between this group's sweep and another's: which other
+// group; found; the gap under the mouse; cleared; of every motion set.
+bool SetSweepGapOther(hGroup other);
+bool FindSweepGap();
+bool SetSweepGapUnderMouse(bool on);
+bool ClearSweepGap();
+bool SetSweepGapEverySet(bool on);
+// A clearance between those, selected as the user would select them, made,
+// as Constrain > Clearance makes it, and watched; and which it is.
+bool WatchClearance(const std::vector<GraphicsWindow::Selection> &between,
+                    hConstraint *made);
+// What the tools draw over the sketch, by its name: shown or hidden, or
+// removed.
+bool ShowOverlay(const std::string &name, bool shown);
+bool RemoveOverlay(const std::string &name);
+// Of an obstacle, by any of its lines or curves, a body, by its place in
+// the list, nearest first, from 0: its stand-in selected, as the body; and
+// the poses moved to where it comes nearest. And whether the gaps are drawn
+// in the sketch.
+bool SelectClearanceBody(hEntity obstacle, size_t body);
+bool GoToLeastClearance(hEntity obstacle, size_t body);
+bool ShowClearances(bool shown);
 
 }
 }
