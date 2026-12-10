@@ -401,12 +401,14 @@ TEST_CASE(preview_in_3d) {
                     Trilaterate(LegAt(t, 0, 1.5), LegAt(t, 1, 1.5), LegAt(t, 2, 1.5))));
 }
 
+namespace {
 // Two links meeting at a joint, drawn in 3d.
 struct Joint {
     hEntity base, joint, tip;
     hEntity linkA, linkB;
     hConstraint angle;
 };
+}
 
 static Joint MakeJoint(Vector base, Vector joint, Vector tip, hEntity workplane) {
     Joint j = {};

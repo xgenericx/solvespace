@@ -65,11 +65,13 @@ static Group *G() {
     return SK.GetGroup(SS.GW.activeGroup);
 }
 
+namespace {
 // A planar arm, two links from a fixed base, each joint an angle; with two
 // motion sets, each of two poses.
 struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
 };
+}
 
 static Arm ArmWithTwoMotionSets() {
     SK.request.RemoveById(hRequest{ 4 });

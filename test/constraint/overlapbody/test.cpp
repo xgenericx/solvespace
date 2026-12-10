@@ -74,6 +74,7 @@ static bool Broken(hConstraint hc) {
     return Get(hc)->overlapBroken;
 }
 
+namespace {
 // A two-link arm on a fixed base, its upper link drawn as two lines, not made
 // rigid: the link, and a brace from the elbow back to a point over the link's
 // middle, held to the link by its distances from both ends of it. And a post,
@@ -86,6 +87,7 @@ struct Arm {
     hEntity     post;
     hConstraint shoulder, elbow;
 };
+}
 
 static Arm MakeArm(int poses = 2) {
     StubUndoMenus();

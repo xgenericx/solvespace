@@ -51,12 +51,14 @@ static hRequest AddLine(Vector a, Vector b) {
     return hr;
 }
 
+namespace {
 // A link of length 8 turning about the origin, from a fixed stub of a base
 // along x: its joint angle, which only measures, and its tip, to drag.
 struct Pivot {
     hConstraint angle, length;
     hEntity     tip, base, link;
 };
+}
 
 static Pivot MakePivot(double degrees, bool joint) {
     Empty();

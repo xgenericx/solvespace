@@ -681,6 +681,7 @@ TEST_CASE(sketch_place_by_two_points) {
     ForgetPlateSketch(ps);
 }
 
+namespace {
 // The text window lays out its rows only with a canvas, which the headless
 // build doesn't make; given one, they can be read, and clicked.
 class TextWindowShown {
@@ -692,6 +693,7 @@ public:
         SS.TW.scrollPos = 0;
     }
 };
+}
 
 static std::string RowText(int r) {
     std::string s;

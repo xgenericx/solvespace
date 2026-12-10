@@ -82,6 +82,7 @@ static bool Locked(hConstraint hc) {
     return Get(hc)->Label(/*marked=*/false).find(" LOCKED") != std::string::npos;
 }
 
+namespace {
 // A planar arm, fully constrained: a fixed base line along x to the shoulder
 // at the origin, then two links, each with a length, and at each joint a
 // joint angle, measured from straight on.
@@ -90,6 +91,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     // Without the fixture's two lines, which are free, so that the arm is

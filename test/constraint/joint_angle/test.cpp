@@ -21,6 +21,7 @@ static Vector PointAt(hEntity he) {
     return SK.GetEntity(he)->PointGetNum();
 }
 
+namespace {
 // Two links meeting at a joint: link A runs from base to joint, link B from
 // the joint to tip. Either may have been drawn the other way round.
 struct Joint {
@@ -28,6 +29,7 @@ struct Joint {
     hEntity linkA, linkB;
     hConstraint angle;
 };
+}
 
 static Joint MakeJoint(double degrees, bool reverseA, bool reverseB,
                        Vector base = Vector::From(0, 0, 0)) {

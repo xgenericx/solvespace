@@ -28,6 +28,7 @@ static std::string Click(const std::string &id) {
     return SS.bridge.Answer("90 click property id:" + id);
 }
 
+namespace {
 // For as long as this lasts, timers served, and settle run, as solvespace-cli
 // serve has them, with no window.
 class Served {
@@ -42,6 +43,7 @@ public:
     }
     bool headless;
 };
+}
 
 static bool Ok(const std::string &answer) {
     return Has(answer, "\"ok\": true");

@@ -86,6 +86,7 @@ static void Clean() {
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
 }
 
+namespace {
 // A planar arm: a fixed base line along x to the shoulder at the origin, and
 // two links, with their lengths, and a joint angle at each joint.
 struct Arm {
@@ -94,6 +95,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     Arm arm = {};
@@ -220,6 +222,7 @@ static void ShootRows(TextGridWindow *tw, const char *name, const std::string &f
     Shoot(Test::Crop(pm, 0, y0, cut ? cut : width, y1 - y0), name);
 }
 
+namespace {
 class WindowsShown {
 public:
     WindowsShown() {
@@ -236,6 +239,7 @@ public:
         SS.GW.showMotionWindow = false;
     }
 };
+}
 
 static void Lock(hEntity point) {
     Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, point,

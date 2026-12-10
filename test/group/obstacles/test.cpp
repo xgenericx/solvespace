@@ -73,6 +73,7 @@ static Vector At(hEntity he) {
     return SK.GetEntity(he)->PointGetNum();
 }
 
+namespace {
 // A planar arm: a fixed base line along x to the shoulder at the origin, then
 // two links, each with a length, and at each joint a joint angle; and where
 // its tip is, in x and y, as reference dimensions, which only measure.
@@ -81,6 +82,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     StubUndoMenus();
@@ -1211,6 +1213,7 @@ TEST_CASE(push_brush_with_the_mouse) {
     CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
 }
 
+namespace {
 // The text window lays out its rows only with a canvas, which the headless
 // build doesn't make; given one, they can be read, and clicked.
 class TextWindowShown {
@@ -1223,6 +1226,7 @@ public:
         SS.GW.ClearSelection();
     }
 };
+}
 
 static std::string RowText(int r) {
     std::string s;

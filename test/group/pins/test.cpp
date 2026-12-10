@@ -96,6 +96,7 @@ static void TipMeasured(hEntity tip, hEntity baseLine, hConstraint *tipX, hConst
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
 }
 
+namespace {
 // A planar arm, as the prods' tests have: a fixed base line along x to the
 // shoulder at the origin, then two links, each with a length, and at each
 // joint a joint angle; and where its tip is, measured.
@@ -104,6 +105,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     RemoveTheTwoLines();
@@ -616,6 +618,7 @@ TEST_CASE(pin_on_the_screen) {
     SS.GW.hoveredPin = 0;
 }
 
+namespace {
 // The property browser and the motion window, drawn as they would be, for as
 // long as this lasts.
 class WindowsShown {
@@ -631,6 +634,7 @@ public:
         SS.TW.scrollPos = 0;
     }
 };
+}
 
 // A row of one, with anything but ASCII as '?'.
 static std::string RowText(TextGridWindow *w, int r) {

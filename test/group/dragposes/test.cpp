@@ -65,6 +65,7 @@ static void Pin(hEntity point) {
                           Entity::NO_ENTITY, Entity::NO_ENTITY);
 }
 
+namespace {
 // Lines between places, each joined where they meet, with its length held.
 struct Net {
     std::vector<Vector>     at;
@@ -92,6 +93,7 @@ struct Net {
         return hr;
     }
 };
+}
 
 static bool Near(Vector a, Vector b, double tol = 1e-4) {
     return a.Minus(b).Magnitude() < tol;
@@ -136,10 +138,12 @@ static std::vector<Constraint *> Added() {
     return added;
 }
 
+namespace {
 struct Arm {
     hEntity  base, elbow, tip;
     hRequest upper, lower;
 };
+}
 
 static Arm MakeArm(Vector at) {
     Net net;

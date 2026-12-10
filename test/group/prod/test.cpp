@@ -67,6 +67,7 @@ static Group *G() {
     return SK.GetGroup(SS.GW.activeGroup);
 }
 
+namespace {
 // A planar arm: a fixed base line along x to the shoulder at the origin, then
 // two links, each with a length, and at each joint a joint angle; and where
 // its tip is, in x and y, as reference dimensions, which only measure.
@@ -75,6 +76,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     StubUndoMenus();
