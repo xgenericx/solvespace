@@ -121,6 +121,18 @@ bool UntrackUncertainty(hGroup hg, size_t index);
 bool SetUncertaintySpread(hConstraint hc, bool evenly);
 bool TogglePin(hEntity he, hEntity onLine);
 
+// sketch
+// Groups, requests and constraints, as the Property Browser's links do them.
+
+// styles
+// Styles, and the configuration.
+
+// poses
+// Poses, and what the moves do, as the Property Browser's links do them.
+
+// analysis
+// The motion window's analysis, uncertainty, clearances and sweeps.
+
 }
 }
 
