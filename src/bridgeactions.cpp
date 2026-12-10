@@ -238,6 +238,92 @@ bool VerbActions(const Args &, std::string *result, std::string *) {
     return true;
 }
 
+// The user's own settings, kept with them and not undone: refused, in the
+// user's SolveSpace, as config set is, while they've said tools mayn't
+// change them. The edit boxes the configuration page opens for them, and
+// the actions that set them.
+bool UsersSetting(TextWindow::Edit meaning) {
+    using Edit = TextWindow::Edit;
+    switch(meaning) {
+        case Edit::LIGHT_DIRECTION:
+        case Edit::LIGHT_INTENSITY:
+        case Edit::LIGHT_AMBIENT:
+        case Edit::COLOR:
+        case Edit::CHORD_TOLERANCE:
+        case Edit::MAX_SEGMENTS:
+        case Edit::CAMERA_TANGENT:
+        case Edit::GRID_SPACING:
+        case Edit::DIGITS_AFTER_DECIMAL:
+        case Edit::DIGITS_AFTER_DECIMAL_DEGREE:
+        case Edit::EXPORT_SCALE:
+        case Edit::EXPORT_OFFSET:
+        case Edit::CANVAS_SIZE:
+        case Edit::G_CODE_DEPTH:
+        case Edit::G_CODE_SAFE_HEIGHT:
+        case Edit::G_CODE_PASSES:
+        case Edit::G_CODE_FEED:
+        case Edit::G_CODE_PLUNGE_FEED:
+        case Edit::AUTOSAVE_INTERVAL:
+        case Edit::FIND_CONSTRAINT_TIMEOUT:
+        case Edit::EXPLODE_DISTANCE:
+        case Edit::ANIMATION_SPEED:
+        case Edit::BACKGROUND_COLOR:
+        case Edit::NUDGE_ANGLE:
+        case Edit::NUDGE_LENGTH:
+        case Edit::OBSTACLE_DEFAULT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool UsersSetting(const std::string &action) {
+    for(const char *name : { "set-chord-tolerance", "set-max-segments", "set-default-clearance",
+                             "analysis-video" }) {
+        if(action == name) return true;
+    }
+    return false;
+}
+
+bool SettingsLeftToUser(std::string *why) {
+    if(SS.bridge.headless || ToolsMaySetConfig()) return false;
+    *why = "the user's settings are left to them: Configuration, \"and change these "
+           "settings\", is off";
+    return true;
+}
+
+// Whether the link changes the user's settings, as the operations have it:
+// by config set, by the box for one, or by an action that sets one.
+bool ChangesUsersSettings(const std::string &linkId) {
+    std::string name = linkId.substr(0, linkId.find(':'));
+    char which = 'l';
+    size_t dot = name.find('.');
+    if(dot != std::string::npos) {
+        if(dot + 2 == name.size()) which = name[dot + 1];
+        name = name.substr(0, dot);
+    }
+    for(size_t i = 0; i < operationCount; i++) {
+        const Operation &o = operations[i];
+        if(name != o.link || (o.which[0] != '\0' && !strchr(o.which, which))) continue;
+        std::string how = o.how;
+        for(size_t at = 0; at <= how.size();) {
+            size_t end = how.find("; ", at);
+            if(end == std::string::npos) end = how.size();
+            std::string one = how.substr(at, end - at),
+                        arg = one.substr(one.find(' ') + 1);
+            at = end + 2;
+            if(one.compare(0, 7, "config ") == 0) return true;
+            if(one.compare(0, 4, "act ") == 0 && UsersSetting(arg)) return true;
+            if(one.compare(0, 5, "edit ") == 0) {
+                for(const Meaning &m : meanings) {
+                    if(arg == MeaningName(m) && UsersSetting(m.meaning)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 bool VerbAct(const Args &args, std::string *result, std::string *why) {
     if(args.empty()) {
         *why = "act <name> <arg> ...; see actions for the names";
@@ -248,6 +334,7 @@ bool VerbAct(const Args &args, std::string *result, std::string *why) {
         *why = "there's no action " + args[0] + "; see actions for the names";
         return false;
     }
+    if(UsersSetting(args[0]) && SettingsLeftToUser(why)) return false;
     // Any edit box that's open closed first, as Esc would, so that what the
     // user then types isn't taken for what's moved since it was opened.
     CloseEditBoxes();
@@ -312,6 +399,11 @@ bool VerbEdit(const Args &args, std::string *result, std::string *why) {
         *why = "the bridge's own port is left to the user";
         return false;
     }
+    if(m->meaning == TextWindow::Edit::STREAM_PORT) {
+        *why = "where the dimensions are streamed, on the network, is left to the user";
+        return false;
+    }
+    if(UsersSetting(m->meaning) && SettingsLeftToUser(why)) return false;
     // What it's opened for, and the value, which is last.
     hGroup group = {};
     hConstraint constraint = {};

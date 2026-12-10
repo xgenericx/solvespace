@@ -255,7 +255,13 @@ void TextWindow::ScreenChangeAnimationSpeed(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::ANIMATION_SPEED;
 }
 
+// Listening on the network, as the bridge does, is left to the user too.
+static bool StreamLeftToUser() {
+    return SS.bridge.Capture("the dimension stream is left to the user", /*isError=*/true);
+}
+
 void TextWindow::ScreenChangeStreamDimensions(int link, uint32_t v) {
+    if(StreamLeftToUser()) return;
     SS.stream.enabled = !SS.stream.enabled;
     if(SS.stream.enabled) {
         SS.stream.Start();
@@ -265,6 +271,7 @@ void TextWindow::ScreenChangeStreamDimensions(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenChangeStreamPort(int link, uint32_t v) {
+    if(StreamLeftToUser()) return;
     SS.TW.ShowEditControl(3, std::to_string(SS.stream.port));
     SS.TW.edit.meaning = Edit::STREAM_PORT;
 }

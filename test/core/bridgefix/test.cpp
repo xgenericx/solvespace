@@ -1078,3 +1078,54 @@ TEST_CASE(the_users_settings_set_unless_they_say_not) {
     SS.afterDecimalMm = digits;
     ForTool::SetToolsMaySetConfig(was);
 }
+
+// The id of the first link on the screen whose id begins so.
+static std::string LinkIdShown(const std::string &begins) {
+    std::string answer = SS.bridge.Answer("0 textwindow");
+    size_t at = answer.find("\"id\": \"" + begins);
+    if(at == std::string::npos) return "";
+    at += 7;
+    return answer.substr(at, answer.find('"', at) - at);
+}
+
+TEST_CASE(the_users_settings_left_to_them_however_theyre_reached) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    bool was = ForTool::ToolsMaySetConfig();
+    double grid = SS.gridSpacing, chord = SS.chordTol;
+    bool backFaces = SS.drawBackFaces, stream = SS.stream.enabled;
+    ForTool::SetToolsMaySetConfig(false);
+    // By the box for one, by an action that sets one, by a click on its
+    // link, and by typing into the box that opens.
+    CHECK_TRUE(Has(SS.bridge.Answer("1 edit grid-spacing 7"), "left to them"));
+    CHECK_TRUE(Has(SS.bridge.Answer("2 act set-chord-tolerance 2"), "left to them"));
+    SS.bridge.Answer("3 command configuration");
+    std::string back = LinkIdShown("change-back-faces");
+    CHECK_FALSE(back.empty());
+    CHECK_TRUE(Has(SS.bridge.Answer("4 click property id:" + back), "left to them"));
+    std::string spacing = LinkIdShown("change-grid-spacing");
+    CHECK_FALSE(spacing.empty());
+    CHECK_TRUE(Has(SS.bridge.Answer("5 click property id:" + spacing), "left to them"));
+    SS.TW.edit.meaning = TextWindow::Edit::GRID_SPACING;
+    SS.TW.ShowEditControl(3, "5");
+    CHECK_TRUE(Has(SS.bridge.Answer("6 type property 7"), "left to them"));
+    SS.TW.HideEditControl();
+    SS.TW.edit.meaning = TextWindow::Edit::NOTHING;
+    CHECK_TRUE(SS.gridSpacing == grid && SS.chordTol == chord && SS.drawBackFaces == backFaces);
+    // What only changes what's shown on the page still may be.
+    CHECK_TRUE(Has(SS.bridge.Answer("7 home"), "\"ok\": true"));
+    // Told they may, as before.
+    ForTool::SetToolsMaySetConfig(true);
+    CHECK_TRUE(Has(SS.bridge.Answer("8 edit grid-spacing 7"), "\"ok\": true"));
+    CHECK_TRUE(SS.gridSpacing == 7);
+    // Listening on the network is the user's either way.
+    CHECK_TRUE(Has(SS.bridge.Answer("9 edit stream-port 1234"), "left to the user"));
+    SS.bridge.Answer("10 command configuration");
+    std::string streamed = LinkIdShown("change-stream-dimensions");
+    CHECK_FALSE(streamed.empty());
+    CHECK_TRUE(Has(SS.bridge.Answer("11 click property id:" + streamed), "left to the user"));
+    CHECK_TRUE(SS.stream.enabled == stream);
+    SS.gridSpacing = grid;
+    ForTool::SetToolsMaySetConfig(was);
+}
