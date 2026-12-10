@@ -123,6 +123,43 @@ bool TogglePin(hEntity he, hEntity onLine);
 
 // sketch
 // Groups, requests and constraints, as the Property Browser's links do them.
+// A group's freedoms shaken, one at a time, to see what each moves, on a
+// timer, while it's the active group: as it's solved, or as one of its drive
+// sets, from 0, would leave it. In textscreens.cpp, as most of these are.
+bool ShakeFreedoms(hGroup hg, int driveSet = -1);
+// Every group shown, only those with freedoms left, or none.
+enum class GroupsShown { ALL, UNCONSTRAINED, NONE };
+bool ShowGroups(GroupsShown which);
+bool DeleteGroup(hGroup hg);
+// A helix's pitch fixed, at what it is now, or not.
+bool SetHelixPitchFixed(hGroup hg, bool fixed);
+// A text request kerned, or not; and its font, by its file's name, as
+// BitstreamVeraSans-Roman-builtin.ttf. In describescreen.cpp.
+bool SetTextKerning(hRequest hr, bool on);
+bool SetTextFont(hRequest hr, const std::string &font);
+// A diameter shown, and typed, as a radius, or not. In describescreen.cpp.
+bool SetShowAsRadius(hConstraint hc, bool on);
+bool DeleteConstraint(hConstraint hc);
+// A dimension following its joint angle, or paused, holding its value.
+bool SetFollowing(hConstraint hc, bool on);
+// A dimension stepped up, 1, or down, -1, by one step of its spinners.
+bool Nudge(hConstraint hc, int direction);
+// All that a rigid body holds, selected. In describescreen.cpp.
+bool SelectRigidBody(hConstraint hc);
+// A dimension stepped to its finish, in mm if it's a distance, in so many
+// steps, solving at each, on a timer, as Step Dimension does.
+bool StepDimension(hConstraint hc, double finish, int steps);
+// What's on the clipboard pasted so many times, each turned by theta, in
+// radians, about origin, moved on by trans and scaled, negative to mirror
+// it, in the active workplane. In clipboard.cpp.
+bool PasteTransformed(int times, double theta, Vector origin, Vector trans, double scale);
+// The image last fitted to the sketch: locked where it is, or unlocked;
+// fitted again; placed by two pairs of points, picked with the mouse; and
+// whether a fit turns it to match, fitting it again so. In imagefitui.cpp.
+bool LockFittedImage(bool lock);
+bool FitImageAgain();
+bool PickImageFitPoints();
+bool SetFitImageRotates(bool on);
 
 // styles
 // Styles, and the configuration.

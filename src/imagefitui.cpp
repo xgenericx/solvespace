@@ -5,6 +5,7 @@
 // how the fit went.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -662,17 +663,37 @@ void GraphicsWindow::DrawImageFit(Canvas *canvas) {
     }
 }
 
+bool Act::LockFittedImage(bool lock) {
+    if(!FittedImage()) return false;
+    SS.LockFittedImage(lock);
+    return SS.FittedImageLocked() == lock;
+}
+
+bool Act::FitImageAgain() {
+    if(!FittedImage()) return false;
+    return SS.FitImageToSketch(SS.imageFit.image, SS.imageFit.chosen);
+}
+
+bool Act::PickImageFitPoints() {
+    if(!FittedImage()) return false;
+    SS.StartImageFitPicking();
+    return true;
+}
+
+// Turned to match, or not; and fitted again so.
+bool Act::SetFitImageRotates(bool on) {
+    if(!FittedImage()) return false;
+    SS.fitImageRotates = on;
+    return FitImageAgain();
+}
+
 void TextWindow::ScreenImageFit(int link, uint32_t v) {
     switch(link) {
-        case 'l': SS.LockFittedImage(true); break;
-        case 'u': SS.LockFittedImage(false); break;
-        case 'a': SS.FitImageToSketch(SS.imageFit.image, SS.imageFit.chosen); break;
-        case 't': SS.StartImageFitPicking(); break;
-        // Turned to match, or not; and fitted again so.
-        case 'r':
-            SS.fitImageRotates = !SS.fitImageRotates;
-            SS.FitImageToSketch(SS.imageFit.image, SS.imageFit.chosen);
-            break;
+        case 'l': Act::LockFittedImage(true); break;
+        case 'u': Act::LockFittedImage(false); break;
+        case 'a': Act::FitImageAgain(); break;
+        case 't': Act::PickImageFitPoints(); break;
+        case 'r': Act::SetFitImageRotates(!SS.fitImageRotates); break;
     }
 }
 

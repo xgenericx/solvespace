@@ -31,15 +31,35 @@ void TextWindow::ScreenEditTtfText(int link, uint32_t v) {
     SS.TW.edit.request = hr;
 }
 
-void TextWindow::ScreenToggleTtfKerning(int link, uint32_t v) {
-    hRequest hr = { v };
-    Request *r = SK.GetRequest(hr);
+bool Act::SetTextKerning(hRequest hr, bool on) {
+    Request *r = SK.request.FindByIdNoOops(hr);
+    if(!r || r->type != Request::Type::TTF_TEXT) return false;
+    if((r->extraPoints != 0) == on) return true;
 
     SS.UndoRemember();
-    r->extraPoints = !r->extraPoints;
+    r = SK.GetRequest(hr);
+    r->extraPoints = on ? 1 : 0;
 
     SS.MarkGroupDirty(r->group);
     SS.ScheduleShowTW();
+    return true;
+}
+
+void TextWindow::ScreenToggleTtfKerning(int link, uint32_t v) {
+    Request *r = SK.request.FindByIdNoOops(hRequest{ v });
+    if(r) Act::SetTextKerning(r->h, r->extraPoints == 0);
+}
+
+bool Act::SetTextFont(hRequest hr, const std::string &font) {
+    Request *r = SK.request.FindByIdNoOops(hr);
+    if(!r || r->type != Request::Type::TTF_TEXT) return false;
+
+    SS.UndoRemember();
+    r = SK.GetRequest(hr);
+    r->font = font;
+    SS.MarkGroupDirty(r->group);
+    SS.ScheduleShowTW();
+    return true;
 }
 
 void TextWindow::ScreenSetTtfFont(int link, uint32_t v) {
@@ -54,13 +74,7 @@ void TextWindow::ScreenSetTtfFont(int link, uint32_t v) {
     Entity *e = SK.entity.FindByIdNoOops(gs.entity[0]);
     if(!e || e->type != Entity::Type::TTF_TEXT || !e->h.isFromRequest()) return;
 
-    Request *r = SK.request.FindByIdNoOops(e->h.request());
-    if(!r) return;
-
-    SS.UndoRemember();
-    r->font = SS.fonts.l[i].FontFileBaseName();
-    SS.MarkGroupDirty(r->group);
-    SS.ScheduleShowTW();
+    Act::SetTextFont(e->h.request(), SS.fonts.l[i].FontFileBaseName());
 }
 
 void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
@@ -317,8 +331,12 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
     }
 }
 
+bool Act::SelectRigidBody(hConstraint hc) {
+    return SS.SelectRigidBodyOf(hc);
+}
+
 void TextWindow::ScreenSelectRigidBody(int link, uint32_t v) {
-    SS.SelectRigidBodyOf(hConstraint{ v });
+    Act::SelectRigidBody(hConstraint{ v });
 }
 
 void TextWindow::ScreenChangeObstacleGoal(int link, uint32_t v) {
@@ -593,14 +611,23 @@ bool SolveSpaceUI::SetConstraintLimit(hConstraint hc, int which, const std::stri
     return true;
 }
 
-void TextWindow::ScreenConstraintShowAsRadius(int link, uint32_t v) {
-    hConstraint hc = { v };
-    Constraint *c = SK.GetConstraint(hc);
+// Only for a diameter is other whether it's shown as a radius.
+bool Act::SetShowAsRadius(hConstraint hc, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->type != Constraint::Type::DIAMETER) return false;
+    if(c->other == on) return true;
 
     SS.UndoRemember();
-    c->other = !c->other;
+    c = SK.GetConstraint(hc);
+    c->other = on;
 
     SS.ScheduleShowTW();
+    return true;
+}
+
+void TextWindow::ScreenConstraintShowAsRadius(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(c) Act::SetShowAsRadius(c->h, !c->other);
 }
 
 void TextWindow::DescribeSelection() {
