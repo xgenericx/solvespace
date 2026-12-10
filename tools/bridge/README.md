@@ -76,7 +76,15 @@ step remembered lets go of the oldest; the floor is lowered as `state`'s
 Refused in a sandbox, not sent, as what couldn't be applied: `batch-begin` and
 `batch-end` (apply makes the batch), and New and Open (`command new`, `open`,
 `open-recent`, `key ctrl+n`, `ctrl+o`), which the live SolveSpace leaves to the
-user.
+user. And, before it's sent, whatever would have the sandbox write the user's
+own file, the live one's: a `snapshot` or `screenshot` to it, an `act` export
+to it, an `answer-next file` naming it (the same file by `os.path.samefile`
+where it's there, else by its absolute path, in the system's case). Its serve
+is also started with `--protect <live file>`, which it never writes, even told
+to overwrite; a `solvespace-cli` that doesn't know `--protect` (an older one)
+is started without it, with a warning, and then this tool's refusal is all
+there is. (What the live sketch links or shows, its copy links or shows too,
+and the serve refuses to write already.)
 
 A sandbox is given the live one's settings when it's made (each of `config`'s,
 sent with `config set`, numbers in fixed notation, not journaled; any it
@@ -95,8 +103,9 @@ without `config` is gone on without, with a warning.
 
 Apply is refused, `--force` or not, while the sandbox has a line or curve
 being drawn (`state`'s `pending` 3, 4, 5, 6 or 10, the `DRAGGING_NEW_*` of
-`src/ui.h`): replayed, its journal would leave the live one drawing, which
-refuses the batch's end. Finish it in the sandbox first, with `key esc` (takes
+`src/ui.h`): replayed, its journal would leave the live one drawing as the
+batch ends (which the server refuses while "a line or curve is being drawn").
+Finish it in the sandbox first, with `key esc` (takes
 it away) or a right-press, `context-menu x y z` (ends it there), both recorded.
 If the live one is drawing all the same once the steps are replayed, that's
 said in `warnings` before `batch-end`.
@@ -105,8 +114,9 @@ said in `warnings` before `batch-end`.
 settings, then sends `home` and replays, then asks `state`, ends the batch, and
 asks `fingerprint` and `config`; refused, it ends the batch at once (with
 nothing done in it, it leaves no step, and what could be redone as it was).
-A step refused because the user is dragging something, and `batch-end`
-refused because they're dragging or drawing, are asked again, after 0.1 s,
+`batch-begin`, the `home` before the replay, and a step, refused because the
+user is dragging something, and `batch-end` refused because they're dragging
+or "a line or curve is being drawn", are asked again, after 0.1 s,
 then twice as long each time up to 1 s, for up to 30 s (`BUSY_RETRY`), the
 connection kept open (a step that came after an `answer-next` has that sent
 again first, as a refusal drops the answers); `warnings` say so. A `batch-end`
@@ -116,11 +126,14 @@ which the live sketch and the sandbox, or their settings, differ, or either
 can't be fingerprinted, marks the sandbox `diverged`. Each recorded step has a
 number (kept in `sandbox.json` beside the journal), and apply takes out of the
 journal the ones it replayed, by number, so that what's recorded meanwhile
-stays. Just before `batch-end` it records `applying` (the numbers, its pid and
-start time), taken away as the journal's updated: an apply stopped between the
-two leaves it, and a later apply is refused, and the sandbox marked diverged,
-rather than applying those steps twice (unless that apply's process is still
-running, in the last 300 s, when it's to be waited for). A step that gets no
+stays. As soon as its `batch-begin` succeeds it records `applying` (the
+numbers, its pid and start time, the time, said again every 10 s or so as it
+goes on), taken away as the journal's updated, or as it's refused before a
+step is sent, or a step fails (the journal kept): an apply stopped in between
+(interrupted during the replay, say) leaves it, and a later apply is refused,
+and the sandbox marked diverged, rather than applying those steps twice
+(unless that apply's process is still running, and said so in the last 300 s,
+when it's to be waited for). A step that gets no
 answer during apply may or may not have been done; the error says so.
 
 `sandbox.json` is changed only under its lock, `sandbox.json.lock`: made with
@@ -134,8 +147,12 @@ rename, tried again for up to 2 s while Windows refuses it (as a tool reads it).
 What writes a file is recorded told it may write over what's there, as the
 sandbox's run wrote it: `act export-trajectory g:<n> <path> overwrite`, `act
 export-trajectory-as g:<n> <format> <path> overwrite`, and each `file <path>`
-of `answer-next` as `file <path> overwrite` (for a save's dialog; an open's
-takes no notice of it).
+of `answer-next` that a dialog took as `file <path> overwrite`. Which it took is
+read from what the request after it says (`dialog: choose a file ... -> <path>`)
+once it's answered, and the journal's `answer-next` rewritten then; a file a
+save's dialog refused (`-> cancel: won't write over ...`, the request still
+ok), or that no dialog took, is recorded without `overwrite`, so that the live
+one refuses it too, and isn't written over.
 
 A sandbox's copy of the sketch is named as the live file is, but with `copy-`
 before it where that would be one of the sandbox's own files (`sandbox.json`,

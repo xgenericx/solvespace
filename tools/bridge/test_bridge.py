@@ -190,6 +190,7 @@ class FakeBridge:
         self.on_request = None  # called (verb, args) as each request comes, for tests
         self.scrubbed: float | None = None
         self.argv: list[str] = []  # a fake serve's command line
+        self.protect: list[str] = []  # as serve --protect: never written
         self.batch_overflow = False  # batch-end says the undo history overflowed
         self.batch_mark = 0
         self.batching = False  # between batch-begin and batch-end
@@ -613,30 +614,61 @@ class FakeBridge:
             return "screen"
         return None
 
-    def _take_file(self, save: bool = False) -> str | None:
-        """The first file answer the request may still take, used up, as a file
-        dialog takes it; one for a save's dialog, refused if it's the sketch's,
-        or there already and not answered with overwrite after it."""
+    def _take_file(self) -> str | None:
+        """The first file answer the request may still take, used up, as an
+        open's file dialog takes it (any)."""
+        for a in self.tl.pending:
+            if a.startswith("file:"):
+                self.tl.pending.remove(a)
+                overwrite = a.endswith(" overwrite")
+                return a[5:-len(" overwrite")] if overwrite else a[5:]
+        return None
+
+    def _save_dialog(self, title: str, sketch: bool = False) -> tuple[str | None, tuple]:
+        """A save's file dialog, as the real one's FileDialogForTool::RunModal:
+        the first file answer left, used up; taken only where it may write
+        (`sketch`: Save As's, which may save over the sketch's own file), and
+        otherwise cancelled, saying why, the request going on (not refused).
+        (the path taken or None, what's said of it, coded choose-a-file)"""
+        what = "dialog: choose a file (%s)" % title
         for a in self.tl.pending:
             if a.startswith("file:"):
                 self.tl.pending.remove(a)
                 overwrite = a.endswith(" overwrite")
                 path = a[5:-len(" overwrite")] if overwrite else a[5:]
-                if save:
-                    self._may_write(path, overwrite)
-                return path
+                why = self._write_refusal(path, overwrite, sketch)
+                if why:
+                    return None, ("choose-a-file", what + " -> cancel: " + why[1])
+                return path, ("choose-a-file", what + " -> " + path)
+        return None, ("choose-a-file", what + " -> cancel")
+
+    def _write_refusal(self, path: str, overwrite: bool,
+                       sketch: bool = False) -> tuple[str, str] | None:
+        """As the real one's MayWrite: never over what serve was told to
+        protect (even told to overwrite), nor over the sketch (but Save As's
+        own, with `sketch`), nor over what's there unless told to. (code, why)
+        or None."""
+        p = Path(path)
+        for q in self.protect:
+            if p.exists() and Path(q).exists() and p.samefile(q) or \
+                    os.path.normcase(os.path.abspath(path)) == \
+                    os.path.normcase(os.path.abspath(q)):
+                return ("wont-write-protected", "won't write over %s, which serve was told to "
+                        "protect" % path)
+        own = self.file and p.exists() and Path(self.file).exists() and p.samefile(self.file)
+        if own and not sketch:
+            return ("wont-write-over-the-sketch", "won't write over %s, which is the sketch, "
+                    "or what it links or shows" % path)
+        if p.exists() and not overwrite and not own:
+            return ("wont-write-over", "won't write over %s, which is there already, unless "
+                    "told to overwrite it" % path)
         return None
 
     def _may_write(self, path: str, overwrite: bool) -> None:
-        """As the real one's MayWrite: never over the sketch, nor over what's
-        there unless told to."""
-        p = Path(path)
-        if self.file and p.exists() and Path(self.file).exists() and p.samefile(self.file):
-            raise coded_fail("wont-write-over-the-sketch", "won't write over %s, which is the "
-                             "sketch, or what it links or shows" % path)
-        if p.exists() and not overwrite:
-            raise coded_fail("wont-write-over", "won't write over %s, which is there already, "
-                             "unless told to overwrite it" % path)
+        """_write_refusal, refused as the request: a snapshot's, an export's."""
+        why = self._write_refusal(path, overwrite)
+        if why:
+            raise coded_fail(*why)
 
     def _message_box(self, text: str, offered: tuple[str, ...]) -> tuple[str, str]:
         """A message box, answered as the real one: the first answer it offers,
@@ -1106,14 +1138,20 @@ class FakeBridge:
             if args[0] == "slow":  # answered after a while (the lock held, as the GUI is)
                 time.sleep(float(args[1]) if len(args) > 1 else 1.0)
                 return None, []
-            if args[0] == "export-step":  # a save's file dialog, then written there
-                path = self._take_file(save=True)
+            if args[0] in ("export-step", "save-as"):
+                # A save's file dialog, then written there; cancelled, as the
+                # real one, where it may not write, and the command done (ok).
+                path, said = self._save_dialog(
+                    "Export STEP File" if args[0] == "export-step" else "Save As",
+                    sketch=args[0] == "save-as")
                 if path is None:
-                    return None, ["dialog: Export STEP File -> cancel"]
+                    return None, [said]
                 if not os.path.isabs(path):
                     raise FakeFail("the fake's cwd isn't the tool's: %s" % path)
                 Path(path).write_text(json.dumps(s), encoding="utf-8")
-                return None, ["dialog: Export STEP File -> %s" % path]
+                if args[0] == "save-as":
+                    self.file, self.unsaved = path, False
+                return None, [said]
             return None, []
         if verb == "set":
             c, value = args
@@ -1223,17 +1261,21 @@ class FakeBridge:
 
 
 def fake_serve_main(argv: list[str]) -> int:
-    """`serve <file> --port 0 --idle-exit <minutes> [--size <w>x<h>]`, as solvespace-cli
-    would; with FAKE_SERVE_NO_SIZE set, as an older one, which doesn't know --size."""
-    if "--size" in argv and os.environ.get("FAKE_SERVE_NO_SIZE"):
-        print("Unrecognized option '--size'.", file=sys.stderr, flush=True)
-        return 1
+    """`serve <file> --port 0 --idle-exit <minutes> [--protect <path>]... [--size <w>x<h>]`,
+    as solvespace-cli would; with FAKE_SERVE_NO_SIZE or FAKE_SERVE_NO_PROTECT set, as an
+    older one, which doesn't know --size, or --protect: the first it doesn't know, said."""
+    for a in argv:
+        if (a == "--size" and os.environ.get("FAKE_SERVE_NO_SIZE")) or \
+                (a == "--protect" and os.environ.get("FAKE_SERVE_NO_PROTECT")):
+            print("Unrecognized option '%s'." % a, file=sys.stderr, flush=True)
+            return 1
     file = argv[0]
     idle_minutes = float(argv[argv.index("--idle-exit") + 1])
     sketch = json.loads(Path(file).read_text(encoding="utf-8"))
     fb = FakeBridge(sb.bridge_dir(), token=secrets.token_hex(8), headless=True, file=file,
                     sketch=sketch)
     fb.argv = list(argv)
+    fb.protect = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--protect"]
     if "--size" in argv:
         w, h = argv[argv.index("--size") + 1].split("x")
         fb.view["width"], fb.view["height"] = int(w), int(h)
@@ -2009,7 +2051,8 @@ class TestSandbox(BridgeTestCase):
             with sb.connect("sb1") as c:
                 c.call("answer-next", "yes", "file", os.path.join("out", "part.step"))
                 c.call("command", "export-step")
-                self.assertIn("dialog: Export STEP File -> %s" % expected, c.last_messages)
+                self.assertIn("dialog: choose a file (Export STEP File) -> %s" % expected,
+                              c.last_messages)
                 self.assertIn("answer-next: not taken: yes", c.last_messages)
         finally:
             os.chdir(old)
@@ -3036,11 +3079,23 @@ class TestFakeAsTheRealOne(BridgeTestCase):
             c.call("act", "export-trajectory", "g:2", str(traj), "overwrite")
             step = self.tmp / "part.step"
             c.call_answered(["file:%s" % step], "command", "export-step")
-            with self.assertRaises(sb.BridgeError) as cm:
-                c.call_answered(["file:%s" % step], "command", "export-step")
-            self.assertEqual(cm.exception.code, "wont-write-over")
+            # A save's dialog that may not write there is cancelled, saying
+            # why; the request isn't refused (as gui.cpp's RunModal has it).
+            step.write_text("kept", encoding="utf-8")
+            c.call_answered(["file:%s" % step], "command", "export-step")
+            self.assertEqual((c.last_messages, c.last_codes),
+                             (["dialog: choose a file (Export STEP File) -> cancel: won't write "
+                               "over %s, which is there already, unless told to overwrite it"
+                               % step], ["choose-a-file"]))
+            self.assertEqual(step.read_text(encoding="utf-8"), "kept")
             c.call("answer-next", "file", str(step), "overwrite")
             c.call("command", "export-step")
+            self.assertEqual(c.last_messages,
+                             ["dialog: choose a file (Export STEP File) -> %s" % step])
+            self.assertNotEqual(step.read_text(encoding="utf-8"), "kept")
+            c.call("command", "export-step")  # no file answer: cancelled
+            self.assertEqual(c.last_messages,
+                             ["dialog: choose a file (Export STEP File) -> cancel"])
 
     def test_an_error_said_makes_it_not_ok(self):
         self.fake()
@@ -3169,7 +3224,7 @@ class TestApplyPass3(BridgeTestCase):
                           ["command", "export-step"]])
         out = sb.sandbox_apply("sb1")  # the files are there: written over
         self.assertTrue(out["match"], out)
-        self.assertIn("dialog: Export STEP File -> %s" % step, out["messages"])
+        self.assertIn("dialog: choose a file (Export STEP File) -> %s" % step, out["messages"])
 
     def test_busy_user_waited_for(self):
         live = self.fake()
@@ -3360,8 +3415,246 @@ class TestApplyPass3(BridgeTestCase):
         sb._save_sandbox(rec)
         with self.assertRaises(sb.SandboxError) as cm:
             sb.sandbox_apply("sb2")
-        self.assertIn("is ending its batch on the live SolveSpace now", cm.exception.error)
+        self.assertIn("is applying it to the live SolveSpace now", cm.exception.error)
         self.assertNotIn("diverged", sb.load_sandbox("sb2"))
+
+
+class TestApplyPass4(BridgeTestCase):
+    """What pass 4 found: a save's dialog that refused a file, the live file
+    kept from the sandbox, an apply stopped mid-replay, the user busy at
+    batch-begin and at home."""
+
+    def journal(self, name: str = "sb1") -> list:
+        return sb.load_sandbox(name)["journal"]
+
+    def test_a_refused_save_dialog_isnt_replayed_told_to_overwrite(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        other = self.tmp / "other.slvs"  # the user's other sketch
+        other.write_text("the user's other sketch", encoding="utf-8")
+        scratch = self.tmp / "scratch.slvs"
+        scratch.write_text("to be written over", encoding="utf-8")
+        new = str(self.tmp / "new.slvs")
+        with sb.connect("sb1") as c:
+            # There already, and not told to overwrite: the sandbox's dialog is
+            # cancelled, saying why, and the request is ok all the same.
+            c.call_answered(["file:" + str(other)], "command", "save-as")
+            self.assertEqual(c.last_messages,
+                             ["dialog: choose a file (Save As) -> cancel: won't write over %s, "
+                              "which is there already, unless told to overwrite it" % other])
+            self.assertEqual(c.last_codes, ["choose-a-file"])
+            # Taken, a new file: replayed told it may write over it.
+            c.call_answered(["yes", "file:" + new], "command", "save-as")
+            self.assertIn("dialog: choose a file (Save As) -> %s" % new, c.last_messages)
+            # Told to overwrite, and taken: kept so.
+            c.call("answer-next", "file", str(scratch), "overwrite")
+            c.call("command", "save-as")
+            # Told to overwrite, but no dialog took it: without.
+            c.call("answer-next", "file", str(other), "overwrite")
+            c.call("set", "c:1", "12")
+            self.assertIn("answer-next: not taken: file:%s overwrite" % other, c.last_messages)
+        self.assertEqual(other.read_text(encoding="utf-8"), "the user's other sketch")
+        self.assertEqual(self.journal(),
+                         [["answer-next", "file", str(other)], ["command", "save-as"],
+                          ["answer-next", "yes", "file", new, "overwrite"],
+                          ["command", "save-as"],
+                          ["answer-next", "file", str(scratch), "overwrite"],
+                          ["command", "save-as"],
+                          ["answer-next", "file", str(other)], ["set", "c:1", "12"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"], out)
+        # The live one refused it too: the user's file is as it was.
+        self.assertEqual(other.read_text(encoding="utf-8"), "the user's other sketch")
+        self.assertIn("dialog: choose a file (Save As) -> cancel: won't write over %s, which "
+                      "is there already, unless told to overwrite it" % other, out["messages"])
+        self.assertIn("dialog: choose a file (Save As) -> %s" % new, out["messages"])
+        self.assertEqual(live.file, str(scratch))
+        self.assertEqual(live.sketch["dims"]["c:1"], 12.0)
+
+    def test_which_files_a_dialog_took(self):
+        d = str(self.tmp)
+        x, y, z = (os.path.join(d, n) for n in ("x.slvs", "y.step", "z.step"))
+        step = ["answer-next", "file", x, "yes", "file", y, "overwrite", "file", z]
+        said = ["dialog: choose a file (A -> B) -> cancel: won't write over %s, which is "
+                "there already, unless told to overwrite it" % x,
+                "dialog: Go on? -> yes",
+                "dialog: choose a file (Export -> STEP) -> %s" % y,
+                "answer-next: not taken: file:%s" % z]
+        taken = sb.dialog_files_taken(step, said, ["choose-a-file", None, "choose-a-file",
+                                                   "answer-next-not-taken"])
+        self.assertEqual(taken, [1])
+        self.assertEqual(sb.answer_step_taken(step, taken),
+                         ["answer-next", "file", x, "yes", "file", y, "overwrite", "file", z])
+        self.assertEqual(sb.answer_step_taken(step, ()),
+                         ["answer-next", "file", x, "yes", "file", y, "file", z])
+        # By its text where there's no code (an older server); a dialog
+        # left with no file answer takes none.
+        self.assertEqual(sb.dialog_files_taken(["answer-next", "file", x, "file", y],
+                                               ["dialog: choose a file -> cancel",
+                                                "dialog: choose a file -> %s" % x]), [0])
+        if os.name == "nt":  # the server's path, as it writes it, in another case
+            self.assertEqual(sb.dialog_files_taken(
+                ["answer-next", "file", x], ["dialog: choose a file -> %s" % x.upper()]), [0])
+
+    def test_the_live_file_kept_from_the_sandbox(self):
+        livef = self.tmp / "live part.slvs"
+        livef.write_text("the user's own", encoding="utf-8")
+        self.fake(file=str(livef))
+        out = sb.sandbox_new("prot", serve_prefix=[sys.executable, THIS_FILE], wait=20)
+        self.spawned.append(out["pid"])
+        self.assertNotIn("warnings", out)
+        rec = sb.load_sandbox("prot")
+        self.assertEqual((rec["live_file"], rec["protected"]), (str(livef), True))
+        with sb._connect_sandbox("prot", journal=False) as c:
+            argv = c.call("argv")
+            self.assertEqual(argv[argv.index("--protect") + 1], str(livef))
+            # The serve itself won't write it, even told to overwrite.
+            c.call("answer-next", "file", str(livef), "overwrite")
+            c.call("command", "save-as")
+            self.assertIn("-> cancel: won't write over %s, which serve was told to protect"
+                          % livef, c.last_messages[0])
+        sb.sandbox_close("prot")
+        # A solvespace-cli that knows neither --protect nor --size: started
+        # again without each, warned; and then the tool refuses, before
+        # sending it, what would write the live file.
+        os.environ["FAKE_SERVE_NO_PROTECT"] = os.environ["FAKE_SERVE_NO_SIZE"] = "1"
+        try:
+            out = sb.sandbox_new("prot", serve_prefix=[sys.executable, THIS_FILE], wait=20)
+        finally:
+            del os.environ["FAKE_SERVE_NO_PROTECT"], os.environ["FAKE_SERVE_NO_SIZE"]
+        self.spawned.append(out["pid"])
+        self.assertEqual(len(out["warnings"]), 2, out)
+        self.assertIn("doesn't know `serve --protect`", out["warnings"][0])
+        self.assertIn(str(livef), out["warnings"][0])
+        self.assertIn("doesn't know `serve --size`", out["warnings"][1])
+        rec = sb.load_sandbox("prot")
+        self.assertEqual((rec["live_file"], rec["protected"]), (str(livef), False))
+        same = [str(livef), os.path.join(str(self.tmp), ".", "live part.slvs")]
+        if os.name == "nt":
+            same.append(str(livef).upper())
+        with sb.connect("prot") as c:
+            self.assertNotIn("--protect", c.call("argv"))
+            c.call("answer-next", "yes")
+            for p in same:
+                for verb, *args in [("snapshot", p), ("snapshot", p, "overwrite"),
+                                    ("screenshot", p), ("act", "export-trajectory", "g:2", p),
+                                    ("answer-next", "file", p, "overwrite")]:
+                    with self.assertRaises(sb.SandboxError) as cm:
+                        c.call(verb, *args)
+                    self.assertIn("is the file of the sketch the user has open",
+                                  cm.exception.error)
+            with self.assertRaises(sb.BridgeError) as cm:
+                c.call_answered(["file:" + str(livef)], "command", "save-as")
+            self.assertIn("answer-next was refused", cm.exception.error)
+            # Not sent: the answers given before them still wait.
+            c.call("click", "property", "delete")
+            self.assertIn("dialog: Delete it? -> yes", c.last_messages)
+            c.call("snapshot", str(self.tmp / "elsewhere.slvs"))  # another file: sent
+        self.assertEqual([s[0] for s in self.journal("prot")], ["answer-next", "click"])
+        self.assertEqual(livef.read_text(encoding="utf-8"), "the user's own")
+        sb.sandbox_close("prot")
+
+    def test_an_apply_stopped_during_the_replay_isnt_applied_twice(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "+=1")
+            c.call("set", "c:2", "+=1")
+        seen = []
+        # Recorded as soon as batch-begin has succeeded, before any step.
+        live.on_request = lambda verb, args: seen.append(
+            (verb, (sb.load_sandbox("sb1").get("applying") or {}).get("numbers")))
+        real = sb._asked_till_free
+
+        def stopped_at_the_second(conn, step, *a, **kw):
+            if step == ["set", "c:2", "+=1"]:
+                raise KeyboardInterrupt
+            return real(conn, step, *a, **kw)
+        sb._asked_till_free = stopped_at_the_second
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                sb.sandbox_apply("sb1")
+        finally:
+            sb._asked_till_free = real
+            live.on_request = None
+        self.assertEqual(seen[0], ("batch-begin", None))
+        self.assertEqual(seen[1:3], [("fingerprint", [1, 2]), ("config", [1, 2])])
+        self.assertEqual(live.sketch["dims"]["c:1"], 11.0)  # the first went through
+        self.assertFalse(live.batching)  # ended, as the connection was
+        self.assertEqual(sb.load_sandbox("sb1")["applying"]["numbers"], [1, 2])
+        live.received.clear()
+        for force in (False, True):
+            with self.assertRaises(sb.SandboxError) as cm:
+                sb.sandbox_apply("sb1", force=force)
+            self.assertIn("may have been applied already", cm.exception.error)
+        self.assertEqual(live.received, [])
+        self.assertEqual(live.sketch["dims"]["c:1"], 11.0)  # not twice
+        self.assertIn("may have been applied already", sb.load_sandbox("sb1")["diverged"])
+
+    def test_applying_taken_away_when_what_was_done_is_said(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        # Refused before any step (the live sketch changed): nothing applied,
+        # and the next apply isn't taken for one that stopped.
+        live.sketch["dims"]["c:2"] = 6.0
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("sb1")
+        self.assertIn("has changed since", cm.exception.error)
+        rec = sb.load_sandbox("sb1")
+        self.assertNotIn("applying", rec)
+        self.assertNotIn("diverged", rec)
+        live.sketch["dims"]["c:2"] = 5.0
+        # A step that fails: the journal kept, and said so.
+        rec["journal"].append(["set", "c:9", "1"])
+        rec["numbers"].append(rec["next_number"])
+        sb._save_sandbox(rec)
+        with self.assertRaises(sb.ApplyError) as cm:
+            sb.sandbox_apply("sb1")
+        self.assertEqual(cm.exception.step, 2)
+        rec = sb.load_sandbox("sb1")
+        self.assertNotIn("applying", rec)
+        self.assertNotIn("diverged", rec)
+        self.assertEqual(len(rec["journal"]), 2)
+        # Undone by the user, it's applied once the step's taken out.
+        with sb.connect() as c:
+            c.call("undo")
+        rec["journal"].pop()
+        rec["numbers"].pop()
+        sb._save_sandbox(rec)
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"], out)
+        self.assertNotIn("applying", sb.load_sandbox("sb1"))
+
+    def test_batch_begin_and_home_wait_for_the_user(self):
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        seen: set = set()
+
+        def drag_a_while(verb, args):
+            # The user's dragging as batch-begin comes, and again as home does.
+            if verb in ("batch-begin", "home") and verb not in seen:
+                seen.add(verb)
+                live._dragging = True
+                threading.Timer(0.2, setattr, (live, "user_dragging", False)).start()
+        live.on_request = drag_a_while
+        try:
+            out = sb.sandbox_apply("sb1")
+        finally:
+            live.on_request = None
+        self.assertTrue(out["match"], out)
+        self.assertEqual(live.sketch["dims"]["c:1"], 20.0)
+        self.assertRegex(out["warnings"][0], r"^batch-begin was refused (\d+) time\(s\), as "
+                                             r"the user was dragging something, and done after")
+        self.assertRegex(out["warnings"][1], r"^home was refused (\d+) time\(s\)")
+        lines = [line for _, line in live.log]
+        self.assertGreaterEqual(lines.count("batch-begin"), 2)
+        self.assertGreaterEqual(lines.count("home"), 2)
+        self.assertFalse(live.batching)
+        self.assertEqual(len({serial for serial, _ in live.log}), 1)  # one connection
 
 
 class TestCtl(BridgeTestCase):
@@ -3504,8 +3797,9 @@ class TestCtl(BridgeTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(live.received[-2], ["answer-next", "no", "file", expected])
         self.assertTrue(Path(expected).exists())
-        self.assertEqual(err.splitlines(), ["dialog: Export STEP File -> %s" % expected,
-                                            "answer-next-not-taken: answer-next: not taken: no"])
+        self.assertEqual(err.splitlines(),
+                         ["choose-a-file: dialog: choose a file (Export STEP File) -> %s"
+                          % expected, "answer-next-not-taken: answer-next: not taken: no"])
         # Refused here: a bad answer, or with what isn't a request.
         sent = len(live.raw)
         for argv in (("--answer", "maybe", "ping"), ("--answer", "file:", "ping"),

@@ -42,7 +42,8 @@ IDLE_EXIT_MINUTES = 60
 # it does, when the server names one, else by its label and n, so that a click
 # sent by position replays as a click on the same link. `act` and `edit` (the
 # actions, done by name) are recorded as sent. `answer-next` is
-# recorded as sent (its file paths made absolute): it applies to the next
+# recorded as sent (its file paths made absolute), with `overwrite` after just
+# the files a dialog of the next request took (see journal_step): it applies to the next
 # request on the same connection only, and apply replays the whole journal
 # over one connection, so the two stay together as long as they're adjacent in
 # the journal (SandboxConnection keeps them so).
@@ -91,7 +92,10 @@ UNDO_HISTORY = 100
 # `state`'s "pending" while a line or curve is being drawn, its last point
 # following the mouse: GraphicsWindow::Pending's DRAGGING_NEW_POINT (3),
 # _LINE_POINT (4), _CUBIC_POINT (5), _ARC_POINT (6) and _RADIUS (10), in
-# src/ui.h. Esc takes it away, undoing the step it was begun with.
+# src/ui.h. Esc takes it away, undoing the step it was begun with. Apply
+# refuses a sandbox left so, any of them: replayed, its journal would leave
+# the live one drawing as the batch ends. (What the server's batch-end refuses,
+# "a line or curve is being drawn", is its own to say: not taken from here.)
 DRAWING_PENDING = frozenset({3, 4, 5, 6, 10})
 
 
@@ -107,8 +111,10 @@ def is_drawing(st: Any) -> bool:
 
 
 # How long apply goes on asking, while the user is busy with the live
-# SolveSpace (dragging something, or, for batch-end, drawing a line), before
-# it gives up: asked again after BUSY_FIRST s, then twice as long each time,
+# SolveSpace (dragging something; or, for batch-end, as the server says it, "a
+# line or curve is being drawn"), before it gives up: batch-begin, the `home`
+# before the replay, each step and batch-end are each asked so. Asked again
+# after BUSY_FIRST s, then twice as long each time,
 # BUSY_MOST s at most. The connection is kept open meanwhile, its batch with it.
 BUSY_RETRY = 30.0
 BUSY_FIRST = 0.1
@@ -175,6 +181,48 @@ def sandbox_refusal(verb: str, args: Sequence[Any]) -> str | None:
         return ("%s refused in a sandbox: %s is left to the user; the SolveSpace they have "
                 "open refuses it, so it couldn't be applied"
                 % (" ".join([verb] + [format_arg(a) for a in args]), cmd))
+    return None
+
+
+def same_file(a: str, b: str) -> bool:
+    """Whether two paths name the same file: by os.path.samefile where both
+    are there, else by their absolute paths, in the case the system keeps."""
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        pass
+    try:
+        return (os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)))
+    except (TypeError, ValueError):
+        return False
+
+
+def written_paths(verb: str, args: Sequence[Any]) -> list[str]:
+    """The paths a request may have the server write (its arguments made
+    absolute first, by absolute_paths): `snapshot`'s and `screenshot`'s; an
+    `act`'s that are paths (an export's); each `file <path>` of `answer-next`
+    (a dialog it's for may be a save's)."""
+    if verb in ("snapshot", "screenshot"):
+        return [format_arg(args[0])] if args else []
+    if verb == "act" and args:
+        at = _ACT_PATH_ARGS.get(format_arg(args[0]))
+        return [format_arg(args[i]) for i in range(1, len(args))
+                if format_arg(args[i]) and (i == at or looks_like_path(format_arg(args[i])))]
+    if verb == "answer-next":
+        return _answer_files(["answer-next"] + [format_arg(a) for a in args])
+    return []
+
+
+def live_file_refusal(verb: str, args: Sequence[Any], live_file: str | None) -> str | None:
+    """Why a request isn't sent to a sandbox copied from `live_file`: it
+    names that file, the user's own, as one to write (see written_paths)."""
+    if not live_file:
+        return None
+    for p in written_paths(verb, args):
+        if same_file(p, live_file):
+            return ("%s refused in a sandbox: %s is the file of the sketch the user has open, "
+                    "which a sandbox never writes; not sent" % (verb, p))
     return None
 
 
@@ -841,7 +889,12 @@ class SandboxConnection(Connection):
     undo or redo: an undo back past where the journal began (the undo depth at
     or below the "floor" recorded then) would undo what's been applied
     already, or nothing; a redo with no redo made since, nothing. A no-op
-    undo or redo is so never journaled.
+    undo or redo is so never journaled. And whatever would have the sandbox
+    write the user's own file, the live one's (`live_file`, as the record
+    has it): a snapshot or screenshot to it, an act export to it, an
+    answer-next with it as a file (see live_file_refusal). A serve that takes
+    `--protect` refuses those itself; one that doesn't (an older one) has only
+    this.
 
     An `answer-next` is for the next request on the same connection only, and
     apply replays the journal over one connection; so it's kept in the journal
@@ -855,12 +908,14 @@ class SandboxConnection(Connection):
     """
 
     sandbox_name: str = ""
+    live_file: str = ""  # the file of the sketch the sandbox was copied from
 
     def __init__(self, *a: Any, **kw: Any):
         # Before connecting: close() looks at them, if the hello fails.
         self.conn_id = "%d-%s" % (os.getpid(), secrets.token_hex(6))
         self._answering = False  # this connection's answer-next waits for its request
         self._answer_state: dict | None = None  # the state just before it
+        self._answer_step: list[str] | None = None  # it, as it was journaled
         super().__init__(*a, **kw)
 
     def close(self) -> None:
@@ -876,6 +931,9 @@ class SandboxConnection(Connection):
         refusal = sandbox_refusal(verb, args)
         if refusal:
             raise SandboxError(refusal + "; not sent")
+        refusal = live_file_refusal(verb, args, self.live_file)
+        if refusal:
+            raise SandboxError(refusal)
         recorded = is_journaled(verb, args)
         kind = undo_kind(verb, args)
         # Whatever this request is, it takes this connection's answers, or
@@ -925,23 +983,33 @@ class SandboxConnection(Connection):
                                    % (verb, type(e).__name__))
             raise
         if recorded:
-            self._record_done(journal_step(verb, args, result), waiting)
+            step = journal_step(verb, args, result)
+            answer_step = None
+            if waiting and self._answer_step is not None:
+                # Its answer-next, as it's to be replayed: `overwrite` after
+                # each file a dialog of this request took, and no other.
+                answer_step = answer_step_taken(
+                    self._answer_step,
+                    dialog_files_taken(self._answer_step, self.last_messages, self.last_codes))
+            self._record_done(step, waiting, answer_step)
             if verb == "answer-next":
                 self._answering, self._answer_state = True, before
+                self._answer_step = step
             elif before is not None and kind != "undo":
                 self._follow_full_history(before)
         elif waiting:
             _drop_answer(name, self.conn_id)
         return result
 
-    def _record_done(self, step: list[str], waiting: bool) -> None:
+    def _record_done(self, step: list[str], waiting: bool,
+                     answer_step: list[str] | None = None) -> None:
         """_record a step that's been done in the sandbox; if it can't be (the
         lock held too long, the disk, an interrupt), the sandbox is marked
         diverged without the lock (see _mark_diverged_now), as it's been
         changed by what its journal doesn't have; and raised, a SandboxError
         saying so for what isn't an interrupt."""
         try:
-            _record(self.sandbox_name, step, self.conn_id, waiting)
+            _record(self.sandbox_name, step, self.conn_id, waiting, answer_step)
         except BaseException as e:
             why = ("%s was done in the sandbox, but couldn't be recorded in its journal (%s)"
                    % (step[0], e if isinstance(e, Exception) else type(e).__name__))
@@ -1038,11 +1106,15 @@ def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
     replays as a click on the same link even where the window's layout differs.
 
     What writes a file is recorded told it may write over what's there: the
-    sandbox's run wrote it, so it's there when the live one does it again.
+    sandbox's run wrote it, so it's there when the live one does it again:
     `act export-trajectory g:<n> <path>` and `act export-trajectory-as g:<n>
-    <format> <path>` with `overwrite` after them, and each `file <path>` of
-    `answer-next` (for a save's dialog; an open's takes no notice of it) with
-    `overwrite` after it.
+    <format> <path>` with `overwrite` after them. An `answer-next` is recorded
+    as sent but with no `overwrite` after any `file <path>`: whether a dialog
+    took the file isn't known till the request after it is answered, and then
+    the journal's answer-next is rewritten (answer_step_taken) with
+    `overwrite` after each file a dialog took, and only those. A save's dialog
+    that refused one (cancelled, as `-> cancel: won't write over ...`) wrote
+    nothing in the sandbox, and mustn't be told on the live one that it may.
     """
     step = [verb] + [format_arg(a) for a in args]
     if verb == "act" and len(step) > 1 and step[1] in _ACT_PATH_ARGS:
@@ -1050,18 +1122,7 @@ def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
             step.append("overwrite")
         return step
     if verb == "answer-next":
-        out, i = ["answer-next"], 1
-        while i < len(step):
-            out.append(step[i])
-            if step[i] == "file" and i + 1 < len(step):
-                out.append(step[i + 1])
-                i += 2
-                if i < len(step) and step[i] == "overwrite":
-                    i += 1
-                out.append("overwrite")
-            else:
-                i += 1
-        return out
+        return answer_step_taken(step, ())
     if verb == "click" and args and isinstance(result, dict):
         clicked = result.get("clicked")
         if isinstance(clicked, dict):
@@ -1072,6 +1133,86 @@ def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
                 return ["click", format_arg(args[0]), str(clicked["text"]),
                         str(clicked.get("n") or 1)]
     return step
+
+
+def _answer_files(step: Sequence[str]) -> list[str]:
+    """The paths of an answer-next's `file <path>` answers, in order."""
+    out, i = [], 1
+    while i < len(step):
+        if step[i] == "file" and i + 1 < len(step):
+            out.append(step[i + 1])
+            i += 3 if step[i + 2:i + 3] == ["overwrite"] else 2
+        else:
+            i += 1
+    return out
+
+
+def answer_step_taken(step: Sequence[str], taken: Iterable[int]) -> list[str]:
+    """An answer-next step as it's journaled: as sent, but with `overwrite`
+    after the `file <path>` answers whose index (counting the file answers
+    from 0) is in `taken`, and after no others."""
+    taken = set(taken)
+    out, i, k = ["answer-next"], 1, 0
+    while i < len(step):
+        if step[i] == "file" and i + 1 < len(step):
+            out += ["file", step[i + 1]] + (["overwrite"] if k in taken else [])
+            i += 3 if step[i + 2:i + 3] == ["overwrite"] else 2
+            k += 1
+        else:
+            out.append(step[i])
+            i += 1
+    return out
+
+
+# What the server says of a file dialog a tool's request raised (src/platform/
+# gui.cpp, FileDialogForTool::RunModal), coded "choose-a-file": `dialog: choose
+# a file [(<title>)] -> <path>` for one that took a file; `... -> cancel:
+# <why>` for a save's that took one and refused it (as one that's there,
+# without overwrite), and so wrote nothing; `... -> cancel` for one left with
+# no file answer.
+CHOOSE_FILE_CODE = "choose-a-file"
+_CHOOSE_FILE_TEXT = "dialog: choose a file"
+
+
+def _same_path_text(a: str, b: str) -> bool:
+    try:
+        return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+    except (TypeError, ValueError):
+        return False
+
+
+def _says_chosen(message: str, path: str) -> bool:
+    """Whether a file dialog's message says it took `path`: what follows one
+    of its ` -> ` is that path (the title, or the path, may hold ` -> ` too)."""
+    i = message.find(" -> ")
+    while i != -1:
+        if _same_path_text(message[i + 4:], path):
+            return True
+        i = message.find(" -> ", i + 1)
+    return False
+
+
+def dialog_files_taken(step: Sequence[str], messages: Sequence[str],
+                       codes: Sequence[str | None] = ()) -> list[int]:
+    """Which of an answer-next's file answers (by index, from 0) a file
+    dialog took, by what the request after it said. File dialogs take the file
+    answers in order, the first left each; so each `choose a file` message is
+    of the next one: taken (`-> <path>`), refused (`-> cancel: <why>`, used up),
+    or none left for it (`-> cancel`)."""
+    files = _answer_files(step)
+    codes = aligned_codes(codes, len(messages))
+    taken, k = [], 0
+    for m, c in zip(messages, codes):
+        if k >= len(files):
+            break
+        if c != CHOOSE_FILE_CODE and not m.startswith(_CHOOSE_FILE_TEXT):
+            continue
+        if _says_chosen(m, files[k]):
+            taken.append(k)
+            k += 1
+        elif " -> cancel: " in m:
+            k += 1  # taken from the answers, and refused: nothing written
+    return taken
 
 
 def parse_target(target: str | None) -> tuple[str, Any]:
@@ -1413,10 +1554,15 @@ _INTERLEAVED = ("another tool's changes were recorded between an answer-next and
                 "request it was for, so the two can't be replayed together")
 
 
-def _record(name: str, step: list[str], conn_id: str, waiting: bool) -> None:
+def _record(name: str, step: list[str], conn_id: str, waiting: bool,
+            answer_step: list[str] | None = None) -> None:
     """Add a step that succeeded, sent on the connection `conn_id`, to the
     journal, numbered (see load_sandbox); `waiting`: that connection's
     answer-next was the request just before it, whose answers it took.
+    `answer_step`, given with `waiting`, is that answer-next as it's to be
+    replayed, now that what its answers did is known (`overwrite` after the
+    files a dialog took): it replaces the journal's, last and still this
+    connection's.
 
     It goes last; but before another connection's answer-next that's last,
     waiting for that connection's next request, which on replay would
@@ -1449,6 +1595,8 @@ def _record(name: str, step: list[str], conn_id: str, waiting: bool) -> None:
             if trailing and owner is None:
                 j.pop()
                 nums.pop()
+            elif waiting and trailing and answer_step is not None:
+                j[-1] = list(answer_step)  # this connection's, which this step took
             j.append(step)
             nums.append(number)
         if is_answer:
@@ -1498,13 +1646,17 @@ def _mark_diverged(name: str, why: str) -> None:
         _mark_diverged_now(name, why)
 
 
-def _send_home(conn: Connection) -> str | None:
+def _send_home(conn: Connection, tries: dict | None = None) -> str | None:
     """Send `home`; None if done, or a warning if the server is too old to know it.
 
-    Any other failure is raised.
+    With `tries`, asked again while the user's dragging something (as
+    _asked_till_free, which fills it in). Any other failure is raised.
     """
     try:
-        conn.call("home")
+        if tries is None:
+            conn.call("home")
+        else:
+            _asked_till_free(conn, ["home"], False, tries)
     except BridgeError as e:
         if "no verb" in e.error.lower():
             return ("this SolveSpace doesn't know `home` (an older one?), so it wasn't put "
@@ -1534,6 +1686,8 @@ def _connect_sandbox(name: str, timeout: float = DEFAULT_TIMEOUT,
     cls = SandboxConnection if journal else Connection
     conn = cls(rec["port"], rec["token"], timeout=timeout)
     conn.sandbox_name = name
+    if isinstance(conn, SandboxConnection):
+        conn.live_file = rec.get("live_file") or ""
     conn.instance = {"pid": rec.get("pid"), "port": rec.get("port"), "headless": True,
                      "file": rec.get("file"), "sandbox": name}
     return conn
@@ -1623,12 +1777,21 @@ def _wait_for_discovery(proc: Any, wait: float, log_path: Path,
         time.sleep(0.2)
 
 
+class _UnknownOption(Exception):
+    """serve stopped at once, saying it doesn't know this option."""
+
+    def __init__(self, option: str):
+        super().__init__(option)
+        self.option = option
+
+
 def _start_serve(argv: list[str], wait: float, log_path: Path,
-                 unknown_option: str | None = None) -> tuple[Any, Any]:
+                 optional: Sequence[str] = ()) -> tuple[Any, Any]:
     """(process, discovery info) of a serve started and listening.
 
-    If it stops at once saying `unknown_option` is unrecognized (an older
-    solvespace-cli), (None, None), so the caller can start it without.
+    If it stops at once saying one of `optional` is unrecognized (an older
+    solvespace-cli), _UnknownOption for it, so the caller can start it
+    without.
     """
     try:
         start = log_path.stat().st_size
@@ -1642,15 +1805,19 @@ def _start_serve(argv: list[str], wait: float, log_path: Path,
     try:
         return proc, _wait_for_discovery(proc, wait, log_path, not_before=spawned_at)
     except SandboxError:
-        if unknown_option and proc.poll() is not None:
+        if optional and proc.poll() is not None:
             try:
                 with open(log_path, "rb") as f:
                     f.seek(start)
                     said = f.read().decode("utf-8", "replace").lower()
             except OSError:
                 said = ""
-            if unknown_option in said and ("unrecognized" in said or "unknown" in said):
-                return None, None
+            if "unrecognized" in said or "unknown" in said:
+                # As it names it ('--size'), else anywhere in what it said.
+                for form in ("'%s'", "%s"):
+                    for option in optional:
+                        if form % option.lower() in said:
+                            raise _UnknownOption(option) from None
         raise
 
 
@@ -1826,7 +1993,12 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
 
     The sandbox is given the live one's settings (`config`, each sent with
     `config set`, not journaled), its window's size and its view, and is sent
-    `home`; where any of that can't be done, it's said in "warnings".
+    `home`; where any of that can't be done, it's said in "warnings". Its
+    serve is told never to write the live one's file (`--protect <file>`); a
+    solvespace-cli that doesn't know `--protect` is started without it, with a
+    warning, and then only SandboxConnection's refusals (live_file_refusal)
+    keep the sandbox off that file. The record keeps it as "live_file", and
+    whether the serve took it as "protected".
     """
     name = sandbox_name(name)
     d = _sandbox_dir(name)
@@ -1901,21 +2073,38 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
     argv = prefix + ["serve", str(copy), "--port", "0", "--idle-exit", str(IDLE_EXIT_MINUTES)]
     size = _view_size(view)
     log_path = d / "serve.log"
-    proc, info = None, None
-    if size:
-        proc, info = _start_serve(argv + ["--size", size], wait, log_path,
-                                  unknown_option="--size")
-        if proc is None:
-            size = None
-            warnings.append("this solvespace-cli doesn't know `serve --size` (an older "
-                            "one?), so the sandbox's window is the default size, not the "
-                            "live one's; the mouse's points may pick differently in it")
-    if proc is None:
-        proc, info = _start_serve(argv, wait, log_path)
+    # The user's own file, which the sandbox is never to write, even told to
+    # overwrite (`--protect`): its copy doesn't link it, so the serve's own
+    # check (never the sketch, nor what it links or shows) doesn't cover it.
+    # What the live sketch links or shows, the copy links or shows too, and so
+    # is the serve's to refuse already.
+    protect = [live_file] if live_file else []
+    while True:
+        extra = [w for p in protect for w in ("--protect", p)]
+        extra += ["--size", size] if size else []
+        try:
+            proc, info = _start_serve(argv + extra, wait, log_path,
+                                      optional=(["--size"] if size else []) +
+                                               (["--protect"] if protect else []))
+            break
+        except _UnknownOption as u:
+            if u.option == "--size":
+                size = None
+                warnings.append("this solvespace-cli doesn't know `serve --size` (an older "
+                                "one?), so the sandbox's window is the default size, not the "
+                                "live one's; the mouse's points may pick differently in it")
+            else:
+                warnings.append("this solvespace-cli doesn't know `serve --protect` (an older "
+                                "one?), so the sandbox's serve doesn't itself refuse to write "
+                                "over the live file, %s; this tool refuses, before sending "
+                                "them, a snapshot, screenshot, export or file answer naming it"
+                                % live_file)
+                protect = []
 
     rec = {"name": name, "pid": proc.pid, "started": getattr(proc, "started", None),
            "port": info["port"], "token": info["token"],
            "base_hash": base_hash, "live_pid": live_pid, "file": str(copy),
+           "live_file": live_file or None, "protected": bool(protect),
            "size": size, "journal": [], "numbers": [], "next_number": 1,
            "floor": {"undo": 0, "redo": 0}}
     with journal_lock(name):  # a tool may be at it already, by the discovery file
@@ -2013,51 +2202,71 @@ def _asked_till_free(conn: Connection, step: Sequence[str], drawing_too: bool, t
                 conn.call(answers[0], *answers[1:])
 
 
-# How long an apply may take from ending its batch to recording that it has:
-# batch-end asked for BUSY_RETRY s, then the live one and the sandbox looked
-# at. One that's said so longer ago than this has stopped, whatever its pid.
+# How long an apply that's said it's applying (see _mark_applying) may go
+# without saying so again, before it's taken to have stopped, whatever its
+# pid: it says so again as it goes, every APPLYING_REFRESH s at most, between
+# steps and before batch-end, each of which may be asked for BUSY_RETRY s
+# and answered within the connection's timeout. ("longest" in what it
+# records, for one whose timeout is longer.)
 APPLYING_LONGEST = 300.0
+APPLYING_REFRESH = 10.0
 
 
 def _applying_refusal(name: str, rec: dict) -> str | None:
-    """Why a sandbox isn't applied as an apply of it is, or was, ending: one
-    that recorded it was about to end its batch on the live SolveSpace, and
-    hasn't recorded since that it did (as it does with the steps it replayed
-    taken out of the journal). If that apply is still going, in a process
-    that's running, it's to be waited for; if not, it stopped between the
-    two, and its steps may have been applied: the sandbox is marked diverged,
-    so that they aren't applied twice."""
+    """Why a sandbox isn't applied as an apply of it is, or was, going on:
+    one began its batch on the live SolveSpace, and hasn't recorded since
+    what it did (as it does with the steps it replayed taken out of the
+    journal, or with the journal kept as it failed, or refused before a step
+    was sent). If that apply is still going, in a process that's running,
+    it's to be waited for; if not, it stopped between the two, and its steps
+    may have been applied: the sandbox is marked diverged, so that they
+    aren't applied twice."""
     a = rec.get("applying")
     if not isinstance(a, dict):
         return None
     n = len(a.get("numbers") or [])
     at = a.get("at")
-    recent = _num(at) and time.time() - at < APPLYING_LONGEST
+    longest = a.get("longest") if _num(a.get("longest")) else APPLYING_LONGEST
+    recent = _num(at) and time.time() - at < longest
     if a.get("pid") != os.getpid() and recent and process_is(a.get("pid"), a.get("started")):
-        return ("another apply of sandbox %r (pid %s) is ending its batch on the live "
-                "SolveSpace now; nothing was applied: apply again once it's done"
-                % (name, a.get("pid")))
-    why = ("an apply (pid %s) ended, or was ending, its batch on the live SolveSpace with "
-           "%d step(s) replayed, and stopped before it recorded that it had: they may have "
-           "been applied already" % (a.get("pid"), n))
+        return ("another apply of sandbox %r (pid %s) is applying it to the live SolveSpace "
+                "now; nothing was applied: apply again once it's done" % (name, a.get("pid")))
+    why = ("an apply (pid %s) began its batch on the live SolveSpace, to replay %d step(s), "
+           "and stopped before it recorded what it had done: they may have been applied "
+           "already" % (a.get("pid"), n))
     _mark_diverged(name, why)
     return why
 
 
-def _mark_applying(name: str, numbers: list[int]) -> str | None:
-    """Recorded before the live batch is ended: an apply's ending it, with
-    these steps (see _applying_refusal). None, or a warning if it couldn't be."""
+def _mark_applying(name: str, mark: dict) -> str | None:
+    """Recorded as soon as the live batch has begun, and again as the apply
+    goes on (its "at" now): an apply's replaying the steps `mark` names (see
+    _applying_refusal). None, or a warning if it couldn't be."""
+    mark["at"] = round(time.time(), 3)
     try:
         with journal_lock(name):
             rec = load_sandbox(name)
-            rec["applying"] = {"numbers": list(numbers), "pid": os.getpid(),
-                               "started": process_start_time(os.getpid()),
-                               "at": round(time.time(), 3)}
+            rec["applying"] = dict(mark)
             _save_sandbox(rec)
     except (SandboxError, OSError) as e:
-        return ("couldn't record that the batch was being ended (%s); were this apply to stop "
-                "before it's done, a later one couldn't tell its steps were applied" % e)
+        return ("couldn't record that the sandbox was being applied (%s); were this apply to "
+                "stop before it's done, a later one couldn't tell its steps were applied" % e)
     return None
+
+
+def _clear_applying(name: str, mark: dict) -> None:
+    """The apply that recorded `mark` has said what it did (refused before
+    any step, or failed with the journal kept): "applying" taken away, if
+    it's still that one's."""
+    try:
+        with journal_lock(name):
+            rec = load_sandbox(name)
+            a = rec.get("applying")
+            if isinstance(a, dict) and a.get("id") == mark.get("id"):
+                rec.pop("applying")
+                _save_sandbox(rec)
+    except (SandboxError, OSError):
+        pass  # left: the next apply takes the sandbox for diverged, never applies twice
 
 
 def sandbox_apply(name: str, force: bool = False, live: Any = None,
@@ -2088,11 +2297,20 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     without `config` (an older one) has its settings left uncompared, with a
     warning.
 
-    A step, or batch-end, refused because the user is dragging something
-    (batch-end: or drawing a line) is asked again, for up to BUSY_RETRY s, the
+    batch-begin, the `home` before the replay, a step, or batch-end, refused
+    because the user is dragging something (batch-end: or as "a line or curve
+    is being drawn") is asked again, for up to BUSY_RETRY s each, the
     connection kept open; said in "warnings". batch-end refused still is left
     to the server: the batch ends as the connection does, once the user's
     done.
+
+    As soon as its batch has begun, the apply records that it's applying
+    ("applying" in sandbox.json, said again as it goes on), and takes it away
+    as it records what it did: the steps it replayed taken out of the
+    journal; or the journal kept, as it was refused before a step was sent,
+    or a step failed. An apply that finds one left by an apply that has
+    stopped (an interrupt during the replay, say) marks the sandbox diverged
+    rather than apply it twice; one by an apply still going is refused.
 
     Raises ApplyError at the first step that fails there. Afterwards the
     sandbox is sent `home` too (not recorded), so that what's recorded next
@@ -2113,7 +2331,7 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
             "what was recorded)." % (name, rec["diverged"], name))
     why = _applying_refusal(name, rec)
     if why:
-        if "is ending its batch" in why:
+        if "is applying it to the live SolveSpace now" in why:
             raise SandboxError(why)
         raise SandboxError(
             "sandbox %r can't be applied: %s; nothing was applied. `sandbox reset %s` copies "
@@ -2127,8 +2345,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     if journal and is_drawing(box_state):
         raise SandboxError(
             "sandbox %r has a line or curve being drawn (pending %s), its journal ending in the "
-            "middle of it: replayed, the live SolveSpace would be left drawing it, and its batch "
-            "couldn't end. Finish it in the sandbox first: `key esc` takes it away, a right-press "
+            "middle of it: replayed, the live SolveSpace would be left drawing it as the batch "
+            "ends. Finish it in the sandbox first: `key esc` takes it away, a right-press "
             "(`context-menu <x> <y> <z>`) ends it where it is, and either is recorded. Nothing "
             "was applied." % (name, box_state.get("pending")))
     start_settings = rec.get("config") if isinstance(rec.get("config"), dict) else box_settings
@@ -2155,6 +2373,28 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     new_hash = None
     live_after = None
     live_note = None
+    # What's recorded in sandbox.json, as soon as the live batch has begun,
+    # while this apply goes on: so that one stopped meanwhile (by an
+    # interrupt, say) is caught by the next apply, not applied twice.
+    mark: dict = {"id": secrets.token_hex(6), "numbers": list(numbers), "pid": os.getpid(),
+                  "started": process_start_time(os.getpid()),
+                  "longest": max(APPLYING_LONGEST, 3.0 * (BUSY_RETRY + 2.0 * timeout))}
+    marked = False
+    marked_at = 0.0
+    steps_sent = False
+
+    def still_applying() -> None:
+        # Said again as it goes on, so that it isn't taken to have stopped.
+        nonlocal marked_at
+        if marked and time.monotonic() - marked_at > APPLYING_REFRESH:
+            marked_at = time.monotonic()
+            _mark_applying(name, mark)
+
+    def busy_said(what: str, tries: dict) -> None:
+        if tries.get("refused"):
+            warnings.append("%s was refused %d time(s), as the user was dragging something, "
+                            "and done after %.1f s" % (what, tries["refused"],
+                                                       tries.get("waited", 0.0)))
 
     def end_batch() -> None:
         # Answered {"folded": <steps>}, or "done" by an older server; its
@@ -2164,6 +2404,7 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         nonlocal folded, end_messages
         tries: dict = {}
         try:
+            still_applying()
             end = _asked_till_free(conn, ["batch-end"], True, tries)
             if isinstance(end, dict) and _num(end.get("folded")):
                 folded = int(end["folded"])
@@ -2199,15 +2440,22 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                 # after it, so that each finds the answers it was given; and
                 # begun first, so that what's compared is what's replayed onto.
                 # (Were the connection lost, the server would end the batch,
-                # folded, itself.)
+                # folded, itself.) Asked again while the user's dragging.
+                tries: dict = {}
                 try:
-                    conn.call("batch-begin")
+                    _asked_till_free(conn, ["batch-begin"], False, tries)
                 except BridgeError as e:
                     raise SandboxError("couldn't begin a batch on the live SolveSpace (%s); "
                                        "nothing was applied" % e.error,
                                        e.messages, code=e.code, codes=e.codes) from e
                 begun = True
                 heard()
+                busy_said("batch-begin", tries)
+                w = _mark_applying(name, mark)
+                if w:
+                    warnings.append(w)
+                else:
+                    marked, marked_at = True, time.monotonic()
             live_hash = conn.call("fingerprint")["hash"]
             changed = live_hash != rec.get("base_hash")
             live_settings = read_config(conn)
@@ -2236,19 +2484,23 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
             if journal:
                 # As the sandbox was when it was made: nothing selected,
                 # nothing pending, the windows at their first screens.
+                tries = {}
                 try:
-                    w = _send_home(conn)
+                    w = _send_home(conn, tries)
                 except BridgeError as e:
                     raise SandboxError("couldn't put the live SolveSpace at its home screen "
                                        "before applying (%s); nothing was applied" % e.error,
                                        e.messages, code=e.code, codes=e.codes) from e
                 heard()
+                busy_said("home", tries)
                 if w:
                     warnings.append(w)
                 for i, step in enumerate(journal, 1):
-                    tries: dict = {}
+                    tries = {}
                     before = journal[i - 2] if i > 1 and journal[i - 2][:1] == ["answer-next"] \
                         else None
+                    still_applying()
+                    steps_sent = True
                     try:
                         _asked_till_free(conn, step, False, tries, before)
                     except BridgeError as e:
@@ -2256,15 +2508,12 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                         break
                     heard()
                     applied += 1
-                    if tries.get("refused"):
-                        warnings.append("step %d (%s) was refused %d time(s), as the user was "
-                                        "dragging something, and done after %.1f s"
-                                        % (i, " ".join(quote_arg(a) for a in step),
-                                           tries["refused"], tries.get("waited", 0.0)))
+                    busy_said("step %d (%s)" % (i, " ".join(quote_arg(a) for a in step)),
+                              tries)
                 if failure is None:
                     # Not drawing, as the sandbox wasn't: else the user is, or
-                    # the replay wasn't faithful; batch-end is refused till
-                    # it's finished, or taken away.
+                    # the replay wasn't faithful; batch-end, refused while "a
+                    # line or curve is being drawn", is asked again meanwhile.
                     try:
                         st = conn.call("state")
                     except ConnectionLost:
@@ -2275,11 +2524,9 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                         warnings.append(
                             "after the replay the live SolveSpace has a line or curve being "
                             "drawn (pending %s), which the sandbox hadn't: the user's, or the "
-                            "replay wasn't faithful; batch-end is refused while it is, and is "
-                            "asked again for up to %g s" % (st.get("pending"), BUSY_RETRY))
-                    w = _mark_applying(name, numbers)
-                    if w:
-                        warnings.append(w)
+                            "replay wasn't faithful; batch-end, if it's refused as a line or "
+                            "curve is being drawn, is asked again for up to %g s"
+                            % (st.get("pending"), BUSY_RETRY))
         finally:
             if begun:
                 end_batch()
@@ -2308,6 +2555,16 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
             live_after = read_config(conn)
         except BridgeError as e:
             live_note = "couldn't look at the live SolveSpace after applying (%s)" % e.error
+    except Exception as e:
+        # What it did is said: refused before a step was sent, or a step
+        # failed, the journal kept (and the live sketch changed, if any was
+        # applied, which the next apply's fingerprint sees). Not so for what
+        # stopped it otherwise once a step was sent (the connection lost
+        # after the replay, say), nor for an interrupt: left, so that the next
+        # apply takes it for diverged rather than applying it twice.
+        if marked and (not steps_sent or isinstance(e, ApplyError)):
+            _clear_applying(name, mark)
+        raise
     finally:
         if ours:
             conn.close()
