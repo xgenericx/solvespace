@@ -1068,8 +1068,20 @@ class FakeBridge:
             self.edit = self.edit_target = None
             return None, []
         if verb == "mouse":
-            action, nums = args[0], [float(v) for v in args[1:7] if v not in ("steps", "shift", "ctrl")]
-            pos = nums[3:6] if action == "drag" else nums[0:3]
+            # The points, after a constraint's handle or a radius, if it
+            # takes one; up to what's held, and the wheel's clicks after one.
+            action = args[0]
+            rest = args[2:] if action in ("drag-label", "brush") else args[1:]
+            nums = []
+            for v in rest:
+                if v in ("steps", "shift", "ctrl"):
+                    break
+                nums.append(float(v))
+            if action == "wheel":
+                nums = nums[0:3]
+            if len(nums) < 3 or len(nums) % 3:
+                raise FakeFail("mouse move|click|double-click <x> <y> <z>; ...")
+            pos = nums[-3:]
             if action == "click" and self.tool == "line":
                 self.chain.append(pos)
                 if len(self.chain) >= 2:
@@ -3745,6 +3757,8 @@ class TestCtl(BridgeTestCase):
         for argv, line in [
                 (("mouse", "drag", "-1", "0", "0", "2.50", "3", "0", "steps", "5", "shift"),
                  "mouse drag -1 0 0 2.50 3 0 steps 5 shift"),
+                (("mouse", "drag-label", "c:1", "2", "8", "0"), "mouse drag-label c:1 2 8 0"),
+                (("mouse", "wheel", "5", "5", "0", "-1"), "mouse wheel 5 5 0 -1"),
                 (("key", "ctrl+z"), "key ctrl+z"),
                 (("click", "property", "@1:9"), "click property @1:9"),
                 (("click", "property", "teach pose"), 'click property "teach pose"'),
@@ -4031,6 +4045,67 @@ class TestMcp(BridgeTestCase):
                            ("solvespace_textwindow", {"window": "other"})]:
             r = self.tool(name, **args)
             self.assertTrue(r.get("isError"), (name, args))
+        self.assertEqual(len(live.raw), sent)  # refused before anything was sent
+
+    def test_mouse_gestures(self):
+        live = self.fake()
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        schema = tools["solvespace_mouse"]["inputSchema"]
+        self.assertEqual(schema["properties"]["action"]["enum"],
+                         ["move", "click", "double_click", "drag", "wheel", "path",
+                          "select_box", "drag_label", "brush"])
+        self.assertEqual(schema["required"], ["action"])
+
+        def ok(line, /, **args):
+            r = self.tool("solvespace_mouse", **args)
+            self.assertFalse(r.get("isError", False), r)
+            self.assertEqual(live.raw[-1], line)
+            return json.loads(r["content"][0]["text"])
+
+        r = ok("mouse wheel 5 5 0 2", action="wheel", point=[5, 5, 0], clicks=2)
+        self.assertEqual(r["pos"], [5.0, 5.0, 0.0])
+        ok("mouse wheel 5 5 0 -1.5 shift ctrl", action="wheel", point=[5, 5, 0], clicks=-1.5,
+           shift=True, ctrl=True)
+        r = ok("mouse path 0 0 0 1 2 0 3 4 0 steps 6 shift", action="path",
+               points=[[0, 0, 0], [1, 2, 0], [3, 4, 0]], steps=6, shift=True)
+        self.assertEqual(r["pos"], [3.0, 4.0, 0.0])
+        ok("mouse path 0 0 0 1 2 0", action="path", points=[[0, 0, 0], [1, 2, 0]])
+        r = ok("mouse select-box -1 -1 0 11 6 0", action="select_box", point=[-1, -1, 0],
+               to=[11, 6, 0])
+        self.assertEqual(r["pos"], [11.0, 6.0, 0.0])
+        ok("mouse select-box -1 -1 0 11 6 0 steps 3 ctrl", action="select_box",
+           point=[-1, -1, 0], to=[11, 6, 0], steps=3, ctrl=True)
+        r = ok("mouse drag-label c:1 2.5 8 0", action="drag_label", constraint="c:1",
+               to=[2.5, 8, 0])
+        self.assertEqual(r["pos"], [2.5, 8.0, 0.0])
+        ok("mouse drag-label c:1f 2.5 8 0 steps 5", action="drag_label", constraint="c:1f",
+           to=[2.5, 8, 0], steps=5)
+        r = ok("mouse brush 0.5 1 1 0 4 1 0 steps 8 shift", action="brush", radius=0.5,
+               points=[[1, 1, 0], [4, 1, 0]], steps=8, shift=True)
+        self.assertEqual(r["pos"], [4.0, 1.0, 0.0])
+        ok("mouse brush 2 1 1 0", action="brush", radius=2, points=[[1, 1, 0]])
+
+        sent = len(live.raw)
+        for args in [{"action": "wheel", "point": [0, 0, 0]},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": 101},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": True},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": 1, "steps": 3},
+                     {"action": "path", "points": [[0, 0, 0]]},
+                     {"action": "path", "points": [[0, 0, 0], [1, 2]]},
+                     {"action": "path", "point": [0, 0, 0], "points": [[0, 0, 0], [1, 1, 0]]},
+                     {"action": "select_box", "point": [0, 0, 0]},
+                     {"action": "drag_label", "constraint": "e:1", "to": [0, 0, 0]},
+                     {"action": "drag_label", "to": [0, 0, 0]},
+                     {"action": "drag_label", "constraint": "c:1", "to": [0, 0, 0],
+                      "shift": True},
+                     {"action": "brush", "points": [[0, 0, 0]]},
+                     {"action": "brush", "radius": 0, "points": [[0, 0, 0]]},
+                     {"action": "brush", "radius": 1, "points": []},
+                     {"action": "brush", "radius": 1, "points": [[0, 0, 0]], "ctrl": True},
+                     {"action": "swipe", "point": [0, 0, 0]},
+                     {"action": "click"}]:
+            r = self.tool("solvespace_mouse", **args)
+            self.assertTrue(r.get("isError"), args)
         self.assertEqual(len(live.raw), sent)  # refused before anything was sent
 
     def test_new_tools(self):

@@ -121,38 +121,170 @@ std::string MouseResult(const Vector *p) {
         .Done();
 }
 
-bool VerbMouse(const Args &args, std::string *result, std::string *why) {
-    const char *usage = "mouse move|click|double-click <x> <y> <z>, or "
-                        "mouse drag <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>]; "
-                        "then shift or ctrl, if they're held";
-    Vector a, b;
-    if(args.empty() || !ParsePoint(args, 1, &a)) {
-        *why = usage;
-        return false;
-    }
-    const std::string &action = args[0];
-    bool drag = (action == "drag");
-    if(drag && !ParsePoint(args, 4, &b)) {
-        *why = usage;
-        return false;
-    }
-    bool shift = false, ctrl = false;
-    int steps = 20;
-    for(size_t i = drag ? 7 : 4; i < args.size(); i++) {
+namespace {
+
+const char *mouseUsage =
+    "mouse move|click|double-click <x> <y> <z>; "
+    "mouse drag|select-box <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>]; "
+    "mouse wheel <x> <y> <z> <clicks>; "
+    "mouse path <x1> <y1> <z1> <x2> <y2> <z2> [<x> <y> <z> ...] [steps <n>]; "
+    "mouse drag-label c:<constraint> <x> <y> <z> [steps <n>]; "
+    "mouse brush <radius> <x1> <y1> <z1> [<x> <y> <z> ...] [steps <n>]; "
+    "then shift or ctrl, if they're held";
+
+// What's held, and in how many steps, as given after the points: false if
+// there's anything else.
+bool Held(const Args &args, size_t from, bool takesSteps, bool *shift, bool *ctrl,
+          int *steps) {
+    for(size_t i = from; i < args.size(); i++) {
         if(args[i] == "shift") {
-            shift = true;
+            *shift = true;
         } else if(args[i] == "ctrl") {
-            ctrl = true;
-        } else if(drag && args[i] == "steps" && i + 1 < args.size()) {
-            steps = std::max(1, std::min(1000, atoi(args[++i].c_str())));
+            *ctrl = true;
+        } else if(takesSteps && args[i] == "steps" && i + 1 < args.size()) {
+            *steps = std::max(1, std::min(1000, atoi(args[++i].c_str())));
         } else {
-            *why = usage;
             return false;
         }
     }
+    return true;
+}
 
-    if(action != "move" && action != "click" && action != "double-click" && !drag) {
-        *why = usage;
+// As many points as are given from there, three numbers each, up to 1000;
+// and where what's after them begins.
+size_t Points(const Args &args, size_t i, std::vector<Vector> *points) {
+    Vector p;
+    while(points->size() < 1000 && ParsePoint(args, i, &p)) {
+        points->push_back(p);
+        i += 3;
+    }
+    return i;
+}
+
+// A number, finite, and all of what's given.
+bool NumberAt(const Args &args, size_t i, double *v) {
+    if(i >= args.size()) return false;
+    char *end;
+    *v = strtod(args[i].c_str(), &end);
+    return end != args[i].c_str() && *end == '\0' && std::isfinite(*v);
+}
+
+// Every point the mouse goes through, from the first, in so many steps from
+// each to the next.
+std::vector<Vector> Through(const std::vector<Vector> &points, int steps) {
+    std::vector<Vector> path = { points[0] };
+    for(size_t k = 1; k < points.size(); k++) {
+        for(int i = 1; i <= steps; i++) {
+            path.push_back(points[k - 1].Plus(
+                points[k].Minus(points[k - 1]).ScaledBy((double)i / steps)));
+        }
+    }
+    return path;
+}
+
+// The middle of them, as a box round them has it.
+Vector Middle(const std::vector<Vector> &points) {
+    Vector least = points[0], most = points[0];
+    for(const Vector &p : points) {
+        least = Vector::From(min(least.x, p.x), min(least.y, p.y), min(least.z, p.z));
+        most  = Vector::From(max(most.x, p.x), max(most.y, p.y), max(most.z, p.z));
+    }
+    return least.Plus(most).ScaledBy(0.5);
+}
+
+// Pressed at the first, moved through each of the rest in turn, and let go
+// at the last; with shift held all the while, or only as it's let go.
+void Stroke(const std::vector<Vector> &path, bool shift, bool ctrl, bool onlyLettingGo) {
+    bool held = shift && !onlyLettingGo;
+    Point2d at = SS.GW.ProjectPoint(path[0]);
+    MouseTo(path[0], false, held, ctrl);
+    SS.GW.MouseLeftDown(at.x, at.y, held, ctrl);
+    SS.Refresh();
+    // Each step done in full, however long it takes, as in the tests,
+    // rather than as much as the user's mouse would wait for.
+    int64_t prodBudget = SS.prodDrag.budget, pinBudget = SS.pinDrag.budget;
+    SS.prodDrag.budget = 0;
+    SS.pinDrag.budget  = 0;
+    for(size_t i = 1; i < path.size(); i++) {
+        MouseTo(path[i], true, held, ctrl);
+        SS.prodDrag.budget = 0;
+        SS.pinDrag.budget  = 0;
+    }
+    Point2d to = SS.GW.ProjectPoint(path.back());
+    SS.GW.MouseLeftUp(to.x, to.y, shift, ctrl);
+    SS.Refresh();
+    SS.prodDrag.budget = prodBudget;
+    SS.pinDrag.budget  = pinBudget;
+}
+
+// What's said of it, with more added.
+std::string With(std::string json, const char *key, const std::string &value) {
+    json.pop_back();
+    return json + ", " + Quote(key) + ": " + value + "}";
+}
+
+// Whether the push brush is waiting to push, or pushing.
+bool BrushPending() {
+    const GraphicsWindow &gw = SS.GW;
+    return gw.pushBrush.circle.v ||
+           (gw.pending.operation == GraphicsWindow::Pending::COMMAND &&
+            gw.pending.command == Command::PUSH_BRUSH);
+}
+
+// What a press where the mouse is would take for its own, as the window
+// decides as the mouse is dragged from there: a pin, an entity or a
+// constraint, which if it has a label is dragged by it, by its handle; or ""
+// for nothing, from which a drag draws a box.
+std::string PressTakes() {
+    GraphicsWindow &gw = SS.GW;
+    if(gw.hoveredPin > 0) return ssprintf("the active group's pin %d", gw.hoveredPin);
+    Entity *e = SK.entity.FindByIdNoOops(gw.ChooseFromHoverToDrag().entity);
+    if(e && e->type != Entity::Type::WORKPLANE) return ssprintf("e:%x", e->h.v);
+    if(gw.hover.constraint.v) return ssprintf("c:%x", gw.hover.constraint.v);
+    return "";
+}
+
+}
+
+bool VerbMouse(const Args &args, std::string *result, std::string *why) {
+    const std::string action = args.empty() ? "" : args[0];
+    std::vector<Vector> points;
+    bool shift = false, ctrl = false;
+    // How many steps a drag takes; a path or a brush, from each point to the
+    // next.
+    int steps = (action == "path" || action == "brush") ? 4 : 20;
+    double clicks = 0, radius = 0;
+    hConstraint label = {};
+    bool ok = false;
+    if(action == "move" || action == "click" || action == "double-click") {
+        size_t rest = Points(args, 1, &points);
+        ok = points.size() == 1 && Held(args, rest, false, &shift, &ctrl, &steps);
+    } else if(action == "drag" || action == "select-box") {
+        size_t rest = Points(args, 1, &points);
+        ok = points.size() == 2 && Held(args, rest, true, &shift, &ctrl, &steps);
+    } else if(action == "wheel") {
+        Vector p;
+        ok = ParsePoint(args, 1, &p) && NumberAt(args, 4, &clicks) && fabs(clicks) <= 100 &&
+             Held(args, 5, false, &shift, &ctrl, &steps);
+        points.push_back(p);
+    } else if(action == "path") {
+        size_t rest = Points(args, 1, &points);
+        ok = points.size() >= 2 && Held(args, rest, true, &shift, &ctrl, &steps);
+    } else if(action == "brush") {
+        size_t rest = Points(args, 2, &points);
+        ok = NumberAt(args, 1, &radius) && radius > 0 && !points.empty() &&
+             Held(args, rest, true, &shift, &ctrl, &steps) && !ctrl;
+    } else if(action == "drag-label") {
+        char kind;
+        uint32_t v;
+        if(args.size() > 1 && ParseHandle(args[1], &kind, &v) && kind == 'c') {
+            label.v = v;
+            size_t rest = Points(args, 2, &points);
+            ok = points.size() == 1 && Held(args, rest, true, &shift, &ctrl, &steps);
+        }
+    }
+    if(!ok) {
+        *why = mouseUsage;
         return false;
     }
     if(!SS.GW.window) {
@@ -160,6 +292,38 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     if(Minimized(why)) return false;
+
+    GraphicsWindow &gw = SS.GW;
+    Constraint *c = NULL;
+    if(label.v) {
+        // From where its label's drawn, as the view is.
+        c = SK.constraint.FindByIdNoOops(label);
+        if(!c) {
+            *why = ssprintf("there's no c:%x", label.v);
+            return false;
+        }
+        if(!c->HasLabel()) {
+            *why = ssprintf("c:%x has no label to drag", label.v);
+            return false;
+        }
+        points.insert(points.begin(), c->GetLabelPos(gw.GetCamera()));
+    }
+    if((action == "select-box" || action == "drag-label") &&
+       gw.pending.operation != GraphicsWindow::Pending::NONE) {
+        *why = ssprintf("the mouse is busy (pending %d), as with a tool from the menus, so a "
+                        "press would be its; key esc first", (int)gw.pending.operation);
+        return false;
+    }
+    if(action == "brush" && !BrushPending()) {
+        // Begun, as its command begins it; which says why not, if it can't.
+        gw.StartPushBrush();
+        if(!BrushPending()) {
+            *why = "the push brush pushes the moves between poses: in pose mode, with two "
+                   "poses or more, and none being edited";
+            return false;
+        }
+    }
+
     // Any edit box open closed first, as Esc would, rather than by the
     // press, which would do only that; not by a move, which only hovers.
     if(action != "move") CloseEditBoxes();
@@ -167,54 +331,89 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
     // it isn't, then for as long as this takes, the view's panned so that it
     // is, about the middle of the window. What's picked is as it would be,
     // since a pan moves nothing nearer or further on the screen.
-    std::vector<Vector> path = { a };
-    for(int i = 1; drag && i <= steps; i++) path.push_back(a.Plus(b.Minus(a).ScaledBy((double)i / steps)));
+    bool stroke = (action == "drag" || action == "select-box" || action == "path" ||
+                   action == "brush" || action == "drag-label");
+    std::vector<Vector> path = stroke ? Through(points, steps) : points;
     ViewKept view;
-    if(!view.Reach(path, drag ? a.Plus(b).ScaledBy(0.5) : a)) {
+    if(!view.Reach(path, stroke ? Middle(points) : points[0])) {
         *why = "the drag can't be shown in the window, however far it's zoomed out";
         return false;
     }
+    if(c) {
+        // Where it's drawn, as it's reached, which zooming out may change.
+        points[0] = c->GetLabelPos(gw.GetCamera());
+        path = Through(points, steps);
+    }
+    Vector a = points[0];
+    Point2d at = gw.ProjectPoint(a);
+    if(action == "select-box" || action == "drag-label") {
+        // What the press would take, from there, as it's hovered.
+        MouseTo(a, false, shift, ctrl);
+        std::string takes = PressTakes();
+        if(action == "select-box" && !takes.empty()) {
+            *why = "a drag from there would take " + takes + ", not draw a box; a box is "
+                   "begun over nothing";
+            return false;
+        }
+        if(action == "select-box" && at.DistanceTo(gw.ProjectPoint(points[1])) <= 10) {
+            *why = "a box is more than 10 pixels from corner to corner, on the screen, or it's "
+                   "a click";
+            return false;
+        }
+        if(action == "drag-label" &&
+           (gw.hover.constraint != label || takes != ssprintf("c:%x", label.v))) {
+            *why = ssprintf("a press where c:%x's label is drawn wouldn't drag it, but ",
+                            label.v) +
+                   (takes.empty() ? std::string("nothing, as it isn't where it's picked")
+                                  : takes);
+            return false;
+        }
+    }
 
-    Point2d at = SS.GW.ProjectPoint(a);
     if(action == "move") {
         MouseTo(a, false, shift, ctrl);
     } else if(action == "click") {
         MouseTo(a, false, shift, ctrl);
-        SS.GW.MouseLeftDown(at.x, at.y, shift, ctrl);
+        gw.MouseLeftDown(at.x, at.y, shift, ctrl);
         SS.Refresh();
-        SS.GW.MouseLeftUp(at.x, at.y, shift, ctrl);
+        gw.MouseLeftUp(at.x, at.y, shift, ctrl);
         SS.Refresh();
     } else if(action == "double-click") {
         // As the window has it: pressed and let go, then pressed again, as a
         // double click, and let go.
         MouseTo(a, false, shift, ctrl);
-        SS.GW.MouseLeftDown(at.x, at.y, shift, ctrl);
-        SS.GW.MouseLeftUp(at.x, at.y, shift, ctrl);
-        SS.GW.MouseLeftDoubleClick(at.x, at.y);
-        SS.GW.MouseLeftUp(at.x, at.y, shift, ctrl);
+        gw.MouseLeftDown(at.x, at.y, shift, ctrl);
+        gw.MouseLeftUp(at.x, at.y, shift, ctrl);
+        gw.MouseLeftDoubleClick(at.x, at.y);
+        gw.MouseLeftUp(at.x, at.y, shift, ctrl);
         SS.Refresh();
-    } else if(drag) {
+    } else if(action == "wheel") {
+        // So many clicks of the wheel there, as the window gives them, from
+        // its corner: zoomed about there, or with the push brush, sized.
         MouseTo(a, false, shift, ctrl);
-        SS.GW.MouseLeftDown(at.x, at.y, shift, ctrl);
+        double width, height;
+        gw.window->GetContentSize(&width, &height);
+        Platform::MouseEvent event = {};
+        event.type        = Platform::MouseEvent::Type::SCROLL_VERT;
+        event.x           = at.x + width / 2;
+        event.y           = height / 2 - at.y;
+        event.shiftDown   = shift;
+        event.controlDown = ctrl;
+        event.scrollDelta = clicks;
+        gw.MouseEvent(event);
         SS.Refresh();
-        // Each step done in full, however long it takes, as in the tests,
-        // rather than as much as the user's mouse would wait for.
-        int64_t prodBudget = SS.prodDrag.budget, pinBudget = SS.pinDrag.budget;
-        SS.prodDrag.budget = 0;
-        SS.pinDrag.budget  = 0;
-        for(int i = 1; i <= steps; i++) {
-            MouseTo(a.Plus(b.Minus(a).ScaledBy((double)i / steps)), true, shift, ctrl);
-            SS.prodDrag.budget = 0;
-            SS.pinDrag.budget  = 0;
-        }
-        Point2d to = SS.GW.ProjectPoint(b);
-        SS.GW.MouseLeftUp(to.x, to.y, shift, ctrl);
-        SS.Refresh();
-        SS.prodDrag.budget = prodBudget;
-        SS.pinDrag.budget  = pinBudget;
-        a = b;
+    } else {
+        if(action == "brush") gw.pushBrush.radius = radius;
+        // The push brush left as a post, with shift, as it's let go.
+        Stroke(path, shift, ctrl, /*onlyLettingGo=*/action == "brush");
     }
-    *result = MouseResult(&a);
+    *result = MouseResult(&points.back());
+    if(action == "wheel") *result = With(*result, "view", View());
+    if(action == "wheel" || action == "brush") {
+        *result = With(*result, "brush", BrushPending() ? Number(gw.pushBrush.radius)
+                                                       : std::string("null"));
+    }
+    if(c) *result = With(*result, "label", Point(c->GetLabelPos(gw.GetCamera())));
     return true;
 }
 

@@ -79,30 +79,77 @@ void TextWindow::ScreenChangeArcDimDefault(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenChangeShowFullFilePath(int link, uint32_t v) {
-    SS.showFullFilePath = !SS.showFullFilePath;
-    SS.UpdateWindowTitles();
+    Act::SetConfigOption(Act::ConfigOption::SHOW_FULL_FILE_PATH, !SS.showFullFilePath);
 }
 
 void TextWindow::ScreenChangeFixExportColors(int link, uint32_t v) {
-    SS.fixExportColors = !SS.fixExportColors;
+    Act::SetConfigOption(Act::ConfigOption::FIX_EXPORT_COLORS, !SS.fixExportColors);
 }
 
 void TextWindow::ScreenChangeExportBackgroundColor(int link, uint32_t v) {
-    SS.exportBackgroundColor = !SS.exportBackgroundColor;
+    Act::SetConfigOption(Act::ConfigOption::EXPORT_BACKGROUND_COLOR, !SS.exportBackgroundColor);
 }
 
 void TextWindow::ScreenChangeBackFaces(int link, uint32_t v) {
-    SS.drawBackFaces = !SS.drawBackFaces;
-    SS.GW.Invalidate(/*clearPersistent=*/true);
+    Act::SetConfigOption(Act::ConfigOption::BACK_FACES, !SS.drawBackFaces);
 }
 
 void TextWindow::ScreenChangeTurntableNav(int link, uint32_t v) {
-    SS.turntableNav = !SS.turntableNav;
-    if(SS.turntableNav) {
-        // If turntable nav is being turned on, align view so Z is vertical
-        SS.GW.AnimateOnto(Quaternion::From({-1, 0, 0}, {0, 0, 1}),
-                          SS.GW.offset);
+    Act::SetConfigOption(Act::ConfigOption::TURNTABLE_NAV, !SS.turntableNav);
+}
+
+bool Act::SetConfigOption(ConfigOption option, bool on, bool animate) {
+    switch(option) {
+        case ConfigOption::SHOW_FULL_FILE_PATH:
+            SS.showFullFilePath = on;
+            SS.UpdateWindowTitles();
+            break;
+        case ConfigOption::FIX_EXPORT_COLORS:
+            SS.fixExportColors = on;
+            break;
+        case ConfigOption::EXPORT_BACKGROUND_COLOR:
+            SS.exportBackgroundColor = on;
+            break;
+        case ConfigOption::BACK_FACES:
+            SS.drawBackFaces = on;
+            SS.GW.Invalidate(/*clearPersistent=*/true);
+            break;
+        case ConfigOption::SHOW_CONTOUR_AREAS:
+            SS.showContourAreas = on;
+            SS.GW.Invalidate();
+            break;
+        case ConfigOption::EXPORT_PWL_CURVES:
+            SS.exportPwlCurves = on;
+            SS.GW.Invalidate();
+            break;
+        case ConfigOption::CANVAS_SIZE_AUTO:
+            SS.exportCanvasSizeAuto = on;
+            SS.GW.Invalidate();
+            break;
+        case ConfigOption::EXPORT_SHADED_TRIANGLES:
+            SS.exportShadedTriangles = on;
+            SS.GW.Invalidate();
+            break;
+        case ConfigOption::TURNTABLE_NAV: {
+            bool was = SS.turntableNav;
+            SS.turntableNav = on;
+            if(on && !was) {
+                // Turned on, the view's aligned so that Z is vertical.
+                Quaternion q = Quaternion::From({-1, 0, 0}, {0, 0, 1});
+                if(animate && SS.GW.window) {
+                    SS.GW.AnimateOnto(q, SS.GW.offset);
+                } else {
+                    SS.GW.projRight = q.RotationU();
+                    SS.GW.projUp    = q.RotationV();
+                    SS.GW.NormalizeProjectionVectors();
+                    SS.GW.Invalidate();
+                }
+            }
+            break;
+        }
     }
+    SS.ScheduleShowTW();
+    return true;
 }
 
 void TextWindow::ScreenChangeCameraNav(int link, uint32_t v) {
@@ -115,8 +162,7 @@ void TextWindow::ScreenChangeImmediatelyEditDimension(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenChangeShowContourAreas(int link, uint32_t v) {
-    SS.showContourAreas = !SS.showContourAreas;
-    SS.GW.Invalidate();
+    Act::SetConfigOption(Act::ConfigOption::SHOW_CONTOUR_AREAS, !SS.showContourAreas);
 }
 
 void TextWindow::ScreenChangeCheckClosedContour(int link, uint32_t v) {
@@ -130,22 +176,15 @@ void TextWindow::ScreenChangeAutomaticLineConstraints(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenChangeShadedTriangles(int link, uint32_t v) {
-    SS.exportShadedTriangles = !SS.exportShadedTriangles;
-    SS.GW.Invalidate();
+    Act::SetConfigOption(Act::ConfigOption::EXPORT_SHADED_TRIANGLES, !SS.exportShadedTriangles);
 }
 
 void TextWindow::ScreenChangePwlCurves(int link, uint32_t v) {
-    SS.exportPwlCurves = !SS.exportPwlCurves;
-    SS.GW.Invalidate();
+    Act::SetConfigOption(Act::ConfigOption::EXPORT_PWL_CURVES, !SS.exportPwlCurves);
 }
 
 void TextWindow::ScreenChangeCanvasSizeAuto(int link, uint32_t v) {
-    if(link == 't') {
-        SS.exportCanvasSizeAuto = true;
-    } else {
-        SS.exportCanvasSizeAuto = false;
-    }
-    SS.GW.Invalidate();
+    Act::SetConfigOption(Act::ConfigOption::CANVAS_SIZE_AUTO, link == 't');
 }
 
 void TextWindow::ScreenChangeCanvasSize(int link, uint32_t v) {
