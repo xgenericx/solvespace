@@ -71,6 +71,7 @@ TEST_CASE(an_item_chosen_from_the_menu) {
     CHECK_FALSE(Platform::dialogsForTool.active);
 }
 
+namespace {
 // For as long as this lasts, a SolveSpace with no window, as solvespace-cli
 // serve is, its timers served.
 class Served {
@@ -87,6 +88,7 @@ public:
         SS.poseWalk.sliceSteps = 0;
     }
 };
+}
 
 TEST_CASE(what_is_scheduled_done_headless) {
     CHECK_LOAD("blend_demo.slvs");

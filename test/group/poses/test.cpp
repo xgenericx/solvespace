@@ -71,6 +71,7 @@ static bool Solved() {
     return G()->IsSolvedOkay();
 }
 
+namespace {
 // A planar arm, fully constrained: a fixed base line along x to the shoulder
 // at the origin, then two links, each with a length, and at each joint a
 // joint angle, measured from straight on.
@@ -79,6 +80,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     // Without the fixture's two lines, which are free, so that the arm is
@@ -2172,6 +2174,7 @@ TEST_CASE(peak_sets_how_long_a_move_speeds_up) {
     CHECK_FALSE(SS.PosePeakCanBeSet(hg, 2, arm.shoulderAngle));
 }
 
+namespace {
 // The property browser and the motion window lay out their rows only with a
 // canvas, which the headless build doesn't make; given one, they can be read,
 // and clicked. Afterwards, what showing and clicking them changed is put back.
@@ -2196,6 +2199,7 @@ public:
         SS.posePlay.speed = 0;
     }
 };
+}
 
 // A row of one, with anything but ASCII as '?'.
 static std::string RowText(TextGridWindow *w, int r) {

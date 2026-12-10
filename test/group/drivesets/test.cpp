@@ -80,6 +80,7 @@ static bool CloseTo(Vector a, Vector b) {
     return a.Minus(b).Magnitude() < 1e-6;
 }
 
+namespace {
 // A planar arm, fully constrained: a fixed base line along x to the shoulder
 // at the origin, then two links, each with a length, and at each joint a
 // joint angle, measured from straight on; and where its tip is, in x and y,
@@ -90,6 +91,7 @@ struct Arm {
     hConstraint shoulderAngle, elbowAngle, upperLength, lowerLength;
     hConstraint tipX, tipY;
 };
+}
 
 static Arm MakeArm(double shoulderDegrees, double elbowDegrees, double upper, double lower) {
     StubUndoMenus();
@@ -949,6 +951,7 @@ TEST_CASE(drive_sets_from_the_menu) {
     CHECK_TRUE(G()->MoveDriveSet(1) == 2);
 }
 
+namespace {
 // The property browser and the motion window lay out their rows only with a
 // canvas, which the headless build doesn't make; given one, they can be read,
 // and clicked. Afterwards, what showing and clicking them changed is put back.
@@ -968,6 +971,7 @@ public:
         SS.MW.scrollPos = 0;
     }
 };
+}
 
 // A row of one, with anything but ASCII as '?'.
 static std::string RowText(TextGridWindow *w, int r) {

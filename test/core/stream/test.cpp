@@ -72,12 +72,14 @@ static Constraint *Get(hConstraint hc) {
     return SK.GetConstraint(hc);
 }
 
+namespace {
 // A link turning about a pivot, from a fixed stub of a base, with a joint
 // angle between the two, aliased jt1; the link's length, len; and a distance
 // from the base's end to the link's, with no alias.
 struct Pivot {
     hConstraint angle, length, reach;
 };
+}
 
 static Pivot MakePivot(double degrees) {
     StubUndoMenus();

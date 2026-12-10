@@ -63,6 +63,7 @@ static void Pin(hEntity point) {
                           Entity::NO_ENTITY, Entity::NO_ENTITY);
 }
 
+namespace {
 // Lines between places, each joined where they meet, with its length held;
 // the places are where the first line to each put its point.
 struct Net {
@@ -95,6 +96,7 @@ struct Net {
         return hr;
     }
 };
+}
 
 static double Length(hRequest hr) {
     return PointAt(hr.entity(1)).Minus(PointAt(hr.entity(2))).Magnitude();

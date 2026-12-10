@@ -19,11 +19,13 @@ static Constraint *Get(hConstraint hc) {
     return SK.GetConstraint(hc);
 }
 
+namespace {
 // A link turning about a pivot, from a fixed stub of a base, with a joint
 // angle between the two; and the link's length.
 struct Pivot {
     hConstraint angle, length;
 };
+}
 
 static Pivot MakePivot(Vector at, double degrees) {
     hRequest base = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
@@ -76,6 +78,7 @@ static Gears MakeGears() {
     return g;
 }
 
+namespace {
 // The text window lays out its rows only with a canvas, which the headless
 // build doesn't make; given one, they can be read, and clicked.
 class TextWindowShown {
@@ -89,6 +92,7 @@ public:
         SS.moveAliasAnswer = nullptr;
     }
 };
+}
 
 static std::string RowText(int r) {
     std::string s;
