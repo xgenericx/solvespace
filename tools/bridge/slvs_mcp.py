@@ -74,7 +74,9 @@ save) or "yes" (save first); never during a batch. Answers are for the one call 
 next call on that target), and let go after it: any no dialog took are reported as \
 "answer-next-not-taken: answer-next: not taken: ...".
 - The mouse and keys work over the sketch: solvespace_mouse moves, clicks, double-clicks \
-or drags at points given in mm in the sketch (not pixels); solvespace_key presses a key. \
+or drags at points given in mm in the sketch (not pixels), turns the wheel, strokes a \
+path, draws a selection box, drags a dimension's label, or strokes the push brush; \
+solvespace_key presses a key. \
 To draw, start a tool with solvespace_command (e.g. line-segment), click the points, then \
 key esc. A new dimension opens a value box on the sketch (editing: c:N): solvespace_type \
 window sketch, or key esc. solvespace_context_menu lists, or chooses from, the menu the \
@@ -799,7 +801,18 @@ def _edit(args: dict, ctx: Ctx) -> Any:
 _POINT_PROP = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                "description": "[x, y, z] in mm, in the sketch's (model) coordinates."}
 _MOUSE_VERBS = {"move": "move", "click": "click", "double_click": "double-click",
-                "drag": "drag"}
+                "drag": "drag", "wheel": "wheel", "path": "path", "select_box": "select-box",
+                "drag_label": "drag-label", "brush": "brush"}
+# What each takes, besides action: the point, to, points, and what's held.
+_MOUSE_TAKES = {
+    "move": ("point",), "click": ("point", "shift", "ctrl"), "double_click": ("point",),
+    "drag": ("point", "to", "steps", "shift", "ctrl"),
+    "select_box": ("point", "to", "steps", "shift", "ctrl"),
+    "wheel": ("point", "clicks", "shift", "ctrl"),
+    "path": ("points", "steps", "shift", "ctrl"),
+    "drag_label": ("constraint", "to", "steps"),
+    "brush": ("radius", "points", "steps", "shift"),
+}
 
 
 def _point(args: dict, key: str) -> list[str]:
@@ -808,6 +821,16 @@ def _point(args: dict, key: str) -> list[str]:
             not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p)):
         raise ToolInputError("%s must be [x, y, z], three numbers (mm)" % key)
     return [sb.format_arg(float(v)) for v in p]
+
+
+def _points(args: dict, least: int) -> list[str]:
+    ps = args.get("points")
+    if not isinstance(ps, list) or len(ps) < least or len(ps) > 1000:
+        raise ToolInputError("points must be a list of %d to 1000 [x, y, z]" % least)
+    out: list[str] = []
+    for i, p in enumerate(ps):
+        out += _point({"points[%d]" % i: p}, "points[%d]" % i)
+    return out
 
 
 @tool("solvespace_mouse",
@@ -819,33 +842,80 @@ def _point(args: dict, key: str) -> list[str]:
       "line-segment), put a point there; click at each end, then solvespace_key esc to "
       "finish a chain. double_click: edit a dimension that's there. drag: press at point, "
       "move to `to` in `steps` steps (default 20), let go: moves what's under the first "
-      "point the way the user would, with what holds it (pins, prods) still holding. For "
-      "the right button, use solvespace_context_menu. Answers {pos, hover, pending, "
-      "selected}.",
-      {"action": {"type": "string", "enum": ["move", "click", "double_click", "drag"]},
-       "point": _POINT_PROP,
-       "to": dict(_POINT_PROP, description="drag only: where to let go, [x, y, z] in mm."),
-       "steps": {"type": "integer", "minimum": 1, "default": 20,
-                 "description": "drag only: how many moves between press and release."},
-       "shift": {"type": "boolean", "description": "click or drag with shift held"},
-       "ctrl": {"type": "boolean", "description": "click or drag with ctrl held"}},
-      required=("action", "point"), answers=True)
+      "point the way the user would, with what holds it (pins, prods) still holding. "
+      "wheel: `clicks` of the wheel at point (positive zooms in, about there; -100 to "
+      "100; shift a tenth as far); with the push brush waiting (command push-brush) it "
+      "sizes the brush instead, 1.2 times a click, unless ctrl. path: press at the first "
+      "of `points`, drag through each in turn (`steps` per segment, default 4), let go at "
+      "the last: a stroke. select_box: press at point, over nothing, and drag to `to`: "
+      "selects what's in the box (refused if point is over something, which it would "
+      "drag, or with a tool waiting). drag_label: drag a dimension's (`constraint`, c:N) "
+      "label from where it's drawn to `to` (refused for one with no label). brush: the "
+      "push brush (in pose mode; begun if it isn't) of `radius` mm, stroked through "
+      "`points` (steps per segment, default 4), pushing the moves; shift leaves it as a "
+      "post as it's let go; it then waits to push again (solvespace_key esc ends it). "
+      "For the right button, use solvespace_context_menu. Answers {pos, hover, pending, "
+      "editing, selected}, with view and brush (its radius, or null) for wheel, brush for "
+      "brush, and label (where it's drawn now) for drag_label.",
+      {"action": {"type": "string", "enum": list(_MOUSE_VERBS)},
+       "point": dict(_POINT_PROP, description="move, click, double_click, drag, select_box, "
+                     "wheel: where, [x, y, z] in mm."),
+       "to": dict(_POINT_PROP, description="drag, select_box, drag_label: where to let go, "
+                  "[x, y, z] in mm."),
+       "points": {"type": "array", "items": _POINT_PROP, "minItems": 1,
+                  "description": "path (2 or more), brush (1 or more): the points pressed "
+                                 "at, dragged through, and let go at, in order."},
+       "clicks": {"type": "number", "minimum": -100, "maximum": 100,
+                  "description": "wheel only: how many clicks; positive zooms in."},
+       "constraint": {"type": "string",
+                      "description": "drag_label only: the dimension, like c:1."},
+       "radius": {"type": "number", "exclusiveMinimum": 0,
+                  "description": "brush only: the push brush's radius, in mm."},
+       "steps": {"type": "integer", "minimum": 1,
+                 "description": "drag, select_box, drag_label (default 20); path and brush, "
+                                "per segment (default 4): how many moves."},
+       "shift": {"type": "boolean", "description": "with shift held (click, drag, wheel, "
+                 "path, select_box), or as it's let go (brush)"},
+       "ctrl": {"type": "boolean", "description": "with ctrl held (click, drag, wheel, path, "
+                "select_box)"}},
+      required=("action",), answers=True)
 def _mouse(args: dict, ctx: Ctx) -> Any:
     action = _str(args, "action")
     verb = _MOUSE_VERBS.get(action)
     if verb is None:
-        raise ToolInputError("action must be move, click, double_click or drag")
-    params: list[Any] = [verb] + _point(args, "point")
-    if action == "drag":
-        params += _point(args, "to")
-        params += ["steps", _int(args, "steps", 1) if args.get("steps") is not None else 20]
+        raise ToolInputError("action must be one of " + ", ".join(_MOUSE_VERBS))
+    takes = _MOUSE_TAKES[action]
+    for k in ("point", "to", "points", "clicks", "constraint", "radius", "steps", "shift",
+              "ctrl"):
+        if args.get(k) not in (None, False) and k not in takes:
+            raise ToolInputError("%s doesn't go with %s" % (k, action))
+    params: list[Any] = [verb]
+    if action == "drag_label":
+        c = _str(args, "constraint")
+        if not c.startswith("c:"):
+            raise ToolInputError("constraint must be a constraint's handle, like c:1")
+        params += [c] + _point(args, "to")
+    elif action == "brush":
+        r = args.get("radius")
+        if not _is_num(r) or not r > 0:
+            raise ToolInputError("radius must be a number of mm, more than 0")
+        params += [sb.format_arg(float(r))] + _points(args, 1)
+    elif action == "path":
+        params += _points(args, 2)
     else:
-        for k in ("to", "steps"):
-            if args.get(k) is not None:
-                raise ToolInputError("%s is only for drag" % k)
+        params += _point(args, "point")
+        if action in ("drag", "select_box"):
+            params += _point(args, "to")
+        if action == "wheel":
+            n = args.get("clicks")
+            if not _is_num(n) or abs(n) > 100:
+                raise ToolInputError("clicks must be a number from -100 to 100")
+            params.append(sb.format_arg(float(n)))
+    if action == "drag":
+        params += ["steps", _int(args, "steps", 1) if args.get("steps") is not None else 20]
+    elif "steps" in takes and args.get("steps") is not None:
+        params += ["steps", _int(args, "steps", 1)]
     mods = [k for k in ("shift", "ctrl") if args.get(k)]
-    if mods and action not in ("click", "drag"):
-        raise ToolInputError("shift and ctrl go with click or drag")
     return ctx.call(args, "mouse", *(params + mods))
 
 

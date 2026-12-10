@@ -126,6 +126,38 @@ bool TogglePin(hEntity he, hEntity onLine);
 
 // styles
 // Styles, and the configuration.
+// A custom style deleted, what was drawn in it drawn as it would be without
+// it, and what's linked in given it here given its own again. In style.cpp,
+// as all of these are but the configuration's.
+bool DeleteStyle(hStyle hs);
+// Its stipple pattern; and whether what's in it is exported, shown, and its
+// contours filled.
+bool SetStyleStipple(hStyle hs, StipplePattern pattern);
+enum class StyleOption { EXPORTABLE, VISIBLE, FILLED };
+bool SetStyleOption(hStyle hs, StyleOption option, bool on);
+// Its line width, and stipple period, or its text height, in mm or in
+// pixels, kept the size it's drawn at the view's zoom; and where its text is
+// put from, across, or up.
+bool SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units);
+enum class TextAlign { LEFT, CENTER, RIGHT, BOTTOM, MIDDLE, TOP };
+bool SetStyleTextOrigin(hStyle hs, TextAlign align);
+// A new custom style, named so, or new-custom-style if that's empty; made
+// says which, if it isn't null. The styles every sketch has, as they're
+// first given, and the background black. What's selected given a custom
+// style, or with 0 none, as the menu the right button opens does it.
+bool NewStyle(const std::string &name, hStyle *made);
+bool LoadFactoryDefaultStyles();
+bool AssignStyle(hStyle hs);
+// The configuration's choices that are on or off, that a tool has no other
+// way to: as its links do them, in confscreen.cpp. Turntable navigation
+// turned on turns the view so that Z is up, animated, as the link does it,
+// or at once.
+enum class ConfigOption {
+    SHOW_FULL_FILE_PATH, FIX_EXPORT_COLORS, EXPORT_BACKGROUND_COLOR, BACK_FACES,
+    SHOW_CONTOUR_AREAS, EXPORT_PWL_CURVES, CANVAS_SIZE_AUTO, EXPORT_SHADED_TRIANGLES,
+    TURNTABLE_NAV
+};
+bool SetConfigOption(ConfigOption option, bool on, bool animate = true);
 
 // poses
 // Poses, and what the moves do, as the Property Browser's links do them.
