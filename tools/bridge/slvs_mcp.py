@@ -21,6 +21,7 @@ import base64
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import traceback
@@ -98,7 +99,8 @@ clicks on links (replayed by their id, or by their text and n where SolveSpace g
 id), typing, answers, the mouse and keys, the right button's presses (with a choice or \
 without), undo and redo, scrubs and icon clicks; both start from home, so links are found \
 the same in each. Apply is refused if the user's sketch or settings have changed since \
-(force overrides). A sandbox refuses, before sending: an undo or redo with nothing in its \
+(force overrides), and while the sandbox is left drawing a line (key esc there first). \
+A sandbox refuses, before sending: an undo or redo with nothing in its \
 journal to undo or redo (one past what was applied already, or a no-op), New and Open, \
 and batch-begin/batch-end (apply makes the batch). If a change sent to a sandbox gets no \
 answer, or is refused but changes it anyway, or an apply was forced or didn't leave the \
@@ -379,8 +381,10 @@ def _commands(args: dict, ctx: Ctx) -> Any:
        "height": {"type": "integer", "minimum": 16, "maximum": 4096},
        "fit": {"type": "boolean", "description": "zoom to fit the whole sketch (default false)"}})
 def _screenshot(args: dict, ctx: Ctx) -> Any:
-    fd, path = tempfile.mkstemp(prefix="slvs-shot-", suffix=".png")
-    os.close(fd)
+    # A folder of our own, and in it a .png that isn't there yet: the server
+    # writes over nothing that's there unless told to, and here nothing is.
+    folder = tempfile.mkdtemp(prefix="slvs-shot-")
+    path = os.path.join(folder, "view.png")
     try:
         params: list[Any] = [path]
         if args.get("width") or args.get("height"):
@@ -391,10 +395,7 @@ def _screenshot(args: dict, ctx: Ctx) -> Any:
         with open(path, "rb") as f:
             data = f.read()
     finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        shutil.rmtree(folder, ignore_errors=True)
     return Content([
         {"type": "text", "text": "Screenshot of the SolveSpace view (%d bytes PNG)." % len(data)},
         {"type": "image", "data": base64.b64encode(data).decode("ascii"),
@@ -992,10 +993,14 @@ def _sandbox_new(args: dict, ctx: Ctx) -> Any:
       "Replay what was done in a sandbox onto the user's SolveSpace, in order, as one step "
       "they can undo. Refused, with nothing changed, if the user's sketch has changed since "
       "the copy was made (the handles might mean other things), or its settings differ "
-      "from the sandbox's (said which), unless force is true. Reports whether the live "
-      "sketch then matches the sandbox; if it doesn't, or force was needed, the sandbox is "
-      "marked diverged, to be reset before it's applied again. `target` is which "
-      "SolveSpace to apply to (default: the one copied from).",
+      "from those the sandbox began with (said which; what was done in the sandbox may "
+      "change its own, and is replayed), unless force is true; and refused whatever force "
+      "is while the sandbox has a line or curve being drawn (finish it there first: key "
+      "esc, or a right-press). While the user is dragging something, it waits for them, up "
+      "to 30 s, and says so in warnings. Reports whether the live sketch and its settings "
+      "then match the sandbox's; if they don't, or force was needed, the sandbox is marked "
+      "diverged, to be reset before it's applied again. `target` is which SolveSpace to "
+      "apply to (default: the one copied from).",
       {"name": _NAME_PROP, "force": {"type": "boolean", "default": False}},
       required=("name",))
 def _sandbox_apply(args: dict, ctx: Ctx) -> Any:

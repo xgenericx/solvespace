@@ -79,22 +79,63 @@ Refused in a sandbox, not sent, as what couldn't be applied: `batch-begin` and
 user.
 
 A sandbox is given the live one's settings when it's made (each of `config`'s,
-sent with `config set`, not journaled; any it refuses are said in `warnings`),
-and apply compares them again: if they differ (as the units, in which what's
-typed is read) it's refused, saying which, unless `--force`. An older
-SolveSpace without `config` is gone on without, with a warning.
+sent with `config set`, numbers in fixed notation, not journaled; any it
+refuses are said in `warnings`). The settings it then has are what its journal
+begins with, kept in `sandbox.json` (`config`), and after each apply they're
+the sandbox's as they are then. Apply compares the live one's with *those*,
+not with the sandbox's as they are now, which what was recorded may have
+changed (`command dimensions-in-inches`, `act set-chord-tolerance`, `command
+use-perspective-projection`...) and replaying will change on the live one too:
+if they differ (as the units, in which what's typed is read) it's refused,
+saying which, unless `--force`. After the replay the live settings and the
+sandbox's are compared again, as part of `match`; what changes one in the
+sandbox without being recorded (`view set perspective`) makes them differ, and
+the sandbox diverged (`settings_differ_after` says which). An older SolveSpace
+without `config` is gone on without, with a warning.
+
+Apply is refused, `--force` or not, while the sandbox has a line or curve
+being drawn (`state`'s `pending` 3, 4, 5, 6 or 10, the `DRAGGING_NEW_*` of
+`src/ui.h`): replayed, its journal would leave the live one drawing, which
+refuses the batch's end. Finish it in the sandbox first, with `key esc` (takes
+it away) or a right-press, `context-menu x y z` (ends it there), both recorded.
+If the live one is drawing all the same once the steps are replayed, that's
+said in `warnings` before `batch-end`.
 
 `sandbox apply` begins its batch first, then compares the fingerprint and the
-settings, then sends `home` and replays; refused, it ends the batch at once
-(the batch's own step, remembered as it began, is left in the undo history,
-changing nothing). An apply that was forced, or after which the live sketch
-and the sandbox differ, or the sandbox can't be fingerprinted, marks the
-sandbox `diverged`. Each recorded step has a number (kept in `sandbox.json`
-beside the journal), and apply takes out of the journal the ones it replayed,
-by number, so that what's recorded meanwhile stays. `sandbox.json` is changed
-only under its lock, `sandbox.json.lock` (made with O_EXCL; one older than
-30 s is taken for left behind, and removed). A step that gets no answer during
-apply may or may not have been done; the error says so.
+settings, then sends `home` and replays, then asks `state`, ends the batch, and
+asks `fingerprint` and `config`; refused, it ends the batch at once (with
+nothing done in it, it leaves no step, and what could be redone as it was).
+A step refused because the user is dragging something, and `batch-end`
+refused because they're dragging or drawing, are asked again, after 0.1 s,
+then twice as long each time up to 1 s, for up to 30 s (`BUSY_RETRY`), the
+connection kept open (a step that came after an `answer-next` has that sent
+again first, as a refusal drops the answers); `warnings` say so. A `batch-end`
+refused still is left to the server, which ends the batch, folded, as the
+connection closes, once the user's let go. An apply that was forced, or after
+which the live sketch and the sandbox, or their settings, differ, or either
+can't be fingerprinted, marks the sandbox `diverged`. Each recorded step has a
+number (kept in `sandbox.json` beside the journal), and apply takes out of the
+journal the ones it replayed, by number, so that what's recorded meanwhile
+stays. Just before `batch-end` it records `applying` (the numbers, its pid and
+start time), taken away as the journal's updated: an apply stopped between the
+two leaves it, and a later apply is refused, and the sandbox marked diverged,
+rather than applying those steps twice (unless that apply's process is still
+running, in the last 300 s, when it's to be waited for). A step that gets no
+answer during apply may or may not have been done; the error says so.
+
+`sandbox.json` is changed only under its lock, `sandbox.json.lock`: made with
+O_EXCL, holding its pid, time and a token, and let go of only if it's still
+its own. One older than 30 s is taken for left behind: renamed to a name of its
+own first, which only one tool can do, and deleted only if it's what was found
+stale, else put back, so that two tools finding it stale at once never take
+away the lock one of them has just made. `sandbox.json` is written whole, by a
+rename, tried again for up to 2 s while Windows refuses it (as a tool reads it).
+
+What writes a file is recorded told it may write over what's there, as the
+sandbox's run wrote it: `act export-trajectory g:<n> <path> overwrite`, `act
+export-trajectory-as g:<n> <format> <path> overwrite`, and each `file <path>`
+of `answer-next` as `file <path> overwrite` (for a save's dialog; an open's
+takes no notice of it).
 
 A sandbox's copy of the sketch is named as the live file is, but with `copy-`
 before it where that would be one of the sandbox's own files (`sandbox.json`,
@@ -123,8 +164,12 @@ up the answers): its `steps` (which count on when the undo history is full),
 undo and redo depths, `pending`, `selected`, `entities`, `constraints`,
 `editing` or `activeGroup`. But a `context-menu ... choose` refused after its
 press changed something (the press selects, or ends a line being drawn) is
-recorded as the press, `context-menu x y z`. `sandbox list` and `sandbox
-journal` show it, with why.
+recorded as the press, `context-menu x y z`. And a recorded request
+interrupted (KeyboardInterrupt, SystemExit) after it was sent and before its
+answer was read, or one done but that couldn't be recorded (the journal's lock
+held too long, the disk): those are marked without the lock, by a file beside
+`sandbox.json`, `sandbox.diverged`, which reading the record takes for
+`diverged`. `sandbox list` and `sandbox journal` show it, with why.
 
 `sandbox close` stops the sandbox's serve: asked to quit, and, if it's still
 there after 5 s, killed, but only if the pid's process started when the one
@@ -357,3 +402,6 @@ The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
 `target`: `"live"` (the default; the SolveSpace the user has open), a sandbox
 name, or `"pid:<n>"`. The server logs to stderr only, and does one tool call at
 a time, so a `solvespace_wait` holds the others until it's answered.
+`solvespace_screenshot` has SolveSpace draw to `view.png` in a folder made for
+it (`tempfile.mkdtemp`), which isn't there yet, since `screenshot` writes over
+nothing that's there unless told to; the folder's removed after.
