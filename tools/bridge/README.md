@@ -207,6 +207,11 @@ clicked as the user clicks them, and the sketch used with the mouse and keys:
     python slvs_ctl.py home                           # nothing selected, windows at their first screens
     python slvs_ctl.py mouse click 10 5 0             # mm in the sketch, not pixels
     python slvs_ctl.py mouse drag 0 0 0 10 5 0 steps 20 shift
+    python slvs_ctl.py mouse select-box -5 -5 0 15 15 0       # a box dragged from over nothing
+    python slvs_ctl.py mouse drag-label c:1 20 10 0           # a dimension's label moved
+    python slvs_ctl.py mouse wheel 0 0 0 3                    # three clicks in, about there
+    python slvs_ctl.py mouse path 0 0 0 5 5 0 10 0 0          # pressed, dragged through, let go
+    python slvs_ctl.py mouse brush 4 0 0 0 20 0 0             # the push brush, 4 mm, stroked
     python slvs_ctl.py key esc                        # or del, f3, ctrl+z, ...
 
 A question that would wait for the user is cancelled (or answered no, or ok)
@@ -358,6 +363,14 @@ Prefer an action where there's one.
     python slvs_ctl.py act rename-group g:2 "arm"     # answers what it did it to, described
     python slvs_ctl.py edit constraint-alias c:1f "width"   # an edit box with no action yet (edit:<meaning>)
     python slvs_ctl.py edit pose-joint i 2 45         # the i-th of several boxes
+    python slvs_ctl.py operations                     # how each link, command and gesture is done
+    python slvs_ctl.py operations pose-next.t:2       # how this link's done, by its id
+
+Every link has a way to be done by name, which `operations` gives: an action
+(`act`), an edit box (`edit`), a setting (`config set`), a menu command,
+`select`, `hover`, `set` or `view`; `click` only for what changes only what's
+shown, as a page or a tab; and `user` for what's left to the user, as the
+bridge's own settings.
 
 Each link in `textwindow`'s `links` has an `id`, what it does and to what,
 which doesn't change with the language, the layout or the link's text; click
@@ -417,7 +430,7 @@ The tools are `solvespace_state`, `solvespace_selection`, `solvespace_describe`,
 `solvespace_screenshot`, `solvespace_set_dimension`, `solvespace_click_link`,
 `solvespace_type`, `solvespace_mouse`, `solvespace_key`, `solvespace_context_menu`,
 `solvespace_view`, `solvespace_wait`, `solvespace_actions`, `solvespace_act`,
-`solvespace_edit`, `solvespace_sandbox_new`, `solvespace_sandbox_reset`, and so on
+`solvespace_edit`, `solvespace_operations`, `solvespace_sandbox_new`, `solvespace_sandbox_reset`, and so on
 (`tools/list` has them all, with descriptions). Each takes an optional
 `target`: `"live"` (the default; the SolveSpace the user has open), a sandbox
 name, or `"pid:<n>"`. The server logs to stderr only, and does one tool call at
