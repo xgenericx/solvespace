@@ -457,7 +457,8 @@ bool TextWindow::EditControlDoneForPaste(const std::string &s) {
         case Edit::PASTE_ANGLE:
             e = Expr::From(s, /*popUpError=*/true);
             if(!e) break;
-            shown.paste.theta = WRAP_SYMMETRIC((e->Eval())*PI/180, 2*PI);
+            // Of any size, as many turns as it is.
+            shown.paste.theta = WRAP_SYMMETRIC(fmod(e->Eval(), 360)*PI/180, 2*PI);
             break;
 
         case Edit::PASTE_SCALE: {
@@ -549,7 +550,7 @@ bool Act::PasteTransformed(int times, double theta, Vector origin, Vector trans,
         Message(_("Transformation is identity. So all copies will be "
                   "exactly on top of each other."));
     }
-    if(times*SS.clipboard.r.n > 100) {
+    if((double)times*SS.clipboard.r.n > 100) {
         Error(_("Too many items to paste; split this into smaller "
                 "pastes."));
         return false;

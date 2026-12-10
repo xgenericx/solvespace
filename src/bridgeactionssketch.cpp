@@ -402,6 +402,10 @@ bool StepDimension(const Args &args, std::string *result, std::string *why) {
     Expr *e = Expr::From(args[1], /*popUpError=*/true);
     if(!e) return false;
     double finish = StepsAsDistance(c) ? SS.ExprToMm(e) : e->Eval();
+    if(!std::isfinite(finish)) {
+        *why = "'" + args[1] + "' isn't a number";
+        return false;
+    }
     hConstraint hc = c->h;
     double start = c->valA;
     if(!Act::StepDimension(hc, finish, steps)) return false;
@@ -456,14 +460,20 @@ bool PasteTransformed(const Args &args, std::string *result, std::string *why) {
             Expr *e = Expr::From(value, /*popUpError=*/true);
             if(!e) return false;
             double v = e->Eval();
+            if(!std::isfinite(v)) {
+                *why = "'" + value + "' isn't a number";
+                return false;
+            }
             if(key == "times") {
-                if((int)v <= 0) {
+                if(v < 1) {
                     *why = "Number of copies to paste must be at least one.";
                     return false;
                 }
-                times = (int)v;
+                // However many, too many past what an int holds.
+                times = (int)min(v, 1e6);
             } else if(key == "angle") {
-                theta = WRAP_SYMMETRIC(v*PI/180, 2*PI);
+                // Of any size, as many turns as it is.
+                theta = WRAP_SYMMETRIC(fmod(v, 360)*PI/180, 2*PI);
             } else {
                 if(fabs(v) <= 1e-6) {
                     *why = "Scale cannot be zero.";

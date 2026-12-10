@@ -263,14 +263,17 @@ bool PutAwayRefused(Command id, std::string *why) {
 // What things are, in short and in full
 //-----------------------------------------------------------------------------
 
-std::string Item(Entity *e) {
+static Object ItemOf(Entity *e) {
     return Object()
         .Add("h", Handle(e->h))
         .Add("kind", Quote("entity"))
         .Add("type", Quote(NameOf(EntityNames, (uint32_t)e->type)))
         .Add("desc", Quote(e->DescriptionString()))
-        .Add("group", Handle(e->group))
-        .Done();
+        .Add("group", Handle(e->group));
+}
+
+std::string Item(Entity *e) {
+    return ItemOf(e).Done();
 }
 
 std::string Item(Constraint *c) {
@@ -296,6 +299,9 @@ std::string Item(Request *r) {
 std::string Item(const GraphicsWindow::Selection &s) {
     if(s.entity.v) {
         Entity *e = SK.entity.FindByIdNoOops(s.entity);
+        // A whole body, by its stand-in, as select-clearance-body selects
+        // it, said to be.
+        if(e && s.body) return ItemOf(e).Add("body", Boolean(true)).Done();
         if(e) return Item(e);
     }
     if(s.constraint.v) {
@@ -405,16 +411,22 @@ std::string Describe(Request *r) {
     SK.entity.ForEachIn(lo, hi, [&](Entity &e) {
         if(e.h.isFromRequest() && e.h.request() == r->h) entities.push_back(Handle(e.h));
     });
-    return Object()
-        .Add("h", Handle(r->h))
-        .Add("kind", Quote("request"))
-        .Add("type", Quote(NameOf(RequestNames, (uint32_t)r->type)))
-        .Add("desc", Quote(r->DescriptionString()))
-        .Add("group", Handle(r->group))
-        .Add("workplane", Workplane(r->workplane))
-        .Add("construction", Boolean(r->construction))
-        .Add("entities", Array(entities))
-        .Done();
+    Object o;
+    o.Add("h", Handle(r->h))
+     .Add("kind", Quote("request"))
+     .Add("type", Quote(NameOf(RequestNames, (uint32_t)r->type)))
+     .Add("desc", Quote(r->DescriptionString()))
+     .Add("group", Handle(r->group))
+     .Add("workplane", Workplane(r->workplane))
+     .Add("construction", Boolean(r->construction))
+     .Add("entities", Array(entities));
+    // Text's font, by its file's name, and whether it's kerned, as its page
+    // shows them.
+    if(r->type == Request::Type::TTF_TEXT) {
+        o.Add("font", Quote(r->font))
+         .Add("kerning", Boolean(r->extraPoints != 0));
+    }
+    return o.Done();
 }
 
 // The thing named, in full; or false, with why not.

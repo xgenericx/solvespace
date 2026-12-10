@@ -84,6 +84,11 @@ TEST_CASE(groups_shown_as_clicked) {
     SS.bridge.Answer("4 act show-groups unconstrained");
     CHECK_TRUE(SK.GetGroup(hGroup{ 2 })->visible);
     CHECK_TRUE(Has(SS.bridge.Answer("5 act show-groups some"), "act show-groups all|"));
+    // Shown as they are already, nothing to undo.
+    SS.bridge.Answer("6 act show-groups all");
+    int undo = SS.undo.cnt;
+    CHECK_TRUE(Ok(SS.bridge.Answer("7 act show-groups all")));
+    CHECK_TRUE(SS.undo.cnt == undo);
 }
 
 TEST_CASE(freedoms_shaken_as_clicked) {
@@ -564,4 +569,155 @@ TEST_CASE(an_image_fit_locked_as_clicked) {
     CHECK_TRUE(Has(SS.bridge.Answer("7 act image-fit rotates"), "act image-fit lock|unlock"));
     CHECK_TRUE(Has(SS.bridge.Answer("8 act image-fit wobble"), "act image-fit lock|unlock"));
     SS.imageFit = {};
+}
+
+// The fitted image is of the sketch it was fitted in: another loaded, with an
+// image where it was, isn't it.
+TEST_CASE(an_image_fit_forgotten_with_its_sketch) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    hEntity image = MakeFittedImage();
+    CHECK_LOAD("two_points.slvs");
+    Windows again;
+    hRequest hr = SS.GW.AddRequest(Request::Type::IMAGE, /*rememberForUndo=*/false);
+    SK.GetRequest(hr)->file = Platform::Path::From("C:/bridge_sketch_test/none.png");
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(hr.entity(0) == image);
+    CHECK_TRUE(Has(SS.bridge.Answer("1 act image-fit lock"), "no image has been fitted"));
+    CHECK_FALSE(SS.FittedImageLocked());
+    SS.imageFit = {};
+}
+
+// Both points moved together, from where the file has them, as a drag would
+// leave them; remembered to undo.
+static void MovePoints(double dx) {
+    SS.UndoRemember();
+    for(uint32_t v : { 0x40000u, 0x50000u }) {
+        Entity *p = SK.GetEntity(hEntity{ v });
+        p->PointForceTo(p->PointGetNum().Plus(Vector::From(dx, 0, 0)));
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+}
+
+static Vector First() {
+    return SK.GetEntity(hEntity{ 0x40000 })->PointGetNum();
+}
+
+// A shake going on, undone, redone, or with the sketch loaded again, puts
+// back where it began only in the sketch it began in.
+TEST_CASE(a_shake_ended_by_an_undo_or_a_reload) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    Vector filed = First();
+    SS.bridge.Answer("1 activate g:2");
+    MovePoints(3);
+    Vector moved = First();
+    CHECK_FALSE(moved.Equals(filed));
+    CHECK_TRUE(Ok(SS.bridge.Answer("2 act shake-freedoms g:2")));
+    CHECK_TRUE(SS.ShakeFreedomsAt(0.1));
+    SS.UndoUndo();
+    CHECK_FALSE(SS.freedomShake.shaking);
+    CHECK_TRUE(First().Equals(filed));
+    SS.UndoRedo();
+    CHECK_TRUE(First().Equals(moved));
+
+    CHECK_TRUE(Ok(SS.bridge.Answer("3 act shake-freedoms g:2")));
+    CHECK_TRUE(SS.ShakeFreedomsAt(0.1));
+    CHECK_LOAD("two_points.slvs");
+    Windows again;
+    CHECK_FALSE(SS.freedomShake.shaking);
+    CHECK_TRUE(First().Equals(filed));
+}
+
+// A dimension being stepped, with the sketch loaded again, isn't stepped on
+// in what's loaded.
+TEST_CASE(a_dimension_stepped_no_further_than_its_sketch) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    Served served;
+    CHECK_TRUE(Ok(SS.bridge.Answer("1 act step-dimension c:1 20 4")));
+    CHECK_LOAD("two_points.slvs");
+    Windows again;
+    SS.bridge.Answer("2 settle");
+    CHECK_EQ_EPS(SK.GetConstraint(hConstraint{ 1 })->valA, 10);
+    CHECK_EQ_EPS(Apart(), 10);
+    // Nor to what isn't a number.
+    CHECK_TRUE(Has(SS.bridge.Answer("3 act step-dimension c:1 1e999 4"), "isn't a number"));
+}
+
+// However large the numbers, an answer, at once: a turn of any size, as many
+// turns as it is; and too many copies, however many, too many.
+TEST_CASE(pasted_transformed_by_any_numbers) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.clipboard.Clear();
+    hRequest a = DrawLine("0 -10 0", "20 -10 0"), b = DrawLine("0 -20 0", "20 -25 0");
+    SS.bridge.Answer(ssprintf("1 select e:%x e:%x", a.entity(0).v, b.entity(0).v));
+    SS.bridge.Answer("2 command copy");
+    int before = SK.request.n;
+    CHECK_TRUE(Ok(SS.bridge.Answer("3 act paste-transformed angle 1e300")));
+    CHECK_TRUE(SK.request.n == before + 2);
+    SS.bridge.Answer("4 undo");
+    CHECK_TRUE(Has(SS.bridge.Answer("5 act paste-transformed times 1073741824"),
+                   "Too many items"));
+    CHECK_TRUE(Has(SS.bridge.Answer("6 act paste-transformed times 1e300"), "Too many items"));
+    CHECK_TRUE(Has(SS.bridge.Answer("7 act paste-transformed scale 1e999"), "isn't a number"));
+    CHECK_TRUE(Has(SS.bridge.Answer("8 act paste-transformed angle 1e999"), "isn't a number"));
+    CHECK_TRUE(SK.request.n == before);
+    // Nor by the edit box's, a turn of any size.
+    SS.bridge.Answer("9 command paste-transformed");
+    SS.bridge.Answer("10 edit paste-angle 1e300");
+    CHECK_TRUE(fabs(SS.TW.shown.paste.theta) <= PI);
+}
+
+// A text request described with its font and whether it's kerned, as its page
+// shows them; and nothing of fonts for what isn't text.
+TEST_CASE(text_described_with_its_font) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    hRequest text = DrawText();
+    std::string r = ssprintf("r:%x", text.v);
+    std::string font = SK.GetRequest(text)->font;
+    std::string answer = SS.bridge.Answer("1 describe " + r);
+    CHECK_TRUE(Has(answer, "\"font\": " + Quote(font) + ", \"kerning\": false"));
+    answer = SS.bridge.Answer("2 act set-text-kerning " + r + " on");
+    CHECK_TRUE(Has(answer, "\"kerning\": true"));
+    hRequest line = DrawLine("0 -30 0", "20 -30 0");
+    answer = SS.bridge.Answer(ssprintf("3 describe r:%x", line.v));
+    CHECK_TRUE(Has(answer, "\"kind\": \"request\""));
+    CHECK_FALSE(Has(answer, "\"font\""));
+    CHECK_FALSE(Has(answer, "\"kerning\""));
+}
+
+// A whole body selected, as select-clearance-body selects it, by its stand-in,
+// said to be the body; what's selected otherwise as it was.
+TEST_CASE(a_body_selected_said_so) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.bridge.Answer("1 select e:40000");
+    std::string plain = SS.bridge.Answer("2 selection");
+    CHECK_TRUE(Has(plain, "\"h\": \"e:40000\""));
+    CHECK_FALSE(Has(plain, "\"body\""));
+    SS.GW.ClearSelection();
+    GraphicsWindow::Selection sel = {};
+    sel.entity = hEntity{ 0x40000 };
+    sel.body = true;
+    SS.GW.selection.Add(&sel);
+    std::string body = SS.bridge.Answer("3 selection");
+    size_t at = plain.find("{\"h\": \"e:40000\"");
+    std::string item = plain.substr(at, plain.find('}', at) - at);
+    CHECK_TRUE(Has(body, item + ", \"body\": true}"));
+    SS.GW.ClearSelection();
 }
