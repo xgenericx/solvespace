@@ -1525,7 +1525,7 @@ public:
 };
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     NSOpenPanel *nsPanel = [NSOpenPanel openPanel];
     nsPanel.canSelectHiddenExtension = YES;
 
@@ -1536,7 +1536,7 @@ FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     NSSavePanel *nsPanel = [NSSavePanel savePanel];
     nsPanel.canSelectHiddenExtension = YES;
 
