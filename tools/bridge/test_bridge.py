@@ -757,13 +757,13 @@ class FakeBridge:
                 raise FakeFail("set-dimension c:<constraint> <value>")
             self._do("set", rest)
             return [dict(self._item(rest[0]), value=s["dims"][rest[0]])], []
-        if name in ("export-trajectory", "export-trajectory-as"):
+        if name in ("export-trajectory", "export-trajectory-as", "export-analysis"):
             # As the real one: never over what's there, unless told to.
-            n = 2 if name == "export-trajectory" else 3
+            n = 3 if name == "export-trajectory-as" else 2
             overwrite = len(rest) == n + 1 and rest[-1] == "overwrite"
             if len(rest) != n and not overwrite:
                 raise FakeFail("%s g:<group> %s<path> [overwrite]" % (
-                    name, "" if name == "export-trajectory" else "<format> "))
+                    name, "<format> " if name == "export-trajectory-as" else ""))
             path = rest[n - 1]
             if not os.path.isabs(path):
                 raise FakeFail("the fake's cwd isn't the tool's: %s" % path)
@@ -2834,6 +2834,8 @@ class TestSandboxRefusesAndNotices(BridgeTestCase):
         for args, want in [
                 (["export-trajectory", "g:2", "out"], [2]),  # by where it is
                 (["export-trajectory-as", "g:2", "gcode", "prog"], [3]),
+                (["export-analysis", "g:2", "report"], [2]),
+                (["something", "g:2", "page.html", "Page.HTM"], [2, 3]),
                 (["export-every", "sub/x.csv"], [1]),        # by what it ends with
                 (["something", "g:2", "x\\y.STEP", "notes.txt"], [2, 3]),
                 (["rename-group", "g:2", "a b.txt"], []),    # a name, not a path
@@ -3235,15 +3237,18 @@ class TestApplyPass3(BridgeTestCase):
         live = self.fake()
         self.inproc_sandbox("sb1", live)
         traj, step = str(self.tmp / "traj.csv"), str(self.tmp / "part.step")
+        page = str(self.tmp / "analysis.html")
         with sb.connect("sb1") as c:
             c.call("act", "export-trajectory", "g:2", traj)
             c.call("act", "export-trajectory-as", "g:2", "gcode", str(self.tmp / "p.ngc"),
                    "overwrite")
+            c.call("act", "export-analysis", "g:2", page)
             c.call_answered(["yes", "file:" + step], "command", "export-step")
         self.assertEqual(self.journal(),
                          [["act", "export-trajectory", "g:2", traj, "overwrite"],
                           ["act", "export-trajectory-as", "g:2", "gcode",
                            str(self.tmp / "p.ngc"), "overwrite"],
+                          ["act", "export-analysis", "g:2", page, "overwrite"],
                           ["answer-next", "yes", "file", step, "overwrite"],
                           ["command", "export-step"]])
         out = sb.sandbox_apply("sb1")  # the files are there: written over
