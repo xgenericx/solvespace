@@ -103,6 +103,7 @@ public:
                 return false;
             }
             path = chosen;
+            dialogsForTool.overwrite = overwrite;
             dialogsForTool.said.push_back(what + " -> " + path.raw);
             dialogsForTool.codes.push_back("choose-a-file");
             return true;

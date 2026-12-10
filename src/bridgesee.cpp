@@ -255,6 +255,8 @@ static std::vector<Platform::Path> FilesOfTheSketch() {
     return files;
 }
 
+std::vector<Platform::Path> protectedFiles;
+
 bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why, bool saveAs) {
     std::string plain = Plain(path);
 #if defined(WIN32)
@@ -290,11 +292,12 @@ bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why, bool
         own = SS.saveFile;
         files.erase(files.begin());
     }
-    bool over = false, isOwn = !own.IsEmpty() && SameFile(path, own);
+    bool over = false, isOwn = !own.IsEmpty() && SameFile(path, own), kept = false;
     for(const Platform::Path &file : files) over = over || SameFile(path, file);
+    for(const Platform::Path &file : protectedFiles) kept = kept || SameFile(path, file);
     bool there = Platform::PathExists(path);
     uint64_t volume, index;
-    if(!over && there) {
+    if(!over && !kept && there) {
         if(!Platform::FileIdentity(path, &volume, &index)) {
             *why = "won't write over " + plain + ": can't tell whether it's the sketch, "
                    "or what it links or shows";
@@ -304,12 +307,21 @@ bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why, bool
             uint64_t v, i;
             over = over || (Platform::FileIdentity(file, &v, &i) && v == volume && i == index);
         }
+        for(const Platform::Path &file : protectedFiles) {
+            uint64_t v, i;
+            kept = kept || (Platform::FileIdentity(file, &v, &i) && v == volume && i == index);
+        }
         uint64_t v, i;
         isOwn = isOwn || (!own.IsEmpty() && Platform::FileIdentity(own, &v, &i) &&
                           v == volume && i == index);
     }
     if(over) {
         *why = "won't write over " + plain + ", which is the sketch, or what it links or shows";
+        return false;
+    }
+    // Nor over what serve was told to protect, even by Save As.
+    if(kept) {
+        *why = "won't write over " + plain + ", which serve was told to protect";
         return false;
     }
     if(there && !overwrite && !isOwn) {
@@ -631,6 +643,11 @@ namespace Platform {
 
 bool MayChooseToSave(const Path &path, bool sketch, bool overwrite, std::string *why) {
     return ForTool::MayWrite(path, overwrite, why, /*saveAs=*/sketch);
+}
+
+bool MayWriteBeside(const Path &path, std::string *why) {
+    if(!dialogsForTool.active) return true;
+    return ForTool::MayWrite(path, dialogsForTool.overwrite, why);
 }
 
 }

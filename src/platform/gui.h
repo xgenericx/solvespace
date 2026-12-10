@@ -421,6 +421,9 @@ struct DialogsForTool {
     // "ok" or "cancel", for a message; or "file:" and a path, for a file,
     // or "file-overwrite:" and one, to be written over if it's there.
     std::vector<std::string> answers;
+    // Whether the file last chosen for saving was to be written over, as
+    // what's written beside it may be, then.
+    bool                     overwrite = false;
     std::vector<std::string> said;
     // Each of what's said, by a name that doesn't change with the language.
     std::vector<std::string> codes;
@@ -449,6 +452,11 @@ FileDialogRef CreateFileDialogForTool(bool save);
 // the bridge says, the sketch's own too, if it's the sketch's own dialog,
 // that Save As shows. Why not, if not.
 bool MayChooseToSave(const Path &path, bool sketch, bool overwrite, std::string *why);
+// Whether what an export writes beside the file chosen for it, as plots or
+// materials, may be written there: while a tool's answered, as the bridge
+// says, and over what's there only if the file chosen was to be written
+// over; and always for the user's own. Why not, if not.
+bool MayWriteBeside(const Path &path, std::string *why);
 MenuRef CreateMenuForTool();
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow);

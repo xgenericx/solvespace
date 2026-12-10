@@ -699,6 +699,14 @@ bool DrawingNew() {
            op == Pending::DRAGGING_NEW_ARC_POINT || op == Pending::DRAGGING_NEW_RADIUS;
 }
 
+// Those, or a spline being drawn, which Esc ends, kept as far as it's drawn:
+// the step it was begun with is of all it'll be, so none's remembered, nor
+// folded into a batch, while it's drawn.
+bool BeingDrawn() {
+    return DrawingNew() ||
+           SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_CUBIC_POINT;
+}
+
 
 }
 }

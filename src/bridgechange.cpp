@@ -266,8 +266,8 @@ bool VerbBatchEnd(const Args &, std::string *result, std::string *why) {
         return false;
     }
     // Nor with the step a line being drawn was begun with, which Esc would
-    // then undo, and the batch with it.
-    if(SS.bridge.batching && DrawingNew()) {
+    // then undo, and the batch with it; nor a spline's, folded in half drawn.
+    if(SS.bridge.batching && BeingDrawn()) {
         *why = "a line or curve is being drawn; finish it, or key esc, first";
         return false;
     }

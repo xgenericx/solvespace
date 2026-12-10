@@ -437,6 +437,125 @@ TEST_CASE(saved_as_only_where_a_snapshot_would_be) {
     for(const Platform::Path &file : { sketch, part, other, fresh }) Platform::RemoveFile(file);
 }
 
+// What serve's told to protect, as a sandbox is told of the user's own file,
+// which it's a copy of, isn't written, though it's to be overwritten: by a
+// snapshot, nor as the file chosen to save to, by an export or Save As,
+// though it's the sketch's own; as it's named, nor as it's named otherwise.
+TEST_CASE(not_over_what_serve_protects) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::Path live = OutPath(helper, "live.slvs"), copy = OutPath(helper, "live_copy.slvs"),
+                   linked = OutPath(helper, "live_link.slvs");
+    Platform::RemoveFile(linked);
+    CHECK_TRUE(WriteFile(live, "the user's sketch"));
+    CHECK_TRUE(SS.SaveToFile(copy));
+    SS.saveFile = copy;
+    ForTool::protectedFiles = { live };
+    std::vector<Platform::Path> overs = { live };
+#if defined(WIN32)
+    std::string upper = live.raw;
+    std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+    overs.push_back(Platform::Path::From(upper));
+    if(CreateHardLinkW(Platform::Widen(linked.raw).c_str(), Platform::Widen(live.raw).c_str(),
+                       NULL)) {
+        overs.push_back(linked);
+    }
+#else
+    if(symlink(live.raw.c_str(), linked.raw.c_str()) == 0) overs.push_back(linked);
+#endif
+    for(const Platform::Path &over : overs) {
+        std::string answer = SS.bridge.Answer("1 snapshot " + Quoted(over) + " overwrite");
+        CHECK_TRUE(Has(answer, "\"error\": \"no snapshot: won't write over "));
+        CHECK_TRUE(Has(answer, "which serve was told to protect"));
+        for(const char *command : { "save-as", "export-triangle-mesh" }) {
+            SS.bridge.Answer("2 answer-next file " + Quoted(over) + " overwrite");
+            answer = SS.bridge.Answer(std::string("3 command ") + command);
+            CHECK_TRUE(Has(answer, "-> cancel: won't write over "));
+            CHECK_TRUE(Has(answer, "which serve was told to protect"));
+        }
+    }
+    std::string is;
+    CHECK_TRUE(ReadFile(live, &is) && is == "the user's sketch");
+    CHECK_TRUE(SS.saveFile.Equals(copy));
+    // Nor the sketch's own file, protected, by Save As, as it otherwise may.
+    ForTool::protectedFiles = { copy };
+    SS.bridge.Answer("4 answer-next file " + Quoted(copy));
+    CHECK_TRUE(Has(SS.bridge.Answer("5 command save-as"), "which serve was told to protect"));
+    // And, with nothing protected, what's there is written over, told to be.
+    ForTool::protectedFiles.clear();
+    CHECK_TRUE(Has(SS.bridge.Answer("6 snapshot " + Quoted(live) + " overwrite"),
+                   "\"ok\": true"));
+    SS.saveFile = {};
+    for(const Platform::Path &file : { linked, live, copy }) Platform::RemoveFile(file);
+}
+
+// What an export writes beside the file a tool chose for it is held to what
+// the file is: an OBJ's materials, and a trajectory's plots, not over the
+// sketch, nor what it links or shows, nor what's there unless the file was
+// to be written over; and an analysis not into a set's folder that has
+// files in it unless the page was, nor over what it links or shows there.
+TEST_CASE(exported_beside_only_where_the_file_may_be) {
+    CHECK_LOAD("../bridgemotion/blend_demo.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::Path obj = OutPath(helper, "beside.obj"), mtl = obj.WithExtension("mtl"),
+                   csv = OutPath(helper, "beside.csv"), svg = csv.WithExtension("svg"),
+                   page = OutPath(helper, "beside.html"),
+                   dir = page.Parent().Join("1 main"), kept = dir.Join("kept.png");
+    for(const Platform::Path &file : { obj, csv, page }) Platform::RemoveFile(file);
+    CHECK_TRUE(WriteFile(mtl, "materials"));
+    CHECK_TRUE(WriteFile(svg, "plots"));
+    CHECK_TRUE(Platform::MakeDirectory(dir));
+    CHECK_TRUE(WriteFile(kept, "kept"));
+    auto exported = [&](const Platform::Path &to, const char *overwrite, const char *how) {
+        SS.bridge.Answer("1 answer-next file " + Quoted(to) + overwrite);
+        return SS.bridge.Answer(std::string("2 ") + how);
+    };
+    const char *mesh = "command export-triangle-mesh",
+               *table = "click motion \"[table and plots]\"",
+               *analysis = "click motion \"[everything, of the motion set]\"";
+    SS.MW.tab = MotionWindow::TAB_OUTPUT;
+    SS.MW.Show();
+    std::string answer = exported(obj, "", mesh);
+    CHECK_TRUE(Has(answer, "\"error\": \"no mesh exported: won't write over "));
+    CHECK_TRUE(Has(answer, "beside.out.mtl, which is there already, unless told to "
+                           "overwrite it"));
+    answer = exported(csv, "", table);
+    CHECK_TRUE(Has(answer, "\"error\": \"no trajectory exported: won't write over "));
+    CHECK_TRUE(Has(answer, "beside.out.svg, which is there already"));
+    SS.MW.tab = MotionWindow::TAB_OUTPUT;
+    answer = exported(page, "", analysis);
+    CHECK_TRUE(Has(answer, "\"error\": \"no analysis exported: won't write into "));
+    CHECK_TRUE(Has(answer, "1 main, which has files in it already, unless told to "
+                           "overwrite them"));
+    // Nor, told to, over what the sketch links or shows.
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    std::string link = g->linkFile.raw;
+    for(const Platform::Path &shown : { mtl, svg, kept }) {
+        SK.GetGroup(SS.GW.activeGroup)->linkFile = shown;
+        SS.MW.tab = MotionWindow::TAB_OUTPUT;
+        answer = exported(shown.Equals(mtl) ? obj : shown.Equals(svg) ? csv : page,
+                          " overwrite", shown.Equals(mtl) ? mesh :
+                                        shown.Equals(svg) ? table : analysis);
+        CHECK_TRUE(Has(answer, "which is the sketch, or what it links or shows"));
+    }
+    SK.GetGroup(SS.GW.activeGroup)->linkFile = Platform::Path::From(link);
+    std::string is;
+    CHECK_TRUE(ReadFile(mtl, &is) && is == "materials");
+    CHECK_TRUE(ReadFile(svg, &is) && is == "plots");
+    CHECK_TRUE(ReadFile(kept, &is) && is == "kept");
+    CHECK_FALSE(FileExists(obj) || FileExists(csv) || FileExists(page));
+    // But told to, the table, and its plots, are written.
+    SS.MW.tab = MotionWindow::TAB_OUTPUT;
+    CHECK_TRUE(Has(exported(csv, " overwrite", table), "\"ok\": true"));
+    CHECK_TRUE(FileExists(csv) && ReadFile(svg, &is) && is != "plots");
+    SS.MW.tab = MotionWindow::TAB_TIMING;
+    Platform::RemoveFile(kept);
+    Platform::RemoveEmptyDirectory(dir);
+    for(const Platform::Path &file : { obj, mtl, csv, svg, page }) Platform::RemoveFile(file);
+}
+
 // Saved over what's there whole, or not at all: written beside it first, and
 // put in its place; or over it, while another program has it open.
 TEST_CASE(saved_whole_or_not_at_all) {

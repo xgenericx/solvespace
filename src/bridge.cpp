@@ -35,7 +35,8 @@ bool IsId(const std::string &s) {
 
 // What may remember a step to undo, which Esc would undo instead of what's
 // being drawn, or ends it without undoing it, the part drawn left, as home
-// does: but not a command of the View menu, nor one that draws, which ends
+// does; and, while a spline's drawn, which Esc doesn't undo, would come
+// between its step and the rest of it: but not a command of the View menu, nor one that draws, which ends
 // what's being drawn as it begins, nor Toggle Construction, which is of
 // what's being drawn, nor Unselect All, which is Esc, nor Anywhere In 3d.
 bool UndoneByEsc(const std::string &verb, const Args &args) {
@@ -185,7 +186,7 @@ int Bridge::Tools() const {
 
 void Bridge::LeaveBatch() {
     if(!batching) return;
-    if(Dragging() || DrawingNew()) {
+    if(Dragging() || BeingDrawn()) {
         batchLeft = true;
     } else {
         EndBatch();
@@ -328,7 +329,7 @@ std::string Bridge::Answer(const std::string &line) {
             why = "a menu is open, waiting for the user";
         } else if(found->changes && Dragging()) {
             why = "the user is dragging something";
-        } else if(found->changes && DrawingNew() && UndoneByEsc(verb, args)) {
+        } else if(found->changes && BeingDrawn() && UndoneByEsc(verb, args)) {
             why = "a line or curve is being drawn; finish it, or key esc, first";
         } else if(found->changes && batching && batchBy != asking) {
             why = "another tool's batch is open; till it ends, only that tool changes anything";
@@ -401,7 +402,7 @@ void Bridge::Poll() {
     // Not while answering, from a timer that's gone off inside it.
     if(answering) return;
     // A batch left, ended once the user's done dragging or drawing.
-    if(batchLeft && !Dragging() && !DrawingNew()) EndBatch();
+    if(batchLeft && !Dragging() && !BeingDrawn()) EndBatch();
 #if !defined(__EMSCRIPTEN__)
     if(listener == -1) return;
     int64_t now = GetMilliseconds();

@@ -78,6 +78,9 @@ void RemoveFile(const Platform::Path &filename);
 // one removed.
 bool MakeDirectory(const Platform::Path &path);
 void RemoveEmptyDirectory(const Platform::Path &path);
+// What's in a directory, each by its path, but . and ..; false if it isn't
+// one, or can't be read.
+bool ListDirectory(const Platform::Path &path, std::vector<Platform::Path> *entries);
 // Whether there's anything at the path: a file, a directory, or a link, even
 // to nothing; or something that can't be looked at.
 bool PathExists(const Platform::Path &path);

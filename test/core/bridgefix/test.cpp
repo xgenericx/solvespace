@@ -973,3 +973,40 @@ TEST_CASE(a_tools_nudges_each_a_step) {
     CHECK_TRUE(SS.undo.cnt == before + 3);
     SS.lastNudge.h = {};
 }
+
+// Nor while a spline's being drawn, which Esc ends, kept as far as it's
+// drawn: its step, of all of it, isn't folded into the batch half drawn, nor
+// is a step remembered between it and the rest of it; and a batch left
+// meanwhile is ended once it's done with.
+TEST_CASE(a_batch_not_ended_while_a_spline_is_drawn) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    int before = SS.undo.cnt, requests = SK.request.n;
+    SS.bridge.Answer("1 batch-begin");
+    SS.bridge.Answer("2 set c:1 20");
+    SS.bridge.Answer("3 command bezier-cubic-spline");
+    SS.bridge.Answer("4 mouse click 0 -10 0");
+    SS.bridge.Answer("5 mouse click 10 -10 0");
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_CUBIC_POINT);
+    CHECK_TRUE(Has(SS.bridge.Answer("6 batch-end"),
+                   "\"error\": \"a line or curve is being drawn; finish it, or key esc, first\""));
+    CHECK_TRUE(Has(SS.bridge.Answer("7 set c:1 30"), "a line or curve is being drawn"));
+    CHECK_TRUE(Has(SS.bridge.Answer("8 home"), "a line or curve is being drawn"));
+    CHECK_TRUE(SS.bridge.batching);
+    SS.bridge.Stop();
+    SS.bridge.Poll();
+    CHECK_TRUE(SS.bridge.batching);
+    // The user's Esc, which ends it, kept.
+    GraphicsWindow::MenuEdit(Command::UNSELECT_ALL);
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    CHECK_TRUE(SK.request.n == requests + 1);
+    SS.bridge.Poll();
+    CHECK_FALSE(SS.bridge.batching);
+    CHECK_TRUE(SS.undo.cnt == before + 1);
+    CHECK_EQ_EPS(Apart(), 20);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Apart(), 10);
+    CHECK_TRUE(SK.request.n == requests);
+}

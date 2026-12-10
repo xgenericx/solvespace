@@ -27,6 +27,7 @@
 #   include <cstdlib>
 #   include <fcntl.h>
 #   include <unistd.h>
+#   include <dirent.h>
 #   include <sys/stat.h>
 #endif
 
@@ -471,6 +472,31 @@ void RemoveEmptyDirectory(const Platform::Path &path) {
     RemoveDirectoryW(Widen(path.Expand().raw).c_str());
 #else
     rmdir(path.raw.c_str());
+#endif
+}
+
+bool ListDirectory(const Platform::Path &path, std::vector<Platform::Path> *entries) {
+    entries->clear();
+#if defined(WIN32)
+    WIN32_FIND_DATAW found;
+    HANDLE h = FindFirstFileW((Widen(path.Expand(/*fromCurrentDirectory=*/true).raw) +
+                               L"\\*").c_str(), &found);
+    if(h == INVALID_HANDLE_VALUE) return false;
+    do {
+        std::string name = Narrow(found.cFileName);
+        if(name != "." && name != "..") entries->push_back(path.Join(name));
+    } while(FindNextFileW(h, &found));
+    FindClose(h);
+    return true;
+#else
+    DIR *dir = opendir(path.raw.c_str());
+    if(!dir) return false;
+    while(struct dirent *found = readdir(dir)) {
+        std::string name = found->d_name;
+        if(name != "." && name != "..") entries->push_back(path.Join(name));
+    }
+    closedir(dir);
+    return true;
 #endif
 }
 

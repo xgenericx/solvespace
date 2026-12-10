@@ -1245,6 +1245,13 @@ void MotionWindow::ScreenExport(int link, uint32_t v) {
     }
     if(!dialog->RunModal()) return;
     dialog->FreezeChoices(settings, "PoseTrajectory");
+    // The plots beside the table, where a tool chose it, held to what the
+    // table is.
+    std::string why;
+    if(!Platform::MayWriteBeside(dialog->GetFilename().WithExtension("svg"), &why)) {
+        Error("no trajectory exported: %s", why.c_str());
+        return;
+    }
     Act::ExportTrajectory(hg, dialog->GetFilename());
 }
 

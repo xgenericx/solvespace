@@ -35,13 +35,21 @@ delete it.
 In the GUI, the setting is kept with the others (`BridgeEnabled`,
 `BridgePort`, 5556 by default). Headless:
 
-    solvespace-cli serve [--port <port>] [--idle-exit <minutes>] [--size <w>x<h>] <file.slvs>
+    solvespace-cli serve [--port <port>] [--idle-exit <minutes>] [--size <w>x<h>]
+                         [--protect <path> ...] <file.slvs>
 
 listens on the port, or any if it's 0 (the default), and stops when a tool
 sends `quit`, or when no tool has been connected or heard from for that many
 minutes (60 by default; 0 for never). The process started is the one that
 listens. `--size` is the size of the window that isn't there (800x600), so
-that a copy can be seen as the user's is.
+that a copy can be seen as the user's is. `--protect`, given as many times as
+there are files, names a file that's never written for a tool, even with
+`overwrite`, as the sketch's own isn't (by `snapshot`, `screenshot`, an
+export, or the file chosen in a dialog for saving, Save As's too): as it's
+named, or as the same file's named otherwise. A sandbox is given the user's
+file it's a copy of, and what that links, so that nothing done to the copy
+writes over them; what's refused says `won't write over <path>, which serve
+was told to protect`.
 
 ## Talking to it
 
@@ -126,7 +134,9 @@ undo is refused (`set`, `move`, `act`, `edit`, `activate`, `undo`, `redo`,
 for the View menu's, those that draw, Toggle Construction, Unselect All, which
 is Esc, and Anywhere In 3d), since Esc, ending it, undoes the step it was
 begun with; and so is `home`, which would end it, the part drawn left; the
-mouse and the keys aren't. The bridge's own setting and
+mouse and the keys aren't. So too while a spline is being drawn, which Esc
+ends, kept as far as it's drawn: its step is of all of it, and none comes
+between. The bridge's own setting and
 port, on the configuration page, are left to the user.
 
 | verb | does |
@@ -140,7 +150,7 @@ port, on the configuration page, are left to the user.
 | `move <e:h> <x> <y> <z>` | drags the point to there (mm), as the mouse would, solving as it goes |
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
-| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done, and while a line or curve is being drawn, whose step Esc undoes; a batch whose tool has gone, or ended as the bridge stops, is ended once the drag, or the drawing, is |
+| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done, and while a line or curve is being drawn, whose step Esc undoes, or a spline, whose step it would fold in half drawn; a batch whose tool has gone, or ended as the bridge stops, is ended once the drag, or the drawing, is |
 | `config set <name> <value>` | headless only, the user's settings being theirs: sets one of `config`'s, as the configuration screen would, and answers them all. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
 | `snapshot <path> [overwrite]` | `{"path", "hash"}`: the sketch saved as a copy there; never over the sketch's own file, nor what it links or shows, nor what those link or show, however it's named (another case, a short name, a link to it, a hard link, another drive's name for it); nor over anything else that's there already, unless `overwrite` is given; and on Windows not to a path with a `:` past the drive, as a stream, nor a name that ends in a dot or a space. What's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
@@ -185,7 +195,16 @@ however it's named, but that Save As may save over the sketch's own file; and
 over anything else that's there, only with `overwrite` given after the path.
 Otherwise it's cancelled, and what's said says why, as `dialog: choose a file
 -> cancel: won't write over C:\proj\part.slvs, which is the sketch, or what it
-links or shows`. A dialog for opening a file takes any. Each dialog
+links or shows`. What an export writes beside the file chosen is held to the
+same, the file's `overwrite` for its own: an OBJ's `.mtl`, the motion
+window's table's `.svg` of plots, and an analysis's folder for each motion
+set beside the page, which, if it has anything in it, is written into only
+with `overwrite`, and then not over the sketch, nor what it links or shows,
+in it. Otherwise the export's refused, as `no mesh exported: won't write over
+C:\out\part.mtl, which is there already, unless told to overwrite it`, `no
+trajectory exported: ...`, or `no analysis exported: won't write into
+C:\out\1 main, which has files in it already, unless told to overwrite
+them`. A dialog for opening a file takes any. Each dialog
 takes the first answer it can; but one with only OK takes none, as it asks
 nothing. `answer-next file C:\out\part.step` then
 `command export-surfaces` exports there; `answer-next yes file C:\x.slvs` then

@@ -58,13 +58,16 @@ Commands:
         Reloads all imported files, regenerates the sketch, and saves it.
         Note that, although this is not an export command, it uses absolute
         chord tolerance, and can be used to prepare assemblies for export.
-    serve [--port <port>] [--idle-exit <minutes>] [--size <size>] <filename>
+    serve [--port <port>] [--idle-exit <minutes>] [--size <size>]
+          [--protect <path> ...] <filename>
         Loads the sketch, and lets tools on this computer see and change it
         through the bridge (see developer_docs/bridge-protocol.md), on the
         port, or any if it's 0, the default; until a tool asks it to quit,
         or none has been heard from for that many minutes (60; 0 for never).
         <size> is <width>x<height>, in pixels, of the window that isn't
-        there (800x600).
+        there (800x600). Each file given by --protect, which may be given
+        again and again, is never written for a tool, even told to
+        overwrite it, as the sketch's own file isn't.
 )");
 
     auto FormatListFromFileFilters = [](const std::vector<Platform::FileFilter> &filters) {
@@ -158,6 +161,9 @@ static bool Serve(const std::vector<std::string> &args) {
             port = atoi(args[++argn].c_str());
         } else if(args[argn] == "--idle-exit" && argn + 1 < args.size()) {
             idleMinutes = atoi(args[++argn].c_str());
+        } else if(args[argn] == "--protect" && argn + 1 < args.size()) {
+            ForTool::protectedFiles.push_back(
+                Platform::Path::From(args[++argn]).Expand(/*fromCurrentDirectory=*/true));
         } else if(args[argn] == "--size" && argn + 1 < args.size()) {
             char x;
             argn++;

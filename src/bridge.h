@@ -78,6 +78,7 @@ bool Fingerprint(std::string *hash);
 std::string SketchEditing();
 bool Dragging();
 bool DrawingNew();
+bool BeingDrawn();
 // see
 bool VerbState(const Args &, std::string *result, std::string *why);
 bool VerbSelection(const Args &, std::string *result, std::string *why);
@@ -89,6 +90,10 @@ std::string Plain(const Platform::Path &path);
 // write over the sketch's own file. Why not, if it mayn't.
 bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why,
               bool saveAs = false);
+// What MayWrite never has written, as the sketch's own file isn't, however
+// it's named: given to solvespace-cli serve by --protect, as a sandbox is
+// given the user's file it's a copy of.
+extern std::vector<Platform::Path> protectedFiles;
 // change
 // Whether an undo may be done now, however it's asked for; why not, if not.
 bool MayUndo(std::string *why);
