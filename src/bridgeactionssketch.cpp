@@ -409,6 +409,17 @@ bool StepDimension(const Args &args, std::string *result, std::string *why) {
     hConstraint hc = c->h;
     double start = c->valA;
     if(!Act::StepDimension(hc, finish, steps)) return false;
+    // In a batch, as apply replays what a sandbox recorded, every step done
+    // now, as its timer would, so that what's done after it in the batch,
+    // and the batch's end, find it as they did after the sandbox's settle;
+    // stopped where one can't be solved, as there.
+    auto &stepping = SS.TW.stepDim;
+    for(int was = 0; SS.bridge.batching && stepping.timer && stepping.step <= stepping.steps &&
+                     stepping.step != was;) {
+        was = stepping.step;
+        std::function<void()> step = stepping.timer->onTimeout;
+        step();
+    }
     *result = Object()
         .Add("kind", Quote("stepping"))
         .Add("constraint", Handle(hc))
@@ -602,7 +613,7 @@ const Action sketchList[] = {
       "all that a rigid body holds, selected", SelectRigidBody },
     { "step-dimension",        "c:<constraint> <finish> <steps>",
       "a dimension stepped to its finish, as typed, in so many steps, from 1 to 300, solving "
-      "at each; on a timer, which settle runs", StepDimension },
+      "at each; on a timer, which settle runs, or in a batch, at once", StepDimension },
     { "paste-transformed",     "[times <n>] [angle <degrees>] [scale <s>] [mirror on|off] "
                                "[origin e:<point>] [translate e:<from> e:<to>]",
       "what's on the clipboard pasted so many times, each turned about the point, the active "

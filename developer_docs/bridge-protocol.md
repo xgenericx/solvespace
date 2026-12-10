@@ -408,7 +408,9 @@ being stepped; headless, `settle` runs them on. A shake ends by itself,
 everything put back, after `seconds`, and anything that solves the sketch
 again stops it sooner; it's only of the active group. `nudge` is one click of
 a spinner per time, each its own step to undo, stopped where it can go no
-further; a whole step-dimension run is one step. `paste-transformed` starts
+further; a whole step-dimension run is one step, and in a batch, as apply
+replays a sandbox's, all its steps are done before it answers, as `settle`
+left them in the sandbox, so that what follows finds them done. `paste-transformed` starts
 from what Paste Transformed's page starts with, so a tool needn't open that
 page first. `image-fit` works on the image last fitted to the sketch, as its
 page does, and `image-fit pick` is followed by `mouse click`s on the sketch
@@ -419,6 +421,9 @@ Of the styles' actions, a custom style is 0x100 or more; one every sketch has
 offers only its stipple pattern and whether it's exported. `assign-style`,
 given no handles, is of what's selected; it's refused if any of it is derived
 from another, which can't be given a style, rather than given to the rest.
+`factory-default-styles` makes the background black, which is the user's
+setting, so unless it's black already, it's refused, as `config set` is,
+while "and change these settings" is off.
 
 Of the poses' actions, a pin is named by its pose and what it holds
 (`unpin-pose g:2 A e:60002`), and a branch flip by its number from 1, as
