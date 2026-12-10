@@ -201,6 +201,12 @@ const Action *ActionNamed(const std::string &name);
 // Whether there's an edit box meaning, or a setting, so named.
 bool IsMeaning(const std::string &name);
 bool IsSetting(const std::string &name);
+// The user's own settings, kept with them: whether a box's meaning, or a
+// link, as its id, changes one; and refused, as config set is, while they've
+// said tools mayn't, with why.
+bool UsersSetting(TextWindow::Edit meaning);
+bool ChangesUsersSettings(const std::string &linkId);
+bool SettingsLeftToUser(std::string *why);
 // A request to edit, by the edit box's meaning, for what has no action yet;
 // and the meanings, by name. In bridgeactions.cpp.
 bool VerbEdit(const Args &args, std::string *result, std::string *why);

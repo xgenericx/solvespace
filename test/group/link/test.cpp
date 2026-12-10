@@ -164,3 +164,27 @@ TEST_CASE(autosave_loads_as_saved) {
     CheckAutosave(helper, "normal.slvs", /*solid=*/false);
     CheckAutosave(helper, "../../constraint/pt_face_distance/normal.slvs", /*solid=*/true);
 }
+
+#if defined(WIN32)
+// Opened by a path with slashes, as Windows takes it, what it links is found
+// beside it, as by the same path with backslashes: not where the program was
+// started, nor nowhere.
+TEST_CASE(linked_beside_a_file_named_with_slashes_win32) {
+    Platform::Path fixture = helper->GetAssetPath(__FILE__, "normal.slvs");
+    std::string slashed = fixture.raw;
+    for(char &c : slashed) {
+        if(c == '\\') c = '/';
+    }
+    CHECK_TRUE(SS.LoadFromFile(Platform::Path::From(slashed)));
+    SS.AfterNewFile();
+    Platform::Path part = fixture.Parent().Join("rect_v20.slvs").Expand();
+    int linked = 0;
+    for(const Group &g : SK.group) {
+        if(g.type != Group::Type::LINKED) continue;
+        linked++;
+        CHECK_EQ_STR(g.linkFile.raw, part.raw);
+        CHECK_FALSE(g.impEntity.IsEmpty());
+    }
+    CHECK_TRUE(linked == 1);
+}
+#endif

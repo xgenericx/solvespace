@@ -212,6 +212,15 @@ bool NewStyle(const Args &args, std::string *result, std::string *why) {
 
 bool FactoryDefaultStyles(const Args &args, std::string *result, std::string *why) {
     if(!args.empty()) return Usage("factory-default-styles", why);
+    // The background, which they make black, is the user's setting, as
+    // config's are; left as it is, unless it's black already.
+    if(!SS.backgroundColor.Equals(RGBi(0, 0, 0)) && !SS.bridge.headless &&
+       !ToolsMaySetConfig()) {
+        *why = "the user's settings are left to them, the background's colour too, which the "
+               "factory defaults make black: Configuration, \"and change these settings\", is "
+               "off";
+        return false;
+    }
     if(!Act::LoadFactoryDefaultStyles()) return false;
     std::vector<std::string> styles;
     for(const Style::Default *d = &Style::Defaults[0]; d->h.v; d++) {

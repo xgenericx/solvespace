@@ -653,6 +653,48 @@ TEST_CASE(a_dimension_stepped_no_further_than_its_sketch) {
     CHECK_TRUE(Has(SS.bridge.Answer("3 act step-dimension c:1 1e999 4"), "isn't a number"));
 }
 
+// In a batch, as apply replays what a sandbox recorded, a dimension's steps
+// are all done at once, as settle left them in the sandbox: so that what's
+// done after it in the batch, and the batch's end, find it where they did.
+TEST_CASE(a_dimension_stepped_at_once_in_a_batch) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    Served served;
+    CHECK_TRUE(Ok(SS.bridge.Answer("1 act step-dimension c:1 20 4")));
+    SS.bridge.Answer("2 settle");
+    std::string settled = Print();
+
+    CHECK_LOAD("two_points.slvs");
+    Windows again;
+    // Ended, whatever's found, so that no batch is left open.
+    CHECK_TRUE(Ok(SS.bridge.Answer("3 batch-begin")));
+    bool stepped = Ok(SS.bridge.Answer("4 act step-dimension c:1 20 4"));
+    double at = SK.GetConstraint(hConstraint{ 1 })->valA, apart = Apart();
+    bool nudge = Ok(SS.bridge.Answer("5 act nudge c:1 +"));
+    double nudged = SK.GetConstraint(hConstraint{ 1 })->valA;
+    CHECK_TRUE(Ok(SS.bridge.Answer("6 batch-end")));
+    CHECK_TRUE(stepped);
+    CHECK_EQ_EPS(at, 20);
+    CHECK_EQ_EPS(apart, 20);
+    CHECK_TRUE(nudge);
+    CHECK_TRUE(nudged > 20);
+    SS.bridge.Answer("7 settle");
+    CHECK_EQ_EPS(SK.GetConstraint(hConstraint{ 1 })->valA, nudged);
+    // One step to undo, as the batch is.
+    SS.bridge.Answer("8 undo");
+    CHECK_EQ_EPS(Apart(), 10);
+    // As the sandbox's, step for step.
+    CHECK_LOAD("two_points.slvs");
+    Windows third;
+    CHECK_TRUE(Ok(SS.bridge.Answer("9 batch-begin")));
+    stepped = Ok(SS.bridge.Answer("10 act step-dimension c:1 20 4"));
+    CHECK_TRUE(Ok(SS.bridge.Answer("11 batch-end")));
+    CHECK_TRUE(stepped);
+    CHECK_EQ_STR(Print(), settled);
+}
+
 // However large the numbers, an answer, at once: a turn of any size, as many
 // turns as it is; and too many copies, however many, too many.
 TEST_CASE(pasted_transformed_by_any_numbers) {

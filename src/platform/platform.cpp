@@ -131,8 +131,11 @@ static std::string Concat(const std::vector<std::string> &parts, char separator)
 
 #if defined(WIN32)
 const char SEPARATOR = '\\';
+// And a slash, as Windows takes it too, in a path not yet expanded.
+const char *const SEPARATORS = "\\/";
 #else
 const char SEPARATOR = '/';
+const char *const SEPARATORS = "/";
 #endif
 
 Path Path::From(std::string raw) {
@@ -178,7 +181,7 @@ Path Path::Executable() {
 
 std::string Path::FileName() const {
     std::string fileName = raw;
-    size_t slash = fileName.rfind(SEPARATOR);
+    size_t slash = fileName.find_last_of(SEPARATORS);
     if(slash != std::string::npos) {
         fileName = fileName.substr(slash + 1);
     }
@@ -255,10 +258,11 @@ bool Path::IsAbsolute() const {
 // Returns an empty path if the path consists only of a root.
 Path Path::Parent() const {
     Path parent = { raw };
-    if(!parent.raw.empty() && parent.raw.back() == SEPARATOR) {
+    if(!parent.raw.empty() &&
+            parent.raw.find_last_of(SEPARATORS) == parent.raw.size() - 1) {
         parent.raw.pop_back();
     }
-    size_t slash = parent.raw.rfind(SEPARATOR);
+    size_t slash = parent.raw.find_last_of(SEPARATORS);
     if(slash != std::string::npos) {
         parent.raw = parent.raw.substr(0, slash + 1);
     } else {

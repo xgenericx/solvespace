@@ -153,7 +153,7 @@ port, on the configuration page, are left to the user.
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
 | `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done, and while a line or curve is being drawn, whose step Esc undoes, or a spline, whose step it would fold in half drawn; a batch whose tool has gone, or ended as the bridge stops, is ended once the drag, or the drawing, is |
-| `config set <name> <value>` | sets one of `config`'s, as the configuration screen would, and answers them all; in the user's SolveSpace, only while Configuration's "and change these settings", under the bridge, is ticked (as it is unless they untick it), which only they can change. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
+| `config set <name> <value>` | sets one of `config`'s, as the configuration screen would, and answers them all; in the user's SolveSpace, only while Configuration's "and change these settings", under the bridge, is ticked (as it is unless they untick it), which only they can change. So too, while it's unticked, whatever else a tool would change the user's settings by: the configuration page's boxes (`edit grid-spacing`, `edit background-color`, ...), the actions that set them (`set-chord-tolerance`, `set-max-segments`, `set-default-clearance`, `analysis-video`, `image-fit rotates`, `factory-default-styles`, which sets the background), a click on their links, and typing into the boxes those open; and the dimension stream, which listens on the network, is left to the user always, as the bridge is. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
 | `snapshot <path> [overwrite]` | `{"path", "hash"}`: the sketch saved as a copy there; never over the sketch's own file, nor what it links or shows, nor what those link or show, however it's named (another case, a short name, a link to it, a hard link, another drive's name for it); nor over anything else that's there already, unless `overwrite` is given; and on Windows not to a path with a `:` past the drive, as a stream, nor a name that ends in a dot or a space. What's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
@@ -233,11 +233,11 @@ there's nowhere for the mouse to be, and the mouse's verbs are refused.
 | `mouse click <x> <y> <z> [shift] [ctrl]` | moves it there and clicks: selects what's there, or, with a tool from the menus (`command line-segment`), puts a point there |
 | `mouse double-click <x> <y> <z>` | as a double click, which edits a dimension that's there |
 | `mouse drag <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | presses at the first, moves to the second in `n` steps (20), and lets go: drags what's there, as the user would, with what holds it, as pins and prods, holding it |
-| `mouse wheel <x> <y> <z> <clicks> [shift] [ctrl]` | so many clicks of the wheel there (-100 to 100, positive in; shift a tenth): zooms about there, or with the push brush waiting, sizes it, 1.2 times a click, unless ctrl; answers `"view"`, as it's left, and `"brush"` (its radius, or null) too |
+| `mouse wheel <x> <y> <z> <clicks> [shift] [ctrl]` | so many clicks of the wheel there (-100 to 100, positive in; shift a tenth): zooms about there, or with the push brush waiting, sizes it, 1.2 times a click, unless ctrl, though not to 1e10 mm or more; or over the label of a dimension that's selected, in pose mode, steps it, as its spinners do, once whatever the clicks, a tenth as far with shift, unless ctrl; answers `"view"`, as it's left, and `"brush"` (its radius, or null) too |
 | `mouse path <x1> <y1> <z1> <x2> <y2> <z2> [<x> <y> <z> ...] [steps <n>] [shift] [ctrl]` | pressed at the first, dragged through each in turn, `n` steps (4) from each to the next, let go at the last; 10000 steps at most, all of it, as for `brush` too |
 | `mouse select-box <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | a drag from over nothing, selecting what's in the box; refused if a press at the first would take something, which it would drag, if the box is 10 pixels or less corner to corner, or while a tool waits for the mouse |
 | `mouse drag-label c:<constraint> <x> <y> <z> [steps <n>]` | its label dragged from where it's drawn to there, one step to undo; answers `"label"`, where it's drawn now; refused for one with no label, where a press wouldn't take it, or while a tool waits for the mouse |
-| `mouse brush <radius> <x1> <y1> <z1> [<x> <y> <z> ...] [steps <n>] [shift]` | the push brush, begun if it isn't (in pose mode), of that radius in mm, stroked through the points (4 steps from each to the next); with shift, as it's let go, left as a post; then waiting to push again, as after the user's stroke, till `key esc`; answers `"brush"` |
+| `mouse brush <radius> <x1> <y1> <z1> [<x> <y> <z> ...] [steps <n>] [shift]` | the push brush, begun if it isn't (in pose mode), of that radius in mm (from 1e-6, and less than 1e10), stroked through the points (4 steps from each to the next); with shift, as it's let go, left as a post; then waiting to push again, as after the user's stroke, till `key esc`; answers `"brush"` |
 | `key <key>` | as a key pressed in the sketch's window: `esc`, `del`, `enter`, `tab`, `backspace`, `f1` to `f12`, or a character, with `ctrl+` and `shift+` before it, as `ctrl+z` |
 
 Each answers `{"pos": [x, y, z], "hover": item or null, "pending": n,
@@ -408,7 +408,9 @@ being stepped; headless, `settle` runs them on. A shake ends by itself,
 everything put back, after `seconds`, and anything that solves the sketch
 again stops it sooner; it's only of the active group. `nudge` is one click of
 a spinner per time, each its own step to undo, stopped where it can go no
-further; a whole step-dimension run is one step. `paste-transformed` starts
+further; a whole step-dimension run is one step, and in a batch, as apply
+replays a sandbox's, all its steps are done before it answers, as `settle`
+left them in the sandbox, so that what follows finds them done. `paste-transformed` starts
 from what Paste Transformed's page starts with, so a tool needn't open that
 page first. `image-fit` works on the image last fitted to the sketch, as its
 page does, and `image-fit pick` is followed by `mouse click`s on the sketch
@@ -419,6 +421,9 @@ Of the styles' actions, a custom style is 0x100 or more; one every sketch has
 offers only its stipple pattern and whether it's exported. `assign-style`,
 given no handles, is of what's selected; it's refused if any of it is derived
 from another, which can't be given a style, rather than given to the rest.
+`factory-default-styles` makes the background black, which is the user's
+setting, so unless it's black already, it's refused, as `config set` is,
+while "and change these settings" is off.
 
 Of the poses' actions, a pin is named by its pose and what it holds
 (`unpin-pose g:2 A e:60002`), and a branch flip by its number from 1, as
@@ -426,8 +431,9 @@ listed, of those found last by `command find-branch-flips-of-selected` while
 they're still of the sketch as it is; none are, once a sketch is opened or
 made new. What takes the selection for the user
 takes handles for a tool: `copy-pose-to-ticked g:2 e:<point> [e:<line>]`,
-`set-drive-set-dimensions g:2 <set> c:...`. What isn't saved answers what it
-changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
+`set-drive-set-dimensions g:2 <set> c:...`. The overlap rules' actions
+refuse the rule an obstacle keeps by itself, which isn't drawn, and is its
+obstacle's. What isn't saved answers what it changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
 "play", "playing", "group", "loop"}`, `{"kind": "envelope", "group", "shown",
 "perBody", "preview"}`, and `{"kind": "branch-flips", "found", "everyPose",
 "group", "flips", "arrangement", "flipped"}`, `arrangement` counting from 1 as

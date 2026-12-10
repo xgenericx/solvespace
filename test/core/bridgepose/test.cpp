@@ -635,6 +635,12 @@ TEST_CASE(copied_where_the_selected_is_by_its_page) {
     SS.bridge.Answer("2 select e:60002 e:50002");
     CHECK_TRUE(Has(SS.bridge.Answer("3 click property id:pose-copy-ticked.w:2"),
                    "\"ok\": false"));
+    // Nor for a point that doesn't move with the poses, which it would refuse.
+    SS.bridge.Answer("4 select e:10001");
+    CHECK_TRUE(!Has(SS.bridge.Answer("5 textwindow"), "pose-copy-ticked.w:2"));
+    // But for a line alone of the group, from where it starts.
+    SS.bridge.Answer("6 select e:40000");
+    CHECK_TRUE(Has(SS.bridge.Answer("7 textwindow"), "pose-copy-ticked.w:2"));
 }
 
 // A drive set's dimensions made those selected, and a new set made of them,
@@ -671,4 +677,9 @@ TEST_CASE(drive_sets_from_the_selected_by_its_page) {
     CHECK_TRUE(Ok(answer));
     CHECK_TRUE(SS.undo.cnt == steps + 2);
     CHECK_EQ_STR(Print(), made);
+    // Not offered with no dimension selected, which they'd refuse: a
+    // coincidence, which has no value to drive by, alone.
+    SS.bridge.Answer("7 select c:3");
+    std::string page = SS.bridge.Answer("8 textwindow");
+    CHECK_TRUE(!Has(page, "[new from selected]") && !Has(page, "[set to selected]"));
 }
