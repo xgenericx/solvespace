@@ -354,6 +354,28 @@ TEST_CASE(the_push_brush_only_in_pose_mode) {
     CHECK_TRUE(Has(SS.bridge.Answer("3 mouse brush 2 " + At(a) + " ctrl"), "mouse move|click"));
 }
 
+// Waiting to push, as Push Brush left it, but with a pose being edited since,
+// so that there are no moves to push: refused, as it is if it isn't waiting,
+// not stroked to do nothing.
+TEST_CASE(the_push_brush_waiting_refused_with_no_moves) {
+    CHECK_LOAD("../../group/poses/workplane.slvs");
+    InEnglish();
+    Windows windows;
+    ThreePoses();
+    SS.GW.scale = 20;
+    Vector on = TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
+    SS.bridge.Answer("1 command push-brush");
+    SS.EditPose(SS.GW.activeGroup, 1);
+    CHECK_FALSE(SK.GetGroup(SS.GW.activeGroup)->PosesMove());
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::COMMAND &&
+               SS.GW.pending.command == Command::PUSH_BRUSH);
+    int undos = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("2 mouse brush 0.6 " + At(clear) + " " + At(on)),
+                   "the push brush pushes the moves between poses"));
+    CHECK_TRUE(SS.undo.cnt == undos);
+    SS.StopPoseEdit(SS.GW.activeGroup);
+}
+
 // No bigger than a sketch could be, which pressed would fail an assertion as
 // the obstacle it makes is let go of again, nor so small it's nothing; nor
 // sized past that by the wheel. Refused, nothing begun, nor its size changed.

@@ -332,10 +332,11 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     // Begun, as its command begins it, once nothing's left to refuse it; and
-    // refused as it would be.
+    // refused as it would be, or if it's waiting with no moves to push, as
+    // with a pose edited since, which its press would leave doing nothing.
     bool beginBrush = (action == "brush" && !BrushPending());
     Group *active = SK.group.FindByIdNoOops(gw.activeGroup);
-    if(beginBrush && !(active && active->PosesMove())) {
+    if(action == "brush" && !(active && active->PosesMove())) {
         *why = "the push brush pushes the moves between poses: in pose mode, with two "
                "poses or more, and none being edited";
         return false;
