@@ -161,6 +161,53 @@ bool SetConfigOption(ConfigOption option, bool on, bool animate = true);
 
 // poses
 // Poses, and what the moves do, as the Property Browser's links do them.
+// The dimensions that drive the moves added, from how the group was dragged
+// into its poses, as its [add them now]; said by Message, or by Error if none
+// could be. In textscreens.cpp.
+bool AddPoseDrivers(hGroup hg);
+// A pose ticked, or not, for what's typed or stepped to change it too; or none
+// ticked. Not remembered for undo, as what's selected isn't.
+bool TickPose(hGroup hg, int pose, bool ticked);
+bool UntickPoses(hGroup hg);
+// The pose the group is at copied to those ticked: every value, if all; or
+// else where the point is, and with the line, the way it points, or with a
+// line alone, where it starts and the way it points.
+bool CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity line);
+// A pin let go of, by its place among the group's.
+bool Unpin(hGroup hg, int pin);
+// Whether playing the moves goes round again, after the last.
+bool SetPlayLoop(bool loop);
+// The outline of all that the preview sweeps through, shown or not; or one of
+// each body, or not, which shown shows it too. Shown, with the preview of the
+// group's moves, which it's of, if that isn't shown already.
+bool ShowEnvelope(hGroup hg, bool shown);
+bool ShowEnvelopePerBody(hGroup hg, bool perBody);
+// The dimensions that change between the poses selected, and nothing else.
+bool SelectMovingDimensions(hGroup hg);
+// Only the dimensions that drive the move shown, in pose mode; only those
+// with an alias. Remembered for undo, as a group's other choices are.
+bool SetPoseHideOthers(hGroup hg, bool on);
+bool SetHideUnaliased(hGroup hg, bool on);
+// A point of the active group followed in the motion window, or not, and with
+// that, any limits set on it there.
+bool FollowPoint(hEntity point, bool follow);
+// What each of an overlap rule's two is, the first or the second: what it's
+// part of, just that curve, or the whole body it moves with. In
+// describescreen.cpp.
+enum class OverlapSide { PART, CURVE, BODY };
+bool SetOverlapSide(hConstraint hc, bool second, OverlapSide side);
+// An overlap rule made a prod, or not; and a prod pushed clear, by the poses'
+// soft values, said by Message if it can't be, and why.
+bool SetReshapesPoses(hConstraint hc, bool reshapes);
+bool PushProdClear(hConstraint hc);
+// Of the branch flips found last: to the next arrangement, or the one before;
+// one of them made, by its place, from 0; and whether one made in pose mode,
+// while a pose is edited, is made in every pose. In flips.cpp.
+bool StepBranchArrangement(int direction);
+bool MakeBranchFlip(size_t i);
+bool SetBranchFlipsEveryPose(bool everyPose);
+// A drive set's dimensions made those, by its place, from 0. In drivesets.cpp.
+bool SetDriveSetDimensions(hGroup hg, int i, const std::vector<hConstraint> &dims);
 
 // analysis
 // The motion window's analysis, uncertainty, clearances and sweeps.
