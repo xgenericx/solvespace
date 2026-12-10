@@ -238,6 +238,41 @@ TEST_CASE(factory_default_styles_as_clicked) {
     SS.backgroundColor = background;
 }
 
+// The background, which the factory defaults make black, is the user's
+// setting: in their SolveSpace, left to them, as config set leaves it, while
+// they don't let tools change their settings; but the styles put back, if
+// it's black already.
+TEST_CASE(factory_default_styles_leave_the_users_background) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    RgbaColor background = SS.backgroundColor;
+    bool may = ForTool::ToolsMaySetConfig(), headless = SS.bridge.headless;
+    SS.bridge.headless = false;
+    ForTool::SetToolsMaySetConfig(false);
+    SS.backgroundColor = RGBi(255, 255, 255);
+    int undos = SS.undo.cnt;
+    std::string answer = SS.bridge.Answer("1 act factory-default-styles");
+    bool refused = Has(answer, "\"ok\": false") && Has(answer, "left to them");
+    bool white = SS.backgroundColor.Equals(RGBi(255, 255, 255));
+    bool nothing = (SS.undo.cnt == undos);
+    SS.backgroundColor = RGBi(0, 0, 0);
+    bool black = Has(SS.bridge.Answer("2 act factory-default-styles"), "\"ok\": true");
+    ForTool::SetToolsMaySetConfig(true);
+    SS.backgroundColor = RGBi(255, 255, 255);
+    bool let = Has(SS.bridge.Answer("3 act factory-default-styles"), "\"ok\": true") &&
+               SS.backgroundColor.Equals(RGBi(0, 0, 0));
+    ForTool::SetToolsMaySetConfig(may);
+    SS.bridge.headless = headless;
+    SS.backgroundColor = background;
+    CHECK_TRUE(refused);
+    CHECK_TRUE(white);
+    CHECK_TRUE(nothing);
+    CHECK_TRUE(black);
+    CHECK_TRUE(let);
+}
+
 TEST_CASE(a_style_assigned_as_clicked) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();
