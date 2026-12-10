@@ -267,9 +267,12 @@ bool CopyPoseToTicked(const Args &args, std::string *result, std::string *why) {
     if(args.size() < 2 || args.size() > 3) return Usage("copy-pose-to-ticked", why);
     Group *g = GroupArg(args[0], why);
     if(!g || !InPoseMode(g, why)) return false;
+    // Its handle, as what's refused puts back what was remembered, and with
+    // it the group.
+    hGroup hg = g->h;
     if(args[1] == "all") {
         if(args.size() != 2) return Usage("copy-pose-to-ticked", why);
-        return Answer(Act::CopyPoseToTicked(g->h, /*all=*/true, {}, {}), g->h, result);
+        return Answer(Act::CopyPoseToTicked(hg, /*all=*/true, {}, {}), hg, result);
     }
     hEntity point = {}, line = {};
     for(size_t i = 1; i < args.size(); i++) {
@@ -287,7 +290,7 @@ bool CopyPoseToTicked(const Args &args, std::string *result, std::string *why) {
         }
         *to = e->h;
     }
-    return Answer(Act::CopyPoseToTicked(g->h, /*all=*/false, point, line), g->h, result);
+    return Answer(Act::CopyPoseToTicked(hg, /*all=*/false, point, line), hg, result);
 }
 
 // The pin of a point or a line at a pose, or one linked with it.
