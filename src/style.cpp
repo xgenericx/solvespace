@@ -157,7 +157,13 @@ uint32_t Style::CreateCustomStyle(bool rememberForUndo) {
 }
 
 void Style::AssignSelectionToStyle(uint32_t v) {
+    Act::AssignStyle(hStyle{ v });
+}
+
+bool Act::AssignStyle(hStyle hs) {
+    uint32_t v = hs.v;
     bool showError = false;
+    int given = 0;
     SS.GW.GroupSelection();
 
     SS.UndoRemember();
@@ -177,6 +183,7 @@ void Style::AssignSelectionToStyle(uint32_t v) {
                 g->linkedStyle[he.v] = v;
             }
             SS.MarkGroupDirty(g->h);
+            given++;
             continue;
         }
 
@@ -189,6 +196,7 @@ void Style::AssignSelectionToStyle(uint32_t v) {
         Request *r = SK.GetRequest(hr);
         r->style.v = v;
         SS.MarkGroupDirty(r->group);
+        given++;
     }
     for(i = 0; i < SS.GW.gs.constraints; i++) {
         hConstraint hc = SS.GW.gs.constraint[i];
@@ -197,8 +205,11 @@ void Style::AssignSelectionToStyle(uint32_t v) {
 
         c->disp.style.v = v;
         SS.MarkGroupDirty(c->group);
+        given++;
     }
 
+    // Nothing given it, nothing to undo.
+    if(given == 0) SS.UndoForget();
     if(showError) {
         Error(_("Can't assign style to an entity that's derived from another "
                 "entity; try assigning a style to this entity's parent."));
@@ -211,6 +222,8 @@ void Style::AssignSelectionToStyle(uint32_t v) {
     SS.TW.GoToScreen(TextWindow::Screen::STYLE_INFO);
     SS.TW.shown.style.v = v;
     SS.ScheduleShowTW();
+    // Done, if anything was given it, though what's derived wasn't, as said.
+    return given > 0 || !showError;
 }
 
 //-----------------------------------------------------------------------------
@@ -495,14 +508,32 @@ void TextWindow::ScreenShowStyleInfo(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenLoadFactoryDefaultStyles(int link, uint32_t v) {
-    Style::LoadFactoryDefaults();
+    Act::LoadFactoryDefaultStyles();
     SS.TW.GoToScreen(Screen::LIST_OF_STYLES);
+}
+
+bool Act::LoadFactoryDefaultStyles() {
+    // Remembered for undo, as the styles are; but not the background, which
+    // is a setting, not the sketch's.
+    SS.UndoRemember();
+    Style::LoadFactoryDefaults();
     SS.GW.persistentDirty = true;
     SS.GW.previewDirty = true;
+    SS.GW.Invalidate();
+    SS.ScheduleShowTW();
+    return true;
 }
 
 void TextWindow::ScreenCreateCustomStyle(int link, uint32_t v) {
-    Style::CreateCustomStyle();
+    Act::NewStyle("", NULL);
+}
+
+bool Act::NewStyle(const std::string &name, hStyle *made) {
+    hStyle hs = { Style::CreateCustomStyle() };
+    if(!name.empty()) Style::Get(hs)->name = name;
+    if(made) *made = hs;
+    SS.ScheduleShowTW();
+    return true;
 }
 
 void TextWindow::ScreenChangeBackgroundColor(int link, uint32_t v) {
@@ -552,8 +583,12 @@ void TextWindow::ScreenChangeStyleName(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenDeleteStyle(int link, uint32_t v) {
+    Act::DeleteStyle(hStyle{ v });
+    SS.TW.GoToScreen(Screen::LIST_OF_STYLES);
+}
+
+bool Act::DeleteStyle(hStyle hs) {
     SS.UndoRemember();
-    hStyle hs = { v };
     Style *s = SK.style.FindByIdNoOops(hs);
     if(s) {
         SK.style.RemoveById(hs);
@@ -574,16 +609,27 @@ void TextWindow::ScreenDeleteStyle(int link, uint32_t v) {
         }
         SS.GenerateAll();
     }
-    SS.TW.GoToScreen(Screen::LIST_OF_STYLES);
+    // Its page, if it's shown, gone with it, to the list.
+    if(SS.TW.shown.screen == TextWindow::Screen::STYLE_INFO && SS.TW.shown.style == hs) {
+        SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_STYLES);
+    }
+    SS.ScheduleShowTW();
     SS.GW.Invalidate();
+    return true;
 }
 
 void TextWindow::ScreenChangeStylePatternType(int link, uint32_t v) {
-    hStyle hs = { v };
+    Act::SetStyleStipple(hStyle{ v }, (StipplePattern)(link - 1));
+}
+
+bool Act::SetStyleStipple(hStyle hs, StipplePattern pattern) {
+    // Remembered for undo, as its other choices are.
+    SS.UndoRemember();
     Style *s = Style::Get(hs);
-    s->stippleType = (StipplePattern)(link - 1);
+    s->stippleType = pattern;
     SS.GW.persistentDirty = true;
     SS.GW.previewDirty = true;
+    return true;
 }
 
 void TextWindow::ScreenChangeStyleMetric(int link, uint32_t v) {
@@ -657,82 +703,77 @@ void TextWindow::ScreenChangeStyleColor(int link, uint32_t v) {
 }
 
 void TextWindow::ScreenChangeStyleYesNo(int link, uint32_t v) {
-    SS.UndoRemember();
+    using Act::StyleOption;
+    using Act::TextAlign;
     hStyle hs = { v };
     Style *s = Style::Get(hs);
     switch(link) {
-        // Units for the width
-        case 'w':
-            if(s->widthAs != Style::UnitsAs::MM) {
-                s->widthAs = Style::UnitsAs::MM;
-                s->width /= SS.GW.scale;
-                s->stippleScale /= SS.GW.scale;
-            }
-            break;
-        case 'W':
-            if(s->widthAs != Style::UnitsAs::PIXELS) {
-                s->widthAs = Style::UnitsAs::PIXELS;
-                s->width *= SS.GW.scale;
-                s->stippleScale *= SS.GW.scale;
-            }
-            break;
+        // Units for the width, and for the height
+        case 'w': Act::SetStyleUnits(hs, false, Style::UnitsAs::MM);     break;
+        case 'W': Act::SetStyleUnits(hs, false, Style::UnitsAs::PIXELS); break;
+        case 'g': Act::SetStyleUnits(hs, true,  Style::UnitsAs::MM);     break;
+        case 'G': Act::SetStyleUnits(hs, true,  Style::UnitsAs::PIXELS); break;
 
-        // Units for the height
-        case 'g':
-            if(s->textHeightAs != Style::UnitsAs::MM) {
-                s->textHeightAs = Style::UnitsAs::MM;
-                s->textHeight /= SS.GW.scale;
-            }
-            break;
+        case 'e': Act::SetStyleOption(hs, StyleOption::EXPORTABLE, !s->exportable); break;
+        case 'v': Act::SetStyleOption(hs, StyleOption::VISIBLE,    !s->visible);    break;
+        case 'f': Act::SetStyleOption(hs, StyleOption::FILLED,     !s->filled);     break;
 
-        case 'G':
-            if(s->textHeightAs != Style::UnitsAs::PIXELS) {
-                s->textHeightAs = Style::UnitsAs::PIXELS;
-                s->textHeight *= SS.GW.scale;
-            }
-            break;
+        // Horizontal text alignment, and vertical
+        case 'L': Act::SetStyleTextOrigin(hs, TextAlign::LEFT);   break;
+        case 'H': Act::SetStyleTextOrigin(hs, TextAlign::CENTER); break;
+        case 'R': Act::SetStyleTextOrigin(hs, TextAlign::RIGHT);  break;
+        case 'B': Act::SetStyleTextOrigin(hs, TextAlign::BOTTOM); break;
+        case 'V': Act::SetStyleTextOrigin(hs, TextAlign::MIDDLE); break;
+        case 'T': Act::SetStyleTextOrigin(hs, TextAlign::TOP);    break;
+    }
+}
 
-        case 'e':
-            s->exportable = !(s->exportable);
-            break;
-
-        case 'v':
-            s->visible = !(s->visible);
-            break;
-
-        case 'f':
-            s->filled = !(s->filled);
-            break;
-
-        // Horizontal text alignment
-        case 'L':
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin |  (uint32_t)Style::TextOrigin::LEFT);
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::RIGHT);
-            break;
-        case 'H':
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::LEFT);
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::RIGHT);
-            break;
-        case 'R':
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::LEFT);
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin |  (uint32_t)Style::TextOrigin::RIGHT);
-            break;
-
-        // Vertical text alignment
-        case 'B':
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin |  (uint32_t)Style::TextOrigin::BOT);
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::TOP);
-            break;
-        case 'V':
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::BOT);
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::TOP);
-            break;
-        case 'T':
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin & ~(uint32_t)Style::TextOrigin::BOT);
-            s->textOrigin = (Style::TextOrigin)((uint32_t)s->textOrigin |  (uint32_t)Style::TextOrigin::TOP);
-            break;
+bool Act::SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units) {
+    SS.UndoRemember();
+    Style *s = Style::Get(hs);
+    // Kept the size it's drawn at, at the view's zoom.
+    double by = (units == Style::UnitsAs::PIXELS) ? SS.GW.scale : 1 / SS.GW.scale;
+    if(textHeight) {
+        if(s->textHeightAs != units) {
+            s->textHeightAs = units;
+            s->textHeight *= by;
+        }
+    } else if(s->widthAs != units) {
+        s->widthAs = units;
+        s->width *= by;
+        s->stippleScale *= by;
     }
     SS.GW.Invalidate(/*clearPersistent=*/true);
+    return true;
+}
+
+bool Act::SetStyleOption(hStyle hs, StyleOption option, bool on) {
+    SS.UndoRemember();
+    Style *s = Style::Get(hs);
+    switch(option) {
+        case StyleOption::EXPORTABLE: s->exportable = on; break;
+        case StyleOption::VISIBLE:    s->visible = on;    break;
+        case StyleOption::FILLED:     s->filled = on;     break;
+    }
+    SS.GW.Invalidate(/*clearPersistent=*/true);
+    return true;
+}
+
+bool Act::SetStyleTextOrigin(hStyle hs, TextAlign align) {
+    SS.UndoRemember();
+    Style *s = Style::Get(hs);
+    // Across, of left and right, or up, of bottom and top: the one, or
+    // neither, for the middle, the other way left as it is.
+    bool across = (align == TextAlign::LEFT || align == TextAlign::CENTER ||
+                   align == TextAlign::RIGHT);
+    uint32_t low  = (uint32_t)(across ? Style::TextOrigin::LEFT : Style::TextOrigin::BOT),
+             high = (uint32_t)(across ? Style::TextOrigin::RIGHT : Style::TextOrigin::TOP),
+             o    = (uint32_t)s->textOrigin & ~(low | high);
+    if(align == TextAlign::LEFT || align == TextAlign::BOTTOM) o |= low;
+    if(align == TextAlign::RIGHT || align == TextAlign::TOP) o |= high;
+    s->textOrigin = (Style::TextOrigin)o;
+    SS.GW.Invalidate(/*clearPersistent=*/true);
+    return true;
 }
 
 bool Act::SetStyleSize(hStyle hs, StyleSize what, double size) {

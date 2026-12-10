@@ -1277,24 +1277,50 @@ void MotionWindow::ScreenExportAnalysis(int link, uint32_t v) {
     }
     if(!dialog->RunModal()) return;
     dialog->FreezeChoices(settings, "Analysis");
-    if(SS.ExportAnalysis(hg, dialog->GetFilename())) {
+    // And then shown, in the browser, as only the user's is.
+    if(Act::ExportAnalysis(hg, dialog->GetFilename())) {
         Platform::OpenInBrowser(dialog->GetFilename().raw);
     }
+}
+
+// The page there, and beside it, a folder for each motion set not left out;
+// where a tool chose the page, each folder held to what the page is.
+bool Act::ExportAnalysis(hGroup hg, const Platform::Path &page) {
+    return SS.ExportAnalysis(hg, page);
 }
 
 // A motion set put in the analysis, or left out of it.
 void MotionWindow::ScreenAnalysisSet(int link, uint32_t v) {
     Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
     if(!g || v >= g->motionSets.size()) return;
+    Act::LeaveOutOfAnalysis(g->h, (int)v, !g->motionSets[v].leftOut);
+}
+
+// Kept with the set, and saved; so undone.
+bool Act::LeaveOutOfAnalysis(hGroup hg, int set, bool out) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || set < 0 || set >= (int)g->motionSets.size()) {
+        Error(_("There's no such motion set to leave out of the analysis."));
+        return false;
+    }
+    // As it is already, nothing to remember.
+    if(g->motionSets[set].leftOut == out) return true;
     SS.UndoRemember();
-    g = SK.GetGroup(SS.GW.activeGroup);
-    g->motionSets[v].leftOut = !g->motionSets[v].leftOut;
+    g = SK.GetGroup(hg);
+    g->motionSets[set].leftOut = out;
     SS.ScheduleShowMW();
+    return true;
 }
 
 void MotionWindow::ScreenAnalysisVideo(int link, uint32_t v) {
-    SS.analysisVideo = !SS.analysisVideo;
+    Act::SetAnalysisVideo(!SS.analysisVideo);
+}
+
+// Not of the sketch, nor saved; so not undone.
+bool Act::SetAnalysisVideo(bool on) {
+    SS.analysisVideo = on;
     SS.ScheduleShowMW();
+    return true;
 }
 
 // How much faster than real time the moves play.

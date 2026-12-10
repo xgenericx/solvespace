@@ -20,6 +20,9 @@ void SolveSpaceUI::UndoRemember() {
 
 void SolveSpaceUI::UndoUndo() {
     if(undo.cnt <= 0) return;
+    // A freedom being shaken put back first, so that what's remembered is
+    // where it was, and what's put back isn't then moved to where it was.
+    SettleFreedomShake();
     undoSteps++;
 
     PushFromCurrentOnto(&redo);
@@ -29,6 +32,9 @@ void SolveSpaceUI::UndoUndo() {
 
 void SolveSpaceUI::UndoRedo() {
     if(redo.cnt <= 0) return;
+    // A freedom being shaken put back first, so that what's remembered is
+    // where it was, and what's put back isn't then moved to where it was.
+    SettleFreedomShake();
     undoSteps++;
 
     PushFromCurrentOnto(&undo);

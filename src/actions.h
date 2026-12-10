@@ -121,6 +121,168 @@ bool UntrackUncertainty(hGroup hg, size_t index);
 bool SetUncertaintySpread(hConstraint hc, bool evenly);
 bool TogglePin(hEntity he, hEntity onLine);
 
+// sketch
+// Groups, requests and constraints, as the Property Browser's links do them.
+// A group's freedoms shaken, one at a time, to see what each moves, on a
+// timer, while it's the active group: as it's solved, or as one of its drive
+// sets, from 0, would leave it. In textscreens.cpp, as most of these are.
+bool ShakeFreedoms(hGroup hg, int driveSet = -1);
+// Every group shown, only those with freedoms left, or none.
+enum class GroupsShown { ALL, UNCONSTRAINED, NONE };
+bool ShowGroups(GroupsShown which);
+bool DeleteGroup(hGroup hg);
+// A helix's pitch fixed, at what it is now, or not.
+bool SetHelixPitchFixed(hGroup hg, bool fixed);
+// A text request kerned, or not; and its font, by its file's name, as
+// BitstreamVeraSans-Roman-builtin.ttf. In describescreen.cpp.
+bool SetTextKerning(hRequest hr, bool on);
+bool SetTextFont(hRequest hr, const std::string &font);
+// A diameter shown, and typed, as a radius, or not. In describescreen.cpp.
+bool SetShowAsRadius(hConstraint hc, bool on);
+bool DeleteConstraint(hConstraint hc);
+// A dimension following its joint angle, or paused, holding its value.
+bool SetFollowing(hConstraint hc, bool on);
+// A dimension stepped up, 1, or down, -1, by one step of its spinners.
+bool Nudge(hConstraint hc, int direction);
+// All that a rigid body holds, selected. In describescreen.cpp.
+bool SelectRigidBody(hConstraint hc);
+// A dimension stepped to its finish, in mm if it's a distance, in so many
+// steps, solving at each, on a timer, as Step Dimension does.
+bool StepDimension(hConstraint hc, double finish, int steps);
+// What's on the clipboard pasted so many times, each turned by theta, in
+// radians, about origin, moved on by trans and scaled, negative to mirror
+// it, in the active workplane. In clipboard.cpp.
+bool PasteTransformed(int times, double theta, Vector origin, Vector trans, double scale);
+// The image last fitted to the sketch: locked where it is, or unlocked;
+// fitted again; placed by two pairs of points, picked with the mouse; and
+// whether a fit turns it to match, fitting it again so. In imagefitui.cpp.
+bool LockFittedImage(bool lock);
+bool FitImageAgain();
+bool PickImageFitPoints();
+bool SetFitImageRotates(bool on);
+
+// styles
+// Styles, and the configuration.
+// A custom style deleted, what was drawn in it drawn as it would be without
+// it, and what's linked in given it here given its own again. In style.cpp,
+// as all of these are but the configuration's.
+bool DeleteStyle(hStyle hs);
+// Its stipple pattern; and whether what's in it is exported, shown, and its
+// contours filled.
+bool SetStyleStipple(hStyle hs, StipplePattern pattern);
+enum class StyleOption { EXPORTABLE, VISIBLE, FILLED };
+bool SetStyleOption(hStyle hs, StyleOption option, bool on);
+// Its line width, and stipple period, or its text height, in mm or in
+// pixels, kept the size it's drawn at the view's zoom; and where its text is
+// put from, across, or up.
+bool SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units);
+enum class TextAlign { LEFT, CENTER, RIGHT, BOTTOM, MIDDLE, TOP };
+bool SetStyleTextOrigin(hStyle hs, TextAlign align);
+// A new custom style, named so, or new-custom-style if that's empty; made
+// says which, if it isn't null. The styles every sketch has, as they're
+// first given, and the background black. What's selected given a custom
+// style, or with 0 none, as the menu the right button opens does it.
+bool NewStyle(const std::string &name, hStyle *made);
+bool LoadFactoryDefaultStyles();
+bool AssignStyle(hStyle hs);
+// The configuration's choices that are on or off, that a tool has no other
+// way to: as its links do them, in confscreen.cpp. Turntable navigation
+// turned on turns the view so that Z is up, animated, as the link does it,
+// or at once.
+enum class ConfigOption {
+    SHOW_FULL_FILE_PATH, FIX_EXPORT_COLORS, EXPORT_BACKGROUND_COLOR, BACK_FACES,
+    SHOW_CONTOUR_AREAS, EXPORT_PWL_CURVES, CANVAS_SIZE_AUTO, EXPORT_SHADED_TRIANGLES,
+    TURNTABLE_NAV
+};
+bool SetConfigOption(ConfigOption option, bool on, bool animate = true);
+
+// poses
+// Poses, and what the moves do, as the Property Browser's links do them.
+// The dimensions that drive the moves added, from how the group was dragged
+// into its poses, as its [add them now]; said by Message, or by Error if none
+// could be. In textscreens.cpp.
+bool AddPoseDrivers(hGroup hg);
+// A pose ticked, or not, for what's typed or stepped to change it too; or none
+// ticked. Not remembered for undo, as what's selected isn't.
+bool TickPose(hGroup hg, int pose, bool ticked);
+bool UntickPoses(hGroup hg);
+// The pose the group is at copied to those ticked: every value, if all; or
+// else where the point is, and with the line, the way it points, or with a
+// line alone, where it starts and the way it points.
+bool CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity line);
+// A pin let go of, by its place among the group's.
+bool Unpin(hGroup hg, int pin);
+// Whether playing the moves goes round again, after the last.
+bool SetPlayLoop(bool loop);
+// The outline of all that the preview sweeps through, shown or not; or one of
+// each body, or not, which shown shows it too. Shown, with the preview of the
+// group's moves, which it's of, if that isn't shown already.
+bool ShowEnvelope(hGroup hg, bool shown);
+bool ShowEnvelopePerBody(hGroup hg, bool perBody);
+// The dimensions that change between the poses selected, and nothing else.
+bool SelectMovingDimensions(hGroup hg);
+// Only the dimensions that drive the move shown, in pose mode; only those
+// with an alias. Remembered for undo, as a group's other choices are.
+bool SetPoseHideOthers(hGroup hg, bool on);
+bool SetHideUnaliased(hGroup hg, bool on);
+// A point of the active group followed in the motion window, or not, and with
+// that, any limits set on it there.
+bool FollowPoint(hEntity point, bool follow);
+// What each of an overlap rule's two is, the first or the second: what it's
+// part of, just that curve, or the whole body it moves with. In
+// describescreen.cpp.
+enum class OverlapSide { PART, CURVE, BODY };
+bool SetOverlapSide(hConstraint hc, bool second, OverlapSide side);
+// An overlap rule made a prod, or not; and a prod pushed clear, by the poses'
+// soft values, said by Message if it can't be, and why.
+bool SetReshapesPoses(hConstraint hc, bool reshapes);
+bool PushProdClear(hConstraint hc);
+// Of the branch flips found last: to the next arrangement, or the one before;
+// one of them made, by its place, from 0; and whether one made in pose mode,
+// while a pose is edited, is made in every pose. In flips.cpp.
+bool StepBranchArrangement(int direction);
+bool MakeBranchFlip(size_t i);
+bool SetBranchFlipsEveryPose(bool everyPose);
+// A drive set's dimensions made those, by its place, from 0. In drivesets.cpp.
+bool SetDriveSetDimensions(hGroup hg, int i, const std::vector<hConstraint> &dims);
+
+// analysis
+// The motion window's analysis, uncertainty, clearances and sweeps.
+// Everything of the motion sets not left out, for analysis: the page there,
+// and a folder for each set beside it; and a set, by its place from 0, left
+// out, or not; and whether it has a video of the moves. In motionwin.cpp.
+bool ExportAnalysis(hGroup hg, const Platform::Path &page);
+bool LeaveOutOfAnalysis(hGroup hg, int set, bool out);
+bool SetAnalysisVideo(bool on);
+// Whether the uncertainty's shown in the sketch. In motiontabs.cpp, as the
+// rest.
+bool ShowUncertainty(bool shown);
+// The design sweep's runs cleared; and whether it walks every motion set.
+bool ClearSweep();
+bool SetSweepEverySet(bool on);
+// The clearance between this group's sweep and another's: which other
+// group; found; the gap under the mouse; cleared; of every motion set.
+bool SetSweepGapOther(hGroup other);
+bool FindSweepGap();
+bool SetSweepGapUnderMouse(bool on);
+bool ClearSweepGap();
+bool SetSweepGapEverySet(bool on);
+// A clearance between those, selected as the user would select them, made,
+// as Constrain > Clearance makes it, and watched; and which it is.
+bool WatchClearance(const std::vector<GraphicsWindow::Selection> &between,
+                    hConstraint *made);
+// What the tools draw over the sketch, by its name: shown or hidden, or
+// removed.
+bool ShowOverlay(const std::string &name, bool shown);
+bool RemoveOverlay(const std::string &name);
+// Of an obstacle, by any of its lines or curves, a body, by its place in
+// the list, nearest first, from 0: its stand-in selected, as the body; and
+// the poses moved to where it comes nearest. And whether the gaps are drawn
+// in the sketch.
+bool SelectClearanceBody(hEntity obstacle, size_t body);
+bool GoToLeastClearance(hEntity obstacle, size_t body);
+bool ShowClearances(bool shown);
+
 }
 }
 

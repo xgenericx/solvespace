@@ -5,6 +5,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -456,7 +457,8 @@ bool TextWindow::EditControlDoneForPaste(const std::string &s) {
         case Edit::PASTE_ANGLE:
             e = Expr::From(s, /*popUpError=*/true);
             if(!e) break;
-            shown.paste.theta = WRAP_SYMMETRIC((e->Eval())*PI/180, 2*PI);
+            // Of any size, as many turns as it is.
+            shown.paste.theta = WRAP_SYMMETRIC(fmod(e->Eval(), 360)*PI/180, 2*PI);
             break;
 
         case Edit::PASTE_SCALE: {
@@ -526,44 +528,54 @@ void TextWindow::ScreenPasteTransformed(int link, uint32_t v) {
             break;
 
         case 'g': {
-            if(fabs(SS.TW.shown.paste.theta) < LENGTH_EPS &&
-               SS.TW.shown.paste.trans.Magnitude() < LENGTH_EPS &&
-               SS.TW.shown.paste.times != 1)
-            {
-                Message(_("Transformation is identity. So all copies will be "
-                          "exactly on top of each other."));
-            }
-            if(SS.TW.shown.paste.times*SS.clipboard.r.n > 100) {
-                Error(_("Too many items to paste; split this into smaller "
-                        "pastes."));
+            const auto &paste = SS.TW.shown.paste;
+            if(!Act::PasteTransformed(paste.times, paste.theta, paste.origin, paste.trans,
+                                      paste.scale)) {
                 break;
-            }
-            if(!SS.GW.LockedInWorkplane()) {
-                Error(_("No workplane active."));
-                break;
-            }
-            Entity *wrkpl  = SK.GetEntity(SS.GW.ActiveWorkplane());
-            Entity *wrkpln = SK.GetEntity(wrkpl->normal);
-            Vector wn = wrkpln->NormalN();
-            SS.UndoRemember();
-            SS.GW.ClearSelection();
-            for(int i = 0; i < SS.TW.shown.paste.times; i++) {
-                Vector trans  = SS.TW.shown.paste.trans.ScaledBy(i+1),
-                       origin = SS.TW.shown.paste.origin;
-                double theta = SS.TW.shown.paste.theta*(i+1);
-                // desired transformation is Q*(p - o) + o + t =
-                // Q*p - Q*o + o + t = Q*p + (t + o - Q*o)
-                Vector t = trans.Plus(
-                           origin).Minus(
-                           origin.RotatedAbout(wn, theta));
-
-                SS.GW.PasteClipboard(t, theta, SS.TW.shown.paste.scale);
             }
             SS.TW.GoToScreen(Screen::LIST_OF_GROUPS);
             SS.ScheduleShowTW();
             break;
         }
     }
+}
+
+bool Act::PasteTransformed(int times, double theta, Vector origin, Vector trans,
+                           double scale) {
+    if(SS.clipboard.r.IsEmpty()) {
+        Error(_("Clipboard is empty; nothing to paste."));
+        return false;
+    }
+    if(fabs(theta) < LENGTH_EPS && trans.Magnitude() < LENGTH_EPS && times != 1) {
+        Message(_("Transformation is identity. So all copies will be "
+                  "exactly on top of each other."));
+    }
+    if((double)times*SS.clipboard.r.n > 100) {
+        Error(_("Too many items to paste; split this into smaller "
+                "pastes."));
+        return false;
+    }
+    if(!SS.GW.LockedInWorkplane()) {
+        Error(_("No workplane active."));
+        return false;
+    }
+    Entity *wrkpl  = SK.GetEntity(SS.GW.ActiveWorkplane());
+    Entity *wrkpln = SK.GetEntity(wrkpl->normal);
+    Vector wn = wrkpln->NormalN();
+    SS.UndoRemember();
+    SS.GW.ClearSelection();
+    for(int i = 0; i < times; i++) {
+        Vector by    = trans.ScaledBy(i+1);
+        double angle = theta*(i+1);
+        // desired transformation is Q*(p - o) + o + t =
+        // Q*p - Q*o + o + t = Q*p + (t + o - Q*o)
+        Vector t = by.Plus(
+                   origin).Minus(
+                   origin.RotatedAbout(wn, angle));
+
+        SS.GW.PasteClipboard(t, angle, scale);
+    }
+    return true;
 }
 
 void TextWindow::ShowPasteTransformed() {

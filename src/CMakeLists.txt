@@ -184,7 +184,11 @@ if(ENABLE_GUI OR ENABLE_CLI)
         bridgeactions.cpp
         bridgeactionsproperty.cpp
         bridgeactionsmotion.cpp
+        bridgeactionssketch.cpp
+        bridgeactionsstyle.cpp
+        bridgeactionspose.cpp
         bridgelinks.cpp
+        bridgeoperations.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/linknames.inc
         prod.cpp
         pins.cpp

@@ -38,6 +38,15 @@ void SolveSpaceUI::ClearExisting() {
     SK.entity.Clear();
     SK.param.Clear();
     images.clear();
+
+    // A freedom being shaken, and the image last fitted, are of the sketch
+    // that's gone: let go of, not put back in what's loaded.
+    freedomShake.shaking = false;
+    freedomShake.freedoms.clear();
+    freedomShake.params.clear();
+    freedomShake.at.clear();
+    freedomShake.shown = -1;
+    imageFit = {};
 }
 
 hGroup SolveSpaceUI::CreateDefaultDrawingGroup() {

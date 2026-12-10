@@ -151,13 +151,34 @@ void MotionWindow::ShowOverlays() {
 void MotionWindow::ScreenShowOverlay(int link, uint32_t v) {
     if(v >= SS.GW.overlays.size()) return;
     const GraphicsWindow::Overlay &o = SS.GW.overlays[v];
-    SS.GW.ShowOverlay(o.name, !o.shown);
+    Act::ShowOverlay(o.name, !o.shown);
 }
 
 void MotionWindow::ScreenRemoveOverlay(int link, uint32_t v) {
     if(v >= SS.GW.overlays.size()) return;
     std::string name = SS.GW.overlays[v].name;
+    Act::RemoveOverlay(name);
+}
+
+// Only what's shown; none of it saved, nor undone.
+static bool OverlayThere(const std::string &name) {
+    if(SS.GW.FindOverlay(name)) return true;
+    Error(_("Nothing called '%s' is drawn over the sketch."), name.c_str());
+    return false;
+}
+
+bool Act::ShowOverlay(const std::string &name, bool shown) {
+    if(!OverlayThere(name)) return false;
+    SS.GW.ShowOverlay(name, shown);
+    SS.ScheduleShowMW();
+    return true;
+}
+
+bool Act::RemoveOverlay(const std::string &name) {
+    if(!OverlayThere(name)) return false;
     SS.GW.RemoveOverlay(name);
+    SS.ScheduleShowMW();
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -375,15 +396,31 @@ bool Act::ApplySweep(size_t run) {
 }
 
 void MotionWindow::ScreenSweepClear(int link, uint32_t v) {
-    SS.ClearDesignSweep();
-    SS.GW.Invalidate();
+    Act::ClearSweep();
 }
 
-// What was found of the one, or the others, isn't of the other.
-void MotionWindow::ScreenSweepEverySet(int link, uint32_t v) {
+// Only what's drawn over the sketch, and listed; not undone.
+bool Act::ClearSweep() {
     SS.ClearDesignSweep();
-    SS.designSweep.everySet = !SS.designSweep.everySet;
     SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return true;
+}
+
+void MotionWindow::ScreenSweepEverySet(int link, uint32_t v) {
+    Act::SetSweepEverySet(!SS.designSweep.everySet);
+}
+
+// What was found of the one, or the others, isn't of the other: cleared, if
+// it's changed.
+bool Act::SetSweepEverySet(bool on) {
+    if(SS.designSweep.everySet != on) {
+        SS.ClearDesignSweep();
+        SS.designSweep.everySet = on;
+    }
+    SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -481,6 +518,20 @@ void MotionWindow::ScreenWatchSelected(int link, uint32_t v) {
 
 // A clearance between the two selected, watched.
 void MotionWindow::ScreenClearanceSelected(int link, uint32_t v) {
+    std::vector<GraphicsWindow::Selection> selected(SS.GW.selection.begin(),
+                                                    SS.GW.selection.end());
+    Act::WatchClearance(selected, NULL);
+}
+
+// Selected, in that order, as the user would; then made as by Constrain >
+// Clearance, which says why it can't be, and is undone with it; and if it
+// can't be, what was selected put back.
+bool Act::WatchClearance(const std::vector<GraphicsWindow::Selection> &between,
+                         hConstraint *madeAs) {
+    std::vector<GraphicsWindow::Selection> was(SS.GW.selection.begin(),
+                                               SS.GW.selection.end());
+    SS.GW.ClearSelection();
+    for(GraphicsWindow::Selection s : between) SS.GW.MakeSelected(&s);
     hConstraint last = {};
     for(const Constraint &c : SK.constraint) last.v = max(last.v, c.h.v);
     Constraint::MenuConstrain(Command::CLEARANCE);
@@ -488,11 +539,17 @@ void MotionWindow::ScreenClearanceSelected(int link, uint32_t v) {
     for(Constraint &c : SK.constraint) {
         if(c.h.v > last.v && c.type == Constraint::Type::CLEARANCE) made = &c;
     }
-    if(!made) return;
+    if(!made) {
+        SS.GW.ClearSelection();
+        for(GraphicsWindow::Selection s : was) SS.GW.MakeSelected(&s);
+        return false;
+    }
     made->watched = 1;
+    if(madeAs) *madeAs = made->h;
     SS.MarkGroupDirty(made->group);
     SS.ScheduleShowTW();
     SS.ScheduleShowMW();
+    return true;
 }
 
 void MotionWindow::ScreenUnwatch(int link, uint32_t v) {
@@ -700,12 +757,43 @@ void MotionWindow::ScreenSelectClearanceBody(int link, uint32_t v) {
     const SolveSpaceUI::ObstacleClearance *oc;
     const SolveSpaceUI::BodyClearance *bc;
     if(!ClearanceOfLink(v, &oc, &bc) || !bc || !bc->standIn.v) return;
+    Act::SelectClearanceBody(oc->obstacle, (size_t)(bc - oc->bodies.data()));
+}
+
+// Of the active group's obstacle, any of its lines or curves, the body, from
+// 0, nearest first; or, saying why not, none.
+static const SolveSpaceUI::BodyClearance *ClearanceBodyOf(hEntity obstacle, size_t body) {
+    const SolveSpaceUI::ObstacleClearance *oc = SS.ObstacleClearanceOf(obstacle);
+    if(!oc) {
+        Error(_("That isn't an obstacle the active group keeps clear of."));
+        return NULL;
+    }
+    if(!oc->counts) {
+        Error(_("That obstacle isn't kept clear of: %s."), oc->why.c_str());
+        return NULL;
+    }
+    if(body >= oc->bodies.size()) {
+        Error(_("There's no such body near that obstacle."));
+        return NULL;
+    }
+    return &oc->bodies[body];
+}
+
+// As the whole body selected, by what stands for it; only what's selected.
+bool Act::SelectClearanceBody(hEntity obstacle, size_t body) {
+    const SolveSpaceUI::BodyClearance *bc = ClearanceBodyOf(obstacle, body);
+    if(!bc) return false;
+    if(!bc->standIn.v) {
+        Error(_("That body has nothing in the sketch that stands for it."));
+        return false;
+    }
     SS.GW.ClearSelection();
     GraphicsWindow::Selection sel = {};
     sel.entity = bc->standIn;
     sel.body = true;
     SS.GW.MakeSelected(&sel);
     SS.ScheduleShowTW();
+    return true;
 }
 
 // To where it comes nearest, as a plot clicked goes to its time: not undone,
@@ -714,11 +802,25 @@ void MotionWindow::ScreenClearanceGo(int link, uint32_t v) {
     const SolveSpaceUI::ObstacleClearance *oc;
     const SolveSpaceUI::BodyClearance *bc;
     if(!ClearanceOfLink(v, &oc, &bc) || !bc || bc->leastAt < 0) return;
+    Act::GoToLeastClearance(oc->obstacle, (size_t)(bc - oc->bodies.data()));
+}
+
+bool Act::GoToLeastClearance(hEntity obstacle, size_t body) {
+    const SolveSpaceUI::BodyClearance *bc = ClearanceBodyOf(obstacle, body);
+    if(!bc) return false;
     Group *g = SK.GetGroup(SS.GW.activeGroup);
+    if(bc->leastAt < 0 || g->PoseSteps() <= 0) {
+        Error(_("The moves aren't walked yet: where it comes nearest is known once they are."));
+        return false;
+    }
+    // Copied, as moving the poses finds the clearances again.
+    double s = (double)bc->leastAt / g->PoseSteps();
     if(SS.posePlay.playing) SS.StopPosePlay();
-    SS.MovePoseTo(g->h, (double)bc->leastAt / g->PoseSteps());
+    SS.MovePoseTo(g->h, s);
     SS.GW.Invalidate();
     SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    return true;
 }
 
 void MotionWindow::ScreenClearanceOpen(int link, uint32_t v) {
@@ -732,8 +834,15 @@ void MotionWindow::ScreenClearanceOpen(int link, uint32_t v) {
 }
 
 void MotionWindow::ScreenClearanceShown(int link, uint32_t v) {
-    SS.clearances.shown = !SS.clearances.shown;
+    Act::ShowClearances(!SS.clearances.shown);
+}
+
+// Only what's drawn; not undone.
+bool Act::ShowClearances(bool shown) {
+    SS.clearances.shown = shown;
     SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return true;
 }
 
 void MotionWindow::ScreenPushToGoals(int link, uint32_t v) {
@@ -874,34 +983,99 @@ void MotionWindow::ScreenSweepGapOther(int link, uint32_t v) {
     if(others.empty()) return;
     auto &gap = SS.sweepGap;
     size_t i = std::find(others.begin(), others.end(), gap.other) - others.begin();
-    gap.other = others[(i + 1) % others.size()];
+    Act::SetSweepGapOther(others[(i + 1) % others.size()]);
+}
+
+// Of those it can be measured against; what was found against another is
+// kept, but not shown, till it's found again.
+bool Act::SetSweepGapOther(hGroup other) {
+    std::vector<hGroup> others = OtherSweepGroups(SS.GW.activeGroup);
+    if(std::find(others.begin(), others.end(), other) == others.end()) {
+        Error(_("The sweep can be measured only against another group with lines or "
+                "curves."));
+        return false;
+    }
+    SS.sweepGap.other = other;
+    SS.ScheduleShowMW();
+    return true;
+}
+
+// Against the other group, as the window shows it: the first of them, until
+// another's chosen.
+static bool SweepGapOtherShown(hGroup *other) {
+    std::vector<hGroup> others = OtherSweepGroups(SS.GW.activeGroup);
+    if(others.empty()) {
+        Error(_("No other group has lines or curves to find the clearance to."));
+        return false;
+    }
+    auto &gap = SS.sweepGap;
+    if(std::find(others.begin(), others.end(), gap.other) == others.end()) gap.other = others[0];
+    *other = gap.other;
+    return true;
 }
 
 void MotionWindow::ScreenSweepGapFind(int link, uint32_t v) {
-    SS.FindSweepGap(SS.sweepGap.other);
+    Act::FindSweepGap();
+}
+
+// Each group walked, and put back as it was; nothing to undo.
+bool Act::FindSweepGap() {
+    hGroup other;
+    if(!SweepGapOtherShown(&other)) return false;
+    bool found = SS.FindSweepGap(other);
+    SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return found;
 }
 
 void MotionWindow::ScreenSweepGapClear(int link, uint32_t v) {
+    Act::ClearSweepGap();
+}
+
+bool Act::ClearSweepGap() {
     SS.ClearSweepGap();
     SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return true;
+}
+
+void MotionWindow::ScreenSweepGapEverySet(int link, uint32_t v) {
+    Act::SetSweepGapEverySet(!SS.sweepGap.everySet);
 }
 
 // Found again, if it was, as now asked.
-void MotionWindow::ScreenSweepGapEverySet(int link, uint32_t v) {
+bool Act::SetSweepGapEverySet(bool on) {
     auto &gap = SS.sweepGap;
-    bool found = gap.found;
-    gap.everySet = !gap.everySet;
-    if(found) SS.FindSweepGap(gap.other);
+    bool done = true;
+    if(gap.everySet != on) {
+        gap.everySet = on;
+        hGroup other;
+        if(gap.found) done = SweepGapOtherShown(&other) && SS.FindSweepGap(other);
+    }
     SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return done;
 }
 
 void MotionWindow::ScreenSweepGapMouse(int link, uint32_t v) {
+    Act::SetSweepGapUnderMouse(!SS.sweepGap.underMouse);
+}
+
+// Measured once it's found: found first, if it isn't; and if it can't be,
+// not ticked.
+bool Act::SetSweepGapUnderMouse(bool on) {
     auto &gap = SS.sweepGap;
-    gap.underMouse = !gap.underMouse;
-    if(!gap.underMouse) gap.hovering = false;
-    // Measured once it's found.
-    if(gap.underMouse && !gap.found) SS.FindSweepGap(gap.other);
+    bool done = true;
+    gap.underMouse = on;
+    if(!on) gap.hovering = false;
+    if(on && !gap.found) {
+        hGroup other;
+        done = SweepGapOtherShown(&other) && SS.FindSweepGap(other);
+        if(!done) gap.underMouse = false;
+    }
     SS.GW.Invalidate();
+    SS.ScheduleShowMW();
+    return done;
 }
 
 //-----------------------------------------------------------------------------
@@ -1468,10 +1642,16 @@ void MotionWindow::ScreenUncUntrack(int link, uint32_t v) {
 }
 
 void MotionWindow::ScreenUncHide(int link, uint32_t v) {
-    SS.uncertainty.hidden = !SS.uncertainty.hidden;
+    Act::ShowUncertainty(SS.uncertainty.hidden);
+}
+
+// Only what's drawn; not undone.
+bool Act::ShowUncertainty(bool shown) {
+    SS.uncertainty.hidden = !shown;
     SS.ScheduleUncertainty();
     SS.GW.Invalidate();
     SS.ScheduleShowMW();
+    return true;
 }
 
 } // namespace SolveSpace

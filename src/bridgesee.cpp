@@ -448,6 +448,23 @@ const std::vector<Setting> &Settings() {
             } };
     };
     auto shown = []() { SS.GW.Invalidate(); SS.ScheduleShowTW(); };
+    // One of the configuration's choices that's on or off, as its link does
+    // it; but the view turned at once, without the animation the link has,
+    // as the view verb turns it, where the window remembers the mouse was
+    // kept where it was in the sketch.
+    auto option = [](const char *name, bool *on, Act::ConfigOption o) {
+        return Setting{ name, 'b', [on]() { return Boolean(*on); },
+            [o](const std::string &, double, bool b, std::string *) {
+                GraphicsWindow &gw = SS.GW;
+                Vector mouse = gw.UnProjectPoint(gw.orig.mouse),
+                       down  = gw.UnProjectPoint(gw.orig.mouseOnButtonDown);
+                bool done = Act::SetConfigOption(o, b, /*animate=*/false);
+                gw.orig.mouse             = gw.ProjectPoint(mouse);
+                gw.orig.mouseOnButtonDown = gw.ProjectPoint(down);
+                return done;
+            } };
+    };
+    using Act::ConfigOption;
     static const std::vector<Setting> settings = {
         { "units", 't', []() { return Quote(SS.viewUnits == Unit::FEET_INCHES ? "ft-in"
                                             : SS.UnitName()); },
@@ -551,8 +568,18 @@ const std::vector<Setting> &Settings() {
               return true;
           } },
         flag("camera-navigation", &SS.cameraNav, nullptr),
-        flag("turntable-navigation", &SS.turntableNav, nullptr),
+        option("turntable-navigation", &SS.turntableNav, ConfigOption::TURNTABLE_NAV),
         flag("toolbar", &SS.showToolbar, shown),
+        option("show-full-file-path", &SS.showFullFilePath, ConfigOption::SHOW_FULL_FILE_PATH),
+        option("back-faces", &SS.drawBackFaces, ConfigOption::BACK_FACES),
+        option("show-contour-areas", &SS.showContourAreas, ConfigOption::SHOW_CONTOUR_AREAS),
+        option("export-shaded-triangles", &SS.exportShadedTriangles,
+               ConfigOption::EXPORT_SHADED_TRIANGLES),
+        option("export-pwl-curves", &SS.exportPwlCurves, ConfigOption::EXPORT_PWL_CURVES),
+        option("fix-export-colors", &SS.fixExportColors, ConfigOption::FIX_EXPORT_COLORS),
+        option("export-background-color", &SS.exportBackgroundColor,
+               ConfigOption::EXPORT_BACKGROUND_COLOR),
+        option("canvas-size-auto", &SS.exportCanvasSizeAuto, ConfigOption::CANVAS_SIZE_AUTO),
         { "animation-speed", 'n', []() { return Number(SS.animationSpeed); },
           [](const std::string &, double v, bool, std::string *why) {
               if(!Within(v, 0, 1e6, true, "animation-speed", why)) return false;
@@ -577,6 +604,13 @@ std::string Config() {
     return o.Done();
 }
 
+}
+
+bool IsSetting(const std::string &name) {
+    for(const Setting &s : Settings()) {
+        if(name == s.name) return true;
+    }
+    return false;
 }
 
 // Whether a tool may change the user's settings, as units: kept with them,

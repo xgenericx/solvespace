@@ -54,7 +54,8 @@ IDLE_EXIT_MINUTES = 60
 # constraint). `undo` and `redo` are recorded too: apply replays them inside
 # its batch, where the server takes them as long as `undo` doesn't go back past
 # where the batch began. Not recorded: what only looks, the view verbs,
-# `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`, `actions`.
+# `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`, `actions`,
+# `operations`.
 JOURNALED_VERBS = frozenset({
     "select", "select-add", "unselect", "clear-selection", "command", "set",
     "move", "activate", "undo", "redo",
@@ -395,10 +396,10 @@ def quote_arg(arg: Any) -> str:
 
 # The actions whose argument at this index (counting the action's name as 0)
 # is a file they write.
-_ACT_PATH_ARGS = {"export-trajectory": 2, "export-trajectory-as": 3}
+_ACT_PATH_ARGS = {"export-trajectory": 2, "export-trajectory-as": 3, "export-analysis": 2}
 # What an `act` argument that's a file's path ends with.
 PATH_EXTENSIONS = (".csv", ".svg", ".step", ".stp", ".dxf", ".stl", ".png", ".slvs", ".txt",
-                   ".json", ".ngc", ".gcode", ".ino", ".script", ".urp")
+                   ".json", ".ngc", ".gcode", ".ino", ".script", ".urp", ".html", ".htm")
 _BARE_FILE_RE = re.compile(r"^[^\s/\\:]+$")
 
 
@@ -418,9 +419,9 @@ def absolute_paths(verb: str, args: Sequence[Any]) -> list[Any]:
     The server's working directory isn't the tool's, so a relative path is
     taken from the tool's here: the first argument of `screenshot` and
     `snapshot`, each `file <path>` of `answer-next`, and of `act`, the path
-    of `export-trajectory g:<n> <path>` and `export-trajectory-as g:<n>
-    <format> <path>`, and any other argument that looks like a file's path
-    (see looks_like_path).
+    of `export-trajectory g:<n> <path>`, `export-trajectory-as g:<n>
+    <format> <path>` and `export-analysis g:<n> <path>`, and any other
+    argument that looks like a file's path (see looks_like_path).
     """
     out = list(args)
     if verb in ("screenshot", "snapshot") and out:
@@ -1117,8 +1118,10 @@ def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
 
     What writes a file is recorded told it may write over what's there: the
     sandbox's run wrote it, so it's there when the live one does it again:
-    `act export-trajectory g:<n> <path>` and `act export-trajectory-as g:<n>
-    <format> <path>` with `overwrite` after them. An `answer-next` is recorded
+    `act export-trajectory g:<n> <path>`, `act export-trajectory-as g:<n>
+    <format> <path>` and `act export-analysis g:<n> <path>` (whose page's
+    folders, each set's, are written into with it) with `overwrite` after
+    them. An `answer-next` is recorded
     as sent but with no `overwrite` after any `file <path>`: whether a dialog
     took the file isn't known till the request after it is answered, and then
     the journal's answer-next is rewritten (answer_step_taken) with

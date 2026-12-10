@@ -225,15 +225,17 @@ Path Path::WithExtension(std::string ext) const {
 static void FindPrefix(const std::string &raw, size_t *pos) {
     *pos = std::string::npos;
 #if defined(WIN32)
+    // A slash is a separator too, as Windows takes it, but after \\?\.
+    auto separator = [](char c) { return c == '\\' || c == '/'; };
     if(raw.size() >= 7 && raw[2] == '?' && raw[3] == '\\' &&
             isalpha(raw[4]) && raw[5] == ':' && raw[6] == '\\') {
         *pos = 7;
-    } else if(raw.size() >= 3 && isalpha(raw[0]) && raw[1] == ':' && raw[2] == '\\') {
+    } else if(raw.size() >= 3 && isalpha(raw[0]) && raw[1] == ':' && separator(raw[2])) {
         *pos = 3;
-    } else if(raw.size() >= 2 && raw[0] == '\\' && raw[1] == '\\') {
-        size_t slashAt = raw.find('\\', 2);
+    } else if(raw.size() >= 2 && separator(raw[0]) && separator(raw[1])) {
+        size_t slashAt = raw.find_first_of("\\/", 2);
         if(slashAt != std::string::npos) {
-            *pos = raw.find('\\', slashAt + 1);
+            *pos = raw.find_first_of("\\/", slashAt + 1);
         }
     }
 #else
@@ -311,6 +313,15 @@ Path Path::Expand(bool fromCurrentDirectory) const {
     } else {
         source = *this;
     }
+#if defined(WIN32)
+    // Slashes made backslashes, as Windows takes them, but after \\?\, where
+    // what's given is taken as it is.
+    if(source.raw.compare(0, 4, "\\\\?\\") != 0) {
+        for(char &c : source.raw) {
+            if(c == '/') c = SEPARATOR;
+        }
+    }
+#endif
 
     size_t splitAt;
     FindPrefix(source.raw, &splitAt);

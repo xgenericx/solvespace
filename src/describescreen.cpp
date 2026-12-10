@@ -31,15 +31,35 @@ void TextWindow::ScreenEditTtfText(int link, uint32_t v) {
     SS.TW.edit.request = hr;
 }
 
-void TextWindow::ScreenToggleTtfKerning(int link, uint32_t v) {
-    hRequest hr = { v };
-    Request *r = SK.GetRequest(hr);
+bool Act::SetTextKerning(hRequest hr, bool on) {
+    Request *r = SK.request.FindByIdNoOops(hr);
+    if(!r || r->type != Request::Type::TTF_TEXT) return false;
+    if((r->extraPoints != 0) == on) return true;
 
     SS.UndoRemember();
-    r->extraPoints = !r->extraPoints;
+    r = SK.GetRequest(hr);
+    r->extraPoints = on ? 1 : 0;
 
     SS.MarkGroupDirty(r->group);
     SS.ScheduleShowTW();
+    return true;
+}
+
+void TextWindow::ScreenToggleTtfKerning(int link, uint32_t v) {
+    Request *r = SK.request.FindByIdNoOops(hRequest{ v });
+    if(r) Act::SetTextKerning(r->h, r->extraPoints == 0);
+}
+
+bool Act::SetTextFont(hRequest hr, const std::string &font) {
+    Request *r = SK.request.FindByIdNoOops(hr);
+    if(!r || r->type != Request::Type::TTF_TEXT) return false;
+
+    SS.UndoRemember();
+    r = SK.GetRequest(hr);
+    r->font = font;
+    SS.MarkGroupDirty(r->group);
+    SS.ScheduleShowTW();
+    return true;
 }
 
 void TextWindow::ScreenSetTtfFont(int link, uint32_t v) {
@@ -54,13 +74,7 @@ void TextWindow::ScreenSetTtfFont(int link, uint32_t v) {
     Entity *e = SK.entity.FindByIdNoOops(gs.entity[0]);
     if(!e || e->type != Entity::Type::TTF_TEXT || !e->h.isFromRequest()) return;
 
-    Request *r = SK.request.FindByIdNoOops(e->h.request());
-    if(!r) return;
-
-    SS.UndoRemember();
-    r->font = SS.fonts.l[i].FontFileBaseName();
-    SS.MarkGroupDirty(r->group);
-    SS.ScheduleShowTW();
+    Act::SetTextFont(e->h.request(), SS.fonts.l[i].FontFileBaseName());
 }
 
 void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
@@ -107,19 +121,19 @@ void TextWindow::ScreenConstraintToggleDesignVar(int link, uint32_t v) {
 // The prod pushed clear, by the poses' soft values, the other rules kept no
 // worse; and if that can't be, whether a branch flip would let it be; and if
 // it can, whether a blend at a pose still breaks one, which isn't pushed.
-void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
-    hConstraint hc = { v };
+bool Act::PushProdClear(hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || !c->IsOverlapRule()) return;
+    if(!c || !c->IsOverlapRule()) return false;
     hGroup hg = c->group;
     Group *g = SK.GetGroup(hg);
     if(hg != SS.GW.activeGroup || !g->PosesMove()) {
         Error(_("Prods push the poses of the active group, in pose mode, moving between its "
                 "poses: activate the group, and leave any pose being edited."));
-        return;
+        return false;
     }
     std::vector<hConstraint> focus = { hc };
-    if(SS.PushProdsClear(hg, &focus)) {
+    bool pushed = SS.PushProdsClear(hg, &focus);
+    if(pushed) {
         std::vector<int> at = SS.BlendsBreakingProds(hg);
         if(!at.empty()) {
             std::string poses;
@@ -145,16 +159,63 @@ void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
         }
     }
     SS.ScheduleShowTW();
+    return pushed;
+}
+void TextWindow::ScreenOverlapPushClear(int link, uint32_t v) {
+    Act::PushProdClear(hConstraint{ v });
 }
 
 // Make an overlap rule a prod, or not.
+bool Act::SetReshapesPoses(hConstraint hc, bool reshapes) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsOverlapRule()) return false;
+    SS.SetReshapesPoses(hc, reshapes);
+    return true;
+}
 void TextWindow::ScreenOverlapReshapes(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->IsOverlapRule()) return;
-    SS.SetReshapesPoses(hc, !c->reshapesPoses);
+    Act::SetReshapesPoses(hc, !c->reshapesPoses);
 }
 
+// Of an overlap rule's first or second: what it's part of, just that curve,
+// or the whole body it moves with; and inside the second, or not, only of
+// what's closed, or nothing's changed, nor remembered for undo.
+bool Act::SetOverlapSide(hConstraint hc, bool second, OverlapSide side) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || !c->IsOverlapRule()) return false;
+    bool curve = (side == OverlapSide::CURVE);
+    int body = (side == OverlapSide::BODY) ? 1 : 0;
+    if((second ? c->other2 : c->other) == curve &&
+       ((second ? c->wholeBody2 : c->wholeBody) != 0) == (body != 0)) {
+        return true;
+    }
+    SS.UndoRemember();
+    c = SK.GetConstraint(hc);
+    bool &curveOnly = second ? c->other2 : c->other;
+    int &wholeBody = second ? c->wholeBody2 : c->wholeBody;
+    bool curveWas = curveOnly;
+    int bodyWas = wholeBody;
+    curveOnly = curve;
+    wholeBody = body;
+    // Which body that is, as the moves have it now.
+    SS.FindPoseBodiesFor(*c);
+    if(second && SolveSpaceUI::OverlapNeedsRegion(c->type) &&
+       !SS.OverlapSideIsRegion(*c, true)) {
+        curveOnly = curveWas;
+        wholeBody = bodyWas;
+        SS.UndoForget();
+        Error(_("For the first to be inside the second, or not, the second must be closed, "
+                "to fill."));
+        return false;
+    }
+    SS.ForgetOverlapRule(hc);
+    SS.MarkGroupDirty(c->group);
+    SS.ScheduleShowTW();
+    SS.GW.Invalidate();
+    return true;
+}
 // Of an overlap rule, a for its first, b for its second: just that curve, or
 // what it's part of; or c for its first, d for its second: the whole body it
 // moves with, or what it's part of. Not both: either, turned on, turns the
@@ -163,35 +224,20 @@ void TextWindow::ScreenOverlapSide(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->IsOverlapRule()) return;
-    SS.UndoRemember();
-    c = SK.GetConstraint(hc);
     bool second = (link == 'b' || link == 'd');
-    bool &curveOnly = second ? c->other2 : c->other;
-    int &wholeBody = second ? c->wholeBody2 : c->wholeBody;
-    bool curveWas = curveOnly;
-    int bodyWas = wholeBody;
+    bool curve = second ? c->other2 : c->other;
+    bool body = (second ? c->wholeBody2 : c->wholeBody) != 0;
+    Act::OverlapSide side;
     if(link == 'c' || link == 'd') {
-        wholeBody = wholeBody ? 0 : 1;
-        if(wholeBody) curveOnly = false;
+        side = body ? Act::OverlapSide::PART : Act::OverlapSide::BODY;
     } else {
-        curveOnly = !curveOnly;
-        if(curveOnly) wholeBody = 0;
+        side = curve ? Act::OverlapSide::PART : Act::OverlapSide::CURVE;
     }
-    // Which body that is, as the moves have it now.
-    SS.FindPoseBodiesFor(*c);
-    // And inside, or not, only of what's closed.
-    if(second && SolveSpaceUI::OverlapNeedsRegion(c->type) &&
-       !SS.OverlapSideIsRegion(*c, true)) {
-        curveOnly = curveWas;
-        wholeBody = bodyWas;
-        Error(_("For the first to be inside the second, or not, the second must be closed, "
-                "to fill."));
-        return;
+    // Both on, as a sketch may have them, the one not clicked is left on.
+    if(side == Act::OverlapSide::PART && curve && body) {
+        side = (link == 'c' || link == 'd') ? Act::OverlapSide::CURVE : Act::OverlapSide::BODY;
     }
-    SS.ForgetOverlapRule(hc);
-    SS.MarkGroupDirty(c->group);
-    SS.ScheduleShowTW();
-    SS.GW.Invalidate();
+    Act::SetOverlapSide(hc, second, side);
 }
 
 // s to show its sign, or not; m to make how far apart two points are a signed
@@ -317,8 +363,12 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
     }
 }
 
+bool Act::SelectRigidBody(hConstraint hc) {
+    return SS.SelectRigidBodyOf(hc);
+}
+
 void TextWindow::ScreenSelectRigidBody(int link, uint32_t v) {
-    SS.SelectRigidBodyOf(hConstraint{ v });
+    Act::SelectRigidBody(hConstraint{ v });
 }
 
 void TextWindow::ScreenChangeObstacleGoal(int link, uint32_t v) {
@@ -593,14 +643,23 @@ bool SolveSpaceUI::SetConstraintLimit(hConstraint hc, int which, const std::stri
     return true;
 }
 
-void TextWindow::ScreenConstraintShowAsRadius(int link, uint32_t v) {
-    hConstraint hc = { v };
-    Constraint *c = SK.GetConstraint(hc);
+// Only for a diameter is other whether it's shown as a radius.
+bool Act::SetShowAsRadius(hConstraint hc, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->type != Constraint::Type::DIAMETER) return false;
+    if(c->other == on) return true;
 
     SS.UndoRemember();
-    c->other = !c->other;
+    c = SK.GetConstraint(hc);
+    c->other = on;
 
     SS.ScheduleShowTW();
+    return true;
+}
+
+void TextWindow::ScreenConstraintShowAsRadius(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(c) Act::SetShowAsRadius(c->h, !c->other);
 }
 
 void TextWindow::DescribeSelection() {
@@ -1347,6 +1406,39 @@ void TextWindow::DescribeSelection() {
                                           : "(follow its motion, in the motion window)");
             }
         }
+        // And where it is, a point, a line, or both, copied to the poses
+        // ticked, as the poses' page does it, which isn't shown while
+        // anything's selected.
+        int from = active->PoseHere();
+        bool others = false;
+        for(int i : active->TickedPoses()) {
+            others = others || (from >= 0 && active->PoseRoot(i) != active->PoseRoot(from));
+        }
+        if(others && gs.n > 0 && gs.n == gs.points + gs.lineSegments && gs.points <= 1 &&
+           gs.lineSegments <= 1) {
+            Printf(true, "%Fl%Lw%D%f(copy where it is at %s to the poses ticked)%E",
+                   active->h.v, &TextWindow::ScreenPoseCopyTicked,
+                   active->PoseTitle(from).c_str());
+        }
+    }
+
+    // And with only dimensions selected, all of a group with drive sets, a
+    // new set of them, or a set's made them, as the group's page does it,
+    // which isn't shown while anything's selected.
+    if(gs.n == 0 && gs.constraints > 0) {
+        hGroup hg = SK.GetConstraint(gs.constraint[0])->group;
+        bool one = true;
+        for(hConstraint hc : gs.constraint) one = one && SK.GetConstraint(hc)->group == hg;
+        Group *g = SK.group.FindByIdNoOops(hg);
+        if(one && g && hg != Group::HGROUP_REFERENCES && !g->driveSets.empty()) {
+            Printf(true, "%Ftdrive sets%E  %Fl%Ln%D%f[new from selected]%E",
+                   PoseLink(hg, 0), &TextWindow::ScreenDriveSet);
+            for(int i = 0; i < (int)g->driveSets.size(); i++) {
+                Printf(false, "   %s  %Fl%Lm%D%f[set to selected]%E",
+                       g->DriveSetName(i).c_str(), PoseLink(hg, i + 1),
+                       &TextWindow::ScreenDriveSet);
+            }
+        }
     }
 
     // And how free the shape of what's selected is, as a body, by its own
@@ -1408,9 +1500,10 @@ void TextWindow::DescribeSelection() {
                 Printf(true, "%Ftbranches%E  with this held, %d %s, so %s arrangements; this is %s",
                        (int)k, k == 1 ? "flip" : "flips", of.c_str(),
                        ssprintf("%llu", (unsigned long long)at + 1).c_str());
+                // %Lp takes its character from what's given, as 'p'.
                 Printf(false, "          %Fl%Lp%f(previous)%E  %Fl%Ln%f(next)%E  "
                               "%Fl%Lf%f(find again)%E",
-                       &TextWindow::ScreenBranchFlips, &TextWindow::ScreenBranchFlips,
+                       'p', &TextWindow::ScreenBranchFlips, &TextWindow::ScreenBranchFlips,
                        &TextWindow::ScreenBranchFlips);
                 Group *g = SK.group.FindByIdNoOops(bf.group);
                 if(g && g->PoseModeActive()) {
@@ -1470,10 +1563,10 @@ void TextWindow::ScreenBodyCommand(int link, uint32_t v) {
 void TextWindow::ScreenBranchFlips(int link, uint32_t v) {
     switch(link) {
         case 'f': MotionWindow::MenuMotion(Command::MOTION_BRANCH_FLIPS); break;
-        case 'n': SS.StepBranchArrangement(+1); break;
-        case 'p': SS.StepBranchArrangement(-1); break;
-        case 'x': SS.MakeBranchFlip(v); break;
-        case 'e': SS.branchFlips.everyPose = !SS.branchFlips.everyPose; break;
+        case 'n': Act::StepBranchArrangement(+1); break;
+        case 'p': Act::StepBranchArrangement(-1); break;
+        case 'x': Act::MakeBranchFlip(v); break;
+        case 'e': Act::SetBranchFlipsEveryPose(!SS.branchFlips.everyPose); break;
     }
     SS.ScheduleShowTW();
 }

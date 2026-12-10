@@ -718,6 +718,237 @@ bool Pin(const Args &args, std::string *result, std::string *why) {
     return Answer(Act::TogglePin(hes[0], on), SS.GW.activeGroup, result, why);
 }
 
+//-----------------------------------------------------------------------------
+// The analysis, sweeps, clearances, and what's drawn over the sketch
+//-----------------------------------------------------------------------------
+
+// The active group's moves, in pose mode, as the motion window's tabs show
+// what's of them; or why not.
+bool MovesShown(Group *g, const char *what, std::string *why) {
+    if(g->h != SS.GW.activeGroup) {
+        *why = g->DescriptionString() + " isn't the active group, whose " + what +
+               " the motion window shows; activate it first";
+        return false;
+    }
+    if(!g->PoseModeActive()) {
+        *why = std::string("the motion window shows ") + what + " in pose mode, with two "
+               "poses or more";
+        return false;
+    }
+    return true;
+}
+
+Group *ActiveMovesShown(const char *what, std::string *why) {
+    Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(!g) {
+        *why = "there's no active group";
+        return NULL;
+    }
+    return MovesShown(g, what, why) ? g : NULL;
+}
+
+bool ExportAnalysis(const Args &args, std::string *result, std::string *why) {
+    bool overwrite;
+    if(!Overwrite(args, 2, &overwrite)) return Usage("export-analysis", why);
+    Group *g = GroupArg(args[0], why);
+    if(!g || !MovesShown(g, "analysis", why)) return false;
+    hGroup hg = g->h;
+    Platform::Path page = AbsolutePath(args[1]);
+    if(!MayWrite(page, overwrite, why)) return false;
+    // Each set's folder beside it held to the same as the page, as where the
+    // export's dialog took a tool's file: written into, if there's anything
+    // in it, only to overwrite it.
+    auto &dialogs = Platform::dialogsForTool;
+    bool was = dialogs.overwrite;
+    dialogs.overwrite = overwrite;
+    bool done = Act::ExportAnalysis(hg, page);
+    dialogs.overwrite = was;
+    return AnswerExported(done, hg, page, result, why);
+}
+
+bool LeaveOutOfAnalysis(const Args &args, std::string *result, std::string *why) {
+    Group *g;
+    int i;
+    bool out;
+    if(args.size() != 3) return Usage("leave-out-of-analysis", why);
+    if(!GroupMotionSet("leave-out-of-analysis", args, 3, &g, &i, why) ||
+       !OnOff(args[2], &out, why) || !MovesShown(g, "analysis", why)) {
+        return false;
+    }
+    if(g->motionSets.size() < 2) {
+        *why = "with only the one motion set, it's the analysis; there's none to leave out";
+        return false;
+    }
+    return Answer(Act::LeaveOutOfAnalysis(g->h, i, out), g->h, result, why);
+}
+
+bool AnalysisVideo(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1) return Usage("analysis-video", why);
+    if(!OnOff(args[0], &on, why)) return false;
+    return AnswerWindow(Act::SetAnalysisVideo(on), result, why);
+}
+
+bool UncertaintyShown(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1) return Usage("uncertainty-shown", why);
+    if(!OnOff(args[0], &on, why)) return false;
+    return AnswerWindow(Act::ShowUncertainty(on), result, why);
+}
+
+bool ClearSweep(const Args &args, std::string *result, std::string *why) {
+    if(!args.empty()) return Usage("clear-sweep", why);
+    const auto &sw = SS.designSweep;
+    if(sw.running) {
+        *why = "the sweep is running; stop it first, with stop-sweep";
+        return false;
+    }
+    if(sw.group != SS.GW.activeGroup || sw.runs.empty()) {
+        *why = "there's no sweep of the active group's to clear";
+        return false;
+    }
+    return AnswerWindow(Act::ClearSweep(), result, why);
+}
+
+bool SweepEverySet(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1) return Usage("sweep-every-set", why);
+    if(!OnOff(args[0], &on, why)) return false;
+    Group *g = ActiveMovesShown("the sweep", why);
+    if(!g) return false;
+    if(g->MotionSetCount() < 2) {
+        *why = g->DescriptionString() + " has only the one motion set; a sweep walks every "
+               "one only of more";
+        return false;
+    }
+    return AnswerWindow(Act::SetSweepEverySet(on), result, why);
+}
+
+bool SweepGapAgainst(const Args &args, std::string *result, std::string *why) {
+    if(args.size() != 1) return Usage("sweep-gap-against", why);
+    Group *other = GroupArg(args[0], why);
+    if(!other || !ActiveMovesShown("the clearance between sweeps", why)) return false;
+    return AnswerWindow(Act::SetSweepGapOther(other->h), result, why);
+}
+
+bool FindSweepGap(const Args &args, std::string *result, std::string *why) {
+    if(!args.empty()) return Usage("find-sweep-gap", why);
+    if(!ActiveMovesShown("the clearance between sweeps", why)) return false;
+    return AnswerWindow(Act::FindSweepGap(), result, why);
+}
+
+bool SweepGapUnderMouse(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1) return Usage("sweep-gap-under-mouse", why);
+    if(!OnOff(args[0], &on, why) || !ActiveMovesShown("the clearance between sweeps", why)) {
+        return false;
+    }
+    return AnswerWindow(Act::SetSweepGapUnderMouse(on), result, why);
+}
+
+bool ClearSweepGap(const Args &args, std::string *result, std::string *why) {
+    if(!args.empty()) return Usage("clear-sweep-gap", why);
+    Group *g = ActiveMovesShown("the clearance between sweeps", why);
+    if(!g) return false;
+    if(!SS.sweepGap.found || SS.sweepGap.group != g->h) {
+        *why = "there's no clearance between sweeps found to clear; find it first, with "
+               "find-sweep-gap";
+        return false;
+    }
+    return AnswerWindow(Act::ClearSweepGap(), result, why);
+}
+
+bool SweepGapEverySet(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1) return Usage("sweep-gap-every-set", why);
+    if(!OnOff(args[0], &on, why)) return false;
+    Group *g = ActiveMovesShown("the clearance between sweeps", why);
+    if(!g) return false;
+    Group *o = SK.group.FindByIdNoOops(SS.sweepGap.other);
+    if(g->MotionSetCount() < 2 && !(o && o->h != g->h && o->MotionSetCount() > 1)) {
+        *why = "neither group has more than the one motion set, to measure every one of";
+        return false;
+    }
+    return AnswerWindow(Act::SetSweepGapEverySet(on), result, why);
+}
+
+bool WatchClearance(const Args &args, std::string *result, std::string *why) {
+    std::vector<GraphicsWindow::Selection> between;
+    if(args.empty()) return Usage("watch-clearance", why);
+    if(!Selectable(args, &between, why) || !ActiveMovesShown("what's watched", why)) {
+        return false;
+    }
+    hConstraint made = {};
+    bool done = Act::WatchClearance(between, &made);
+    return Answer(done, made, result, why);
+}
+
+bool OverlayShown(const Args &args, std::string *result, std::string *why) {
+    bool hidden;
+    if(args.size() < 2) return Usage("overlay", why);
+    if(!Either(args.back(), "shown", "hidden", &hidden, why)) return false;
+    std::string name = Rest(Args(args.begin(), args.end() - 1), 0);
+    return AnswerWindow(Act::ShowOverlay(name, !hidden), result, why);
+}
+
+bool RemoveOverlay(const Args &args, std::string *result, std::string *why) {
+    if(args.empty()) return Usage("remove-overlay", why);
+    return AnswerWindow(Act::RemoveOverlay(Rest(args, 0)), result, why);
+}
+
+// Of an obstacle of the active group's, the body, from 1, nearest first, as
+// it's listed under it; or the nearest, if it may be.
+bool ClearanceBodyArg(const char *name, const Args &args, bool nearest, hEntity *obstacle,
+                      size_t *body, std::string *why) {
+    if(args.empty() || args.size() > 2 || (args.size() == 1 && !nearest)) {
+        return Usage(name, why);
+    }
+    Entity *e = ObstacleArg(args[0], why);
+    if(!e || !ActiveMovesShown("the clearances", why)) return false;
+    const SolveSpaceUI::ObstacleClearance *oc = SS.ObstacleClearanceOf(e->h);
+    if(!oc) {
+        *why = args[0] + " isn't of an obstacle the active group keeps clear of";
+        return false;
+    }
+    if(!oc->counts) {
+        *why = args[0] + "'s obstacle isn't kept clear of: " + oc->why;
+        return false;
+    }
+    int n = 1;
+    if(args.size() == 2 && !CountArg(args[1], (int)oc->bodies.size(), &n, why)) return false;
+    *obstacle = e->h;
+    *body = (size_t)n - 1;
+    return true;
+}
+
+bool SelectClearanceBody(const Args &args, std::string *result, std::string *why) {
+    hEntity obstacle;
+    size_t body;
+    if(!ClearanceBodyArg("select-clearance-body", args, false, &obstacle, &body, why)) {
+        return false;
+    }
+    // What's selected, as select answers it.
+    if(!Settle(Act::SelectClearanceBody(obstacle, body), why)) return false;
+    return VerbSelection({}, result, why);
+}
+
+bool GoToLeastClearance(const Args &args, std::string *result, std::string *why) {
+    hEntity obstacle;
+    size_t body;
+    if(!ClearanceBodyArg("go-to-least-clearance", args, true, &obstacle, &body, why)) {
+        return false;
+    }
+    hGroup hg = SS.GW.activeGroup;
+    return Answer(Act::GoToLeastClearance(obstacle, body), hg, result, why);
+}
+
+bool ClearancesShown(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1) return Usage("clearances-shown", why);
+    if(!OnOff(args[0], &on, why)) return false;
+    return AnswerWindow(Act::ShowClearances(on), result, why);
+}
+
 const Action list[] = {
     { "step-pose", "g:<group> forward|back",
       "S to the next step of the moves, either way, as the motion window's arrows", StepPose },
@@ -809,6 +1040,49 @@ const Action list[] = {
     { "pin", "e:<point or line> [e:<line>]",
       "a pin at the pose the active group is at, or those ticked, or none if there's one; "
       "with a line, the point held on it", Pin },
+    { "export-analysis", "g:<group> <path> [overwrite]",
+      "everything of the motion sets not left out, for analysis: a page there, and beside it "
+      "a folder for each set; not over the sketch, or what it links or shows, nor over what's "
+      "there, nor into a set's folder with anything in it, unless overwrite's given; the "
+      "page isn't opened", ExportAnalysis },
+    { "leave-out-of-analysis", "g:<group> <set> on|off",
+      "the motion set, by its name or its number from 1, left out of the analysis, or put "
+      "back in it", LeaveOutOfAnalysis },
+    { "analysis-video", "on|off",
+      "whether the analysis has a video of each motion set's moves", AnalysisVideo },
+    { "uncertainty-shown", "on|off",
+      "the uncertainty shown in the sketch, as ellipses and bodies, or not", UncertaintyShown },
+    { "clear-sweep", "", "the sweep's runs, and their paths, cleared", ClearSweep },
+    { "sweep-every-set", "on|off",
+      "whether a sweep walks every motion set of the active group, or only its own; what's "
+      "swept is cleared, if it's changed", SweepEverySet },
+    { "sweep-gap-against", "g:<group>",
+      "the other group whose sweep the active group's is measured against", SweepGapAgainst },
+    { "find-sweep-gap", "",
+      "the least gap between the space the active group's moves sweep through and the other "
+      "group's, found", FindSweepGap },
+    { "sweep-gap-under-mouse", "on|off",
+      "whether hovering between the two sweeps shows the gap there; found first, if it isn't",
+      SweepGapUnderMouse },
+    { "clear-sweep-gap", "", "the gap between the sweeps cleared", ClearSweepGap },
+    { "sweep-gap-every-set", "on|off",
+      "whether the gap between the sweeps is of every motion set of each group; found again, "
+      "if it was", SweepGapEverySet },
+    { "watch-clearance", "e:<entity> e:<entity>",
+      "the clearance between the two, selected, made and watched through the moves, as "
+      "Constrain > Clearance makes it", WatchClearance },
+    { "overlay", "<name> shown|hidden",
+      "what the tools have drawn over the sketch, by its name, shown or hidden", OverlayShown },
+    { "remove-overlay", "<name>",
+      "what the tools have drawn over the sketch, by its name, removed", RemoveOverlay },
+    { "select-clearance-body", "e:<obstacle> <n>",
+      "of the obstacle, by any of its lines or curves, the nth body near it, from 1, nearest "
+      "first, selected, the whole body", SelectClearanceBody },
+    { "go-to-least-clearance", "e:<obstacle> [<n>]",
+      "S where the obstacle's nth body, from 1, or the nearest, comes nearest to it in the "
+      "moves", GoToLeastClearance },
+    { "clearances-shown", "on|off",
+      "the gaps to the obstacles drawn in the sketch, or not", ClearancesShown },
 };
 
 }

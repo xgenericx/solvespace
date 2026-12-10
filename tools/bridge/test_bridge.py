@@ -106,8 +106,12 @@ SETTINGS = {
     "obstacle-clearance": ("n", 0), "nudge-angle": ("n", 1), "nudge-length": ("n", 1),
     "perspective": ("b", False), "perspective-factor": ("n", 0.3), "explode": ("b", False),
     "explode-distance": ("n", 100), "camera-navigation": ("b", False),
-    "turntable-navigation": ("b", False), "toolbar": ("b", True), "animation-speed": ("n", 800),
-    "near-singular-below": ("n", 0), "export-every": ("n", 0)}
+    "turntable-navigation": ("b", False), "toolbar": ("b", True),
+    "show-full-file-path": ("b", True), "back-faces": ("b", True),
+    "show-contour-areas": ("b", False), "export-shaded-triangles": ("b", True),
+    "export-pwl-curves": ("b", False), "fix-export-colors": ("b", True),
+    "export-background-color": ("b", False), "canvas-size-auto": ("b", True),
+    "animation-speed": ("n", 800), "near-singular-below": ("n", 0), "export-every": ("n", 0)}
 UNITS = ("mm", "m", "in", "ft-in")
 
 # What the real one says, in these words, refusing a change.
@@ -757,13 +761,13 @@ class FakeBridge:
                 raise FakeFail("set-dimension c:<constraint> <value>")
             self._do("set", rest)
             return [dict(self._item(rest[0]), value=s["dims"][rest[0]])], []
-        if name in ("export-trajectory", "export-trajectory-as"):
+        if name in ("export-trajectory", "export-trajectory-as", "export-analysis"):
             # As the real one: never over what's there, unless told to.
-            n = 2 if name == "export-trajectory" else 3
+            n = 3 if name == "export-trajectory-as" else 2
             overwrite = len(rest) == n + 1 and rest[-1] == "overwrite"
             if len(rest) != n and not overwrite:
                 raise FakeFail("%s g:<group> %s<path> [overwrite]" % (
-                    name, "" if name == "export-trajectory" else "<format> "))
+                    name, "<format> " if name == "export-trajectory-as" else ""))
             path = rest[n - 1]
             if not os.path.isabs(path):
                 raise FakeFail("the fake's cwd isn't the tool's: %s" % path)
@@ -1068,14 +1072,38 @@ class FakeBridge:
             self.edit = self.edit_target = None
             return None, []
         if verb == "mouse":
-            action, nums = args[0], [float(v) for v in args[1:7] if v not in ("steps", "shift", "ctrl")]
-            pos = nums[3:6] if action == "drag" else nums[0:3]
+            # The points, after a constraint's handle or a radius, if it
+            # takes one; up to what's held, and the wheel's clicks after one.
+            action = args[0]
+            rest = args[2:] if action in ("drag-label", "brush") else args[1:]
+            nums = []
+            for v in rest:
+                if v in ("steps", "shift", "ctrl"):
+                    break
+                nums.append(float(v))
+            if action == "wheel":
+                nums = nums[0:3]
+            if len(nums) < 3 or len(nums) % 3:
+                raise FakeFail("mouse move|click|double-click <x> <y> <z>; ...")
+            pos = nums[-3:]
             if action == "click" and self.tool == "line":
                 self.chain.append(pos)
                 if len(self.chain) >= 2:
                     self._push_undo()
                     s.setdefault("lines", []).append(self.chain[-2:])
-            return self._mouse_answer(pos), []
+            # And as the real one answers each gesture: the view and the
+            # brush (none waits, in the fake) of the wheel; the brush's
+            # radius; where a label's drawn now, where it was dragged to.
+            got = self._mouse_answer(pos)
+            if action == "wheel":
+                got["view"] = dict(copy.deepcopy(self.view),
+                                   perspective=self.config["perspective"])
+                got["brush"] = None
+            elif action == "brush":
+                got["brush"] = float(args[1])
+            elif action == "drag-label":
+                got["label"] = pos
+            return got, []
         if verb == "key":
             if args[0] == "esc":
                 self.tool, self.chain = None, []
@@ -1086,6 +1114,11 @@ class FakeBridge:
             return self._mouse_answer([0.0, 0.0, 0.0]), []
         if verb == "actions":
             return copy.deepcopy(self.ACTIONS), []
+        if verb == "operations":
+            links = [{"link": "pose-teach", "which": "", "how": "act teach-pose", "note": ""}]
+            if args:
+                return links, []
+            return {"links": links, "commands": "every menu command", "mouse": []}, []
         if verb == "act":
             return self._act(args)
         if verb == "edit":
@@ -1888,7 +1921,7 @@ class TestSandbox(BridgeTestCase):
             self.assertEqual(argv[argv.index("--size") + 1], "1234x567")
             got = c.call("received")
             n = len(SETTINGS)
-            self.assertEqual(n, 29)
+            self.assertEqual(n, 37)
             self.assertEqual([r[2] for r in got[:n]], sorted(SETTINGS))  # each, by name
             sent = {r[2]: r[3] for r in got[:n]}
             self.assertEqual((sent["chord-tolerance"], sent["edit-new-dimensions"],
@@ -1976,8 +2009,8 @@ class TestSandbox(BridgeTestCase):
         with sb._connect_sandbox("nosize", journal=False) as c:
             self.assertNotIn("--size", c.call("argv"))
             verbs = [r[0] for r in c.call("received")]
-            self.assertEqual(verbs[:30], ["config"] * 30)  # the 29, and only-live
-            self.assertEqual(verbs[30:35], ["view", "home", "config", "state", "fingerprint"])
+            self.assertEqual(verbs[:38], ["config"] * 38)  # the 37, and only-live
+            self.assertEqual(verbs[38:43], ["view", "home", "config", "state", "fingerprint"])
         # Settings that differ, whichever has one the other hasn't, refuse apply.
         with self.assertRaises(sb.SandboxError) as cm:
             sb.sandbox_apply("nosize")
@@ -2829,6 +2862,8 @@ class TestSandboxRefusesAndNotices(BridgeTestCase):
         for args, want in [
                 (["export-trajectory", "g:2", "out"], [2]),  # by where it is
                 (["export-trajectory-as", "g:2", "gcode", "prog"], [3]),
+                (["export-analysis", "g:2", "report"], [2]),
+                (["something", "g:2", "page.html", "Page.HTM"], [2, 3]),
                 (["export-every", "sub/x.csv"], [1]),        # by what it ends with
                 (["something", "g:2", "x\\y.STEP", "notes.txt"], [2, 3]),
                 (["rename-group", "g:2", "a b.txt"], []),    # a name, not a path
@@ -2987,7 +3022,7 @@ class TestFakeAsTheRealOne(BridgeTestCase):
         with sb.connect() as c:
             got = c.call("config")
         self.assertEqual(sorted(got), sorted(SETTINGS))
-        self.assertEqual(len(got), 29)
+        self.assertEqual(len(got), 37)
         self.assertEqual(got["units"], "mm")
         self.assertIs(got["perspective"], False)
         self.assertIsInstance(got["digits-mm"], int)  # whole: written as %.12g writes it
@@ -3006,6 +3041,16 @@ class TestFakeAsTheRealOne(BridgeTestCase):
             self.assertEqual(c.call("state")["units"], "in")  # as SS.UnitName() has it
             c.call("view", "set", "perspective", "on")  # the setting's the view's too
             self.assertIs(c.call("config")["perspective"], True)
+
+    def test_mouse_gestures_answer_as_the_real_ones(self):
+        self.fake()
+        with sb.connect() as c:
+            got = c.call("mouse", "wheel", 1, 2, 0, 1)
+            self.assertEqual(got["view"], c.call("view"))  # as it's left
+            self.assertIsNone(got["brush"])
+            self.assertIn("label", c.call("mouse", "drag-label", "c:1", 2, 8, 0))
+            self.assertIn("brush", c.call("mouse", "brush", 1, 0, 0, 0))
+            self.assertNotIn("brush", c.call("mouse", "path", 0, 0, 0, 1, 1, 0))
 
     def test_batches(self):
         live = self.fake()
@@ -3230,15 +3275,18 @@ class TestApplyPass3(BridgeTestCase):
         live = self.fake()
         self.inproc_sandbox("sb1", live)
         traj, step = str(self.tmp / "traj.csv"), str(self.tmp / "part.step")
+        page = str(self.tmp / "analysis.html")
         with sb.connect("sb1") as c:
             c.call("act", "export-trajectory", "g:2", traj)
             c.call("act", "export-trajectory-as", "g:2", "gcode", str(self.tmp / "p.ngc"),
                    "overwrite")
+            c.call("act", "export-analysis", "g:2", page)
             c.call_answered(["yes", "file:" + step], "command", "export-step")
         self.assertEqual(self.journal(),
                          [["act", "export-trajectory", "g:2", traj, "overwrite"],
                           ["act", "export-trajectory-as", "g:2", "gcode",
                            str(self.tmp / "p.ngc"), "overwrite"],
+                          ["act", "export-analysis", "g:2", page, "overwrite"],
                           ["answer-next", "yes", "file", step, "overwrite"],
                           ["command", "export-step"]])
         out = sb.sandbox_apply("sb1")  # the files are there: written over
@@ -3735,6 +3783,8 @@ class TestCtl(BridgeTestCase):
         for argv, line in [
                 (("mouse", "drag", "-1", "0", "0", "2.50", "3", "0", "steps", "5", "shift"),
                  "mouse drag -1 0 0 2.50 3 0 steps 5 shift"),
+                (("mouse", "drag-label", "c:1", "2", "8", "0"), "mouse drag-label c:1 2 8 0"),
+                (("mouse", "wheel", "5", "5", "0", "-1"), "mouse wheel 5 5 0 -1"),
                 (("key", "ctrl+z"), "key ctrl+z"),
                 (("click", "property", "@1:9"), "click property @1:9"),
                 (("click", "property", "teach pose"), 'click property "teach pose"'),
@@ -4023,6 +4073,72 @@ class TestMcp(BridgeTestCase):
             self.assertTrue(r.get("isError"), (name, args))
         self.assertEqual(len(live.raw), sent)  # refused before anything was sent
 
+    def test_mouse_gestures(self):
+        live = self.fake()
+        tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
+        schema = tools["solvespace_mouse"]["inputSchema"]
+        self.assertEqual(schema["properties"]["action"]["enum"],
+                         ["move", "click", "double_click", "drag", "wheel", "path",
+                          "select_box", "drag_label", "brush"])
+        self.assertEqual(schema["required"], ["action"])
+
+        def ok(line, /, **args):
+            r = self.tool("solvespace_mouse", **args)
+            self.assertFalse(r.get("isError", False), r)
+            self.assertEqual(live.raw[-1], line)
+            return json.loads(r["content"][0]["text"])
+
+        r = ok("mouse wheel 5 5 0 2", action="wheel", point=[5, 5, 0], clicks=2)
+        self.assertEqual(r["pos"], [5.0, 5.0, 0.0])
+        ok("mouse wheel 5 5 0 -1.5 shift ctrl", action="wheel", point=[5, 5, 0], clicks=-1.5,
+           shift=True, ctrl=True)
+        r = ok("mouse path 0 0 0 1 2 0 3 4 0 steps 6 shift", action="path",
+               points=[[0, 0, 0], [1, 2, 0], [3, 4, 0]], steps=6, shift=True)
+        self.assertEqual(r["pos"], [3.0, 4.0, 0.0])
+        ok("mouse path 0 0 0 1 2 0", action="path", points=[[0, 0, 0], [1, 2, 0]])
+        r = ok("mouse select-box -1 -1 0 11 6 0", action="select_box", point=[-1, -1, 0],
+               to=[11, 6, 0])
+        self.assertEqual(r["pos"], [11.0, 6.0, 0.0])
+        ok("mouse select-box -1 -1 0 11 6 0 steps 3 ctrl", action="select_box",
+           point=[-1, -1, 0], to=[11, 6, 0], steps=3, ctrl=True)
+        r = ok("mouse drag-label c:1 2.5 8 0", action="drag_label", constraint="c:1",
+               to=[2.5, 8, 0])
+        self.assertEqual(r["pos"], [2.5, 8.0, 0.0])
+        ok("mouse drag-label c:1f 2.5 8 0 steps 5", action="drag_label", constraint="c:1f",
+           to=[2.5, 8, 0], steps=5)
+        r = ok("mouse brush 0.5 1 1 0 4 1 0 steps 8 shift", action="brush", radius=0.5,
+               points=[[1, 1, 0], [4, 1, 0]], steps=8, shift=True)
+        self.assertEqual(r["pos"], [4.0, 1.0, 0.0])
+        ok("mouse brush 2 1 1 0", action="brush", radius=2, points=[[1, 1, 0]])
+
+        sent = len(live.raw)
+        for args in [{"action": "wheel", "point": [0, 0, 0]},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": 101},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": True},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": 1, "steps": 3},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": float("nan")},
+                     # What doesn't go with it, however small.
+                     {"action": "move", "point": [0, 0, 0], "steps": 0},
+                     {"action": "click", "point": [0, 0, 0], "clicks": 0},
+                     {"action": "path", "points": [[0, 0, 0], [1, 1, 0]], "radius": 0.0},
+                     {"action": "path", "points": [[0, 0, 0]]},
+                     {"action": "path", "points": [[0, 0, 0], [1, 2]]},
+                     {"action": "path", "point": [0, 0, 0], "points": [[0, 0, 0], [1, 1, 0]]},
+                     {"action": "select_box", "point": [0, 0, 0]},
+                     {"action": "drag_label", "constraint": "e:1", "to": [0, 0, 0]},
+                     {"action": "drag_label", "to": [0, 0, 0]},
+                     {"action": "drag_label", "constraint": "c:1", "to": [0, 0, 0],
+                      "shift": True},
+                     {"action": "brush", "points": [[0, 0, 0]]},
+                     {"action": "brush", "radius": 0, "points": [[0, 0, 0]]},
+                     {"action": "brush", "radius": 1, "points": []},
+                     {"action": "brush", "radius": 1, "points": [[0, 0, 0]], "ctrl": True},
+                     {"action": "swipe", "point": [0, 0, 0]},
+                     {"action": "click"}]:
+            r = self.tool("solvespace_mouse", **args)
+            self.assertTrue(r.get("isError"), args)
+        self.assertEqual(len(live.raw), sent)  # refused before anything was sent
+
     def test_new_tools(self):
         live = self.fake()
         tools = {t["name"]: t for t in self.request("tools/list")["result"]["tools"]}
@@ -4134,6 +4250,9 @@ class TestMcp(BridgeTestCase):
 
         r = ok("solvespace_actions", "actions")
         self.assertIn("rename-group", [a["name"] for a in json.loads(r["content"][0]["text"])])
+        r = ok("solvespace_operations", "operations")
+        self.assertIn("links", json.loads(r["content"][0]["text"]))
+        ok("solvespace_operations", "operations pose-teach:20001", link="pose-teach:20001")
         ok("solvespace_act", "act rename-group g:2 arm", name="rename-group", args=["g:2", "arm"])
         ok("solvespace_act", "act set-dimension c:1 25", name="set-dimension", args=["c:1", 25])
         ok("solvespace_act", 'edit constraint-alias c:2 "x y"', name="edit:constraint-alias",

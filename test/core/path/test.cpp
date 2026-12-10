@@ -36,7 +36,9 @@ TEST_CASE(is_absolute_win32) {
     CHECK_TRUE(Path::From("c:\\foo").IsAbsolute());
     CHECK_TRUE(Path::From("\\\\?\\c:\\").IsAbsolute());
     CHECK_TRUE(Path::From("\\\\server\\share\\").IsAbsolute());
-    CHECK_FALSE(Path::From("c:/foo").IsAbsolute());
+    CHECK_TRUE(Path::From("c:/foo").IsAbsolute());
+    CHECK_TRUE(Path::From("c:\\foo/bar").IsAbsolute());
+    CHECK_TRUE(Path::From("//server/share/").IsAbsolute());
     CHECK_FALSE(Path::From("c:foo").IsAbsolute());
     CHECK_FALSE(Path::From("\\\\?").IsAbsolute());
     CHECK_FALSE(Path::From("\\\\server\\").IsAbsolute());
@@ -170,6 +172,33 @@ TEST_CASE(expand_win32) {
     CHECK_EQ_STR(path.Expand().raw, U S "foo");
     path = Path::From(U S "foo");
     CHECK_EQ_STR(path.Expand().raw, U S "foo");
+    // With slashes, or some of each, as Windows takes them.
+    path = Path::From("C:/foo/bar");
+    CHECK_EQ_STR(path.Expand().raw, U S "foo" S "bar");
+    path = Path::From("C:\\foo/../bar/baz");
+    CHECK_EQ_STR(path.Expand().raw, U S "bar" S "baz");
+    path = Path::From("//server/share/foo");
+    CHECK_EQ_STR(path.Expand().raw, "\\\\server\\share\\foo");
+    path = Path::From("foo/bar");
+    CHECK_EQ_STR(path.Expand().raw, "foo" S "bar");
+}
+
+// A file named with slashes, as a tool or the command line may name it,
+// written and read.
+TEST_CASE(a_file_named_with_slashes_win32) {
+    const char *temp = getenv("TEMP");
+    CHECK_TRUE(temp != NULL);
+    std::string dir = temp;
+    for(char &c : dir) {
+        if(c == '\\') c = '/';
+    }
+    Path file = Path::From(dir + "/slvs_path_test.txt");
+    CHECK_TRUE(Platform::WriteFile(file, "written"));
+    std::string read;
+    CHECK_TRUE(Platform::ReadFile(file, &read));
+    CHECK_EQ_STR(read, "written");
+    Platform::RemoveFile(file);
+    CHECK_FALSE(Platform::FileExists(file));
 }
 #endif
 

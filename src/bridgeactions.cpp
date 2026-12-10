@@ -8,7 +8,8 @@
 namespace SolveSpace {
 namespace ForTool {
 
-const Actions *actionParts[] = { &propertyActions, &motionActions };
+const Actions *actionParts[] = { &propertyActions, &motionActions, &sketchActions,
+                                 &styleActions, &poseActions };
 
 const Action *ActionNamed(const std::string &name) {
     for(const Actions *part : actionParts) {
@@ -203,6 +204,13 @@ static std::string MeaningName(const Meaning &m) {
     std::string name = m.enumerator;
     for(char &ch : name) ch = (ch == '_') ? '-' : (char)tolower((unsigned char)ch);
     return name;
+}
+
+bool IsMeaning(const std::string &name) {
+    for(const Meaning &m : meanings) {
+        if(name == MeaningName(m)) return true;
+    }
+    return false;
 }
 
 bool VerbActions(const Args &, std::string *result, std::string *) {
@@ -437,6 +445,7 @@ const Verb actionsList[] = {
     { "actions",         false, false, VerbActions },
     { "act",             true,  false, VerbAct },
     { "edit",            true,  false, VerbEdit },
+    { "operations",      false, false, VerbOperations },
 };
 const Verbs actionsVerbs = { actionsList, sizeof(actionsList) / sizeof(actionsList[0]) };
 

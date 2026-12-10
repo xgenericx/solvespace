@@ -13,6 +13,7 @@
 #include <Eigen/Core>
 #include <Eigen/SparseQR>
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -928,6 +929,8 @@ bool SolveSpaceUI::MakeBranchFlipAt(size_t i, bool remember, std::string *why,
             return true;
         };
         if(!FlipInEveryPose(hg, flip, [&]() { return BranchFlipSide(f); }, &report)) {
+            // Put back as it was, so nothing to undo.
+            if(remember) UndoForget();
             *why = report;
             return false;
         }
@@ -952,6 +955,7 @@ bool SolveSpaceUI::MakeBranchFlipAt(size_t i, bool remember, std::string *why,
         }
         MarkGroupDirty(hg);
         GenerateAll();
+        if(remember) UndoForget();
         *why = _("That flip doesn't solve from where the sketch is now: something else holds it "
                  "as it is.");
         return false;
@@ -974,6 +978,21 @@ bool SolveSpaceUI::StepBranchArrangement(int direction) {
     while(which < k && !(change & ((uint64_t)1 << which))) which++;
     if(which >= k) return false;
     return MakeBranchFlip(which);
+}
+
+// As the links by the flips found, on the page of what's selected.
+bool Act::StepBranchArrangement(int direction) {
+    return SS.StepBranchArrangement(direction);
+}
+
+bool Act::MakeBranchFlip(size_t i) {
+    return SS.MakeBranchFlip(i);
+}
+
+bool Act::SetBranchFlipsEveryPose(bool everyPose) {
+    SS.branchFlips.everyPose = everyPose;
+    SS.ScheduleShowTW();
+    return true;
 }
 
 //-----------------------------------------------------------------------------

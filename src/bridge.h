@@ -194,6 +194,13 @@ struct Actions {
 };
 // The Property Browser's, and the motion window's.
 extern const Actions propertyActions, motionActions;
+// Groups, requests and constraints, in bridgeactionssketch.cpp; styles, in
+// bridgeactionsstyle.cpp; poses, in bridgeactionspose.cpp.
+extern const Actions sketchActions, styleActions, poseActions;
+const Action *ActionNamed(const std::string &name);
+// Whether there's an edit box meaning, or a setting, so named.
+bool IsMeaning(const std::string &name);
+bool IsSetting(const std::string &name);
 // A request to edit, by the edit box's meaning, for what has no action yet;
 // and the meanings, by name. In bridgeactions.cpp.
 bool VerbEdit(const Args &args, std::string *result, std::string *why);
@@ -207,6 +214,27 @@ bool StyleThere(hStyle hs);
 // them. In bridgelinks.cpp.
 std::string LinkId(int link, uint32_t data, TextGridWindow::LinkFunction *f);
 std::vector<std::string> LinkNames();
+
+// operations
+// Every link, and how a tool does what it does, by name: which of what it
+// does, by the character it's told, or "" for all; the verb, and what it's
+// given first, or several, with "; " between; and a note, of what's given
+// next, or why. And what's done over the sketch. In bridgeoperations.cpp.
+struct Operation {
+    const char *link;
+    const char *which;
+    const char *how;
+    const char *note;
+};
+extern const Operation operations[];
+extern const size_t operationCount;
+struct Gesture {
+    const char *name;
+    const char *about;
+};
+extern const Gesture gestures[];
+extern const size_t gestureCount;
+bool VerbOperations(const Args &args, std::string *result, std::string *why);
 
 }
 }

@@ -599,6 +599,11 @@ void SolveSpaceUI::AfterNewFile() {
     // and any pose being played, or path previewed
     StopPosePlay();
     ClearPosePreview();
+    // and the branch flips found, which were of the sketch before; but
+    // whether one's made in every pose is the user's still, as it isn't saved
+    bool everyPose = branchFlips.everyPose;
+    branchFlips = {};
+    branchFlips.everyPose = everyPose;
     // and what last stopped a push, or was pushed, which was of the sketch before
     prodBlocked = {};
     prodPushed.clear();

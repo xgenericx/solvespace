@@ -78,7 +78,7 @@ bool VerbView(const Args &args, std::string *result, std::string *why) {
                         "[offset <x> <y> <z>] [scale <s>] [perspective on|off]; view fit; "
                         "view top|bottom|left|right|front|back|iso; "
                         "view rotate <degrees about up> <degrees about right>; "
-                        "view zoom <factor>; view center <x> <y> <z>";
+                        "view zoom <factor>; view center <x> <y> <z>; view full-scale";
     if(!SS.GW.window) {
         *why = "there's no window for a view";
         return false;
@@ -144,6 +144,10 @@ bool VerbView(const Args &args, std::string *result, std::string *why) {
                 gw.EnsureValidActives();
             }
         });
+    } else if(how == "full-scale" && args.size() == 1) {
+        // As the view's page does it: a mm on the screen a mm, as the window
+        // says its pixels are.
+        ChangeView([]() { TextWindow::ScreenChangeViewToFullScale(0, 0); });
     } else if(how == "fit" && args.size() == 1) {
         ChangeView([]() { GraphicsWindow::MenuView(Command::ZOOM_TO_FIT); });
     } else if(args.size() == 1 && Named(how, &right, &up)) {
