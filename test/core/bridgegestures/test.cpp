@@ -354,6 +354,27 @@ TEST_CASE(the_push_brush_only_in_pose_mode) {
     CHECK_TRUE(Has(SS.bridge.Answer("3 mouse brush 2 " + At(a) + " ctrl"), "mouse move|click"));
 }
 
+// Over the label of a dimension that's selected, in pose mode, the wheel
+// steps it, as its spinners do, once whatever the clicks; the view as it was.
+TEST_CASE(the_wheel_steps_a_dimension_selected) {
+    CHECK_LOAD("../../group/poses/workplane.slvs");
+    InEnglish();
+    Windows windows;
+    Arm arm = ThreePoses();
+    SS.GW.scale = 20;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.shoulderAngle);
+    Vector label = SK.GetConstraint(arm.shoulderAngle)->GetLabelPos(SS.GW.GetCamera());
+    double value = SK.GetConstraint(arm.shoulderAngle)->valA, scale = SS.GW.scale;
+    std::string answer = SS.bridge.Answer("1 mouse wheel " + At(label) + " 3");
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(SK.GetConstraint(arm.shoulderAngle)->valA != value);
+    CHECK_TRUE(Near(SS.GW.scale, scale));
+    double once = SK.GetConstraint(arm.shoulderAngle)->valA - value;
+    SS.bridge.Answer("2 mouse wheel " + At(label) + " 1");
+    CHECK_EQ_EPS(SK.GetConstraint(arm.shoulderAngle)->valA - value, 2 * once);
+}
+
 // Waiting to push, as Push Brush left it, but with a pose being edited since,
 // so that there are no moves to push: refused, as it is if it isn't waiting,
 // not stroked to do nothing.
