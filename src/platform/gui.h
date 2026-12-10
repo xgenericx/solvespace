@@ -418,7 +418,8 @@ typedef std::shared_ptr<FileDialog> FileDialogRef;
 struct DialogsForTool {
     bool                     active = false;
     // In order, each taken by the first dialog it can answer: "yes", "no",
-    // "ok" or "cancel", for a message; or "file:" and a path, for a file.
+    // "ok" or "cancel", for a message; or "file:" and a path, for a file,
+    // or "file-overwrite:" and one, to be written over if it's there.
     std::vector<std::string> answers;
     std::vector<std::string> said;
     // Each of what's said, by a name that doesn't change with the language.
@@ -442,7 +443,12 @@ struct DialogsForTool {
 };
 extern DialogsForTool dialogsForTool;
 MessageDialogRef CreateMessageDialogForTool();
-FileDialogRef CreateFileDialogForTool();
+// One for saving takes only a file the bridge says a tool may have written.
+FileDialogRef CreateFileDialogForTool(bool save);
+// Whether a tool may have the file chosen in a dialog for saving written: as
+// the bridge says, the sketch's own too, if it's the sketch's own dialog,
+// that Save As shows. Why not, if not.
+bool MayChooseToSave(const Path &path, bool sketch, bool overwrite, std::string *why);
 MenuRef CreateMenuForTool();
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow);

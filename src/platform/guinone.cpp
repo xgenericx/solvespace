@@ -107,12 +107,12 @@ MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
 //-----------------------------------------------------------------------------
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     return std::shared_ptr<FileDialog>();
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     return std::shared_ptr<FileDialog>();
 }
 

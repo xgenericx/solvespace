@@ -981,14 +981,14 @@ MessageDialogRef CreateMessageDialog(WindowRef parentWindow) {
 }
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     return std::make_shared<FileDialogImplQt>(
                 std::static_pointer_cast<WindowImplQt>(parentWindow)->ssWindow,
                 false);
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     return std::make_shared<FileDialogImplQt>(
                 std::static_pointer_cast<WindowImplQt>(parentWindow)->ssWindow,
                 true);

@@ -99,7 +99,7 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 |---|---|
 | `hello <token>` | `{"version", "pid", "headless", "file"}` |
 | `ping` | `"pong"` |
-| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, nothing was changed between, by the user or a tool; a batch's beginning isn't counted |
+| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
 | `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false` |
 | `selection` | `{"selected": [item...], "hover": item or null}` |
 | `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom |
@@ -107,7 +107,7 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 | `list entities\|constraints\|requests [g:<h>] [limit <n>]` | `[item ...]`, of the group if one's given; at most 1000, or `<n>` |
 | `textwindow` | `{"rows": ["...", ...]}`: the Property Browser's text, as shown, its check boxes as `[ ]` and `[x]`, its radio buttons as `( )` and `(o)` |
 | `commands` | `[{"name", "label", "menu"} ...]`: every menu command, by the name `command` takes |
-| `screenshot <path> [<width>x<height>] [fit]` | `{"path"}`: the view as it is, drawn to a PNG (by software, as `solvespace-cli thumbnail` does), the window's size if no size is given (800x600 headless); with `fit`, zoomed to fit the sketch for the picture only, the user's view left as it is |
+| `screenshot <path> [<width>x<height>] [fit] [overwrite]` | `{"path"}`: the view as it is, drawn to a PNG (by software, as `solvespace-cli thumbnail` does), the window's size if no size is given (800x600 headless); with `fit`, zoomed to fit the sketch for the picture only, the user's view left as it is. The path ends in `.png` (in any case); and, as for `snapshot`, it's never the sketch, nor what it links or shows, however it's named, nor anything else that's there already, an empty file too, unless `overwrite` is given |
 | `fingerprint` | `{"hash"}`: of the sketch as it would be saved, its numbers to within 1e-9, those that are nothing to within that left out, as nothing is, and without where dimensions' labels are, which a new one's are placed by the view's zoom; what it links and shows by where they are in full; the same for the same sketch, and for what's loaded from a `snapshot` of it, wherever that's saved |
 
 An item is the short form: `{"h", "kind", "type", "desc", "group"}`.
@@ -122,9 +122,11 @@ tool's batch is open; and every request but `ping` and `state` while a dialog,
 or the menu the user's right button opens, is up. While a line or curve is
 being drawn, its last point following the mouse, what would be remembered to
 undo is refused (`set`, `move`, `act`, `edit`, `activate`, `undo`, `redo`,
-`batch-begin`, `click`, `type`, `click-icon`, and `command` but for the View
-menu's, those that draw, and Toggle Construction), since Esc, ending it,
-undoes the step it was begun with; the mouse and the keys aren't. The bridge's own setting and
+`batch-begin`, `batch-end`, `click`, `type`, `click-icon`, and `command` but
+for the View menu's, those that draw, Toggle Construction, Unselect All, which
+is Esc, and Anywhere In 3d), since Esc, ending it, undoes the step it was
+begun with; and so is `home`, which would end it, the part drawn left; the
+mouse and the keys aren't. The bridge's own setting and
 port, on the configuration page, are left to the user.
 
 | verb | does |
@@ -138,7 +140,7 @@ port, on the configuration page, are left to the user.
 | `move <e:h> <x> <y> <z>` | drags the point to there (mm), as the mouse would, solving as it goes |
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
-| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done |
+| `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done, and while a line or curve is being drawn, whose step Esc undoes; a batch whose tool has gone, or ended as the bridge stops, is ended once the drag, or the drawing, is |
 | `config set <name> <value>` | headless only, the user's settings being theirs: sets one of `config`'s, as the configuration screen would, and answers them all. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
 | `snapshot <path> [overwrite]` | `{"path", "hash"}`: the sketch saved as a copy there; never over the sketch's own file, nor what it links or shows, nor what those link or show, however it's named (another case, a short name, a link to it, a hard link, another drive's name for it); nor over anything else that's there already, unless `overwrite` is given; and on Windows not to a path with a `:` past the drive, as a stream, nor a name that ends in a dot or a space. What's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
@@ -165,7 +167,7 @@ being what it was opened with.
 | `click <window> <text> [<n>]` | clicks the link with that text (the `n`th, if there are several); answers `{"clicked": {"text", "n", "row", "col"}, "textwindow": ...}`, the window as it is afterwards |
 | `click <window> @<row>:<col>` | clicks what's there, answered the same |
 | `type <window> <text>` | types the text into the window's open edit box, and presses Enter; or, as `type sketch <value>`, into the box on the sketch for a dimension's value, which opens as one's made (if *edit newly added dimensions* is on) or double-clicked: `state`, `command` and the mouse's answers say which, as `"editing": "c:2"` |
-| `answer-next yes\|no\|ok\|cancel` | the dialogs that would wait for the user during the same tool's next request are answered so, where they can be; what none takes is said, `answer-next: not taken`, in that request's answer, a `wait`'s too, which takes none |
+| `answer-next yes\|no\|ok\|cancel\|file <path> [overwrite] ...` | the dialogs that would wait for the user during the same tool's next request are answered so, where they can be; what none takes is said, `answer-next: not taken`, in that request's answer, a `wait`'s too, which takes none |
 | `home` | as the user would start: nothing selected, nothing pending, the Property Browser at its home screen, and the motion window on its first tab |
 
 A dialog that would wait for the user during any request, as a link's asking
@@ -174,9 +176,16 @@ otherwise cancelled (or answered no, or ok, whichever it has), and its text is
 added to `messages`, as `dialog: <text> -> <answer>`.
 
 `answer-next` takes as many answers as there'll be dialogs, in order: `yes`,
-`no`, `ok` and `cancel` for a message, and `file <path>` for a file dialog,
-which is then given that file, as if the user had chosen it there (a relative
-path is taken from where SolveSpace was started; give it whole). Each dialog
+`no`, `ok` and `cancel` for a message, and `file <path> [overwrite]` for a
+file dialog, which is then given that file, as if the user had chosen it there
+(a relative path is taken from where SolveSpace was started; give it whole).
+A dialog for saving, as Save As's or an export's, takes it only where
+`snapshot` would write: never the sketch's file, nor what it links or shows,
+however it's named, but that Save As may save over the sketch's own file; and
+over anything else that's there, only with `overwrite` given after the path.
+Otherwise it's cancelled, and what's said says why, as `dialog: choose a file
+-> cancel: won't write over C:\proj\part.slvs, which is the sketch, or what it
+links or shows`. A dialog for opening a file takes any. Each dialog
 takes the first answer it can; but one with only OK takes none, as it asks
 nothing. `answer-next file C:\out\part.step` then
 `command export-surfaces` exports there; `answer-next yes file C:\x.slvs` then

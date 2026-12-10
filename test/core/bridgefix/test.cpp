@@ -796,3 +796,180 @@ TEST_CASE(config_seen_and_set_headless) {
     SS.viewUnits = units;
     SS.afterDecimalMm = digits;
 }
+
+// A batch isn't ended while a line's being drawn, since Esc, ending it, would
+// undo the step it was begun with, which would be the batch's then, and what
+// was done in it with it.
+TEST_CASE(a_batch_not_ended_while_a_line_is_drawn) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    int before = SS.undo.cnt;
+    SS.bridge.Answer("1 batch-begin");
+    SS.bridge.Answer("2 set c:1 20");
+    SS.bridge.Answer("3 command line-segment");
+    SS.bridge.Answer("4 mouse click 0 -10 0");
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT);
+    CHECK_TRUE(Has(SS.bridge.Answer("5 batch-end"),
+                   "\"error\": \"a line or curve is being drawn; finish it, or key esc, first\""));
+    CHECK_TRUE(SS.bridge.batching);
+    SS.bridge.Answer("6 key esc");
+    CHECK_EQ_EPS(Apart(), 20);
+    CHECK_TRUE(Has(SS.bridge.Answer("7 batch-end"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == before + 1);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Apart(), 10);
+}
+
+// Nor as the bridge stops, nor as its tool goes: it's ended once the line's
+// done with, or the drag.
+TEST_CASE(a_batch_left_while_a_line_is_drawn_ends_after) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    int before = SS.undo.cnt;
+    SS.bridge.Answer("1 batch-begin");
+    SS.bridge.Answer("2 set c:1 20");
+    SS.bridge.Answer("3 command line-segment");
+    SS.bridge.Answer("4 mouse click 0 -10 0");
+    SS.bridge.Stop();
+    CHECK_TRUE(SS.bridge.batching);
+    SS.bridge.Poll();
+    CHECK_TRUE(SS.bridge.batching);
+    // The user's Esc, which takes the line away, and only it.
+    GraphicsWindow::MenuEdit(Command::UNSELECT_ALL);
+    CHECK_EQ_EPS(Apart(), 20);
+    SS.bridge.Poll();
+    CHECK_FALSE(SS.bridge.batching);
+    CHECK_TRUE(SS.undo.cnt == before + 1);
+    // And its tool gone, as the user drags.
+    std::string token = Listen();
+    Socket s = Greeted(token);
+    CHECK_TRUE(s != (Socket)-1);
+    CHECK_TRUE(Has(Ask(s, "5 batch-begin"), "\"ok\": true"));
+    CHECK_TRUE(Has(Ask(s, "6 set c:1 30"), "\"ok\": true"));
+    SS.GW.orig.mouseDown = true;
+    CloseClient(s);
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while(SS.bridge.Tools() == 1 && std::chrono::steady_clock::now() < until) {
+        SS.bridge.Poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK_TRUE(SS.bridge.Tools() == 0);
+    CHECK_TRUE(SS.bridge.batching);
+    SS.GW.orig.mouseDown = false;
+    SS.bridge.Poll();
+    CHECK_FALSE(SS.bridge.batching);
+    CHECK_TRUE(SS.undo.cnt == before + 2);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Apart(), 20);
+    SS.bridge.Stop();
+}
+
+// Nor is the line the user's drawing ended by home, which would leave the
+// part drawn; but Esc, as Unselect All, and Anywhere In 3d, which remember
+// nothing to undo, are done.
+TEST_CASE(home_not_while_a_line_is_drawn) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    int requests = SK.request.n;
+    SS.bridge.Answer("1 command line-segment");
+    SS.bridge.Answer("2 mouse click 0 -10 0");
+    CHECK_TRUE(Has(SS.bridge.Answer("3 home"), "a line or curve is being drawn"));
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 command anywhere-in-3d"), "\"ok\": true"));
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_LINE_POINT);
+    CHECK_TRUE(Has(SS.bridge.Answer("5 command unselect-all"), "\"ok\": true"));
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    CHECK_TRUE(SK.request.n == requests);
+}
+
+// A batch with nothing done in it leaves the sketch as saved as it was; and
+// its beginning doesn't make it unsaved, though what's done in it does.
+TEST_CASE(an_empty_batch_leaves_it_saved) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    SS.unsaved = false;
+    SS.bridge.Answer("1 batch-begin");
+    CHECK_FALSE(SS.unsaved);
+    SS.bridge.Answer("2 batch-end");
+    CHECK_FALSE(SS.unsaved);
+    SS.bridge.Answer("3 batch-begin");
+    SS.bridge.Answer("4 set c:1 20");
+    SS.bridge.Answer("5 batch-end");
+    CHECK_TRUE(SS.unsaved);
+    SS.unsaved = false;
+}
+
+// A tool that's said all it will, waiting, doesn't wake a SolveSpace with no
+// window at once, again and again, as its connection's end would.
+TEST_CASE(a_tool_thats_said_all_doesnt_spin_the_wait) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    std::string token = Listen();
+    Socket s = Connect();
+    CHECK_TRUE(s != (Socket)-1);
+    Send(s, "hello " + token + "\n1 wait 5000\n");
+    DoneSending(s);
+    std::string got;
+    Hear(s, &got, 1, 2000);
+    CHECK_TRUE(Has(got, "\"id\": 0, \"ok\": true"));
+    for(int i = 0; i < 5; i++) {
+        SS.bridge.Poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    auto began = std::chrono::steady_clock::now();
+    for(int i = 0; i < 10; i++) SS.bridge.Wait(1000);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                          began).count();
+    // Each as long as a wait's looked at again, 20 ms.
+    CHECK_TRUE(ms > 60);
+    CloseClient(s);
+    SS.bridge.Stop();
+}
+
+// Never is a setting only of near singular.
+TEST_CASE(config_set_never_only_for_near_singular) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    bool headless = SS.bridge.headless;
+    double perspective = SS.cameraTangent, singular = SS.poseWalk.singularBelow;
+    SS.bridge.headless = true;
+    CHECK_TRUE(Has(SS.bridge.Answer("1 config set perspective-factor never"),
+                   "perspective-factor is a number, not 'never'"));
+    CHECK_TRUE(SS.cameraTangent == perspective);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 config set near-singular-below never"), "\"ok\": true"));
+    CHECK_TRUE(SS.poseWalk.singularBelow == 0);
+    SS.bridge.headless = headless;
+    SS.cameraTangent = perspective;
+    SS.poseWalk.singularBelow = singular;
+}
+
+// Each nudge a tool asks for is its own step to undo, however soon after the
+// last; the user's own, one soon after the other, are one, as ever.
+TEST_CASE(a_tools_nudges_each_a_step) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    int before = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("1 click property id:nudge-constraint.+:1"), "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("2 click property id:nudge-constraint.+:1"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == before + 2);
+    double twice = Apart();
+    CHECK_TRUE(twice > 10);
+    SS.UndoUndo();
+    CHECK_TRUE(Apart() > 10 && Apart() < twice);
+    SS.UndoRedo();
+    // The user's, after the tool's, its own; and the next, soon after, with it.
+    CHECK_TRUE(SK.GetConstraint(hConstraint{ 1 })->Nudge(+1));
+    CHECK_TRUE(SS.undo.cnt == before + 3);
+    CHECK_TRUE(SK.GetConstraint(hConstraint{ 1 })->Nudge(+1));
+    CHECK_TRUE(SS.undo.cnt == before + 3);
+    SS.lastNudge.h = {};
+}

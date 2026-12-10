@@ -33,22 +33,14 @@ bool IsId(const std::string &s) {
            (s[0] != '0' || s.size() == 1);
 }
 
-// A line or curve being drawn, its last point following the mouse: which Esc
-// takes away by undoing the step it was begun with.
-bool DrawingNew() {
-    using Pending = GraphicsWindow::Pending;
-    Pending op = SS.GW.pending.operation;
-    return op == Pending::DRAGGING_NEW_POINT || op == Pending::DRAGGING_NEW_LINE_POINT ||
-           op == Pending::DRAGGING_NEW_ARC_POINT || op == Pending::DRAGGING_NEW_RADIUS;
-}
-
 // What may remember a step to undo, which Esc would undo instead of what's
-// being drawn: but not a command of the View menu, nor one that draws, which
-// ends what's being drawn as it begins, nor Toggle Construction, which is of
-// what's being drawn.
+// being drawn, or ends it without undoing it, the part drawn left, as home
+// does: but not a command of the View menu, nor one that draws, which ends
+// what's being drawn as it begins, nor Toggle Construction, which is of
+// what's being drawn, nor Unselect All, which is Esc, nor Anywhere In 3d.
 bool UndoneByEsc(const std::string &verb, const Args &args) {
     for(const char *v : { "set", "move", "act", "edit", "activate", "undo", "redo",
-                          "batch-begin", "click", "type", "click-icon" }) {
+                          "batch-begin", "click", "type", "click-icon", "home" }) {
         if(verb == v) return true;
     }
     if(verb != "command" || args.size() != 1) return false;
@@ -59,7 +51,7 @@ bool UndoneByEsc(const std::string &verb, const Args &args) {
             case Command::DATUM_POINT: case Command::WORKPLANE: case Command::LINE_SEGMENT:
             case Command::CONSTR_SEGMENT: case Command::RECTANGLE: case Command::CIRCLE:
             case Command::ARC: case Command::CUBIC: case Command::TTF_TEXT:
-            case Command::CONSTRUCTION:
+            case Command::CONSTRUCTION: case Command::UNSELECT_ALL: case Command::FREE_IN_3D:
                 undone = false;
                 break;
             default:
@@ -90,7 +82,7 @@ void Bridge::Init() {
     tick = Platform::CreateTimer();
     tick->onTimeout = [this]() {
         Poll();
-        if(listener != -1) tick->RunAfter(POLL_MS);
+        if(listener != -1 || batchLeft) tick->RunAfter(POLL_MS);
     };
     if(enabled) Start();
 }
@@ -166,8 +158,10 @@ void Bridge::Stop() {
     generation++;
     listener  = -1;
     listening = 0;
-    // A batch is ended by its tool's going, as all of them do.
-    EndBatch();
+    // A batch is ended by its tool's going, as all of them do; and looked
+    // at again till it is, if it's left.
+    LeaveBatch();
+    if(batchLeft && tick) tick->RunAfter(POLL_MS);
     if(!infoFile.IsEmpty()) {
         Platform::RemoveFile(infoFile);
         infoFile.Clear();
@@ -189,8 +183,18 @@ int Bridge::Tools() const {
     return n;
 }
 
+void Bridge::LeaveBatch() {
+    if(!batching) return;
+    if(Dragging() || DrawingNew()) {
+        batchLeft = true;
+    } else {
+        EndBatch();
+    }
+}
+
 int Bridge::EndBatch(bool *overflowed) {
     if(overflowed) *overflowed = false;
+    batchLeft = false;
     if(!batching) return 0;
     NoteUndo();
     batching = false;
@@ -394,9 +398,12 @@ std::string Bridge::Waited(const std::string &id, unsigned changed,
 }
 
 void Bridge::Poll() {
-#if !defined(__EMSCRIPTEN__)
     // Not while answering, from a timer that's gone off inside it.
-    if(listener == -1 || answering) return;
+    if(answering) return;
+    // A batch left, ended once the user's done dragging or drawing.
+    if(batchLeft && !Dragging() && !DrawingNew()) EndBatch();
+#if !defined(__EMSCRIPTEN__)
+    if(listener == -1) return;
     int64_t now = GetMilliseconds();
     // Those refused, once what they've sent is read, or they've gone, or
     // after a while; so that what they were told isn't lost, as it is on
@@ -533,7 +540,7 @@ void Bridge::Poll() {
         if(!alive) {
             // And a wait it's asked for, with it; and a batch it began,
             // ended, whatever it was in the middle of.
-            if(batching && batchBy == u.serial) EndBatch();
+            if(batching && batchBy == u.serial) LeaveBatch();
             if(letGo) {
                 LetGo(u.socket, now);
             } else {
@@ -574,7 +581,9 @@ void Bridge::Wait(int milliseconds) {
     };
     add(listener, &readable, &inReadable);
     for(const Tool &t : tools) {
-        add(t.socket, &readable, &inReadable);
+        // Not one that's said all it will: always readable, at its end, it
+        // would wake this at once, again and again.
+        if(t.ended == 0) add(t.socket, &readable, &inReadable);
         if(!t.pending.empty()) add(t.socket, &writable, &inWritable);
         // And no longer than till a wait's looked at again.
         if(t.waiting) milliseconds = std::min(milliseconds, (int)POLL_MS);

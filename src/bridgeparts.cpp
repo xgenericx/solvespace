@@ -690,6 +690,15 @@ bool Dragging() {
     return SS.GW.orig.mouseDown || SS.GW.orig.middleOrRightDown || SS.MW.scrubbing;
 }
 
+// A line or curve being drawn, its last point following the mouse: which Esc
+// takes away by undoing the step it was begun with.
+bool DrawingNew() {
+    using Pending = GraphicsWindow::Pending;
+    Pending op = SS.GW.pending.operation;
+    return op == Pending::DRAGGING_NEW_POINT || op == Pending::DRAGGING_NEW_LINE_POINT ||
+           op == Pending::DRAGGING_NEW_ARC_POINT || op == Pending::DRAGGING_NEW_RADIUS;
+}
+
 
 }
 }

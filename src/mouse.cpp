@@ -1951,9 +1951,11 @@ std::string Constraint::NudgedText(double direction) const {
 bool Constraint::Nudge(double direction) {
     if(!CanNudge()) return false;
     // Held down, or by the wheel, one step on from the last is undone with
-    // it, as one.
+    // it, as one; but not one asked for by a tool, which may ask for them
+    // as fast as it likes, each its own step, nor the user's after it.
     int64_t now = GetMilliseconds();
-    bool continues = SS.lastNudge.h.v == h.v && now - SS.lastNudge.at < 1000;
+    bool continues = SS.lastNudge.h.v == h.v && now - SS.lastNudge.at < 1000 &&
+                     !SS.bridge.Answering();
     SS.lastNudge.h = h;
     hConstraint hc = h;
     SS.nudgeContinues = continues;
@@ -1968,7 +1970,7 @@ bool Constraint::Nudge(double direction) {
         done = !to.empty() && ApplyEditedValue(to);
     }
     SS.nudgeContinues = false;
-    SS.lastNudge.h = hc;
+    SS.lastNudge.h = SS.bridge.Answering() ? hConstraint{} : hc;
     SS.lastNudge.at = GetMilliseconds();
     return done;
 }

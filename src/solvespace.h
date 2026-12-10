@@ -669,6 +669,10 @@ public:
     // The steps counted as it began, after the one it remembered: the same
     // as it ends, if nothing's been done in it.
     uint64_t    batchSteps = 0;
+    // The batch of a tool that's gone, or of the bridge stopped, while the
+    // user was dragging or drawing: ended once they aren't, so that what
+    // they're in the middle of isn't folded into it, half done.
+    bool        batchLeft  = false;
     // Asked by a tool to stop, headless.
     bool        quit      = false;
     // When a tool last connected or sent anything.
@@ -700,6 +704,8 @@ public:
     // Which tool's request is being answered: a number for each connection,
     // and 0 for one asked by other than a tool, as by a test.
     unsigned Asking() const { return asking; }
+    // Whether a request is being answered, a tool's or a test's.
+    bool Answering() const { return answering; }
     // While a request is answered: a message, kept for the answer, rather
     // than shown; false when none is being answered.
     bool Capture(const std::string &text, bool isError, const std::string &code = "");
@@ -761,6 +767,9 @@ private:
 
     void WriteInfo();
     void NoteUndo();
+    // The batch ended, as its tool's gone; or, while the user's dragging or
+    // drawing, left to be ended once they aren't.
+    void LeaveBatch();
     void LetGo(intptr_t s, int64_t now);
     // An answer, with what was captured while it was worked out.
     std::string Reply(const std::string &id, bool ok, const std::string &result,

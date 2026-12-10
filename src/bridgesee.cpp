@@ -255,7 +255,7 @@ static std::vector<Platform::Path> FilesOfTheSketch() {
     return files;
 }
 
-bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why) {
+bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why, bool saveAs) {
     std::string plain = Plain(path);
 #if defined(WIN32)
     // Not a stream of a file, as arm.slvs::$DATA is its own; nor a name that
@@ -283,7 +283,14 @@ bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why) {
     // left with only what an autosave has: as it's named, or as the same file
     // there's named otherwise, by a short name, a link, another drive's.
     std::vector<Platform::Path> files = FilesOfTheSketch();
-    bool over = false;
+    // Save As may write over the sketch's own file, as the user's may; but
+    // over nothing else of it.
+    Platform::Path own;
+    if(saveAs && !SS.saveFile.IsEmpty()) {
+        own = SS.saveFile;
+        files.erase(files.begin());
+    }
+    bool over = false, isOwn = !own.IsEmpty() && SameFile(path, own);
     for(const Platform::Path &file : files) over = over || SameFile(path, file);
     bool there = Platform::PathExists(path);
     uint64_t volume, index;
@@ -297,12 +304,15 @@ bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why) {
             uint64_t v, i;
             over = over || (Platform::FileIdentity(file, &v, &i) && v == volume && i == index);
         }
+        uint64_t v, i;
+        isOwn = isOwn || (!own.IsEmpty() && Platform::FileIdentity(own, &v, &i) &&
+                          v == volume && i == index);
     }
     if(over) {
         *why = "won't write over " + plain + ", which is the sketch, or what it links or shows";
         return false;
     }
-    if(there && !overwrite) {
+    if(there && !overwrite && !isOwn) {
         *why = "won't write over " + plain + ", which is there already, unless told to "
                "overwrite it";
         return false;
@@ -317,16 +327,27 @@ bool VerbScreenshot(const Args &args, std::string *result, std::string *why) {
     }
     int width = 0, height = 0;
     bool fit = false;
-    for(size_t i = 1; i < args.size(); i++) {
+    bool overwrite = args.size() > 1 && args.back() == "overwrite";
+    for(size_t i = 1; i < args.size() - (overwrite ? 1 : 0); i++) {
         if(args[i] == "fit") {
             fit = true;
         } else if(sscanf(args[i].c_str(), "%dx%d", &width, &height) != 2 ||
                   width < 16 || height < 16 || width > 8192 || height > 8192) {
-            *why = "screenshot <path> [<width>x<height>] [fit], the size as 800x600";
+            *why = "screenshot <path> [<width>x<height>] [fit] [overwrite], the size as 800x600";
             return false;
         }
     }
     Platform::Path path = AbsolutePath(args[0]);
+    // A picture, and only where a tool may have a file written.
+    std::string refused;
+    if(!path.HasExtension("png")) {
+        *why = "no screenshot: " + Plain(path) + " isn't a .png";
+        return false;
+    }
+    if(!MayWrite(path, overwrite, &refused)) {
+        *why = "no screenshot: " + refused;
+        return false;
+    }
     if(!Screenshot(path, width, height, fit)) {
         *why = "couldn't write " + path.raw;
         return false;
@@ -569,7 +590,8 @@ bool VerbConfig(const Args &args, std::string *result, std::string *why) {
                 *why = std::string(s.name) + " is on or off";
                 return false;
             }
-        } else if(s.kind == 'n' && value != "never") {
+        } else if(s.kind == 'n' &&
+                  !(value == "never" && std::string(s.name) == "near-singular-below")) {
             char *end = NULL;
             v = strtod(value.c_str(), &end);
             if(value.empty() || *end != '\0' || !std::isfinite(v)) {
@@ -602,6 +624,14 @@ const Verb seeList[] = {
     { "config",          false, false, VerbConfig },
 };
 const Verbs seeVerbs = { seeList, sizeof(seeList) / sizeof(seeList[0]) };
+
+}
+
+namespace Platform {
+
+bool MayChooseToSave(const Path &path, bool sketch, bool overwrite, std::string *why) {
+    return ForTool::MayWrite(path, overwrite, why, /*saveAs=*/sketch);
+}
 
 }
 }

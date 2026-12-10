@@ -490,7 +490,7 @@ TEST_CASE(timed_on_a_large_sketch) {
         return ssprintf("1 mouse click %.6f %.6f %.6f", at.x, at.y, at.z); });
     SS.GW.ClearSelection();
     Platform::Path png = path.Parent().Join("timed-screenshot.png");
-    TimedAnswer("screenshot", 3, [&](int) { return "1 screenshot " + Quoted(png); });
+    TimedAnswer("screenshot", 3, [&](int) { return "1 screenshot " + Quoted(png) + " overwrite"; });
     Platform::RemoveFile(png);
     for(int k = 0; k < Bridge::WATCHES; k++) {
         static const char *names[] = { "wait's selection, a tick", "wait's sketch, a tick",

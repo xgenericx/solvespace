@@ -1398,13 +1398,13 @@ public:
 };
 
 FileDialogRef CreateOpenFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/false);
     dbp("CreateOpenFileDialog()");
     return std::shared_ptr<FileDialogImplHtml>(new FileDialogImplHtml(FileDialogImplHtml::Modes::OPEN));
 }
 
 FileDialogRef CreateSaveFileDialog(WindowRef parentWindow) {
-    if(dialogsForTool.active) return CreateFileDialogForTool();
+    if(dialogsForTool.active) return CreateFileDialogForTool(/*save=*/true);
     dbp("CreateSaveFileDialog()");
     return std::shared_ptr<FileDialogImplHtml>(new FileDialogImplHtml(FileDialogImplHtml::Modes::SAVE));
 }

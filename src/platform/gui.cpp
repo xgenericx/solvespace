@@ -73,6 +73,9 @@ class FileDialogForTool final : public FileDialog {
 public:
     std::string title;
     Path        path;
+    bool        save = false;
+    // Which dialog it is, by the choices it keeps: "Sketch" for the sketch's.
+    std::string key;
 
     void SetTitle(std::string t) override { title = t; }
     void SetCurrentName(std::string name) override {}
@@ -81,16 +84,25 @@ public:
     void SuggestFilename(Path p) override { path = p; }
     void AddFilter(std::string name, std::vector<std::string> extensions) override {}
     void FreezeChoices(SettingsRef settings, const std::string &key) override {}
-    void ThawChoices(SettingsRef settings, const std::string &key) override {}
+    void ThawChoices(SettingsRef settings, const std::string &k) override { key = k; }
 
     bool RunModal() override {
         std::string what = "dialog: choose a file" + (title.empty() ? "" : " (" + title + ")");
-        // The first file asked for, taken.
+        // The first file asked for, taken; but, to save to, only one the tool
+        // may have written, and otherwise cancelled.
         auto &answers = dialogsForTool.answers;
         for(auto it = answers.begin(); it != answers.end(); it++) {
-            if(it->compare(0, 5, "file:") != 0) continue;
-            path = Path::From(it->substr(5));
+            bool overwrite = it->compare(0, 15, "file-overwrite:") == 0;
+            if(!overwrite && it->compare(0, 5, "file:") != 0) continue;
+            Path chosen = Path::From(it->substr(overwrite ? 15 : 5));
             answers.erase(it);
+            std::string why;
+            if(save && !MayChooseToSave(chosen, key == "Sketch", overwrite, &why)) {
+                dialogsForTool.said.push_back(what + " -> cancel: " + why);
+                dialogsForTool.codes.push_back("choose-a-file");
+                return false;
+            }
+            path = chosen;
             dialogsForTool.said.push_back(what + " -> " + path.raw);
             dialogsForTool.codes.push_back("choose-a-file");
             return true;
@@ -188,8 +200,10 @@ MessageDialogRef CreateMessageDialogForTool() {
     return std::make_shared<MessageDialogForTool>();
 }
 
-FileDialogRef CreateFileDialogForTool() {
-    return std::make_shared<FileDialogForTool>();
+FileDialogRef CreateFileDialogForTool(bool save) {
+    auto dialog  = std::make_shared<FileDialogForTool>();
+    dialog->save = save;
+    return dialog;
 }
 
 MenuRef CreateMenuForTool() {

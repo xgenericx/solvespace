@@ -380,17 +380,20 @@ bool VerbAnswerNext(const Args &args, std::string *result, std::string *why) {
             answers.push_back(a);
             said.push_back(Quote(a));
         } else if(a == "file" && i + 1 < args.size()) {
+            // To be written over, if it's there, only if it's said to be.
             std::string path = Plain(AbsolutePath(args[++i]));
-            answers.push_back("file:" + path);
-            said.push_back(Quote("file " + path));
+            bool overwrite = i + 1 < args.size() && args[i + 1] == "overwrite";
+            if(overwrite) i++;
+            answers.push_back((overwrite ? "file-overwrite:" : "file:") + path);
+            said.push_back(Quote("file " + path + (overwrite ? " overwrite" : "")));
         } else {
             answers.clear();
         }
         if(answers.empty()) break;
     }
     if(answers.empty()) {
-        *why = "answer-next yes, no, ok, cancel or file <path>, as many as there'll be "
-               "dialogs, in order";
+        *why = "answer-next yes, no, ok, cancel or file <path> [overwrite], as many as "
+               "there'll be dialogs, in order";
         return false;
     }
     answersNext = answers;

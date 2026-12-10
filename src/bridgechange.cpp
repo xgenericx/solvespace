@@ -241,9 +241,12 @@ bool VerbBatchBegin(const Args &, std::string *result, std::string *why) {
     // What could be redone set aside, for if nothing's done in it.
     SS.UndoClearStack(&SS.redoAside);
     std::swap(SS.redo, SS.redoAside);
-    // Not counted a step, as it changes nothing; what's done in it is.
+    // Not counted a step, nor the sketch unsaved by it, as it changes
+    // nothing; what's done in it is.
+    bool wasUnsaved = SS.unsaved;
     SS.UndoRemember();
     SS.undoSteps--;
+    SS.unsaved = wasUnsaved;
     SS.bridge.batching   = true;
     SS.bridge.batchUndo  = SS.undo.cnt;
     SS.bridge.batchBy    = SS.bridge.Asking();
@@ -260,6 +263,12 @@ bool VerbBatchEnd(const Args &, std::string *result, std::string *why) {
     // Not with the user's drag folded into it, half done.
     if(SS.bridge.batching && Dragging()) {
         *why = "the user is dragging something; end the batch once they've let go";
+        return false;
+    }
+    // Nor with the step a line being drawn was begun with, which Esc would
+    // then undo, and the batch with it.
+    if(SS.bridge.batching && DrawingNew()) {
+        *why = "a line or curve is being drawn; finish it, or key esc, first";
         return false;
     }
     bool overflowed;

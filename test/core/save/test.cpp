@@ -322,6 +322,121 @@ TEST_CASE(snapshot_not_over_the_sketch_nor_what_it_links) {
     }
 }
 
+// A screenshot is a picture, and written only where a snapshot would be: not
+// over the sketch, nor what it shows, nor what's there, though it's empty, as
+// a temporary file just made is, unless it's to be overwritten.
+TEST_CASE(screenshot_only_a_png_where_a_snapshot_would_be) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::Path sketch = OutPath(helper, "shot.slvs"), shown = OutPath(helper, "shown.png"),
+                   png = OutPath(helper, "shot.png"), upper = OutPath(helper, "upper.PNG"),
+                   empty = OutPath(helper, "empty.png");
+    for(const Platform::Path &file : { png, upper }) Platform::RemoveFile(file);
+    CHECK_TRUE(SS.SaveToFile(sketch));
+    CHECK_TRUE(WriteFile(shown, "the picture shown"));
+    CHECK_TRUE(WriteFile(empty, ""));
+    SS.saveFile = sketch;
+    SK.GetGroup(SS.GW.activeGroup)->linkFile = shown;
+    std::string was;
+    CHECK_TRUE(ReadFile(sketch, &was));
+    for(const char *overwrite : { "", " overwrite" }) {
+        std::string answer = SS.bridge.Answer("1 screenshot " + Quoted(sketch) + overwrite);
+        CHECK_TRUE(Has(answer, "\"error\": \"no screenshot: "));
+        CHECK_TRUE(Has(answer, "shot.out.slvs isn't a .png"));
+        answer = SS.bridge.Answer("2 screenshot " + Quoted(shown) + overwrite);
+        CHECK_TRUE(Has(answer, "\"error\": \"no screenshot: won't write over "));
+        CHECK_TRUE(Has(answer, "which is the sketch, or what it links or shows"));
+    }
+    std::string is, isShown;
+    CHECK_TRUE(ReadFile(sketch, &is) && is == was);
+    CHECK_TRUE(ReadFile(shown, &isShown) && isShown == "the picture shown");
+    // A new one, in any case, is written; and then, as one that's there, it's
+    // written over only if it's to be.
+    CHECK_TRUE(Has(SS.bridge.Answer("3 screenshot " + Quoted(png) + " 40x30"), "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 screenshot " + Quoted(upper)), "\"ok\": true"));
+    CHECK_TRUE(FileExists(png) && FileExists(upper));
+    CHECK_TRUE(Has(SS.bridge.Answer("5 screenshot " + Quoted(png)),
+                   "which is there already, unless told to overwrite it"));
+    CHECK_TRUE(Has(SS.bridge.Answer("6 screenshot " + Quoted(png) + " 40x30 fit overwrite"),
+                   "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("7 screenshot " + Quoted(empty)), "there already"));
+    CHECK_TRUE(Has(SS.bridge.Answer("8 screenshot " + Quoted(empty) + " overwrite"),
+                   "\"ok\": true"));
+    std::string picture;
+    CHECK_TRUE(ReadFile(empty, &picture) && picture.compare(1, 3, "PNG") == 0);
+    CHECK_TRUE(Has(SS.bridge.Answer("9 screenshot " + Quoted(png) + " overwrite 40x30"),
+                   "screenshot <path> [<width>x<height>] [fit] [overwrite]"));
+    SS.saveFile = {};
+    for(const Platform::Path &file : { sketch, shown, png, upper, empty }) {
+        Platform::RemoveFile(file);
+    }
+}
+
+// Save As, or an export, saves only where a snapshot would be written, but
+// that Save As may save over the sketch's own file; otherwise the dialog's
+// cancelled, saying why. A dialog to open a file takes any.
+TEST_CASE(saved_as_only_where_a_snapshot_would_be) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::Path sketch = OutPath(helper, "asm.slvs"), part = OutPath(helper, "asm_part.slvs"),
+                   other = OutPath(helper, "asm_other.slvs"),
+                   fresh = OutPath(helper, "asm_fresh.slvs");
+    CHECK_TRUE(SS.SaveToFile(part));
+    CHECK_TRUE(WriteFile(other, "another file"));
+    Platform::RemoveFile(fresh);
+    SK.GetGroup(SS.GW.activeGroup)->linkFile = part;
+    CHECK_TRUE(SS.SaveToFile(sketch));
+    SS.saveFile = sketch;
+    std::string wasPart;
+    CHECK_TRUE(ReadFile(part, &wasPart));
+    auto saveAs = [&](const Platform::Path &to, const char *overwrite) {
+        SS.bridge.Answer("1 answer-next file " + Quoted(to) + overwrite);
+        return SS.bridge.Answer("2 command save-as");
+    };
+    for(const char *overwrite : { "", " overwrite" }) {
+        std::string answer = saveAs(part, overwrite);
+        CHECK_TRUE(Has(answer, "-> cancel: won't write over "));
+        CHECK_TRUE(Has(answer, "which is the sketch, or what it links or shows"));
+        CHECK_FALSE(Has(answer, "not taken"));
+        CHECK_TRUE(SS.saveFile.Equals(sketch));
+    }
+    std::string isPart, isOther;
+    CHECK_TRUE(ReadFile(part, &isPart) && isPart == wasPart);
+    std::string answer = saveAs(other, "");
+    CHECK_TRUE(Has(answer, "-> cancel: won't write over "));
+    CHECK_TRUE(Has(answer, "which is there already, unless told to overwrite it"));
+    CHECK_TRUE(ReadFile(other, &isOther) && isOther == "another file");
+    CHECK_TRUE(SS.saveFile.Equals(sketch));
+    CHECK_FALSE(Has(saveAs(other, " overwrite"), "cancel"));
+    CHECK_TRUE(ReadFile(other, &isOther) && isOther != "another file");
+    CHECK_TRUE(SS.saveFile.Equals(other));
+    SS.saveFile = sketch;
+    CHECK_FALSE(Has(saveAs(fresh, ""), "cancel"));
+    CHECK_TRUE(FileExists(fresh) && SS.saveFile.Equals(fresh));
+    SS.saveFile = sketch;
+    SS.unsaved = true;
+    CHECK_FALSE(Has(saveAs(sketch, ""), "cancel"));
+    CHECK_TRUE(SS.saveFile.Equals(sketch) && !SS.unsaved);
+    // But an export isn't to the sketch's own file.
+    std::string was;
+    CHECK_TRUE(ReadFile(sketch, &was));
+    SS.bridge.Answer("3 answer-next file " + Quoted(sketch) + " overwrite");
+    answer = SS.bridge.Answer("4 command export-triangle-mesh");
+    CHECK_TRUE(Has(answer, "-> cancel: won't write over "));
+    std::string is;
+    CHECK_TRUE(ReadFile(sketch, &is) && is == was);
+    // And what's opened, as what's linked, is anything.
+    int groups = SK.groupOrder.n;
+    SS.bridge.Answer("5 answer-next file " + Quoted(part));
+    answer = SS.bridge.Answer("6 command link-assemble");
+    CHECK_FALSE(Has(answer, "cancel"));
+    CHECK_TRUE(SK.groupOrder.n == groups + 1);
+    SS.saveFile = {};
+    for(const Platform::Path &file : { sketch, part, other, fresh }) Platform::RemoveFile(file);
+}
+
 // Saved over what's there whole, or not at all: written beside it first, and
 // put in its place; or over it, while another program has it open.
 TEST_CASE(saved_whole_or_not_at_all) {
