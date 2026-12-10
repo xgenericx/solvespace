@@ -524,9 +524,12 @@ void MotionWindow::ScreenClearanceSelected(int link, uint32_t v) {
 }
 
 // Selected, in that order, as the user would; then made as by Constrain >
-// Clearance, which says why it can't be, and is undone with it.
+// Clearance, which says why it can't be, and is undone with it; and if it
+// can't be, what was selected put back.
 bool Act::WatchClearance(const std::vector<GraphicsWindow::Selection> &between,
                          hConstraint *madeAs) {
+    std::vector<GraphicsWindow::Selection> was(SS.GW.selection.begin(),
+                                               SS.GW.selection.end());
     SS.GW.ClearSelection();
     for(GraphicsWindow::Selection s : between) SS.GW.MakeSelected(&s);
     hConstraint last = {};
@@ -536,7 +539,11 @@ bool Act::WatchClearance(const std::vector<GraphicsWindow::Selection> &between,
     for(Constraint &c : SK.constraint) {
         if(c.h.v > last.v && c.type == Constraint::Type::CLEARANCE) made = &c;
     }
-    if(!made) return false;
+    if(!made) {
+        SS.GW.ClearSelection();
+        for(GraphicsWindow::Selection s : was) SS.GW.MakeSelected(&s);
+        return false;
+    }
     made->watched = 1;
     if(madeAs) *madeAs = made->h;
     SS.MarkGroupDirty(made->group);

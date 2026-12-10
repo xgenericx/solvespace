@@ -277,10 +277,13 @@ std::string ValueText(const Constraint &c, std::string *unit) {
     }
 }
 
-// A name as a file or folder can have it.
+// A name as a file or folder can have it: nor a tab, nor any other control
+// character, in it.
 std::string FileNameOf(const std::string &name) {
     std::string safe;
-    for(char ch : name) safe += strchr("\\/:*?\"<>|", ch) ? '_' : ch;
+    for(char ch : name) {
+        safe += ((unsigned char)ch < 32 || strchr("\\/:*?\"<>|", ch)) ? '_' : ch;
+    }
     while(!safe.empty() && (safe.back() == ' ' || safe.back() == '.')) safe.pop_back();
     return safe.empty() ? std::string("set") : safe;
 }

@@ -136,6 +136,10 @@ TEST_CASE(analysis_set_left_out_as_by_its_tick) {
     SS.bridge.Answer("4 undo");
     CHECK_FALSE(G()->motionSets[0].leftOut);
     CHECK_EQ_STR(Print(), print);
+    // As it is already, nothing remembered.
+    steps = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act leave-out-of-analysis g:2 1 off"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == steps);
     CHECK_TRUE(Has(SS.bridge.Answer("5 act leave-out-of-analysis g:2 elsewhere on"),
                    "has no motion set elsewhere"));
     CHECK_TRUE(Has(SS.bridge.Answer("6 act leave-out-of-analysis g:2 1 maybe"),
@@ -263,6 +267,22 @@ TEST_CASE(analysis_not_over_what_is_there) {
     CHECK_TRUE(Platform::ReadFile(kept, &is) && is == "kept");
     CHECK_FALSE(Platform::dialogsForTool.overwrite);
     SS.saveFile = {};
+    RemoveTree(dir);
+    Platform::RemoveEmptyDirectory(dir.Parent());
+}
+
+// A set's folder named as a file may be, whatever the set's called: a tab in
+// its name, as a tool may give it, made a '_'.
+TEST_CASE(analysis_folder_of_any_set_name) {
+    InEnglish();
+    CHECK_LOAD("analysis_demo.slvs");
+    Demo demo;
+    Platform::Path dir = OutDir(helper, "names"), page = dir.Join("analysis.html");
+    SS.bridge.Answer("1 act new-motion-set g:2 copy");
+    CHECK_TRUE(Has(SS.bridge.Answer("2 act rename-motion-set g:2 2 \"a\tb\""), "\"ok\": true"));
+    CHECK_TRUE(Has(SS.bridge.Answer("3 act export-analysis g:2 " + Quoted(page.raw)),
+                   "\"ok\": true"));
+    CHECK_TRUE(Platform::FileExists(dir.Join("2 a_b").Join("pose A.png")));
     RemoveTree(dir);
     Platform::RemoveEmptyDirectory(dir.Parent());
 }
@@ -410,9 +430,11 @@ TEST_CASE(clearance_watched_as_by_its_link) {
     CHECK_TRUE(SS.undo.cnt == steps + 1);
     SS.bridge.Answer("2 undo");
     CHECK_EQ_STR(Print(), print);
-    // As the command says why it can't be.
+    // As the command says why it can't be; and what was selected put back.
+    SS.bridge.Answer("2 select e:60002");
     CHECK_TRUE(Has(SS.bridge.Answer("3 act watch-clearance e:80000"),
                    "Bad selection for clearance"));
+    CHECK_TRUE(SS.GW.selection.n == 1 && SS.GW.selection[0].entity.v == 0x60002);
     CHECK_TRUE(Has(SS.bridge.Answer("4 act watch-clearance g:2 e:80000"),
                    "only entities and constraints can be selected"));
     CHECK_TRUE(SS.undo.cnt == steps);

@@ -1091,7 +1091,19 @@ class FakeBridge:
                 if len(self.chain) >= 2:
                     self._push_undo()
                     s.setdefault("lines", []).append(self.chain[-2:])
-            return self._mouse_answer(pos), []
+            # And as the real one answers each gesture: the view and the
+            # brush (none waits, in the fake) of the wheel; the brush's
+            # radius; where a label's drawn now, where it was dragged to.
+            got = self._mouse_answer(pos)
+            if action == "wheel":
+                got["view"] = dict(copy.deepcopy(self.view),
+                                   perspective=self.config["perspective"])
+                got["brush"] = None
+            elif action == "brush":
+                got["brush"] = float(args[1])
+            elif action == "drag-label":
+                got["label"] = pos
+            return got, []
         if verb == "key":
             if args[0] == "esc":
                 self.tool, self.chain = None, []
@@ -3030,6 +3042,16 @@ class TestFakeAsTheRealOne(BridgeTestCase):
             c.call("view", "set", "perspective", "on")  # the setting's the view's too
             self.assertIs(c.call("config")["perspective"], True)
 
+    def test_mouse_gestures_answer_as_the_real_ones(self):
+        self.fake()
+        with sb.connect() as c:
+            got = c.call("mouse", "wheel", 1, 2, 0, 1)
+            self.assertEqual(got["view"], c.call("view"))  # as it's left
+            self.assertIsNone(got["brush"])
+            self.assertIn("label", c.call("mouse", "drag-label", "c:1", 2, 8, 0))
+            self.assertIn("brush", c.call("mouse", "brush", 1, 0, 0, 0))
+            self.assertNotIn("brush", c.call("mouse", "path", 0, 0, 0, 1, 1, 0))
+
     def test_batches(self):
         live = self.fake()
         with sb.connect() as c:
@@ -4094,6 +4116,11 @@ class TestMcp(BridgeTestCase):
                      {"action": "wheel", "point": [0, 0, 0], "clicks": 101},
                      {"action": "wheel", "point": [0, 0, 0], "clicks": True},
                      {"action": "wheel", "point": [0, 0, 0], "clicks": 1, "steps": 3},
+                     {"action": "wheel", "point": [0, 0, 0], "clicks": float("nan")},
+                     # What doesn't go with it, however small.
+                     {"action": "move", "point": [0, 0, 0], "steps": 0},
+                     {"action": "click", "point": [0, 0, 0], "clicks": 0},
+                     {"action": "path", "points": [[0, 0, 0], [1, 1, 0]], "radius": 0.0},
                      {"action": "path", "points": [[0, 0, 0]]},
                      {"action": "path", "points": [[0, 0, 0], [1, 2]]},
                      {"action": "path", "point": [0, 0, 0], "points": [[0, 0, 0], [1, 1, 0]]},

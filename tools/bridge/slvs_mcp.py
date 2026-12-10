@@ -887,7 +887,8 @@ def _mouse(args: dict, ctx: Ctx) -> Any:
     takes = _MOUSE_TAKES[action]
     for k in ("point", "to", "points", "clicks", "constraint", "radius", "steps", "shift",
               "ctrl"):
-        if args.get(k) not in (None, False) and k not in takes:
+        # Given at all, even as 0, which isn't False here.
+        if args.get(k) is not None and args.get(k) is not False and k not in takes:
             raise ToolInputError("%s doesn't go with %s" % (k, action))
     params: list[Any] = [verb]
     if action == "drag_label":
@@ -908,7 +909,7 @@ def _mouse(args: dict, ctx: Ctx) -> Any:
             params += _point(args, "to")
         if action == "wheel":
             n = args.get("clicks")
-            if not _is_num(n) or abs(n) > 100:
+            if not _is_num(n) or not abs(n) <= 100:
                 raise ToolInputError("clicks must be a number from -100 to 100")
             params.append(sb.format_arg(float(n)))
     if action == "drag":
