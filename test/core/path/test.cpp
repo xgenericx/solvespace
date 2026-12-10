@@ -116,6 +116,16 @@ TEST_CASE(parent_win32) {
     Path path;
     path = Path::From(U S);
     CHECK_TRUE(path.Parent().IsEmpty());
+    // With slashes, or some of each, as Windows takes them: so what a file so
+    // named links is found beside it.
+    CHECK_EQ_STR(Path::From("C:/foo/bar.slvs").Parent().raw, "C:/foo/");
+    CHECK_EQ_STR(Path::From("C:\\foo/bar/").Parent().raw, "C:\\foo/");
+    CHECK_EQ_STR(Path::From("//server/share/foo").Parent().raw, "//server/share/");
+    CHECK_TRUE(Path::From("C:/").Parent().IsEmpty());
+    CHECK_EQ_STR(Path::From("C:/foo/bar.slvs").FileName(), "bar.slvs");
+    CHECK_EQ_STR(Path::From("C:/foo/bar.slvs").FileStem(), "bar");
+    CHECK_EQ_STR(Path::From("C:/foo/bar.slvs").Parent().Join(Path::From("..\\baz.slvs"))
+                     .Expand().raw, "\\\\?\\C:\\baz.slvs");
 }
 #endif
 
