@@ -495,6 +495,32 @@ TEST_CASE(clearances_as_by_their_links) {
                    "shows the clearances in pose mode"));
 }
 
+// The rule an obstacle keeps by itself isn't drawn, so has no page with an
+// overlap rule's links: what it's of, and that it's a prod, are its
+// obstacle's, made again as the sketch is. Refused, as nothing the user could
+// do, and nothing remembered for it: made a prod again at once, an undo of
+// nothing; what it's of, saved, as the user can't see.
+TEST_CASE(an_obstacles_own_rule_not_set_as_an_overlap_rules) {
+    CHECK_LOAD("analysis_demo.slvs");
+    InEnglish();
+    Demo demo;
+    hConstraint rule = {};
+    for(const Constraint &c : SK.constraint) {
+        if(c.IsObstacleRule()) rule = c.h;
+    }
+    CHECK_TRUE(rule.v != 0);
+    std::string h = ssprintf("c:%x", rule.v), print = Print();
+    int steps = SS.undo.cnt;
+    for(const std::string &act : { "set-overlap-reshapes " + h + " off",
+                                   "set-overlap-side " + h + " second curve",
+                                   "set-overlap-side " + h + " first body",
+                                   "push-prod-clear " + h }) {
+        CHECK_TRUE(Has(SS.bridge.Answer("1 act " + act), "is an obstacle's own rule"));
+    }
+    CHECK_TRUE(SS.undo.cnt == steps);
+    CHECK_EQ_STR(Print(), print);
+}
+
 //-----------------------------------------------------------------------------
 // What's shown: the uncertainty, and what the tools draw over the sketch
 //-----------------------------------------------------------------------------

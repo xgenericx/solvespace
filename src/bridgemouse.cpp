@@ -297,6 +297,13 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
                "fewer points, or fewer steps";
         return false;
     }
+    // A brush no bigger than a sketch could be, which pressed fails as the
+    // obstacle it makes is let go of again; nor so small it's nothing.
+    const char *brushSize = "the push brush's radius is from 1e-6 mm, and less than 1e10 mm";
+    if(action == "brush" && !(radius >= LENGTH_EPS && radius < VERY_POSITIVE)) {
+        *why = brushSize;
+        return false;
+    }
     if(!SS.GW.window) {
         *why = "there's no window for the mouse to be over";
         return false;
@@ -325,18 +332,22 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     // Begun, as its command begins it, once nothing's left to refuse it; and
-    // refused as it would be.
+    // refused as it would be, or if it's waiting with no moves to push, as
+    // with a pose edited since, which its press would leave doing nothing.
     bool beginBrush = (action == "brush" && !BrushPending());
     Group *active = SK.group.FindByIdNoOops(gw.activeGroup);
-    if(beginBrush && !(active && active->PosesMove())) {
+    if(action == "brush" && !(active && active->PosesMove())) {
         *why = "the push brush pushes the moves between poses: in pose mode, with two "
                "poses or more, and none being edited";
         return false;
     }
+    // Nor sized past that by the wheel, as it would size it, waiting.
+    if(action == "wheel" && !ctrl && BrushPending() &&
+       !(gw.pushBrush.radius * pow(1.2, shift ? clicks / 10 : clicks) < VERY_POSITIVE)) {
+        *why = brushSize;
+        return false;
+    }
 
-    // Any edit box open closed first, as Esc would, rather than by the
-    // press, which would do only that; not by a move, which only hovers.
-    if(action != "move") CloseEditBoxes();
     // Where it goes, all of which must be where the user could put it: if
     // it isn't, then for as long as this takes, the view's panned so that it
     // is, about the middle of the window. What's picked is as it would be,
@@ -351,7 +362,6 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         *why = "the drag can't be shown in the window, however far it's zoomed out";
         return false;
     }
-    if(beginBrush) gw.StartPushBrush();
     if(c) {
         // Where it's drawn, as it's reached, which zooming out may change.
         points[0] = c->GetLabelPos(gw.GetCamera());
@@ -359,6 +369,17 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
     }
     Vector a = points[0];
     Point2d at = gw.ProjectPoint(a);
+    if(action == "select-box" && at.DistanceTo(gw.ProjectPoint(points[1])) <= 10) {
+        *why = "a box is more than 10 pixels from corner to corner, on the screen, or it's "
+               "a click";
+        return false;
+    }
+    // Any edit box open closed, as Esc would, rather than by the press, which
+    // would do only that; not by a move, which only hovers. Not till what's
+    // refused without seeing what's under the mouse is, so that it's left
+    // open by that; what's under it isn't seen while it's open.
+    if(action != "move") CloseEditBoxes();
+    if(beginBrush) gw.StartPushBrush();
     if(action == "select-box" || action == "drag-label") {
         // What the press would take, from there, as it's hovered.
         MouseTo(a, false, shift, ctrl);
@@ -366,11 +387,6 @@ bool VerbMouse(const Args &args, std::string *result, std::string *why) {
         if(action == "select-box" && !takes.empty()) {
             *why = "a drag from there would take " + takes + ", not draw a box; a box is "
                    "begun over nothing";
-            return false;
-        }
-        if(action == "select-box" && at.DistanceTo(gw.ProjectPoint(points[1])) <= 10) {
-            *why = "a box is more than 10 pixels from corner to corner, on the screen, or it's "
-                   "a click";
             return false;
         }
         if(action == "drag-label" &&

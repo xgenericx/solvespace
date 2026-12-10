@@ -353,3 +353,100 @@ TEST_CASE(the_push_brush_only_in_pose_mode) {
     CHECK_TRUE(Has(SS.bridge.Answer("2 mouse brush 0 " + At(a)), "mouse move|click"));
     CHECK_TRUE(Has(SS.bridge.Answer("3 mouse brush 2 " + At(a) + " ctrl"), "mouse move|click"));
 }
+
+// Over the label of a dimension that's selected, in pose mode, the wheel
+// steps it, as its spinners do, once whatever the clicks; the view as it was.
+TEST_CASE(the_wheel_steps_a_dimension_selected) {
+    CHECK_LOAD("../../group/poses/workplane.slvs");
+    InEnglish();
+    Windows windows;
+    Arm arm = ThreePoses();
+    SS.GW.scale = 20;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.shoulderAngle);
+    Vector label = SK.GetConstraint(arm.shoulderAngle)->GetLabelPos(SS.GW.GetCamera());
+    double value = SK.GetConstraint(arm.shoulderAngle)->valA, scale = SS.GW.scale;
+    std::string answer = SS.bridge.Answer("1 mouse wheel " + At(label) + " 3");
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(SK.GetConstraint(arm.shoulderAngle)->valA != value);
+    CHECK_TRUE(Near(SS.GW.scale, scale));
+    double once = SK.GetConstraint(arm.shoulderAngle)->valA - value;
+    SS.bridge.Answer("2 mouse wheel " + At(label) + " 1");
+    CHECK_EQ_EPS(SK.GetConstraint(arm.shoulderAngle)->valA - value, 2 * once);
+}
+
+// Waiting to push, as Push Brush left it, but with a pose being edited since,
+// so that there are no moves to push: refused, as it is if it isn't waiting,
+// not stroked to do nothing.
+TEST_CASE(the_push_brush_waiting_refused_with_no_moves) {
+    CHECK_LOAD("../../group/poses/workplane.slvs");
+    InEnglish();
+    Windows windows;
+    ThreePoses();
+    SS.GW.scale = 20;
+    Vector on = TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
+    SS.bridge.Answer("1 command push-brush");
+    SS.EditPose(SS.GW.activeGroup, 1);
+    CHECK_FALSE(SK.GetGroup(SS.GW.activeGroup)->PosesMove());
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::COMMAND &&
+               SS.GW.pending.command == Command::PUSH_BRUSH);
+    int undos = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("2 mouse brush 0.6 " + At(clear) + " " + At(on)),
+                   "the push brush pushes the moves between poses"));
+    CHECK_TRUE(SS.undo.cnt == undos);
+    SS.StopPoseEdit(SS.GW.activeGroup);
+}
+
+// No bigger than a sketch could be, which pressed would fail an assertion as
+// the obstacle it makes is let go of again, nor so small it's nothing; nor
+// sized past that by the wheel. Refused, nothing begun, nor its size changed.
+TEST_CASE(the_push_brush_of_a_size_a_sketch_could_have) {
+    CHECK_LOAD("../../group/poses/workplane.slvs");
+    InEnglish();
+    Windows windows;
+    ThreePoses();
+    SS.GW.scale = 20;
+    Vector on = TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
+    int requests = SK.request.n, undos = SS.undo.cnt;
+    for(const char *radius : { "1e12", "1e10", "1e-9" }) {
+        std::string answer = SS.bridge.Answer(std::string("1 mouse brush ") + radius + " " +
+                                              At(clear) + " " + At(on));
+        CHECK_TRUE(Has(answer, "the push brush's radius is"));
+        CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::NONE);
+    }
+    CHECK_TRUE(SK.request.n == requests && SS.undo.cnt == undos);
+    // Waiting to push, the wheel sizes it, so far.
+    SS.bridge.Answer("2 command push-brush");
+    SS.GW.pushBrush.radius = 1;
+    CHECK_TRUE(Has(SS.bridge.Answer("3 mouse wheel " + At(clear) + " 100"), "\"ok\": true"));
+    double radius = SS.GW.pushBrush.radius;
+    CHECK_TRUE(radius > 1e7);
+    CHECK_TRUE(Has(SS.bridge.Answer("4 mouse wheel " + At(clear) + " 100"),
+                   "the push brush's radius is"));
+    CHECK_TRUE(EXACT(SS.GW.pushBrush.radius == radius));
+    // But zoomed, with ctrl, as ever.
+    CHECK_TRUE(Has(SS.bridge.Answer("5 mouse wheel " + At(clear) + " 100 ctrl"), "\"ok\": true"));
+    CHECK_TRUE(EXACT(SS.GW.pushBrush.radius == radius));
+}
+
+// A value being typed, as a dimension's, kept, whatever's refused before
+// the press would close it, as Esc would: a stroke that can't be shown, a
+// box too small to be one. So a refused gesture changes nothing, as a
+// sandbox has it.
+TEST_CASE(a_value_being_typed_kept_if_refused) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Vector label = SK.GetConstraint(hConstraint{ 1 })->GetLabelPos(SS.GW.GetCamera());
+    CHECK_TRUE(Has(SS.bridge.Answer("1 mouse double-click " + At(label)), "\"editing\": \"c:1\""));
+    Vector a = PointAt(0x40000), from = a.Plus(Vector::From(-4, -4, 0));
+    CHECK_TRUE(Has(SS.bridge.Answer("2 mouse path " + At(a) + " " + At(Vector::From(1e9, 0, 0))),
+                   "can't be shown"));
+    CHECK_TRUE(Has(SS.bridge.Answer("3 state"), "\"editing\": \"c:1\""));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 mouse select-box " + At(from) + " " +
+                                    At(from.Plus(Vector::From(0.01, 0, 0)))),
+                   "more than 10 pixels"));
+    CHECK_TRUE(Has(SS.bridge.Answer("5 state"), "\"editing\": \"c:1\""));
+    // And closed, as the gesture's begun.
+    CHECK_TRUE(Has(SS.bridge.Answer("6 mouse click " + At(from)), "\"editing\": null"));
+}

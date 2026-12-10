@@ -233,11 +233,11 @@ there's nowhere for the mouse to be, and the mouse's verbs are refused.
 | `mouse click <x> <y> <z> [shift] [ctrl]` | moves it there and clicks: selects what's there, or, with a tool from the menus (`command line-segment`), puts a point there |
 | `mouse double-click <x> <y> <z>` | as a double click, which edits a dimension that's there |
 | `mouse drag <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | presses at the first, moves to the second in `n` steps (20), and lets go: drags what's there, as the user would, with what holds it, as pins and prods, holding it |
-| `mouse wheel <x> <y> <z> <clicks> [shift] [ctrl]` | so many clicks of the wheel there (-100 to 100, positive in; shift a tenth): zooms about there, or with the push brush waiting, sizes it, 1.2 times a click, unless ctrl; answers `"view"`, as it's left, and `"brush"` (its radius, or null) too |
+| `mouse wheel <x> <y> <z> <clicks> [shift] [ctrl]` | so many clicks of the wheel there (-100 to 100, positive in; shift a tenth): zooms about there, or with the push brush waiting, sizes it, 1.2 times a click, unless ctrl, though not to 1e10 mm or more; or over the label of a dimension that's selected, in pose mode, steps it, as its spinners do, once whatever the clicks, a tenth as far with shift, unless ctrl; answers `"view"`, as it's left, and `"brush"` (its radius, or null) too |
 | `mouse path <x1> <y1> <z1> <x2> <y2> <z2> [<x> <y> <z> ...] [steps <n>] [shift] [ctrl]` | pressed at the first, dragged through each in turn, `n` steps (4) from each to the next, let go at the last; 10000 steps at most, all of it, as for `brush` too |
 | `mouse select-box <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | a drag from over nothing, selecting what's in the box; refused if a press at the first would take something, which it would drag, if the box is 10 pixels or less corner to corner, or while a tool waits for the mouse |
 | `mouse drag-label c:<constraint> <x> <y> <z> [steps <n>]` | its label dragged from where it's drawn to there, one step to undo; answers `"label"`, where it's drawn now; refused for one with no label, where a press wouldn't take it, or while a tool waits for the mouse |
-| `mouse brush <radius> <x1> <y1> <z1> [<x> <y> <z> ...] [steps <n>] [shift]` | the push brush, begun if it isn't (in pose mode), of that radius in mm, stroked through the points (4 steps from each to the next); with shift, as it's let go, left as a post; then waiting to push again, as after the user's stroke, till `key esc`; answers `"brush"` |
+| `mouse brush <radius> <x1> <y1> <z1> [<x> <y> <z> ...] [steps <n>] [shift]` | the push brush, begun if it isn't (in pose mode), of that radius in mm (from 1e-6, and less than 1e10), stroked through the points (4 steps from each to the next); with shift, as it's let go, left as a post; then waiting to push again, as after the user's stroke, till `key esc`; answers `"brush"` |
 | `key <key>` | as a key pressed in the sketch's window: `esc`, `del`, `enter`, `tab`, `backspace`, `f1` to `f12`, or a character, with `ctrl+` and `shift+` before it, as `ctrl+z` |
 
 Each answers `{"pos": [x, y, z], "hover": item or null, "pending": n,
@@ -431,8 +431,9 @@ listed, of those found last by `command find-branch-flips-of-selected` while
 they're still of the sketch as it is; none are, once a sketch is opened or
 made new. What takes the selection for the user
 takes handles for a tool: `copy-pose-to-ticked g:2 e:<point> [e:<line>]`,
-`set-drive-set-dimensions g:2 <set> c:...`. What isn't saved answers what it
-changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
+`set-drive-set-dimensions g:2 <set> c:...`. The overlap rules' actions
+refuse the rule an obstacle keeps by itself, which isn't drawn, and is its
+obstacle's. What isn't saved answers what it changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
 "play", "playing", "group", "loop"}`, `{"kind": "envelope", "group", "shown",
 "perBody", "preview"}`, and `{"kind": "branch-flips", "found", "everyPose",
 "group", "flips", "arrangement", "flipped"}`, `arrangement` counting from 1 as
