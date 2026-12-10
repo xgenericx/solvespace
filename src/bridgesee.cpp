@@ -257,6 +257,14 @@ static std::vector<Platform::Path> FilesOfTheSketch() {
 
 std::vector<Platform::Path> protectedFiles;
 
+// What the sketch links or shows, as it was loaded, protected for as long as
+// it's served: a link dropped since doesn't make the user's part writable.
+void ProtectWhatItLinks() {
+    for(const Platform::Path &file : FilesOfTheSketch()) {
+        if(!SameFile(file, SS.saveFile)) protectedFiles.push_back(file);
+    }
+}
+
 bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why, bool saveAs) {
     std::string plain = Plain(path);
 #if defined(WIN32)

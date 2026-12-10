@@ -154,7 +154,9 @@ def menu_command_of(verb: str, args: Sequence[Any]) -> str | None:
     if verb == "key" and len(args) == 1:
         ctrl, shift, key = _key_parts(format_arg(args[0]))
         if ctrl and not shift:
-            return {"z": "undo", "y": "redo", "n": "new", "o": "open"}.get(key)
+            return {"z": "undo", "y": "redo", "n": "new", "o": "open", "s": "save"}.get(key)
+        if ctrl and shift and key == "s":
+            return "save-as"
     return None
 
 
@@ -170,6 +172,7 @@ def undo_kind(verb: str, args: Sequence[Any]) -> str | None:
 # What a sandbox refuses, client-side, before it's sent: what couldn't be
 # applied to the SolveSpace the user has open.
 _PUTS_AWAY = ("new", "open", "open-recent")
+_SAVES = ("save", "save-as")
 
 
 def sandbox_refusal(verb: str, args: Sequence[Any]) -> str | None:
@@ -181,6 +184,12 @@ def sandbox_refusal(verb: str, args: Sequence[Any]) -> str | None:
         return ("%s refused in a sandbox: %s is left to the user; the SolveSpace they have "
                 "open refuses it, so it couldn't be applied"
                 % (" ".join([verb] + [format_arg(a) for a in args]), cmd))
+    # Saved in a sandbox, it's the copy that's saved; applied, it would be
+    # the user's sketch, or it saved as, somewhere else, which isn't what the
+    # sandbox did. Saving is done on the live one, after the apply.
+    if cmd in _SAVES:
+        return ("%s refused in a sandbox: apply first, then save the SolveSpace the user "
+                "has open" % " ".join([verb] + [format_arg(a) for a in args]))
     return None
 
 
@@ -1207,11 +1216,15 @@ def dialog_files_taken(step: Sequence[str], messages: Sequence[str],
             break
         if c != CHOOSE_FILE_CODE and not m.startswith(_CHOOSE_FILE_TEXT):
             continue
-        if _says_chosen(m, files[k]):
-            taken.append(k)
-            k += 1
-        elif " -> cancel: " in m:
+        if m.rstrip().endswith(" -> cancel"):
+            continue  # no file answer left for it: none used
+        if " -> cancel: " in m:
             k += 1  # taken from the answers, and refused: nothing written
+            continue
+        # Anything else is the next file answer taken, whatever its text says
+        # of the path, so that the rest stay in step.
+        taken.append(k)
+        k += 1
     return taken
 
 
@@ -2451,6 +2464,14 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                 begun = True
                 heard()
                 busy_said("batch-begin", tries)
+                # Asked again now that the batch is this one's: another apply
+                # may have begun, or finished, since the record was read.
+                again = load_sandbox(name)
+                why = _applying_refusal(name, again)
+                if why or again.get("diverged") or list(again.get("numbers") or []) != numbers:
+                    raise SandboxError(
+                        "sandbox %r changed as this apply began (%s); nothing was applied"
+                        % (name, why or again.get("diverged") or "its journal changed"))
                 w = _mark_applying(name, mark)
                 if w:
                     warnings.append(w)

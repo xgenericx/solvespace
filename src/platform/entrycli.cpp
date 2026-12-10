@@ -198,6 +198,9 @@ static bool Serve(const std::vector<std::string> &args) {
     // As the GUI names what it's opened, without the \\?\ of a long path.
     SS.saveFile = path;
     if(path.raw.compare(0, 4, "\\\\?\\") == 0) SS.saveFile.raw = path.raw.substr(4);
+    // What the user's file links or shows is the copy's too: never written,
+    // for as long as this lasts, whatever's relinked in it.
+    ForTool::ProtectWhatItLinks();
     // For the Property Browser's text and the motion window's, as they would
     // be shown.
     SS.TW.canvas = CreateRenderer();

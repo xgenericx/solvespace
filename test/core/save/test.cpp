@@ -441,6 +441,28 @@ TEST_CASE(saved_as_only_where_a_snapshot_would_be) {
 // which it's a copy of, isn't written, though it's to be overwritten: by a
 // snapshot, nor as the file chosen to save to, by an export or Save As,
 // though it's the sketch's own; as it's named, nor as it's named otherwise.
+TEST_CASE(what_it_linked_as_served_stays_protected_though_unlinked) {
+    CHECK_LOAD("../bridge/two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::Path sketch = OutPath(helper, "served.slvs"),
+                   part = OutPath(helper, "served_part.slvs");
+    CHECK_TRUE(SS.SaveToFile(part));
+    SK.GetGroup(SS.GW.activeGroup)->linkFile = part;
+    CHECK_TRUE(SS.SaveToFile(sketch));
+    SS.saveFile = sketch;
+    std::vector<Platform::Path> was = ForTool::protectedFiles;
+    ForTool::protectedFiles.clear();
+    ForTool::ProtectWhatItLinks();
+    // The link dropped, as a tool may in a sandbox: the part's still kept.
+    SK.GetGroup(SS.GW.activeGroup)->linkFile = Platform::Path();
+    std::string answer = SS.bridge.Answer("1 snapshot " + Quoted(part) + " overwrite");
+    ForTool::protectedFiles = was;
+    CHECK_TRUE(Has(answer, "which serve was told to protect"));
+    std::string is;
+    CHECK_TRUE(ReadFile(part, &is) && is.find("Group.") != std::string::npos);
+}
+
 TEST_CASE(not_over_what_serve_protects) {
     CHECK_LOAD("../bridge/two_points.slvs");
     InEnglish();

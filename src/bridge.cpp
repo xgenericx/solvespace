@@ -186,6 +186,9 @@ int Bridge::Tools() const {
 
 void Bridge::LeaveBatch() {
     if(!batching) return;
+    // Headless, nothing else will end what's being drawn: it's ended, as Esc
+    // would end it, and then the batch.
+    if(headless && BeingDrawn()) GraphicsWindow::MenuEdit(Command::UNSELECT_ALL);
     if(Dragging() || BeingDrawn()) {
         batchLeft = true;
     } else {

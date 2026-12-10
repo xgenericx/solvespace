@@ -3438,37 +3438,39 @@ class TestApplyPass4(BridgeTestCase):
         with sb.connect("sb1") as c:
             # There already, and not told to overwrite: the sandbox's dialog is
             # cancelled, saying why, and the request is ok all the same.
-            c.call_answered(["file:" + str(other)], "command", "save-as")
+            c.call_answered(["file:" + str(other)], "command", "export-step")
             self.assertEqual(c.last_messages,
-                             ["dialog: choose a file (Save As) -> cancel: won't write over %s, "
+                             ["dialog: choose a file (Export STEP File) -> cancel: won't write over %s, "
                               "which is there already, unless told to overwrite it" % other])
             self.assertEqual(c.last_codes, ["choose-a-file"])
             # Taken, a new file: replayed told it may write over it.
-            c.call_answered(["yes", "file:" + new], "command", "save-as")
-            self.assertIn("dialog: choose a file (Save As) -> %s" % new, c.last_messages)
+            c.call_answered(["yes", "file:" + new], "command", "export-step")
+            self.assertIn("dialog: choose a file (Export STEP File) -> %s" % new, c.last_messages)
             # Told to overwrite, and taken: kept so.
             c.call("answer-next", "file", str(scratch), "overwrite")
-            c.call("command", "save-as")
+            c.call("command", "export-step")
             # Told to overwrite, but no dialog took it: without.
             c.call("answer-next", "file", str(other), "overwrite")
             c.call("set", "c:1", "12")
             self.assertIn("answer-next: not taken: file:%s overwrite" % other, c.last_messages)
         self.assertEqual(other.read_text(encoding="utf-8"), "the user's other sketch")
         self.assertEqual(self.journal(),
-                         [["answer-next", "file", str(other)], ["command", "save-as"],
+                         [["answer-next", "file", str(other)], ["command", "export-step"],
                           ["answer-next", "yes", "file", new, "overwrite"],
-                          ["command", "save-as"],
+                          ["command", "export-step"],
                           ["answer-next", "file", str(scratch), "overwrite"],
-                          ["command", "save-as"],
+                          ["command", "export-step"],
                           ["answer-next", "file", str(other)], ["set", "c:1", "12"]])
         out = sb.sandbox_apply("sb1")
         self.assertTrue(out["match"], out)
         # The live one refused it too: the user's file is as it was.
         self.assertEqual(other.read_text(encoding="utf-8"), "the user's other sketch")
-        self.assertIn("dialog: choose a file (Save As) -> cancel: won't write over %s, which "
-                      "is there already, unless told to overwrite it" % other, out["messages"])
-        self.assertIn("dialog: choose a file (Save As) -> %s" % new, out["messages"])
-        self.assertEqual(live.file, str(scratch))
+        self.assertIn("dialog: choose a file (Export STEP File) -> cancel: won't write over "
+                      "%s, which is there already, unless told to overwrite it" % other,
+                      out["messages"])
+        self.assertIn("dialog: choose a file (Export STEP File) -> %s" % new, out["messages"])
+        # Written again, where the sandbox wrote it, told it may.
+        self.assertNotEqual(scratch.read_text(encoding="utf-8"), "to be written over")
         self.assertEqual(live.sketch["dims"]["c:1"], 12.0)
 
     def test_which_files_a_dialog_took(self):
@@ -4252,6 +4254,29 @@ class TestMcp(BridgeTestCase):
         result = self.tool("solvespace_state")
         self.assertTrue(result["isError"])
         self.assertIn("no SolveSpace", result["content"][0]["text"])
+
+
+class TestPass5(unittest.TestCase):
+    """What the fifth review found."""
+
+    def test_a_taken_file_keeps_the_rest_in_step_whatever_its_text(self):
+        step = ["answer-next", "file", r"C:\a\one.csv", "file", r"C:\a\two.csv"]
+        # The first's path said otherwise than it was sent (as a server might
+        # put it), but taken; the second refused.
+        messages = [r"dialog: choose a file -> c:/A/ONE.csv",
+                    r"dialog: choose a file -> cancel: won't write over C:\a\two.csv"]
+        self.assertEqual(sb.dialog_files_taken(step, messages), [0])
+        # None left for a third dialog: no answer used.
+        messages.append("dialog: choose a file -> cancel")
+        self.assertEqual(sb.dialog_files_taken(step, messages), [0])
+
+    def test_saving_left_to_after_the_apply(self):
+        for verb, args in (("command", ["save"]), ("command", ["save-as"]),
+                           ("key", ["ctrl+s"]), ("key", ["ctrl+shift+s"])):
+            why = sb.sandbox_refusal(verb, args)
+            self.assertIsNotNone(why, (verb, args))
+            self.assertIn("apply first, then save", why)
+        self.assertIsNone(sb.sandbox_refusal("key", ["s"]))
 
 
 if __name__ == "__main__":

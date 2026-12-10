@@ -94,6 +94,8 @@ bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why,
 // it's named: given to solvespace-cli serve by --protect, as a sandbox is
 // given the user's file it's a copy of.
 extern std::vector<Platform::Path> protectedFiles;
+// What the sketch links or shows, as it is now, added to them.
+void ProtectWhatItLinks();
 // change
 // Whether an undo may be done now, however it's asked for; why not, if not.
 bool MayUndo(std::string *why);
