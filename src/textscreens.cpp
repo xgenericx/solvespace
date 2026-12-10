@@ -61,14 +61,25 @@ void TextWindow::ScreenToggleGroupShown(int link, uint32_t v) {
 }
 // Which groups are shown is saved with the sketch, so it's remembered to undo.
 bool Act::ShowGroups(GroupsShown which) {
+    auto shown = [which](const Group *g) {
+        switch(which) {
+        case GroupsShown::ALL:           return true;
+        case GroupsShown::UNCONSTRAINED: return g->solved.dof != 0;
+        case GroupsShown::NONE:          return false;
+        }
+        return g->visible;
+    };
+    // Shown as they are already, nothing to undo.
+    bool changes = false;
+    for(hGroup hg : SK.groupOrder) {
+        Group *g = SK.GetGroup(hg);
+        changes = changes || (g->visible != shown(g));
+    }
+    if(!changes) return true;
     SS.UndoRemember();
     for(hGroup hg : SK.groupOrder) {
         Group *g = SK.GetGroup(hg);
-        switch(which) {
-        case GroupsShown::ALL:           g->visible = true; break;
-        case GroupsShown::UNCONSTRAINED: g->visible = g->solved.dof != 0; break;
-        case GroupsShown::NONE:          g->visible = false; break;
-        }
+        g->visible = shown(g);
     }
     SS.GW.persistentDirty = true;
     SS.GW.previewDirty = true;

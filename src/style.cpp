@@ -208,6 +208,8 @@ bool Act::AssignStyle(hStyle hs) {
         given++;
     }
 
+    // Nothing given it, nothing to undo.
+    if(given == 0) SS.UndoForget();
     if(showError) {
         Error(_("Can't assign style to an entity that's derived from another "
                 "entity; try assigning a style to this entity's parent."));

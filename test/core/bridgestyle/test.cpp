@@ -290,6 +290,37 @@ TEST_CASE(a_style_assigned_as_clicked) {
     CHECK_TRUE(SK.GetRequest(line)->style == hs);
 }
 
+// What's derived from another can't be given a style: refused, nothing given
+// it, with nothing to undo; as the menu does it, given only what can be, and
+// nothing to undo if that's nothing.
+TEST_CASE(a_style_not_given_what_is_derived) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    hRequest line = DrawLine("0 -10 0", "20 -10 0");
+    SS.bridge.Answer(ssprintf("1 select e:%x", line.entity(0).v));
+    SS.bridge.Answer("2 command step-translating");
+    hGroup copies = SS.GW.activeGroup;
+    hEntity derived = {};
+    for(const Entity &e : SK.entity) {
+        if(e.group == copies && e.type == Entity::Type::LINE_SEGMENT) derived = e.h;
+    }
+    CHECK_TRUE(derived.v != 0);
+    hStyle hs = { Style::CreateCustomStyle() };
+    std::string d = ssprintf("e:%x", derived.v), e = ssprintf("e:%x", line.entity(0).v);
+    int undos = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("3 act assign-style " + H(hs) + " " + d),
+                   "what's derived from another can't be given a style"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 act assign-style " + H(hs) + " " + d + " " + e),
+                   "what's derived from another can't be given a style"));
+    CHECK_TRUE(SK.GetRequest(line)->style.v == 0);
+    CHECK_TRUE(SS.undo.cnt == undos);
+    SS.bridge.Answer("5 select " + d);
+    Style::AssignSelectionToStyle(hs.v);
+    CHECK_TRUE(SS.undo.cnt == undos);
+}
+
 // The configuration's choices that are on or off, by their links, and by
 // config: the same, and each put back as it was.
 TEST_CASE(configuration_choices_as_clicked) {

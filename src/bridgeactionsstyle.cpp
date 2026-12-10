@@ -244,21 +244,34 @@ bool AssignStyle(const Args &args, std::string *result, std::string *why) {
     }
     gw.GroupSelection();
     std::vector<std::string> items;
+    bool derived = false;
     for(int i = 0; i < gw.gs.entities; i++) {
         Entity *e = SK.GetEntity(gw.gs.entity[i]);
-        if(e->IsStylable()) items.push_back(Item(e));
+        if(!e->IsStylable()) continue;
+        // Not what's derived from another, which can't be given it, but
+        // what's linked in, which can.
+        Group *g = SK.group.FindByIdNoOops(e->group);
+        if(e->h.isFromRequest() || (g && g->type == Group::Type::LINKED)) {
+            items.push_back(Item(e));
+        } else {
+            derived = true;
+        }
     }
     for(int i = 0; i < gw.gs.constraints; i++) {
         Constraint *c = SK.GetConstraint(gw.gs.constraint[i]);
         if(c->IsStylable()) items.push_back(Item(c));
     }
-    if(gw.gs.stylables == 0) {
+    // Refused if any of it's derived, rather than given to the rest, as the
+    // menu does, and failed by the error it says for what's derived.
+    if(gw.gs.stylables == 0 || derived) {
         if(!list.empty()) {
             gw.ClearSelection();
             for(GraphicsWindow::Selection &s : was) gw.MakeSelected(&s);
         }
         SelectionChanged();
-        *why = list.empty() ? "nothing that's selected can be given a style: lines, curves "
+        *why = derived      ? "what's derived from another can't be given a style: give it "
+                              "to what it's derived from"
+             : list.empty() ? "nothing that's selected can be given a style: lines, curves "
                               "and comments can, as the menu the right button opens has it"
                             : "none of those can be given a style: lines, curves and "
                               "comments can";

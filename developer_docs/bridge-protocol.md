@@ -110,7 +110,7 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 | `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
 | `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `show-full-file-path`, `back-faces`, `show-contour-areas`, `export-shaded-triangles`, `export-pwl-curves`, `fix-export-colors`, `export-background-color`, `canvas-size-auto`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false`. `turntable-navigation` turned on turns the view so that Z is up, at once |
 | `selection` | `{"selected": [item...], "hover": item or null}` |
-| `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom |
+| `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom; a text request's `font`, by its file's name, and whether it's kerned, `kerning` |
 | `groups` | `[item ...]`, every group, in order |
 | `list entities\|constraints\|requests [g:<h>] [limit <n>]` | `[item ...]`, of the group if one's given; at most 1000, or `<n>` |
 | `textwindow` | `{"rows": ["...", ...]}`: the Property Browser's text, as shown, its check boxes as `[ ]` and `[x]`, its radio buttons as `( )` and `(o)` |
@@ -118,7 +118,9 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 | `screenshot <path> [<width>x<height>] [fit] [overwrite]` | `{"path"}`: the view as it is, drawn to a PNG (by software, as `solvespace-cli thumbnail` does), the window's size if no size is given (800x600 headless); with `fit`, zoomed to fit the sketch for the picture only, the user's view left as it is. The path ends in `.png` (in any case); and, as for `snapshot`, it's never the sketch, nor what it links or shows, however it's named, nor anything else that's there already, an empty file too, unless `overwrite` is given |
 | `fingerprint` | `{"hash"}`: of the sketch as it would be saved, its numbers to within 1e-9, those that are nothing to within that left out, as nothing is, and without where dimensions' labels are, which a new one's are placed by the view's zoom; what it links and shows by where they are in full; the same for the same sketch, and for what's loaded from a `snapshot` of it, wherever that's saved |
 
-An item is the short form: `{"h", "kind", "type", "desc", "group"}`.
+An item is the short form: `{"h", "kind", "type", "desc", "group"}`; and a
+whole body selected, as `select-clearance-body` selects it, by its stand-in,
+has `"body": true` too.
 
 ### Changing
 
@@ -415,7 +417,8 @@ refused, as `config set` is, while "and change these settings" is off.
 
 Of the styles' actions, a custom style is 0x100 or more; one every sketch has
 offers only its stipple pattern and whether it's exported. `assign-style`,
-given no handles, is of what's selected.
+given no handles, is of what's selected; it's refused if any of it is derived
+from another, which can't be given a style, rather than given to the rest.
 
 Of the poses' actions, a pin is named by its pose and what it holds
 (`unpin-pose g:2 A e:60002`), and a branch flip by its number from 1, as
