@@ -59,17 +59,27 @@ void TextWindow::ScreenToggleGroupShown(int link, uint32_t v) {
     // previously, so regenerate.
     SS.GenerateAll();
 }
-void TextWindow::ScreenShowGroupsSpecial(int link, uint32_t v) {
+// Which groups are shown is saved with the sketch, so it's remembered to undo.
+bool Act::ShowGroups(GroupsShown which) {
+    SS.UndoRemember();
     for(hGroup hg : SK.groupOrder) {
         Group *g = SK.GetGroup(hg);
-        switch(link) {
-        case 's': g->visible = true; break;
-        case 'c': g->visible = g->solved.dof != 0; break;
-        case 'h': g->visible = false; break;
+        switch(which) {
+        case GroupsShown::ALL:           g->visible = true; break;
+        case GroupsShown::UNCONSTRAINED: g->visible = g->solved.dof != 0; break;
+        case GroupsShown::NONE:          g->visible = false; break;
         }
     }
     SS.GW.persistentDirty = true;
     SS.GW.previewDirty = true;
+    return true;
+}
+void TextWindow::ScreenShowGroupsSpecial(int link, uint32_t v) {
+    switch(link) {
+    case 's': Act::ShowGroups(Act::GroupsShown::ALL); break;
+    case 'c': Act::ShowGroups(Act::GroupsShown::UNCONSTRAINED); break;
+    case 'h': Act::ShowGroups(Act::GroupsShown::NONE); break;
+    }
 }
 void TextWindow::ScreenActivateGroup(int link, uint32_t v) {
     SS.GW.activeGroup.v = v;
@@ -90,10 +100,13 @@ void TextWindow::ScreenHowGroupSolved(int link, uint32_t v) {
     SS.TW.shown.group.v = v;
     // Solved, with freedoms left: those shaken, one at a time.
     Group *g = SK.group.FindByIdNoOops(hGroup{ v });
-    if(g && g->IsSolvedOkay() && g->solved.dof > 0) SS.ShakeFreedoms(g->h);
+    if(g && g->IsSolvedOkay() && g->solved.dof > 0) Act::ShakeFreedoms(g->h);
+}
+bool Act::ShakeFreedoms(hGroup hg, int driveSet) {
+    return SS.ShakeFreedoms(hg, driveSet);
 }
 void TextWindow::ScreenShakeFreedoms(int link, uint32_t v) {
-    SS.ShakeFreedoms(hGroup{ v });
+    Act::ShakeFreedoms(hGroup{ v });
 }
 void TextWindow::ScreenShowConfiguration(int link, uint32_t v) {
     SS.TW.GoToScreen(Screen::CONFIGURATION);
@@ -578,11 +591,18 @@ void TextWindow::ScreenShowMotion(int link, uint32_t v) {
 }
 
 // Step a dimension down or up, by its spinners.
-void TextWindow::ScreenNudgeConstraint(int link, uint32_t v) {
-    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
-    if(!c || !c->Nudge((link == '+') ? 1 : -1)) return;
+// Stalled, as a jog of what drives it says, only if this step was: a plain
+// dimension's isn't jogged, which would leave the last jog's saying so.
+bool Act::Nudge(hConstraint hc, int direction) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    SS.jogStalled = false;
+    if(!c || !c->Nudge(direction)) return false;
     // Solve now, since the screen is redrawn as soon as this returns.
     SS.GenerateAll();
+    return true;
+}
+void TextWindow::ScreenNudgeConstraint(int link, uint32_t v) {
+    if(!Act::Nudge(hConstraint{ v }, (link == '+') ? 1 : -1)) return;
     // And again, held down, unless it's gone as far as it can.
     if(!SS.jogStalled) SS.TW.HoldNudge(hConstraint{ v }, link);
 }
@@ -815,7 +835,7 @@ void TextWindow::ScreenDriveSet(int link, uint32_t v) {
             break;
         case 'x': SS.DeleteDriveSet(hg, i - 1); break;
         // What it would leave free, shaken one at a time, to see what moves.
-        case 'f': SS.ShakeFreedoms(hg, i - 1); break;
+        case 'f': Act::ShakeFreedoms(hg, i - 1); break;
     }
 }
 
@@ -1268,21 +1288,33 @@ void TextWindow::ScreenToggleConstraintReference(int link, uint32_t v) {
     // would show the degrees of freedom and values from before the change.
     SS.GenerateAll();
 }
-void TextWindow::ScreenToggleFollowing(int link, uint32_t v) {
-    Constraint::ToggleFollowing(hConstraint{ v });
+bool Act::SetFollowing(hConstraint hc, bool on) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hc);
+    if(!c || c->jointLeader.v == 0) return false;
+    if(on == !c->jointPaused) return true;
+    Constraint::ToggleFollowing(hc);
     // Solve now, since the screen is redrawn as soon as this returns.
     SS.GenerateAll();
+    c = SK.constraint.FindByIdNoOops(hc);
+    return c && on == !c->jointPaused;
 }
-void TextWindow::ScreenDeleteConstraint(int link, uint32_t v) {
-    hConstraint hc = { v };
-    if(!SK.constraint.FindByIdNoOops(hc)) return;
+void TextWindow::ScreenToggleFollowing(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(hConstraint{ v });
+    if(c) Act::SetFollowing(c->h, c->jointPaused != 0);
+}
+bool Act::DeleteConstraint(hConstraint hc) {
+    if(!SK.constraint.FindByIdNoOops(hc)) return false;
 
     // Delete it exactly as if it had been selected in the sketch, but don't
     // leave the hover pointing at it.
     SS.GW.hover.Clear();
-    ScreenSelectConstraint(link, v);
+    TextWindow::ScreenSelectConstraint(0, hc.v);
     SS.UndoRemember();
     SS.GW.DeleteSelection();
+    return true;
+}
+void TextWindow::ScreenDeleteConstraint(int link, uint32_t v) {
+    Act::DeleteConstraint(hConstraint{ v });
 }
 // Pad a string with spaces to the given number of columns of the text window,
 // in which some characters are drawn wider than others.
@@ -1914,20 +1946,32 @@ void TextWindow::ScreenChangeHelixPitch(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::HELIX_PITCH;
     SS.TW.edit.group.v = v;
 }
-void TextWindow::ScreenChangePitchOption(int link, uint32_t v) {
-    Group *g = SK.GetGroup(SS.TW.shown.group);
-    if(g->valB == 0.0) {
+// Fixed, the pitch is one more equation, so it's solved again; and it's
+// saved, so it's remembered to undo.
+bool Act::SetHelixPitchFixed(hGroup hg, bool fixed) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || g->type != Group::Type::HELIX) return false;
+    if(fixed == (g->valB != 0.0)) return true;
+    SS.UndoRemember();
+    g = SK.GetGroup(hg);
+    if(fixed) {
         g->valB = SK.GetParam(g->h.param(7))->val * PI /
               (SK.GetParam(g->h.param(3))->val);
     } else {
         g->valB = 0.0;
     }
+    SS.MarkGroupDirty(hg);
     SS.GW.Invalidate();
+    return true;
 }
-void TextWindow::ScreenDeleteGroup(int link, uint32_t v) {
+void TextWindow::ScreenChangePitchOption(int link, uint32_t v) {
+    Group *g = SK.GetGroup(SS.TW.shown.group);
+    Act::SetHelixPitchFixed(g->h, g->valB == 0.0);
+}
+bool Act::DeleteGroup(hGroup hg) {
+    if(hg == Group::HGROUP_REFERENCES || !SK.group.FindByIdNoOops(hg)) return false;
     SS.UndoRemember();
 
-    hGroup hg = SS.TW.shown.group;
     if(hg == SS.GW.activeGroup) {
         SS.GW.activeGroup = SK.GetGroup(SS.GW.activeGroup)->PreviousGroup()->h;
     }
@@ -1943,6 +1987,10 @@ void TextWindow::ScreenDeleteGroup(int link, uint32_t v) {
     // Reset the graphics window. This will also recreate the default
     // group if it was removed.
     SS.GW.ClearSuper();
+    return true;
+}
+void TextWindow::ScreenDeleteGroup(int link, uint32_t v) {
+    Act::DeleteGroup(SS.TW.shown.group);
 }
 // Duplicated, with the suffix typed, as _2 at first, where the link is.
 void TextWindow::ScreenDuplicateGroup(int link, uint32_t v) {
@@ -2362,46 +2410,59 @@ void TextWindow::ScreenStepDimSteps(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::STEP_DIM_STEPS;
     SS.TW.ShowEditControl(12, ssprintf("%d", SS.TW.stepDim.steps));
 }
-void TextWindow::ScreenStepDimGo(int link, uint32_t v) {
-    hConstraint hc = SS.TW.shown.constraint;
+// Each step solved before the next; stopped if one can't be. Its dimension
+// found again at each, as anything may be done between them.
+bool Act::StepDimension(hConstraint hc, double finish, int steps) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(c) {
-        SS.UndoRemember();
-
-        double start = c->valA, finish = SS.TW.stepDim.finish;
-        SS.TW.stepDim.time = GetMilliseconds();
-        SS.TW.stepDim.step = 1;
-
-        if(!SS.TW.stepDim.timer) {
-            SS.TW.stepDim.timer = Platform::CreateTimer();
-        }
-        SS.TW.stepDim.timer->onTimeout = [=] {
-            if(SS.TW.stepDim.step <= SS.TW.stepDim.steps) {
-                c->valA = start + ((finish - start)*SS.TW.stepDim.step)/SS.TW.stepDim.steps;
-                SS.MarkGroupDirty(c->group);
-                SS.GenerateAll();
-                if(!SS.ActiveGroupsOkay()) {
-                    // Failed to solve, so quit
-                    return;
-                }
-                SS.TW.stepDim.step++;
-
-                const int64_t STEP_MILLIS = 50;
-                int64_t time = GetMilliseconds();
-                if(time - SS.TW.stepDim.time < STEP_MILLIS) {
-                    SS.TW.stepDim.timer->RunAfterNextFrame();
-                } else {
-                    SS.TW.stepDim.timer->RunAfter((unsigned)(time - SS.TW.stepDim.time - STEP_MILLIS));
-                }
-                SS.TW.stepDim.time = time;
-            } else {
-                SS.TW.GoToScreen(Screen::LIST_OF_GROUPS);
-                SS.ScheduleShowTW();
-            }
-            SS.GW.Invalidate();
-        };
-        SS.TW.stepDim.timer->RunAfterNextFrame();
+    if(!c) return false;
+    if(!c->HasLabel() || c->reference) {
+        Error(_("Constraint must have a label, and must not be "
+                "a reference dimension."));
+        return false;
     }
+    SS.UndoRemember();
+
+    double start = c->valA;
+    SS.TW.stepDim.finish = finish;
+    SS.TW.stepDim.steps = min(300, max(1, steps));
+    SS.TW.stepDim.time = GetMilliseconds();
+    SS.TW.stepDim.step = 1;
+
+    if(!SS.TW.stepDim.timer) {
+        SS.TW.stepDim.timer = Platform::CreateTimer();
+    }
+    SS.TW.stepDim.timer->onTimeout = [=] {
+        Constraint *c = SK.constraint.FindByIdNoOops(hc);
+        if(c && SS.TW.stepDim.step <= SS.TW.stepDim.steps) {
+            c->valA = start + ((finish - start)*SS.TW.stepDim.step)/SS.TW.stepDim.steps;
+            SS.MarkGroupDirty(c->group);
+            SS.GenerateAll();
+            if(!SS.ActiveGroupsOkay()) {
+                // Failed to solve, so quit
+                return;
+            }
+            SS.TW.stepDim.step++;
+
+            const int64_t STEP_MILLIS = 50;
+            int64_t time = GetMilliseconds();
+            if(time - SS.TW.stepDim.time < STEP_MILLIS) {
+                SS.TW.stepDim.timer->RunAfterNextFrame();
+            } else {
+                SS.TW.stepDim.timer->RunAfter((unsigned)(time - SS.TW.stepDim.time - STEP_MILLIS));
+            }
+            SS.TW.stepDim.time = time;
+        } else if(SS.TW.shown.screen == TextWindow::Screen::STEP_DIMENSION) {
+            // Done, from its page, which goes home.
+            SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+            SS.ScheduleShowTW();
+        }
+        SS.GW.Invalidate();
+    };
+    SS.TW.stepDim.timer->RunAfterNextFrame();
+    return true;
+}
+void TextWindow::ScreenStepDimGo(int link, uint32_t v) {
+    Act::StepDimension(SS.TW.shown.constraint, SS.TW.stepDim.finish, SS.TW.stepDim.steps);
 }
 void TextWindow::ShowStepDimension() {
     Constraint *c = SK.constraint.FindByIdNoOops(shown.constraint);

@@ -106,8 +106,12 @@ SETTINGS = {
     "obstacle-clearance": ("n", 0), "nudge-angle": ("n", 1), "nudge-length": ("n", 1),
     "perspective": ("b", False), "perspective-factor": ("n", 0.3), "explode": ("b", False),
     "explode-distance": ("n", 100), "camera-navigation": ("b", False),
-    "turntable-navigation": ("b", False), "toolbar": ("b", True), "animation-speed": ("n", 800),
-    "near-singular-below": ("n", 0), "export-every": ("n", 0)}
+    "turntable-navigation": ("b", False), "toolbar": ("b", True),
+    "show-full-file-path": ("b", True), "back-faces": ("b", True),
+    "show-contour-areas": ("b", False), "export-shaded-triangles": ("b", True),
+    "export-pwl-curves": ("b", False), "fix-export-colors": ("b", True),
+    "export-background-color": ("b", False), "canvas-size-auto": ("b", True),
+    "animation-speed": ("n", 800), "near-singular-below": ("n", 0), "export-every": ("n", 0)}
 UNITS = ("mm", "m", "in", "ft-in")
 
 # What the real one says, in these words, refusing a change.
@@ -1905,7 +1909,7 @@ class TestSandbox(BridgeTestCase):
             self.assertEqual(argv[argv.index("--size") + 1], "1234x567")
             got = c.call("received")
             n = len(SETTINGS)
-            self.assertEqual(n, 29)
+            self.assertEqual(n, 37)
             self.assertEqual([r[2] for r in got[:n]], sorted(SETTINGS))  # each, by name
             sent = {r[2]: r[3] for r in got[:n]}
             self.assertEqual((sent["chord-tolerance"], sent["edit-new-dimensions"],
@@ -1993,8 +1997,8 @@ class TestSandbox(BridgeTestCase):
         with sb._connect_sandbox("nosize", journal=False) as c:
             self.assertNotIn("--size", c.call("argv"))
             verbs = [r[0] for r in c.call("received")]
-            self.assertEqual(verbs[:30], ["config"] * 30)  # the 29, and only-live
-            self.assertEqual(verbs[30:35], ["view", "home", "config", "state", "fingerprint"])
+            self.assertEqual(verbs[:38], ["config"] * 38)  # the 37, and only-live
+            self.assertEqual(verbs[38:43], ["view", "home", "config", "state", "fingerprint"])
         # Settings that differ, whichever has one the other hasn't, refuse apply.
         with self.assertRaises(sb.SandboxError) as cm:
             sb.sandbox_apply("nosize")
@@ -3006,7 +3010,7 @@ class TestFakeAsTheRealOne(BridgeTestCase):
         with sb.connect() as c:
             got = c.call("config")
         self.assertEqual(sorted(got), sorted(SETTINGS))
-        self.assertEqual(len(got), 29)
+        self.assertEqual(len(got), 37)
         self.assertEqual(got["units"], "mm")
         self.assertIs(got["perspective"], False)
         self.assertIsInstance(got["digits-mm"], int)  # whole: written as %.12g writes it

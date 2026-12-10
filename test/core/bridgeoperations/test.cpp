@@ -52,22 +52,19 @@ static std::vector<std::string> Hows(const Operation &o) {
 }
 
 // What's wrong with how it says it's done, or "".
-static std::string Wrong(const Operation &o, const std::string &whole) {
-    std::string how = whole;
-    if(how.compare(0, 5, "todo ") == 0) how = how.substr(5);
+static std::string Wrong(const Operation &o, const std::string &how) {
     std::string verb = how.substr(0, how.find(' ')),
                 arg  = (how.find(' ') == std::string::npos) ? "" : how.substr(how.find(' ') + 1);
-    bool todo = (how != whole);
     if(verb == "click" || verb == "user") {
         if(!arg.empty()) return "click and user are given nothing";
         if(o.note[0] == '\0') return "a click, or what's left to the user, says why";
         return "";
     }
     if(!IsVerb(verb)) return "there's no verb " + verb;
-    if(verb == "act" && !todo && !ActionNamed(arg)) return "there's no action " + arg;
+    if(verb == "act" && !ActionNamed(arg)) return "there's no action " + arg;
     if(verb == "act" && arg.empty()) return "act names its action";
     if(verb == "edit" && !IsMeaning(arg)) return "there's no meaning " + arg;
-    if(verb == "config" && !todo && !IsSetting(arg)) return "there's no setting " + arg;
+    if(verb == "config" && !IsSetting(arg)) return "there's no setting " + arg;
     if(verb == "command" && !IsCommand(arg)) return "there's no command " + arg;
     return "";
 }

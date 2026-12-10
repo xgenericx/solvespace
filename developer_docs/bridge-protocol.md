@@ -108,7 +108,7 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 | `hello <token>` | `{"version", "pid", "headless", "file"}` |
 | `ping` | `"pong"` |
 | `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
-| `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false` |
+| `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `show-full-file-path`, `back-faces`, `show-contour-areas`, `export-shaded-triangles`, `export-pwl-curves`, `fix-export-colors`, `export-background-color`, `canvas-size-auto`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false`. `turntable-navigation` turned on turns the view so that Z is up, at once |
 | `selection` | `{"selected": [item...], "hover": item or null}` |
 | `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom |
 | `groups` | `[item ...]`, every group, in order |
@@ -231,6 +231,11 @@ there's nowhere for the mouse to be, and the mouse's verbs are refused.
 | `mouse click <x> <y> <z> [shift] [ctrl]` | moves it there and clicks: selects what's there, or, with a tool from the menus (`command line-segment`), puts a point there |
 | `mouse double-click <x> <y> <z>` | as a double click, which edits a dimension that's there |
 | `mouse drag <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | presses at the first, moves to the second in `n` steps (20), and lets go: drags what's there, as the user would, with what holds it, as pins and prods, holding it |
+| `mouse wheel <x> <y> <z> <clicks> [shift] [ctrl]` | so many clicks of the wheel there (-100 to 100, positive in; shift a tenth): zooms about there, or with the push brush waiting, sizes it, 1.2 times a click, unless ctrl; answers `"view"` and `"brush"` (its radius, or null) too |
+| `mouse path <x1> <y1> <z1> <x2> <y2> <z2> [<x> <y> <z> ...] [steps <n>] [shift] [ctrl]` | pressed at the first, dragged through each in turn, `n` steps (4) from each to the next, let go at the last |
+| `mouse select-box <x1> <y1> <z1> <x2> <y2> <z2> [steps <n>] [shift] [ctrl]` | a drag from over nothing, selecting what's in the box; refused if a press at the first would take something, which it would drag, if the box is 10 pixels or less corner to corner, or while a tool waits for the mouse |
+| `mouse drag-label c:<constraint> <x> <y> <z> [steps <n>]` | its label dragged from where it's drawn to there, one step to undo; answers `"label"`, where it's drawn now; refused for one with no label, or where a press wouldn't take it |
+| `mouse brush <radius> <x1> <y1> <z1> [<x> <y> <z> ...] [steps <n>] [shift]` | the push brush, begun if it isn't (in pose mode), of that radius in mm, stroked through the points (4 steps from each to the next); with shift, as it's let go, left as a post; then waiting to push again, as after the user's stroke, till `key esc`; answers `"brush"` |
 | `key <key>` | as a key pressed in the sketch's window: `esc`, `del`, `enter`, `tab`, `backspace`, `f1` to `f12`, or a character, with `ctrl+` and `shift+` before it, as `ctrl+z` |
 
 Each answers `{"pos": [x, y, z], "hover": item or null, "pending": n,
@@ -294,6 +299,7 @@ isn't undone, and isn't recorded in a sandbox.
 | `view rotate <degrees about up> <degrees about right>` | as dragging with the middle button would: `projRight` turned about `projUp` (about Z, with turntable navigation), and `projUp` about `projRight`; a drag to the left, or up, is positive |
 | `view zoom <factor>` | 2 is in, twice as close, about the middle of the window |
 | `view center <x> <y> <z>` | that point in the middle of the window |
+| `view full-scale` | as the view's page does it: a mm on the screen a mm, at the window's pixels per inch |
 | `resize <width>x<height>` | headless only: the size of the window that isn't there, as `serve --size <width>x<height>` sets it at the start (800x600) |
 
 Each answers the view, as `view` does. It's set at once, without the
@@ -393,6 +399,53 @@ described: the group, the dimension or the point; one on what isn't, as how
 fast the moves play, the motion window, as `textwindow motion` does; an
 export, `{"path", "group"}`. One that can't be done fails, with why in
 `messages`, as the box would have said it.
+
+Of the sketch's actions, `shake-freedoms` and `step-dimension` start what
+their links start, on a timer, and answer at once: what's shaking, or what's
+being stepped; headless, `settle` runs them on. A shake ends by itself,
+everything put back, after `seconds`, and anything that solves the sketch
+again stops it sooner; it's only of the active group. `nudge` is one click of
+a spinner per time, each its own step to undo, stopped where it can go no
+further; a whole step-dimension run is one step. `paste-transformed` starts
+from what Paste Transformed's page starts with, so a tool needn't open that
+page first. `image-fit` works on the image last fitted to the sketch, as its
+page does, and `image-fit pick` is followed by `mouse click`s on the sketch
+and then the image; `image-fit rotates` changes the user's setting, so it's
+refused, as `config set` is, while "and change these settings" is off.
+
+Of the styles' actions, a custom style is 0x100 or more; one every sketch has
+offers only its stipple pattern and whether it's exported. `assign-style`,
+given no handles, is of what's selected.
+
+Of the poses' actions, a pin is named by its pose and what it holds
+(`unpin-pose g:2 A e:60002`), and a branch flip by its number from 1, as
+listed, of those found last by `command find-branch-flips-of-selected` while
+they're still of the sketch as it is. What takes the selection for the user
+takes handles for a tool: `copy-pose-to-ticked g:2 e:<point> [e:<line>]`,
+`set-drive-set-dimensions g:2 <set> c:...`. What isn't saved answers what it
+changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
+"play", "playing", "group", "loop"}`, `{"kind": "envelope", "group", "shown",
+"perBody", "preview"}`, and `{"kind": "branch-flips", "found", "everyPose",
+"group", "flips", "arrangement", "flipped"}`, `arrangement` counting from 1 as
+the page does. `select-moving` answers the selection, as `selection` does.
+Ticks, the loop, the envelope and every-pose aren't remembered to undo;
+showing only what drives, or only what has an alias, is saved with the group,
+and is.
+
+`act export-analysis g:<group> <path> [overwrite]` writes the analysis as its
+link does, a page there and beside it a folder for each motion set not left
+out, as `1 main`, but doesn't open it; and answers `{"path", "group"}`. The
+page is held to what `snapshot` would write; each set's folder as when the
+export's dialog takes a tool's file: written into, if it has anything in it,
+only with `overwrite`, and then not over the sketch, nor what it links or
+shows, in it. In a sandbox it's recorded with `overwrite` after it. Of the
+obstacles, `select-clearance-body` and `go-to-least-clearance` take the
+obstacle by any of its lines or curves, and a body by its place under it,
+from 1, nearest first; overlays are by the name the motion window lists them
+under, "drawn over the sketch". Only what's shown (the video, the
+uncertainty, the gaps, the sweeps, the overlays, and where S is) isn't
+remembered to undo; leaving a set out of the analysis and watching a
+clearance are, each once.
 
 **Everything, by name.** `operations` answers how each thing the user does
 is done by a tool:

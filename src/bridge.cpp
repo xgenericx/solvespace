@@ -345,6 +345,9 @@ std::string Bridge::Answer(const std::string &line) {
             Platform::dialogsForTool.answers = nextAnswers;
             Platform::dialogsForTool.said.clear();
             Platform::dialogsForTool.codes.clear();
+            // Told to overwrite only by a file answer this request's dialog
+            // takes, not one an earlier request's did.
+            Platform::dialogsForTool.overwrite = false;
             bool wasBatching = batching;
             NoteUndo();
             // What's waiting to be done, done, so that what's seen is up to date.
@@ -391,6 +394,7 @@ std::string Bridge::Waited(const std::string &id, unsigned changed,
     Platform::dialogsForTool.answers.clear();
     Platform::dialogsForTool.said.clear();
     Platform::dialogsForTool.codes.clear();
+    Platform::dialogsForTool.overwrite = false;
     // As before any request, what's waiting to be done, done; but not while
     // a dialog or a menu waits for the user.
     if(Platform::dialogsUp == 0 && !SS.GW.context.active) SS.Refresh();
