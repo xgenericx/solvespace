@@ -262,6 +262,8 @@ bool VerbClick(const Args &args, std::string *result, std::string *why) {
     TextGridWindow::LinkFunction *f = m.f;
     int link = m.link;
     uint32_t data = m.data;
+    // What changes the user's settings left to them, as config set leaves it.
+    if(ChangesUsersSettings(LinkId(link, data, f)) && SettingsLeftToUser(why)) return false;
     f(link, data);
     ShowAgain(w);
     *result = Object()
@@ -334,6 +336,9 @@ bool VerbType(const Args &args, std::string *result, std::string *why) {
     TextGridWindow *w = WindowNamed(name);
     if(!w->editControl.shown) {
         *why = "there's no edit box open in the " + name + " window; click a link that opens one";
+        return false;
+    }
+    if(w == &SS.TW && UsersSetting(SS.TW.edit.meaning) && SettingsLeftToUser(why)) {
         return false;
     }
     std::string text = args[1];
