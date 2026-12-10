@@ -579,6 +579,13 @@ std::string Config() {
 
 }
 
+bool IsSetting(const std::string &name) {
+    for(const Setting &s : Settings()) {
+        if(name == s.name) return true;
+    }
+    return false;
+}
+
 // Whether a tool may change the user's settings, as units: kept with them,
 // and on unless they've turned it off.
 static int toolsMaySetConfig = -1;

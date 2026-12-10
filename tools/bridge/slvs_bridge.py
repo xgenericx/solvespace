@@ -54,7 +54,8 @@ IDLE_EXIT_MINUTES = 60
 # constraint). `undo` and `redo` are recorded too: apply replays them inside
 # its batch, where the server takes them as long as `undo` doesn't go back past
 # where the batch began. Not recorded: what only looks, the view verbs,
-# `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`, `actions`.
+# `resize`, `settle`, `wait`, `count`, `tips`, `icons`, `hover`, `actions`,
+# `operations`.
 JOURNALED_VERBS = frozenset({
     "select", "select-add", "unselect", "clear-selection", "command", "set",
     "move", "activate", "undo", "redo",

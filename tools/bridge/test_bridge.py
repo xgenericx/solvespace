@@ -1086,6 +1086,11 @@ class FakeBridge:
             return self._mouse_answer([0.0, 0.0, 0.0]), []
         if verb == "actions":
             return copy.deepcopy(self.ACTIONS), []
+        if verb == "operations":
+            links = [{"link": "pose-teach", "which": "", "how": "act teach-pose", "note": ""}]
+            if args:
+                return links, []
+            return {"links": links, "commands": "every menu command", "mouse": []}, []
         if verb == "act":
             return self._act(args)
         if verb == "edit":
@@ -4134,6 +4139,9 @@ class TestMcp(BridgeTestCase):
 
         r = ok("solvespace_actions", "actions")
         self.assertIn("rename-group", [a["name"] for a in json.loads(r["content"][0]["text"])])
+        r = ok("solvespace_operations", "operations")
+        self.assertIn("links", json.loads(r["content"][0]["text"]))
+        ok("solvespace_operations", "operations pose-teach:20001", link="pose-teach:20001")
         ok("solvespace_act", "act rename-group g:2 arm", name="rename-group", args=["g:2", "arm"])
         ok("solvespace_act", "act set-dimension c:1 25", name="set-dimension", args=["c:1", 25])
         ok("solvespace_act", 'edit constraint-alias c:2 "x y"', name="edit:constraint-alias",

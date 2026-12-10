@@ -1,0 +1,337 @@
+//-----------------------------------------------------------------------------
+// The bridge: every link in the Property Browser and the motion window, and
+// how a tool does what it does, by name. See developer_docs/bridge-protocol.md.
+//-----------------------------------------------------------------------------
+#include "solvespace.h"
+#include "bridge.h"
+
+namespace SolveSpace {
+namespace ForTool {
+
+// Each link, by the name its id begins with; which of what it does, by the
+// character it's told, or all of it for ""; and how a tool does that: a verb
+// and what it's given first, as `act teach-pose`, `edit pose-s`, `config
+// grid-spacing`, `command unselect-all`, `select`; several, with "; "
+// between. `click` is for what only changes what's shown, done by clicking
+// the link by its id; `user` for what's left to the user, with why. Every
+// link has one, as the tests check, and each names what's there.
+const Operation operations[] = {
+    // The home screen, and groups.
+    { "home",                         "",      "home", "" },
+    { "select-group",                 "",      "click", "shows the group's page" },
+    { "activate-group",               "",      "activate", "" },
+    { "toggle-group-shown",           "",      "act set-group-option", "visible on|off" },
+    { "how-group-solved",             "",      "todo act shake-freedoms", "" },
+    { "shake-freedoms",               "",      "todo act shake-freedoms", "" },
+    { "show-groups-special",          "",      "todo act show-groups", "" },
+    { "delete-group",                 "",      "todo act delete-group", "" },
+    { "hover-group-workplane",        "",      "hover", "" },
+    { "change-group-name",            "",      "act rename-group", "" },
+    { "duplicate-group",              "",      "act duplicate-group", "" },
+    { "change-expr-a",                "",      "act set-repeat", "" },
+    { "change-group-scale",           "",      "act set-group-scale", "" },
+    { "change-helix-pitch",           "",      "act set-helix-pitch", "" },
+    { "change-pitch-option",          "",      "todo act set-helix-pitch-fixed", "" },
+    { "color",                        "",      "act set-group-color", "" },
+    { "opacity",                      "",      "act set-group-opacity", "" },
+    { "change-group-option",          "",      "act set-group-option; act set-group-combine", "" },
+    { "change-group-show",            "",      "act set-group-show", "" },
+    { "allow-redundant",              "",      "act set-group-option", "allow-redundant on" },
+
+    // What's in the sketch: requests, entities and constraints.
+    { "hover-request",                "",      "hover", "" },
+    { "hover-entity",                 "",      "hover", "" },
+    { "hover-constraint",             "",      "hover", "" },
+    { "select-request",               "",      "select", "r:<request>" },
+    { "select-entity",                "",      "select", "e:<entity>" },
+    { "select-constraint",            "",      "select", "c:<constraint>" },
+    { "unselect-all",                 "",      "command unselect-all", "" },
+    { "edit-ttf-text",                "",      "act set-text", "" },
+    { "toggle-ttf-kerning",           "",      "todo act set-text-kerning", "" },
+    { "set-ttf-font",                 "",      "todo act set-text-font", "" },
+    { "edit-constraint-value",        "",      "set", "c:<constraint> <value>" },
+    { "toggle-constraint-reference",  "",      "act set-reference", "" },
+    { "constraint-toggle-reference",  "",      "act set-reference", "" },
+    { "constraint-toggle-watched",    "",      "act set-watched", "" },
+    { "constraint-toggle-design-var", "",      "act set-design-variable", "" },
+    { "constraint-signed",            "",      "act set-signed", "" },
+    { "constraint-show-as-radius",    "",      "todo act set-show-as-radius", "" },
+    { "constraint-flip-joint",        "",      "act flip-joint", "" },
+    { "change-constraint-alias",      "",      "act set-alias", "" },
+    { "change-constraint-limit",      "",      "act set-limit", "" },
+    { "change-constraint-unc",        "",      "act set-uncertainty", "" },
+    { "delete-constraint",            "",      "todo act delete-constraint", "" },
+    { "toggle-following",             "",      "todo act set-following", "" },
+    { "nudge-constraint",             "",      "todo act nudge", "" },
+    { "select-rigid-body",            "",      "todo act select-rigid-body", "" },
+    { "step-dim-finish",              "",      "edit step-dim-finish", "" },
+    { "step-dim-steps",               "",      "edit step-dim-steps", "" },
+    { "step-dim-go",                  "",      "todo act step-dimension", "" },
+    { "change-paste-transformed",     "",      "edit paste-times-repeated; edit paste-angle; "
+                                               "edit paste-scale", "" },
+    { "paste-transformed",            "",      "todo act paste-transformed", "" },
+    { "change-tangent-arc",           "",      "edit tangent-arc-radius", "" },
+    { "image-fit",                    "",      "todo act image-fit", "" },
+
+    // Styles.
+    { "show-list-of-styles",          "",      "click", "shows the list of styles" },
+    { "show-style-info",              "",      "click", "shows the style's page" },
+    { "delete-style",                 "",      "todo act delete-style", "" },
+    { "change-style-pattern-type",    "",      "todo act set-style-stipple", "" },
+    { "change-style-yes-no",          "",      "todo act set-style-option", "" },
+    { "create-custom-style",          "",      "todo act new-style", "" },
+    { "load-factory-default-styles",  "",      "todo act factory-default-styles", "" },
+    { "assign-selection-to-style",    "",      "todo act assign-style", "" },
+    { "change-style-name",            "",      "act rename-style", "" },
+    { "change-style-metric",          "",      "act set-style-size", "" },
+    { "change-style-text-angle",      "",      "edit style-text-angle", "" },
+    { "change-style-color",           "",      "act set-style-color", "" },
+    { "change-background-color",      "",      "edit background-color", "" },
+
+    // The configuration, and the view.
+    { "show-configuration",           "",      "click", "shows the configuration page" },
+    { "show-edit-view",               "",      "click", "shows the view's page" },
+    { "go-to-website",                "",      "user", "it opens the web browser" },
+    { "change-light-direction",       "",      "edit light-direction", "" },
+    { "change-light-intensity",       "",      "edit light-intensity", "" },
+    { "change-light-ambient",         "",      "edit light-ambient", "" },
+    { "change-color",                 "",      "edit color", "" },
+    { "change-chord-tolerance",       "",      "act set-chord-tolerance", "" },
+    { "change-export-chord-tolerance", "",     "act set-chord-tolerance", "<percent> export" },
+    { "change-max-segments",          "",      "act set-max-segments", "" },
+    { "change-export-max-segments",   "",      "act set-max-segments", "<segments> export" },
+    { "change-camera-tangent",        "",      "config perspective-factor", "" },
+    { "change-grid-spacing",          "",      "config grid-spacing", "" },
+    { "change-explode-distance",      "",      "config explode-distance", "" },
+    { "change-digits-after-decimal",  "",      "config digits-mm; config digits-inch", "" },
+    { "change-digits-after-decimal-degree", "", "config digits-degree", "" },
+    { "change-use-si-prefixes",       "",      "config si-prefixes", "" },
+    { "change-export-scale",          "",      "edit export-scale", "" },
+    { "change-export-offset",         "",      "edit export-offset", "" },
+    { "change-canvas-size",           "",      "edit canvas-size", "" },
+    { "change-canvas-size-auto",      "",      "todo config canvas-size-auto", "" },
+    { "change-g-code-parameter",      "",      "edit g-code-depth; edit g-code-safe-height; "
+                                               "edit g-code-passes; edit g-code-feed; "
+                                               "edit g-code-plunge-feed", "" },
+    { "change-autosave-interval",     "",      "edit autosave-interval", "" },
+    { "change-find-constraint-timeout", "",    "config redundant-timeout", "" },
+    { "change-animation-speed",       "",      "config animation-speed", "" },
+    { "change-arc-dim-default",       "",      "config arc-dimension-diameter", "" },
+    { "change-show-full-file-path",   "",      "todo config show-full-file-path", "" },
+    { "change-fix-export-colors",     "",      "todo config fix-export-colors", "" },
+    { "change-export-background-color", "",    "todo config export-background-color", "" },
+    { "change-back-faces",            "",      "todo config back-faces", "" },
+    { "change-show-contour-areas",    "",      "todo config show-contour-areas", "" },
+    { "change-check-closed-contour",  "",      "config check-closed-contour", "" },
+    { "change-camera-nav",            "",      "config camera-navigation", "" },
+    { "change-turntable-nav",         "",      "config turntable-navigation", "" },
+    { "change-immediately-edit-dimension", "", "config edit-new-dimensions", "" },
+    { "change-automatic-line-constraints", "", "config automatic-line-constraints", "" },
+    { "change-pwl-curves",            "",      "todo config export-pwl-curves", "" },
+    { "change-shaded-triangles",      "",      "todo config export-shaded-triangles", "" },
+    { "change-nudge",                 "",      "config nudge-angle; config nudge-length", "" },
+    { "change-stream-dimensions",     "",      "user", "it listens on the network, as the "
+                                                       "bridge does" },
+    { "change-stream-port",           "",      "user", "it's where the network listens" },
+    { "change-bridge",                "",      "user", "the bridge's own setting" },
+    { "change-bridge-port",           "",      "user", "the bridge's own port" },
+    { "change-bridge-config",         "",      "user", "whether tools may change the settings "
+                                                       "is the user's to say" },
+    { "change-view-scale",            "",      "view", "set scale <s>" },
+    { "change-view-origin",           "",      "view", "set offset <x> <y> <z>" },
+    { "change-view-projection",       "",      "view", "set projRight ... projUp ..." },
+    { "change-view-to-full-scale",    "",      "todo view", "full-scale" },
+
+    // Poses, and what the moves do.
+    { "pose-mode",                    "",      "act set-pose-mode", "" },
+    { "pose-teach",                   "",      "act teach-pose", "" },
+    { "pose-next",                    "t",     "act teach-pose", "g:<group> next" },
+    { "pose-next",                    "s",     "act edit-pose", "g:<group> done" },
+    { "pose-go",                      "",      "act go-to-pose", "" },
+    { "pose-edit",                    "",      "act edit-pose", "" },
+    { "pose-info",                    "",      "click", "shows the pose's page" },
+    { "pose-add-drivers",             "",      "todo act add-pose-drivers", "" },
+    { "pose-alias",                   "",      "act set-pose-alias", "" },
+    { "pose-linking",                 "",      "act link-pose; act unlink-pose", "" },
+    { "pose-step",                    "",      "act step-pose", "" },
+    { "pose-play",                    "",      "act play", "" },
+    { "pose-loop",                    "",      "todo act play-loop", "" },
+    { "pose-change-s",                "",      "edit pose-s", "" },
+    { "pose-change-steps",            "",      "act set-pose-steps", "" },
+    { "pose-preview",                 "",      "act preview-paths", "" },
+    { "pose-select-moving",           "",      "todo act select-moving", "" },
+    { "pose-insert",                  "",      "act insert-pose", "" },
+    { "pose-delete",                  "",      "act delete-pose", "" },
+    { "pose-lock",                    "",      "act lock-pose", "" },
+    { "pose-tick",                    "",      "todo act tick-pose", "" },
+    { "pose-untick-all",              "",      "todo act untick-poses", "" },
+    { "pose-copy-ticked",             "",      "todo act copy-pose-to-ticked", "" },
+    { "pose-unpin",                   "",      "todo act unpin-pose", "" },
+    { "pose-state",                   "",      "act set-pose-state", "" },
+    { "pose-defines",                 "",      "act set-pose-defines", "" },
+    { "pose-soft",                    "",      "act set-pose-soft", "" },
+    { "toggle-pose-locked",           "",      "act lock-against-shaping", "" },
+    { "pose-envelope",                "",      "todo act envelope", "" },
+    { "pose-change-time",             "",      "act move-time", "" },
+    { "pose-change-speed",            "",      "act play-speed", "" },
+    { "pose-hide-others",             "",      "todo act set-pose-hide-others", "" },
+    { "hide-unaliased",               "",      "todo act set-hide-unaliased", "" },
+    { "follow-point",                 "",      "todo act follow-point", "" },
+    { "show-motion",                  "",      "click", "shows the motion window" },
+    { "motion-set",                   "s",     "act switch-motion-set", "" },
+    { "motion-set",                   "nc",    "act new-motion-set", "" },
+    { "motion-set",                   "x",     "act delete-motion-set", "" },
+    { "motion-set",                   "o",     "act other-motion-sets", "" },
+    { "motion-set",                   "r",     "act rename-motion-set", "" },
+    { "drive-set",                    "s",     "act switch-drive-set", "" },
+    { "drive-set",                    "n",     "act new-drive-set", "" },
+    { "drive-set",                    "m",     "todo act set-drive-set-dimensions", "" },
+    { "drive-set",                    "r",     "act rename-drive-set", "" },
+    { "drive-set",                    "x",     "act delete-drive-set", "" },
+    { "drive-set",                    "f",     "todo act shake-freedoms", "g:<group> <set>" },
+    { "overlap-side",                 "",      "todo act set-overlap-side", "" },
+    { "overlap-reshapes",             "",      "todo act set-overlap-reshapes", "" },
+    { "overlap-push-clear",           "",      "todo act push-prod-clear", "" },
+    { "body-command",                 "r",     "command make-selected-rigid", "" },
+    { "body-command",                 "u",     "command unrigid-selected", "" },
+    { "body-command",                 "d",     "command fully-dimension-selected", "" },
+    { "branch-flips",                 "f",     "command find-branch-flips-of-selected", "" },
+    { "branch-flips",                 "np",    "todo act branch-arrangement", "" },
+    { "branch-flips",                 "x",     "todo act make-branch-flip", "" },
+    { "branch-flips",                 "e",     "todo act branch-flips-every-pose", "" },
+    { "obstacle-kind",                "",      "act set-obstacle-kind", "" },
+    { "change-obstacle-clearance",    "",      "act set-obstacle-clearance", "" },
+    { "change-obstacle-goal",         "",      "act set-obstacle-goal", "" },
+    { "change-default-clearance",     "",      "act set-default-clearance", "" },
+
+    // The motion window.
+    { "tab",                          "",      "click", "shows the tab" },
+    { "guide",                        "",      "user", "it opens the web browser" },
+    { "change-speed",                 "",      "act play-speed", "" },
+    { "change-time-now",              "",      "act go-to-time", "" },
+    { "change-move-time",             "",      "act move-time", "" },
+    { "change-ramp",                  "",      "act move-ramp", "" },
+    { "change-blend",                 "",      "act blend", "" },
+    { "change-jerk",                  "",      "act move-shape", "" },
+    { "change-limit",                 "",      "act dimension-limit", "" },
+    { "change-peak",                  "",      "act dimension-peak", "" },
+    { "change-point-limit",           "",      "act point-limit", "" },
+    { "change-point-peak",            "",      "act point-peak", "" },
+    { "export",                       "",      "act export-trajectory", "" },
+    { "export-as",                    "",      "act export-trajectory-as", "" },
+    { "export-analysis",              "",      "todo act export-analysis", "" },
+    { "analysis-set",                 "",      "todo act leave-out-of-analysis", "" },
+    { "analysis-video",               "",      "todo act analysis-video", "" },
+    { "change-singular-below",        "",      "act near-singular-below", "" },
+    { "paths-as-splines",             "",      "act paths-as-splines", "" },
+    { "change-export-every",          "",      "act export-every", "" },
+    { "unc-track",                    "",      "act track-uncertainty", "" },
+    { "unc-untrack",                  "",      "act untrack-uncertainty", "" },
+    { "unc-hide",                     "",      "todo act uncertainty-shown", "" },
+    { "mark-selected",                "",      "act set-design-variable", "c:<dimension> on" },
+    { "unmark",                       "",      "act set-design-variable", "c:<dimension> off" },
+    { "change-design-value",          "",      "act design-value", "" },
+    { "sweep-other",                  "",      "act sweep", "" },
+    { "sweep-from",                   "",      "edit sweep-from", "" },
+    { "sweep-to",                     "",      "edit sweep-to", "" },
+    { "sweep-count",                  "",      "edit sweep-count", "" },
+    { "sweep-run",                    "",      "act sweep; act stop-sweep", "" },
+    { "sweep-apply",                  "",      "act apply-sweep", "" },
+    { "sweep-clear",                  "",      "todo act clear-sweep", "" },
+    { "sweep-every-set",              "",      "todo act sweep-every-set", "" },
+    { "sweep-gap-other",              "",      "todo act sweep-gap-against", "" },
+    { "sweep-gap-find",               "",      "todo act find-sweep-gap", "" },
+    { "sweep-gap-mouse",              "",      "todo act sweep-gap-under-mouse", "" },
+    { "sweep-gap-clear",              "",      "todo act clear-sweep-gap", "" },
+    { "sweep-gap-every-set",          "",      "todo act sweep-gap-every-set", "" },
+    { "watch-selected",               "",      "act set-watched", "c:<dimension> on" },
+    { "unwatch",                      "",      "act set-watched", "c:<dimension> off" },
+    { "clearance-selected",           "",      "todo act watch-clearance", "" },
+    { "show-overlay",                 "",      "todo act overlay", "" },
+    { "remove-overlay",               "",      "todo act remove-overlay", "" },
+    { "hover-obstacle",               "",      "hover", "" },
+    { "select-obstacle",              "",      "select", "e:<entity>" },
+    { "hover-clearance-body",         "",      "hover", "" },
+    { "select-clearance-body",        "",      "todo act select-clearance-body", "" },
+    { "clearance-go",                 "",      "todo act go-to-least-clearance", "" },
+    { "clearance-open",               "",      "click", "shows, or hides, what's under it" },
+    { "clearance-shown",              "",      "todo act clearances-shown", "" },
+    { "push-to-goals",                "",      "act push-to-goals", "" },
+    { "motion-change-obstacle-goal",  "",      "edit clearance-goal", "" },
+    { "change-obstacle-clearance-here", "",    "edit clearance-of", "" },
+};
+const size_t operationCount = sizeof(operations) / sizeof(operations[0]);
+
+// What's done over the sketch, with the mouse and the keys, by name.
+const Gesture gestures[] = {
+    { "mouse move",         "hovers what's there" },
+    { "mouse click",        "selects what's there, or puts a point there with a tool" },
+    { "mouse double-click", "edits the dimension there" },
+    { "mouse drag",         "drags what's there, as the user would" },
+    { "key",                "a key pressed in the sketch's window" },
+    { "context-menu",       "the menu the right button opens, and what's chosen from it" },
+    { "view",               "the view: turned, panned, zoomed, fitted" },
+};
+const size_t gestureCount = sizeof(gestures) / sizeof(gestures[0]);
+
+// The link's how, as it's answered: what's still to be named done as it
+// is now, by clicking it.
+static std::string HowNow(const Operation &o) {
+    return (strncmp(o.how, "todo ", 5) == 0) ? std::string("click") : std::string(o.how);
+}
+
+bool VerbOperations(const Args &args, std::string *result, std::string *why) {
+    if(args.size() > 1) {
+        *why = "operations, or operations <link id>, as textwindow's links have them";
+        return false;
+    }
+    // Of one link, as `pose-teach:20001` or `show-groups-special.c:0`: the
+    // name, and which of what it does, as its id has them.
+    std::string name, which;
+    if(args.size() == 1) {
+        name = args[0].substr(0, args[0].find(':'));
+        size_t dot = name.find('.');
+        if(dot != std::string::npos) {
+            which = name.substr(dot + 1);
+            name  = name.substr(0, dot);
+        }
+    }
+    std::vector<std::string> items;
+    for(const Operation &o : operations) {
+        if(!name.empty() && name != o.link) continue;
+        if(!which.empty() && o.which[0] != '\0' && which.size() == 1 &&
+           !strchr(o.which, which[0])) {
+            continue;
+        }
+        items.push_back(Object()
+            .Add("link", Quote(o.link))
+            .Add("which", Quote(o.which))
+            .Add("how", Quote(HowNow(o)))
+            .Add("note", Quote(o.note))
+            .Done());
+    }
+    if(!name.empty() && items.empty()) {
+        *why = "there's no link named " + name + "; operations lists them";
+        return false;
+    }
+    if(!name.empty()) {
+        *result = Array(items);
+        return true;
+    }
+    std::vector<std::string> mouse;
+    for(const Gesture &g : gestures) {
+        mouse.push_back(Object()
+            .Add("name", Quote(g.name))
+            .Add("about", Quote(g.about))
+            .Done());
+    }
+    *result = Object()
+        .Add("links", Array(items))
+        .Add("commands", Quote("every menu command, by `command <name>`; `commands` lists them"))
+        .Add("mouse", Array(mouse))
+        .Done();
+    return true;
+}
+
+}
+}

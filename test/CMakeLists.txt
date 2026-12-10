@@ -29,6 +29,12 @@ set(testsuite_SOURCES
     core/bridgeview/test.cpp
     core/bridgewatch/test.cpp
     core/bridgefix/test.cpp
+    core/bridgeoperations/test.cpp
+    core/bridgesketch/test.cpp
+    core/bridgestyle/test.cpp
+    core/bridgepose/test.cpp
+    core/bridgeanalysis/test.cpp
+    core/bridgegestures/test.cpp
     core/expr/test.cpp
     core/idlist/test.cpp
     core/leastchange/test.cpp

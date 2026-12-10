@@ -713,6 +713,27 @@ def _actions(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "actions")
 
 
+@tool("solvespace_operations",
+      "How each thing the user can do is done by a tool, by name: {links: [{link, which, "
+      "how, note}], commands, mouse}. Each link in the Property Browser and the motion "
+      "window (by the name its id begins with, which of what it does by the character "
+      "after the dot, or all of it for \"\"), with how it's done: `act <action>` "
+      "(solvespace_act), `edit <meaning>` (solvespace_edit), `config <setting>`, "
+      "`command <name>`, `select`, `hover`, `set`, `view`, `activate`; `click` for what only "
+      "changes what's shown (solvespace_click_link by its id); `user` for what's left to the "
+      "user, the note saying why. Given a link's id, as solvespace_textwindow's links have "
+      "it (as pose-teach:20001), only what that link does.",
+      {"link": {"type": "string",
+                "description": "A link's id, as solvespace_textwindow's links have it; or "
+                               "leave out for every link"}})
+def _operations(args: dict, ctx: Ctx) -> Any:
+    if args.get("link") in (None, ""):
+        return ctx.call(args, "operations")
+    link = _str(args, "link")
+    # As click takes it, id:<id>, or as textwindow's links have it.
+    return ctx.call(args, "operations", link[3:] if link.startswith("id:") else link)
+
+
 @tool("solvespace_act",
       "Do an action by name (from solvespace_actions), with its arguments in the order its "
       "params give them: handles as kind:hex (g:2, c:1f), values as strings, e.g. name "

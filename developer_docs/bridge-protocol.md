@@ -394,6 +394,27 @@ fast the moves play, the motion window, as `textwindow motion` does; an
 export, `{"path", "group"}`. One that can't be done fails, with why in
 `messages`, as the box would have said it.
 
+**Everything, by name.** `operations` answers how each thing the user does
+is done by a tool:
+
+    {"links": [{"link": "pose-teach", "which": "", "how": "act teach-pose",
+                "note": ""}, ...],
+     "commands": "...", "mouse": [{"name": "mouse drag", "about": "..."}, ...]}
+
+Each link function, by the name its ids begin with; `which`, the characters
+after the dot it's meant for, or `""` for all; and `how`, a verb and what it's
+given first, as `act teach-pose`, `edit pose-s`, `config grid-spacing`,
+`command unselect-all`, `select`, `hover`, `set`, `view` or `activate`,
+several with `; ` between, and `note` saying what's given next. `click` is
+for what only changes what's shown, as a page or a tab, done by clicking the
+link by its id; `user` for what's left to the user, `note` saying why. Every
+menu command is done by `command <name>`, as `commands` lists them; and the
+mouse's and the keys', as `mouse` lists them. `operations <link id>`, as
+`textwindow`'s links have it, answers only what that link does, as
+`operations pose-next.t:2`. Every link function has an entry, as the tests
+check, as one's added; and each names a verb, action, meaning, setting or
+command that's there.
+
 **Codes.** Each message, as what's said by an error, a message or a question,
 has a code that doesn't change with the language: what it says in English, in
 short, as `bad-selection-for-horizontal-vertical-constraint`. Answers carry
