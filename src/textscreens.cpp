@@ -229,14 +229,19 @@ void TextWindow::ScreenPoseNext(int link, uint32_t v) {
         SS.StopPoseEdit(hg);
     }
 }
-void TextWindow::ScreenPoseAddDrivers(int link, uint32_t v) {
+bool Act::AddPoseDrivers(hGroup hg) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
     std::string said;
-    int added = SS.AddPoseDrivers(hGroup{ v }, /*rememberForUndo=*/true, &said);
+    int added = SS.AddPoseDrivers(hg, /*rememberForUndo=*/true, &said);
     if(added < 0) {
         Error("%s", said.c_str());
     } else {
         Message("%s", said.c_str());
     }
+    return added >= 0;
+}
+void TextWindow::ScreenPoseAddDrivers(int link, uint32_t v) {
+    Act::AddPoseDrivers(hGroup{ v });
 }
 void TextWindow::ScreenPoseInsert(int link, uint32_t v) {
     SS.InsertPose(PoseLinkGroup(v), PoseLinkIndex(v));
@@ -255,17 +260,32 @@ void TextWindow::ScreenPoseLock(int link, uint32_t v) {
 }
 // A pose ticked, or not, for what's typed or stepped to change it too; not
 // remembered for undo, as what's selected isn't.
+bool Act::TickPose(hGroup hg, int pose, bool ticked) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || pose < 0 || pose >= g->PoseCount()) return false;
+    g->TickPose(pose, ticked);
+    SS.ScheduleShowTW();
+    return true;
+}
 void TextWindow::ScreenPoseTick(int link, uint32_t v) {
     hGroup hg = PoseLinkGroup(v);
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g) return;
     int i = PoseLinkIndex(v);
-    g->TickPose(i, !g->PoseTicked(i));
+    Act::TickPose(hg, i, !g->PoseTicked(i));
+}
+bool Act::UntickPoses(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    g->poseTicked.clear();
     SS.ScheduleShowTW();
+    return true;
 }
 void TextWindow::ScreenPoseUntickAll(int link, uint32_t v) {
-    if(Group *g = SK.group.FindByIdNoOops(hGroup{ v })) g->poseTicked.clear();
-    SS.ScheduleShowTW();
+    Act::UntickPoses(hGroup{ v });
+}
+bool Act::CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity line) {
+    return SS.CopyPoseToTicked(hg, all, point, line);
 }
 // The pose the group is at copied to those ticked: a for every value, or w
 // for where what's selected is, a point, a line, or both.
@@ -281,12 +301,18 @@ void TextWindow::ScreenPoseCopyTicked(int link, uint32_t v) {
             line = {};
         }
     }
-    SS.CopyPoseToTicked(hGroup{ v }, link == 'a', point, line);
+    Act::CopyPoseToTicked(hGroup{ v }, link == 'a', point, line);
 }
 // A pin let go of: of the group, and which, as PinLink says.
 static uint32_t PinLink(hGroup hg, int i) { return (hg.v << 10) | (uint32_t)(i & 1023); }
+bool Act::Unpin(hGroup hg, int pin) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g || pin < 0 || pin >= (int)g->posePins.size()) return false;
+    SS.RemovePosePin(hg, pin);
+    return true;
+}
 void TextWindow::ScreenPoseUnpin(int link, uint32_t v) {
-    SS.RemovePosePin(hGroup{ v >> 10 }, (int)(v & 1023));
+    Act::Unpin(hGroup{ v >> 10 }, (int)(v & 1023));
 }
 // A pose's own page, from its letter.
 void TextWindow::ScreenPoseInfo(int link, uint32_t v) {
@@ -411,8 +437,14 @@ void TextWindow::ScreenPoseStep(int link, uint32_t v) {
 void TextWindow::ScreenPosePlay(int link, uint32_t v) {
     SS.TogglePosePlay(hGroup{ v });
 }
+bool Act::SetPlayLoop(bool loop) {
+    SS.posePlay.loop = loop;
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    return true;
+}
 void TextWindow::ScreenPoseLoop(int link, uint32_t v) {
-    SS.posePlay.loop = !SS.posePlay.loop;
+    Act::SetPlayLoop(!SS.posePlay.loop);
 }
 void TextWindow::ScreenPoseChangeS(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
@@ -443,18 +475,41 @@ void TextWindow::ScreenPosePreview(int link, uint32_t v) {
 // The outline of all that the preview sweeps through, shown or not, or one of
 // each body, or not; shown, with the preview, which it's of, if that isn't
 // already.
-void TextWindow::ScreenPoseEnvelope(int link, uint32_t v) {
-    hGroup hg = { v };
-    if(link == 'b') {
-        SS.poseEnvelope.perBody = !SS.poseEnvelope.perBody;
+// The preview begun, of the moves of the group, which is of what's selected
+// too, from the link; but from a tool, of only what the moves sweep through,
+// the envelope being of all of it either way.
+static bool EnvelopeShown(hGroup hg, bool shown, int perBody) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(perBody >= 0) {
+        SS.poseEnvelope.perBody = (perBody != 0);
         if(SS.poseEnvelope.perBody) SS.poseEnvelope.shown = true;
     } else {
-        SS.poseEnvelope.shown = !SS.poseEnvelope.shown;
+        SS.poseEnvelope.shown = shown;
     }
     SS.poseEnvelope.key = 0;
-    if(SS.poseEnvelope.shown && SS.posePreview.group != hg) SS.TogglePosePreview(hg);
+    if(SS.poseEnvelope.shown && SS.posePreview.group != hg) Act::PreviewPaths(hg, true, {});
     SS.GW.Invalidate();
     SS.ScheduleShowTW();
+    return true;
+}
+bool Act::ShowEnvelope(hGroup hg, bool shown) {
+    return EnvelopeShown(hg, shown, -1);
+}
+bool Act::ShowEnvelopePerBody(hGroup hg, bool perBody) {
+    return EnvelopeShown(hg, false, perBody ? 1 : 0);
+}
+void TextWindow::ScreenPoseEnvelope(int link, uint32_t v) {
+    hGroup hg = { v };
+    // With the preview, if it's begun, of what's selected too, as the
+    // preview's own link has it.
+    bool shown = (link == 'b') ? (!SS.poseEnvelope.perBody || SS.poseEnvelope.shown)
+                               : !SS.poseEnvelope.shown;
+    if(shown && SS.posePreview.group != hg) SS.TogglePosePreview(hg);
+    if(link == 'b') {
+        Act::ShowEnvelopePerBody(hg, !SS.poseEnvelope.perBody);
+    } else {
+        Act::ShowEnvelope(hg, !SS.poseEnvelope.shown);
+    }
 }
 // How long the move to a pose takes: typed as seconds, or seconds and how long
 // it speeds up for, or auto, for as little as its limits allow.
@@ -480,25 +535,37 @@ void TextWindow::ScreenPoseChangeSpeed(int link, uint32_t v) {
 }
 // Follow a point's motion in the motion window, showing it there; or stop,
 // and with that, any limits set on it there.
-void TextWindow::ScreenFollowPoint(int link, uint32_t v) {
+bool Act::FollowPoint(hEntity point, bool follow) {
     Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
-    if(!g) return;
+    if(!g) return false;
+    const Group::PointMotion *was = g->PointMotionOf(point);
+    if((was && was->follow) == follow) return true;
+    if(!was) {
+        int free = 0;
+        for(const Group::PointMotion &pm : g->pointMotion) free += pm.point.v ? 0 : 1;
+        if(free == 0) {
+            Error(_("A group can follow, and limit, at most %d points."),
+                  (int)Group::MAX_POINT_MOTIONS);
+            return false;
+        }
+    }
     SS.UndoRemember();
     g = SK.GetGroup(SS.GW.activeGroup);
-    Group::PointMotion *pm = g->AddPointMotion(hEntity{ v });
-    if(!pm) {
-        Error(_("A group can follow, and limit, at most %d points."),
-              (int)Group::MAX_POINT_MOTIONS);
-        return;
-    }
-    bool follow = !pm->follow;
+    Group::PointMotion *pm = g->AddPointMotion(point);
     if(follow) {
         pm->follow = 1;
     } else {
         *pm = {};
     }
     SS.MarkGroupDirty(g->h);
-    if(follow) ScreenShowMotion(link, v);
+    return true;
+}
+void TextWindow::ScreenFollowPoint(int link, uint32_t v) {
+    Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(!g) return;
+    const Group::PointMotion *pm = g->PointMotionOf(hEntity{ v });
+    bool follow = !(pm && pm->follow);
+    if(Act::FollowPoint(hEntity{ v }, follow) && follow) ScreenShowMotion(link, v);
 }
 // The motion window, for how the moves go in time: shown, or if it is, to the
 // front.
@@ -597,25 +664,40 @@ void TextWindow::ScreenTogglePoseLocked(int link, uint32_t v) {
     if(!c) return;
     SS.LockAgainstShaping({ hc }, !c->poseLocked);
 }
-void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
-    Group *g = SK.GetGroup(hGroup{ v });
-    g->poseHideOthers = !g->poseHideOthers;
-    SS.unsaved = true;
+// Which of the dimensions are shown: saved with the group, and so remembered
+// for undo, as the group's other choices are; what's hidden is let go of, as
+// what's selected, or hovered.
+static bool SetGroupShowsOnly(hGroup hg, bool hideUnaliased, bool on) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    int &flag = hideUnaliased ? g->hideUnaliased : g->poseHideOthers;
+    if((flag != 0) == on) return true;
+    SS.UndoRemember();
+    g = SK.GetGroup(hg);
+    (hideUnaliased ? g->hideUnaliased : g->poseHideOthers) = on ? 1 : 0;
     SS.GW.hover.Clear();
     SS.GW.ClearSelection();
     SS.GW.Invalidate();
+    SS.ScheduleShowTW();
+    return true;
+}
+bool Act::SetPoseHideOthers(hGroup hg, bool on) {
+    return SetGroupShowsOnly(hg, /*hideUnaliased=*/false, on);
+}
+bool Act::SetHideUnaliased(hGroup hg, bool on) {
+    return SetGroupShowsOnly(hg, /*hideUnaliased=*/true, on);
+}
+void TextWindow::ScreenPoseHideOthers(int link, uint32_t v) {
+    Group *g = SK.GetGroup(hGroup{ v });
+    Act::SetPoseHideOthers(g->h, !g->poseHideOthers);
 }
 void TextWindow::ScreenHideUnaliased(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
-    g->hideUnaliased = !g->hideUnaliased;
-    SS.unsaved = true;
-    SS.GW.hover.Clear();
-    SS.GW.ClearSelection();
-    SS.GW.Invalidate();
+    Act::SetHideUnaliased(g->h, !g->hideUnaliased);
 }
-void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
-    hGroup hg = { v };
-    Group *g = SK.GetGroup(hg);
+bool Act::SelectMovingDimensions(hGroup hg) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
     int n = g->PoseCount(), all = (1 << n) - 1;
     SS.GW.ClearSelection();
     for(const Constraint &c : SK.constraint) {
@@ -627,6 +709,10 @@ void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
             }
         }
     }
+    return true;
+}
+void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
+    Act::SelectMovingDimensions(hGroup{ v });
 }
 
 // A group's motion sets: s to make one the group's own, n for a new one, c
@@ -717,8 +803,8 @@ void TextWindow::ScreenDriveSet(int link, uint32_t v) {
         case 'm': {
             SS.GW.GroupSelection();
             std::vector<hConstraint> chosen = SS.GW.gs.constraint;
-            bool done = (link == 'n') ? SS.NewDriveSet(hg, chosen)
-                                      : SS.SetDriveSetDimensions(hg, i - 1, chosen);
+            bool done = (link == 'n') ? Act::NewDriveSet(hg, chosen)
+                                      : Act::SetDriveSetDimensions(hg, i - 1, chosen);
             if(done) SS.GW.ClearSelection();
             break;
         }

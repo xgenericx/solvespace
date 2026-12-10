@@ -881,6 +881,10 @@ bool Act::SwitchDriveSet(hGroup hg, int to) {
     return SS.SwitchDriveSet(hg, to);
 }
 
+bool Act::SetDriveSetDimensions(hGroup hg, int i, const std::vector<hConstraint> &dims) {
+    return SS.SetDriveSetDimensions(hg, i, dims);
+}
+
 bool Act::RenameDriveSet(hGroup hg, int i, const std::string &name) {
     return SS.RenameDriveSet(hg, i, name);
 }
