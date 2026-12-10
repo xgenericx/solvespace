@@ -181,8 +181,9 @@ def sandbox_refusal(verb: str, args: Sequence[Any]) -> str | None:
         return ("%s refused: a sandbox is applied as one batch; don't batch in it" % verb)
     cmd = menu_command_of(verb, args)
     if cmd in _PUTS_AWAY:
-        return ("%s refused in a sandbox: %s is left to the user; the SolveSpace they have "
-                "open refuses it, so it couldn't be applied"
+        return ("%s refused in a sandbox: %s would put away the copy, and, applied, the "
+                "sketch the user has open, after which what's recorded wouldn't mean the "
+                "same; do it on the live SolveSpace instead"
                 % (" ".join([verb] + [format_arg(a) for a in args]), cmd))
     # Saved in a sandbox, it's the copy that's saved; applied, it would be
     # the user's sketch, or it saved as, somewhere else, which isn't what the

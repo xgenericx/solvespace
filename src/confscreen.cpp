@@ -6,6 +6,7 @@
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
 #include "actions.h"
+#include "bridge.h"
 #if defined(_OPENMP)
 #include <omp.h>
 #endif
@@ -245,6 +246,11 @@ void TextWindow::ScreenChangeBridge(int link, uint32_t v) {
     }
 }
 
+void TextWindow::ScreenChangeBridgeConfig(int link, uint32_t v) {
+    if(BridgeLeftToUser()) return;
+    ForTool::SetToolsMaySetConfig(!ForTool::ToolsMaySetConfig());
+}
+
 void TextWindow::ScreenChangeBridgePort(int link, uint32_t v) {
     if(BridgeLeftToUser()) return;
     SS.TW.ShowEditControl(3, std::to_string(SS.bridge.port));
@@ -437,6 +443,8 @@ void TextWindow::ShowConfiguration() {
     Printf(false, "  %Fd%f%Ll%s  let tools on this computer see and change%E",
         &ScreenChangeBridge, SS.bridge.enabled ? CHECK_TRUE : CHECK_FALSE);
     Printf(false, "      %Fdwhat's open and selected, as you would%E");
+    Printf(false, "  %Fd%f%Ll%s  and change these settings, as units%E",
+        &ScreenChangeBridgeConfig, ForTool::ToolsMaySetConfig() ? CHECK_TRUE : CHECK_FALSE);
     Printf(false, "%Ba   port %d %Fl%Ll%f[change]%E",
         SS.bridge.port, &ScreenChangeBridgePort);
     if(SS.bridge.enabled) {

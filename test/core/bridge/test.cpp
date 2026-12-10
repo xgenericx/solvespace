@@ -57,9 +57,9 @@ TEST_CASE(what_cant_be_answered_says_why) {
     CHECK_TRUE(Has(SS.bridge.Answer("2 describe zz"), "isn't a handle"));
     CHECK_TRUE(Has(SS.bridge.Answer("3 describe c:99"), "there's no c:99"));
     CHECK_TRUE(Has(SS.bridge.Answer("4 set c:1 \"12"), "a quote isn't closed"));
-    // Those that would wait for the user, and those for a SolveSpace with no
-    // window, which this one isn't.
-    CHECK_TRUE(Has(SS.bridge.Answer("5 command open"), "left to them"));
+    // What's left to the user, and those for a SolveSpace with no window,
+    // which this one isn't.
+    CHECK_TRUE(Has(SS.bridge.Answer("5 command exit"), "left to them"));
     CHECK_TRUE(Has(SS.bridge.Answer("6 save"), "only for a SolveSpace with no window"));
     CHECK_TRUE(Has(SS.bridge.Answer("7 quit"), "only for a SolveSpace with no window"));
 }
@@ -297,7 +297,7 @@ TEST_CASE(a_line_drawn_with_the_tool_and_the_mouse) {
     CHECK_TRUE(Has(SS.bridge.Answer("7 key nonsense"), "there's no key"));
     // Not the keys of what's left to the user.
     CHECK_TRUE(Has(SS.bridge.Answer("8 key ctrl+q"), "the key for exit"));
-    CHECK_TRUE(Has(SS.bridge.Answer("8 key ctrl+o"), "the key for open"));
+    CHECK_FALSE(Has(SS.bridge.Answer("8 key ctrl+o"), "the key for open"));
     CHECK_TRUE(Has(SS.bridge.Answer("8 mouse wiggle 0 0 0"), "mouse move|click"));
 }
 
@@ -392,8 +392,8 @@ TEST_CASE(a_file_asked_for_is_given_as_answered) {
     SS.bridge.Answer("4 answer-next yes");
     CHECK_TRUE(Has(SS.bridge.Answer("5 ping"), "answer-next: not taken: yes"));
     CHECK_TRUE(Has(SS.bridge.Answer("6 answer-next maybe"), "\"ok\": false"));
-    // What would put away what's open is still left to the user.
-    CHECK_TRUE(Has(SS.bridge.Answer("7 command open"), "left to them"));
+    // Open, with no file given, is cancelled, and nothing's put away.
+    CHECK_TRUE(Has(SS.bridge.Answer("7 command open"), "dialog: choose a file"));
     Platform::RemoveFile(saved);
 }
 

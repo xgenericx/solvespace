@@ -68,8 +68,9 @@ solvespace_scrub drags along the motion window's timing plots.
 - File dialogs: Save, Save As, exports, import and link work through solvespace_command \
 given the file as an answer, "file:<full path>" (e.g. solvespace_command name \
 export-surfaces, answers ["file:C:/out/part.step"]; or solvespace_answer_next first). \
-Without a file answer the file dialog is cancelled. Only Exit, New and Open are left to \
-the user. Answers are for the one call they go with (or, from solvespace_answer_next, the \
+Without a file answer the file dialog is cancelled. Only Exit is left to the user; New \
+and Open ask first if what's open isn't saved, and do nothing unless answered "no" (don't \
+save) or "yes" (save first); never during a batch. Answers are for the one call they go with (or, from solvespace_answer_next, the \
 next call on that target), and let go after it: any no dialog took are reported as \
 "answer-next-not-taken: answer-next: not taken: ...".
 - The mouse and keys work over the sketch: solvespace_mouse moves, clicks, double-clicks \
@@ -429,9 +430,10 @@ def _clear_selection(args: dict, ctx: Ctx) -> Any:
       "what's selected: e.g. distance-diameter with two points selected dimensions them. "
       "Save, Save As, the exports, import and link work: give the file in answers "
       "([\"file:<full path>\"]), or the file dialog is cancelled and the command does "
-      "nothing more; a question it asks, as yes or no. Only Exit, New and Open are refused "
-      "on the user's SolveSpace (they'd put away what's open), and so in a sandbox too "
-      "(they couldn't be applied).",
+      "nothing more; a question it asks, as yes or no. Only Exit is refused. New and Open "
+      "ask first if what's open has unsaved changes, and do nothing unless answers say no "
+      "(don't save) or yes (save first); in a sandbox they're refused (applied, they'd put "
+      "away the user's sketch).",
       {"name": {"type": "string"}}, required=("name",), answers=True)
 def _command(args: dict, ctx: Ctx) -> Any:
     return ctx.call(args, "command", _str(args, "name"))

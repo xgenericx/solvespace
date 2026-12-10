@@ -178,6 +178,7 @@ class FakeBridge:
         # The settings, by name, as `config` answers them (`perspective` is
         # the view's too).
         self.config = {k: v for k, (_, v) in SETTINGS.items()}
+        self.tools_may_set_config = True
         self.steps = 0  # bumped by each step remembered, undone or redone
         self.unsaved = False
         self._dragging = False  # the user is dragging something (as a test says)
@@ -526,13 +527,18 @@ class FakeBridge:
         return self._do("state", [])
 
     def _left_to_user(self, what: str, how: str) -> None:
-        """New and Open: refused unless headless, as the real one."""
-        if not self.headless:
-            if how == "key":
-                raise FakeFail("ctrl+%s is the key for %s, which would wait for the user, in "
-                               "a dialog, so it's left to them" % (what[0], what))
-            raise FakeFail("%s would wait for the user, in a dialog, so it's left to them"
-                           % what)
+        """New and Open, as the real one: refused while a batch is open; with
+        unsaved changes, asked first, and nothing done unless answered no or
+        yes."""
+        if self.batching:
+            raise FakeFail("not while a batch is open: New and Open put away what it's "
+                           "changing")
+        if self.unsaved:
+            told = next((a for a in self.tl.pending if a in ("yes", "no", "cancel")), None)
+            if told is not None:
+                self.tl.pending.remove(told)
+            if told not in ("yes", "no"):
+                return
         if what == "new":
             self._push_undo()
             self.sketch = {"dims": {}, "points": {}, "active": "g:1"}
@@ -849,9 +855,9 @@ class FakeBridge:
                 return copy.deepcopy(self.config), []
             if len(args) != 3 or args[0] != "set":
                 raise FakeFail("config, or config set <name> <value>")
-            if not self.headless:
-                raise FakeFail("config set is only for a SolveSpace with no window; the user's "
-                               "settings are theirs")
+            if not self.headless and not self.tools_may_set_config:
+                raise FakeFail("the user's settings are left to them: Configuration, \"and "
+                               "change these settings\", is off")
             if self.batching and self.batch_by != self.tl.serial:
                 raise FakeFail("another tool's batch is open; till it ends, only that tool "
                                "changes anything")
@@ -2600,13 +2606,26 @@ class TestSandboxRefusesAndNotices(BridgeTestCase):
                 self.assertEqual(cm.exception.error, "not back past where the batch began")
             self.assertEqual(c.call("batch-end"), {"folded": 0})
             self.assertEqual(c.call("state")["undo"], 1)
+            # New and Open with unsaved changes, not told what to do: asked,
+            # and nothing put away; refused while a batch is open.
+            dims = c.call("describe", "c:1")
+            for how in (["command", "new"], ["key", "ctrl+o"]):
+                c.call(*how)
+                self.assertEqual(c.call("describe", "c:1"), dims)
+            c.call("batch-begin")
             for how in (["command", "new"], ["key", "ctrl+o"]):
                 with self.assertRaises(sb.BridgeError) as cm:
                     c.call(*how)
-                self.assertIn("left to them", cm.exception.error)
+                self.assertIn("not while a batch is open", cm.exception.error)
+            c.call("batch-end")
+            # The user's settings, set unless they've said not.
+            self.assertEqual(c.call("config", "set", "units", "in")["units"], "in")
+            c.call("config", "set", "units", "mm")
+            live.tools_may_set_config = False
             with self.assertRaises(sb.BridgeError) as cm:
                 c.call("config", "set", "units", "in")
-            self.assertIn("no window", cm.exception.error)
+            self.assertIn("left to them", cm.exception.error)
+            live.tools_may_set_config = True
             self.assertIs(c.call("view")["perspective"], False)
         self.assertEqual(live.config["units"], "mm")
 
@@ -2792,8 +2811,8 @@ class TestSandboxRefusesAndNotices(BridgeTestCase):
                         ["key", "ctrl+n"], ["key", "ctrl+o"], ["key", "ctrl+N"]):
                 with self.assertRaises(sb.SandboxError) as cm:
                     c.call(*how)
-                self.assertIn("left to the user", cm.exception.error)
-                self.assertIn("couldn't be applied", cm.exception.error)
+                self.assertIn("would put away the copy", cm.exception.error)
+                self.assertIn("do it on the live SolveSpace", cm.exception.error)
             for verb in ("batch-begin", "batch-end"):
                 with self.assertRaises(sb.SandboxError) as cm:
                     c.call(verb)

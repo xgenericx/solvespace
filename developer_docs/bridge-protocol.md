@@ -151,7 +151,7 @@ port, on the configuration page, are left to the user.
 | `activate <g:h>` | makes the group the active one |
 | `undo`, `redo` | as Edit → Undo and Redo |
 | `batch-begin`, `batch-end` | what's done between them is undone in one step; between them, `undo` and `redo` go back and forward as far as where the batch began, and no further, however they're asked for (`command undo` and `key ctrl+z` too). A batch is its tool's: only it changes anything, or ends it, till it's ended, as it is when that tool disconnects. One with nothing done in it leaves no step to undo, and what could be redone before it as it was; one undone past where it began, as by the user meanwhile, folds nothing, and leaves what can be redone. `batch-end` is refused while the user's dragging something, which it would fold in half done, and while a line or curve is being drawn, whose step Esc undoes, or a spline, whose step it would fold in half drawn; a batch whose tool has gone, or ended as the bridge stops, is ended once the drag, or the drawing, is |
-| `config set <name> <value>` | headless only, the user's settings being theirs: sets one of `config`'s, as the configuration screen would, and answers them all. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
+| `config set <name> <value>` | sets one of `config`'s, as the configuration screen would, and answers them all; in the user's SolveSpace, only while Configuration's "and change these settings", under the bridge, is ticked (as it is unless they untick it), which only they can change. On and off as `on`, `off`, `true`, `false`, `1` or `0`; numbers as plain text; `units` by name |
 | `snapshot <path> [overwrite]` | `{"path", "hash"}`: the sketch saved as a copy there; never over the sketch's own file, nor what it links or shows, nor what those link or show, however it's named (another case, a short name, a link to it, a hard link, another drive's name for it); nor over anything else that's there already, unless `overwrite` is given; and on Windows not to a path with a `:` past the drive, as a stream, nor a name that ends in a dot or a space. What's open, and whether it's saved, are left as they were |
 | `save` | headless only: saved over the file it loaded |
 | `quit` | headless only: stops it |
@@ -211,8 +211,10 @@ nothing. `answer-next file C:\out\part.step` then
 `command save-as` answers a question and then the file dialog. An answer no
 dialog takes is said in `messages`, as `answer-next: not taken: yes`. Without a
 file answer, a file dialog is cancelled, as before, and the command does
-nothing more. Only Exit, and New and Open (which would put away what the user
-has open) are left to the user; headless, New and Open are done too.
+nothing more. Only Exit is left to the user. New and Open ask first, as they
+do the user, if what's open has changes that aren't saved: cancelled, so that
+nothing's put away, unless `answer-next` said `yes` (save it first) or `no`
+(don't); and they're refused while a batch is open.
 
 ### The mouse and the keys, over the sketch
 

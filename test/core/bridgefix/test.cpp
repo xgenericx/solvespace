@@ -2,6 +2,7 @@
 #include <chrono>
 #include <thread>
 #include "solvespace.h"
+#include "bridge.h"
 
 #include "harness.h"
 #if defined(WIN32)
@@ -759,7 +760,11 @@ TEST_CASE(config_seen_and_set_headless) {
                              "\"digits-mm\": " }) {
         CHECK_TRUE(Has(config, name));
     }
-    CHECK_TRUE(Has(SS.bridge.Answer("2 config set units in"), "only for a SolveSpace with no window"));
+    // Live, only if the user lets tools change their settings.
+    bool may = ForTool::ToolsMaySetConfig();
+    ForTool::SetToolsMaySetConfig(false);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 config set units in"), "left to them"));
+    ForTool::SetToolsMaySetConfig(may);
     bool headless = SS.bridge.headless;
     bool edit = SS.immediatelyEditDimension, autoLines = SS.automaticLineConstraints;
     double grid = SS.gridSpacing;
@@ -1009,4 +1014,67 @@ TEST_CASE(a_batch_not_ended_while_a_spline_is_drawn) {
     SS.UndoUndo();
     CHECK_EQ_EPS(Apart(), 10);
     CHECK_TRUE(SK.request.n == requests);
+}
+
+TEST_CASE(new_and_open_ask_first_as_for_the_user) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    Platform::Path other = helper->GetAssetPath(__FILE__, "opened.slvs", "out");
+    CHECK_TRUE(SS.SaveToFile(other));
+    std::string quoted;
+    for(char ch : other.raw) {
+        if(ch == '"' || ch == 0x5c) quoted += (char)0x5c;
+        quoted += ch;
+    }
+    SS.bridge.Answer("1 set c:1 20");
+    CHECK_TRUE(SS.unsaved);
+    // Not saved, and not told what to do: asked, cancelled, nothing put away.
+    std::string answer = SS.bridge.Answer("2 command new");
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(Has(answer, "-> cancel"));
+    CHECK_EQ_EPS(Apart(), 20);
+    // Nor while a batch is open, whatever's answered.
+    SS.bridge.Answer("3 batch-begin");
+    SS.bridge.Answer("4 answer-next no");
+    CHECK_TRUE(Has(SS.bridge.Answer("5 command new"), "not while a batch is open"));
+    CHECK_TRUE(Has(SS.bridge.Answer("6 key ctrl+o"), "not while a batch is open"));
+    SS.bridge.Answer("7 batch-end");
+    CHECK_EQ_EPS(Apart(), 20);
+    // Told not to save it: a new sketch.
+    SS.bridge.Answer("8 answer-next no");
+    CHECK_TRUE(Has(SS.bridge.Answer("9 command new"), "\"ok\": true"));
+    CHECK_TRUE(SK.constraint.n == 0);
+    // And, saved as it is, a file opened, as given.
+    SS.bridge.Answer("10 answer-next file \"" + quoted + "\"");
+    CHECK_TRUE(Has(SS.bridge.Answer("11 command open"), "\"ok\": true"));
+    CHECK_TRUE(SK.constraint.n == 1);
+    CHECK_EQ_EPS(Apart(), 10);
+    // Quitting is still the user's.
+    CHECK_TRUE(Has(SS.bridge.Answer("12 command exit"), "left to them"));
+    Platform::RemoveFile(other);
+}
+
+TEST_CASE(the_users_settings_set_unless_they_say_not) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    bool was = ForTool::ToolsMaySetConfig();
+    int digits = SS.afterDecimalMm;
+    ForTool::SetToolsMaySetConfig(true);
+    CHECK_TRUE(Has(SS.bridge.Answer("1 config set digits-mm 3"), "\"digits-mm\": 3"));
+    CHECK_TRUE(SS.afterDecimalMm == 3);
+    ForTool::SetToolsMaySetConfig(false);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 config set digits-mm 2"), "left to them"));
+    CHECK_TRUE(SS.afterDecimalMm == 3);
+    // And the choice itself is the user's: a tool's click on it does nothing.
+    SS.bridge.Answer("3 command configuration");
+    std::string answer = SS.bridge.Answer("4 textwindow");
+    size_t at = answer.find("change-bridge-config");
+    CHECK_TRUE(at != std::string::npos);
+    std::string id = answer.substr(at, answer.find('"', at) - at);
+    CHECK_TRUE(Has(SS.bridge.Answer("5 click property id:" + id), "left to the user"));
+    CHECK_FALSE(ForTool::ToolsMaySetConfig());
+    SS.afterDecimalMm = digits;
+    ForTool::SetToolsMaySetConfig(was);
 }

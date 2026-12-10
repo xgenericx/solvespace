@@ -89,6 +89,7 @@ bool VerbCommand(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     if(found == Command::UNDO && !MayUndo(why)) return false;
+    if(PutAwayRefused(found, why)) return false;
     SS.GW.ActivateCommand(found);
     SS.Refresh();
     // And if it's made a dimension, its value's box may be open, on the

@@ -285,6 +285,9 @@ bool VerbKey(const Args &args, std::string *result, std::string *why) {
         return false;
     }
     if(SS.GW.AcceleratorForCommand(Command::UNDO).Equals(event) && !MayUndo(why)) return false;
+    for(Command id : { Command::NEW, Command::OPEN }) {
+        if(SS.GW.AcceleratorForCommand(id).Equals(event) && PutAwayRefused(id, why)) return false;
+    }
     SS.GW.KeyboardEvent(event);
     SS.Refresh();
     *result = MouseResult(NULL);
