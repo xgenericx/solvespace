@@ -126,6 +126,15 @@ Constraint *OverlapRuleArg(const std::string &arg, std::string *why) {
         *why = arg + " isn't an overlap rule";
         return NULL;
     }
+    // Nor the one an obstacle keeps by itself, which isn't drawn, so has no
+    // page with these links: what it is, and that it's a prod, are the
+    // obstacle's, made again as the sketch is.
+    if(c && c->IsObstacleRule()) {
+        *why = arg + " is an obstacle's own rule, kept as its obstacle is: set the obstacle's "
+               "with set-obstacle-kind and set-obstacle-clearance instead, or push the poses "
+               "clear of it with push-to-goals";
+        return NULL;
+    }
     return c;
 }
 

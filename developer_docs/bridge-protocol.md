@@ -426,8 +426,9 @@ listed, of those found last by `command find-branch-flips-of-selected` while
 they're still of the sketch as it is; none are, once a sketch is opened or
 made new. What takes the selection for the user
 takes handles for a tool: `copy-pose-to-ticked g:2 e:<point> [e:<line>]`,
-`set-drive-set-dimensions g:2 <set> c:...`. What isn't saved answers what it
-changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
+`set-drive-set-dimensions g:2 <set> c:...`. The overlap rules' actions
+refuse the rule an obstacle keeps by itself, which isn't drawn, and is its
+obstacle's. What isn't saved answers what it changed, not the sketch: `{"kind": "ticked", "group", "poses"}`, `{"kind":
 "play", "playing", "group", "loop"}`, `{"kind": "envelope", "group", "shown",
 "perBody", "preview"}`, and `{"kind": "branch-flips", "found", "everyPose",
 "group", "flips", "arrangement", "flipped"}`, `arrangement` counting from 1 as
