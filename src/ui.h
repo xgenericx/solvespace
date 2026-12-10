@@ -750,6 +750,7 @@ public:
     static void ScreenChangeStreamPort(int link, uint32_t v);
     static void ScreenChangeBridge(int link, uint32_t v);
     static void ScreenChangeBridgePort(int link, uint32_t v);
+    static void ScreenChangeBridgeConfig(int link, uint32_t v);
     static void ScreenChangeStyleName(int link, uint32_t v);
     static void ScreenChangeStyleMetric(int link, uint32_t v);
     static void ScreenChangeStyleTextAngle(int link, uint32_t v);

@@ -61,6 +61,7 @@ bool ParseHandle(const std::string &s, char *kind, uint32_t *v);
 const char *SolveName(SolveResult how);
 std::string CommandName(const char *label);
 bool CommandRefused(Command id);
+bool PutAwayRefused(Command id, std::string *why);
 std::string Item(Entity *e);
 std::string Item(Constraint *c);
 std::string Item(Request *r);
@@ -96,6 +97,10 @@ bool MayWrite(const Platform::Path &path, bool overwrite, std::string *why,
 extern std::vector<Platform::Path> protectedFiles;
 // What the sketch links or shows, as it is now, added to them.
 void ProtectWhatItLinks();
+// Whether a tool may change the user's own settings, as units, which they
+// choose in Configuration; on, unless they've turned it off.
+bool ToolsMaySetConfig();
+void SetToolsMaySetConfig(bool may);
 // change
 // Whether an undo may be done now, however it's asked for; why not, if not.
 bool MayUndo(std::string *why);

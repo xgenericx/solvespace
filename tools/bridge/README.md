@@ -253,8 +253,11 @@ made absolute here, before it's sent. Exporting a STEP file, and Save As:
     python slvs_ctl.py --answer file:out\part.step command export-surfaces   # to <here>\out\part.step
     python slvs_ctl.py --answer yes --answer file:C:\x.slvs command save-as  # a question, then the file
 
-Import and link work the same way; only Exit, New and Open are left to the
-user. Answers nothing took are said among the messages, as
+Import and link work the same way; only Exit is left to the user. New and
+Open ask first if what's open has unsaved changes, and do nothing unless
+answered `no` (don't save) or `yes` (save first); in a sandbox they're refused.
+`config set` works on the user's SolveSpace too, unless they untick
+Configuration's "and change these settings". Answers nothing took are said among the messages, as
 `answer-next: not taken: ...` (code `answer-next-not-taken`). In MCP, the
 tools that may raise dialogs take `answers: ["yes", "file:C:/out/part.step"]`
 (see below). In a sandbox the file is written when the command's done there,

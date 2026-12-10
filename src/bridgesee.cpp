@@ -579,6 +579,23 @@ std::string Config() {
 
 }
 
+// Whether a tool may change the user's settings, as units: kept with them,
+// and on unless they've turned it off.
+static int toolsMaySetConfig = -1;
+
+bool ToolsMaySetConfig() {
+    if(toolsMaySetConfig < 0) {
+        toolsMaySetConfig = Platform::GetSettings()->ThawBool("BridgeConfig", true) ? 1 : 0;
+    }
+    return toolsMaySetConfig == 1;
+}
+
+void SetToolsMaySetConfig(bool may) {
+    toolsMaySetConfig = may ? 1 : 0;
+    Platform::GetSettings()->FreezeBool("BridgeConfig", may);
+    SS.ScheduleShowTW();
+}
+
 bool VerbConfig(const Args &args, std::string *result, std::string *why) {
     if(args.empty()) {
         *result = Config();
@@ -588,10 +605,10 @@ bool VerbConfig(const Args &args, std::string *result, std::string *why) {
         *why = "config, or config set <name> <value>";
         return false;
     }
-    // The user's settings are theirs.
-    if(!SS.bridge.headless) {
-        *why = "config set is only for a SolveSpace with no window; the user's settings "
-               "are theirs";
+    // The user's settings are theirs, unless they've let tools change them.
+    if(!SS.bridge.headless && !ToolsMaySetConfig()) {
+        *why = "the user's settings are left to them: Configuration, \"and change these "
+               "settings\", is off";
         return false;
     }
     if(SS.bridge.batching && SS.bridge.batchBy != SS.bridge.Asking()) {

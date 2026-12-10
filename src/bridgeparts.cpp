@@ -239,12 +239,9 @@ std::string CommandName(const char *label) {
 // Those left to the user: quitting, and putting away what's open.
 bool CommandRefused(Command id) {
     switch(id) {
-        // What would put away what the user has open, whatever's asked: left
-        // to them, but in a SolveSpace with no window.
-        case Command::NEW:
-        case Command::OPEN:
-        case Command::OPEN_RECENT:
-            return !SS.bridge.headless;
+        // Quitting is left to the user. New and Open ask first, as for the
+        // user, if what's open isn't saved: cancelled, unless answer-next
+        // says yes (save it first) or no (don't).
         case Command::EXIT:
             return true;
         // Those that ask for a file are given one, if answer-next has said
@@ -252,6 +249,14 @@ bool CommandRefused(Command id) {
         default:
             return false;
     }
+}
+
+// New and Open, not while a batch is open: they'd put away what it changes.
+bool PutAwayRefused(Command id, std::string *why) {
+    if(id != Command::NEW && id != Command::OPEN && id != Command::OPEN_RECENT) return false;
+    if(!SS.bridge.batching) return false;
+    *why = "not while a batch is open: New and Open put away what it's changing";
+    return true;
 }
 
 //-----------------------------------------------------------------------------
