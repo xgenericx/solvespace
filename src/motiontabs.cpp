@@ -1000,6 +1000,14 @@ bool Act::SetSweepGapOther(hGroup other) {
     return true;
 }
 
+hGroup Act::SweepGapOtherAsShown() {
+    std::vector<hGroup> others = OtherSweepGroups(SS.GW.activeGroup);
+    if(others.empty()) return {};
+    auto &gap = SS.sweepGap;
+    if(std::find(others.begin(), others.end(), gap.other) == others.end()) gap.other = others[0];
+    return gap.other;
+}
+
 // Against the other group, as the window shows it: the first of them, until
 // another's chosen.
 static bool SweepGapOtherShown(hGroup *other) {

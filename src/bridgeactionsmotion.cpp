@@ -864,7 +864,9 @@ bool SweepGapEverySet(const Args &args, std::string *result, std::string *why) {
     if(!OnOff(args[0], &on, why)) return false;
     Group *g = ActiveMovesShown("the clearance between sweeps", why);
     if(!g) return false;
-    Group *o = SK.group.FindByIdNoOops(SS.sweepGap.other);
+    // Against the other group the window shows, which is the first, if none's
+    // been chosen, or the one chosen isn't one it may be now.
+    Group *o = SK.group.FindByIdNoOops(Act::SweepGapOtherAsShown());
     if(g->MotionSetCount() < 2 && !(o && o->h != g->h && o->MotionSetCount() > 1)) {
         *why = "neither group has more than the one motion set, to measure every one of";
         return false;

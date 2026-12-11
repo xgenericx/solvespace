@@ -730,11 +730,12 @@ void TextWindow::ScreenChangeStyleYesNo(int link, uint32_t v) {
     }
 }
 
-bool Act::SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units) {
+bool Act::SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units, double scale) {
     SS.UndoRemember();
     Style *s = Style::Get(hs);
-    // Kept the size it's drawn at, at the view's zoom.
-    double by = (units == Style::UnitsAs::PIXELS) ? SS.GW.scale : 1 / SS.GW.scale;
+    // Kept the size it's drawn at, at the view's zoom, or that given.
+    if(!(scale > 0)) scale = SS.GW.scale;
+    double by = (units == Style::UnitsAs::PIXELS) ? scale : 1 / scale;
     if(textHeight) {
         if(s->textHeightAs != units) {
             s->textHeightAs = units;

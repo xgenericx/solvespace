@@ -173,9 +173,9 @@ bool SetStyleStipple(hStyle hs, StipplePattern pattern);
 enum class StyleOption { EXPORTABLE, VISIBLE, FILLED };
 bool SetStyleOption(hStyle hs, StyleOption option, bool on);
 // Its line width, and stipple period, or its text height, in mm or in
-// pixels, kept the size it's drawn at the view's zoom; and where its text is
-// put from, across, or up.
-bool SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units);
+// pixels, kept the size it's drawn at the view's zoom, or at the zoom given,
+// in pixels to the mm; and where its text is put from, across, or up.
+bool SetStyleUnits(hStyle hs, bool textHeight, Style::UnitsAs units, double scale = 0);
 enum class TextAlign { LEFT, CENTER, RIGHT, BOTTOM, MIDDLE, TOP };
 bool SetStyleTextOrigin(hStyle hs, TextAlign align);
 // A new custom style, named so, or new-custom-style if that's empty; made
@@ -263,6 +263,9 @@ bool SetSweepEverySet(bool on);
 // The clearance between this group's sweep and another's: which other
 // group; found; the gap under the mouse; cleared; of every motion set.
 bool SetSweepGapOther(hGroup other);
+// The other group as the window shows it, the one chosen if it still may be,
+// else the first; chosen so, as the window does; or none, if there's none.
+hGroup SweepGapOtherAsShown();
 bool FindSweepGap();
 bool SetSweepGapUnderMouse(bool on);
 bool ClearSweepGap();
