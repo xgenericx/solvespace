@@ -53,6 +53,9 @@ void TextWindow::ScreenSelectGroup(int link, uint32_t v) {
 }
 void TextWindow::ScreenToggleGroupShown(int link, uint32_t v) {
     hGroup hg = { v };
+    // Saved with the sketch, so remembered to undo, as showing them all is,
+    // and as a tool's set-group-option visible is.
+    SS.UndoRemember();
     Group *g = SK.GetGroup(hg);
     g->visible = !(g->visible);
     // If a group was just shown, then it might not have been generated

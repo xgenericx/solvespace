@@ -423,7 +423,8 @@ given no handles, is of what's selected; it's refused if any of it is derived
 from another, which can't be given a style, rather than given to the rest.
 `factory-default-styles` makes the background black, which is the user's
 setting, so unless it's black already, it's refused, as `config set` is,
-while "and change these settings" is off.
+while "and change these settings" is off. Undone, the background is put back as
+it was, and redone, black again; no other step's undo changes it.
 
 Of the poses' actions, a pin is named by its pose and what it holds
 (`unpin-pose g:2 A e:60002`), and a branch flip by its number from 1, as

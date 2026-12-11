@@ -209,7 +209,7 @@ bool Act::AssignStyle(hStyle hs) {
     }
 
     // Nothing given it, nothing to undo.
-    if(given == 0) SS.UndoForget();
+    if(given == 0) SS.UndoUnremember();
     if(showError) {
         Error(_("Can't assign style to an entity that's derived from another "
                 "entity; try assigning a style to this entity's parent."));
@@ -513,9 +513,11 @@ void TextWindow::ScreenLoadFactoryDefaultStyles(int link, uint32_t v) {
 }
 
 bool Act::LoadFactoryDefaultStyles() {
-    // Remembered for undo, as the styles are; but not the background, which
-    // is a setting, not the sketch's.
+    // Remembered for undo, as the styles are; and the background, which is a
+    // setting, not the sketch's, with this step, to be put back as it's
+    // undone.
     SS.UndoRemember();
+    SS.UndoRememberBackground();
     Style::LoadFactoryDefaults();
     SS.GW.persistentDirty = true;
     SS.GW.previewDirty = true;

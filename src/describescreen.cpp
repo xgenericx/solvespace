@@ -205,7 +205,7 @@ bool Act::SetOverlapSide(hConstraint hc, bool second, OverlapSide side) {
        !SS.OverlapSideIsRegion(*c, true)) {
         curveOnly = curveWas;
         wholeBody = bodyWas;
-        SS.UndoForget();
+        SS.UndoUnremember();
         Error(_("For the first to be inside the second, or not, the second must be closed, "
                 "to fill."));
         return false;

@@ -22,6 +22,8 @@ void SolveSpaceUI::ClearExisting() {
     UndoClearStack(&redo);
     UndoClearStack(&undo);
     UndoClearStack(&redoAside);
+    UndoClearStack(&redoRemembered);
+    lastRemembered = {};
     undoSteps = 0;
 
     for(hGroup hg : SK.groupOrder) {
