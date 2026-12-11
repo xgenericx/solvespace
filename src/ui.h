@@ -9,6 +9,7 @@
 #define SOLVESPACE_UI_H
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <set>
 #include <string>
@@ -256,6 +257,33 @@ enum class Command : uint32_t {
 
 class Button;
 
+// What's drawn, as a number, to tell whether it's changed: of 64-bit words,
+// each mixed in at once, not byte by byte.
+struct ShownPrinter {
+    uint64_t h = 1469598103934665603ull;
+
+    void Word(uint64_t w) {
+        h = (h ^ w) * 1099511628211ull;
+        h ^= h >> 32;
+    }
+    void Number(double d) {
+        uint64_t w;
+        memcpy(&w, &d, sizeof(w));
+        Word(w);
+    }
+    void Bytes(const void *p, size_t n) {
+        const unsigned char *c = (const unsigned char *)p;
+        for(; n >= sizeof(uint64_t); c += sizeof(uint64_t), n -= sizeof(uint64_t)) {
+            uint64_t w;
+            memcpy(&w, c, sizeof(w));
+            Word(w);
+        }
+        uint64_t w = 0;
+        memcpy(&w, c, n);
+        Word(w ^ ((uint64_t)n << 56));
+    }
+};
+
 // A window of rows of text, in colours, with links in it, and an edit control
 // to type into, scrolled up and down: the property browser, and the motion
 // window.
@@ -316,8 +344,12 @@ public:
     void MakeColorTable(const Color *in, float *out);
     void Printf(bool half, const char *fmt, ...);
     void ClearScreen();
-    void Resize();
+    // Fitted to the window again, and, unless it's said not to be, drawn.
+    void Resize(bool redraw = true);
     void ScrollbarEvent(double newPos);
+    // Into a print: the rows of text, where each is, and where it's scrolled;
+    // all of them, or only those drawn, as scrolled.
+    void PrintRows(ShownPrinter *p, bool onlyDrawn = false) const;
     std::string PadToColumns(const std::string &str, int cols);
 
     // Painting: the canvas, set up for the window; the text on it; and then
@@ -367,6 +399,10 @@ public:
     void DrawOrHitTestIcons(UiCanvas *canvas, DrawOrHitHow how,
                             double mx, double my);
     Button *hoveredButton;
+    // All that Paint draws, as a number, to tell whether showing it again has
+    // changed it since it was last drawn; when it hasn't, it isn't drawn again.
+    uint64_t ShownPrint();
+    uint64_t shownPrint;
 
     // A dimension's spinner held down, which steps it again and again, until
     // it's let go, or the mouse leaves it; and the wheel over a spinner,

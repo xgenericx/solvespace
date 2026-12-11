@@ -42,6 +42,7 @@ set(testsuite_SOURCES
     core/newer/test.cpp
     core/path/test.cpp
     core/prune/test.cpp
+    core/render/test.cpp
     core/save/test.cpp
     core/stream/test.cpp
     core/undo/test.cpp

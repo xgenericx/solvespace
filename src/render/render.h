@@ -12,6 +12,8 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "dsc.h"
@@ -130,6 +132,8 @@ public:
 
         void Clear() { *this = {}; }
         bool Equals(const Stroke &other) const;
+        // The same for any two that are Equal.
+        uint64_t Print() const;
 
         double WidthMm(const Camera &camera) const;
         double WidthPx(const Camera &camera) const;
@@ -153,10 +157,15 @@ public:
 
         void Clear() { *this = {}; }
         bool Equals(const Fill &other) const;
+        // The same for any two that are Equal.
+        uint64_t Print() const;
     };
 
     IdList<Stroke, hStroke> strokes = {};
     IdList<Fill,   hFill>   fills   = {};
+    // Each of those, by a print of what it is, so as to be found again without
+    // going through all of them: as for each character of text drawn.
+    std::unordered_multimap<uint64_t, uint32_t> strokesByPrint, fillsByPrint;
     BitmapFont bitmapFont = {};
 
     virtual void Clear();

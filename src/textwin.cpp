@@ -16,6 +16,8 @@ public:
     virtual void Draw(UiCanvas *uiCanvas, int x, int y, bool asHovered) = 0;
     virtual int AdvanceWidth() = 0;
     virtual void Click() = 0;
+    // What it shows, which is drawn as it changes.
+    virtual unsigned State() { return 0; }
 };
 
 class SpacerButton : public Button {
@@ -82,6 +84,8 @@ public:
     int AdvanceWidth() override { return 32; }
 
     void Click() override { SS.GW.ToggleBool(variable); }
+
+    unsigned State() override { return *variable; }
 };
 
 class FacesButton : public ShowHideButton {
@@ -156,6 +160,8 @@ public:
         SS.GW.Invalidate();
         SS.ScheduleShowTW();
     }
+
+    unsigned State() override { return *variable; }
 };
 
 static SpacerButton   spacerButton;
@@ -710,13 +716,22 @@ void TextWindow::Show() {
         }
     }
 
-    if(window) Resize();
+    // Drawn again only if that's changed what's shown: as at each step of a
+    // drag, of a sketch whose group list, or whatever's shown, it doesn't.
+    if(window) {
+        Resize(/*redraw=*/false);
+        uint64_t print = ShownPrint();
+        if(print != shownPrint) {
+            shownPrint = print;
+            window->Invalidate();
+        }
+    }
 
     // Whatever changed what's shown here may change the motion, too.
     SS.ScheduleShowMW();
 }
 
-void TextGridWindow::Resize()
+void TextGridWindow::Resize(bool redraw)
 {
     double width, height;
     window->GetContentSize(&width, &height);
@@ -730,7 +745,64 @@ void TextGridWindow::Resize()
     window->ConfigureScrollbar(0, top[rows - 1] + 1, halfRows);
     window->SetScrollbarPosition(scrollPos);
     window->SetScrollbarVisible(top[rows - 1] + 1 > halfRows);
-    window->Invalidate();
+    if(redraw) window->Invalidate();
+}
+
+void TextGridWindow::PrintRows(ShownPrinter *p, bool onlyDrawn) const {
+    p->Word((uint64_t)rows);
+    p->Word((uint64_t)halfRows);
+    p->Word((uint64_t)scrollPos);
+    for(int r = 0; r < rows; r++) {
+        // As PaintText goes through them.
+        if(onlyDrawn && top[r] < (scrollPos-1)) continue;
+        if(onlyDrawn && top[r] > scrollPos+halfRows) break;
+        p->Word((uint64_t)r);
+        p->Word((uint64_t)top[r]);
+        p->Bytes(text[r], sizeof(text[r]));
+        for(int c = 0; c < MAX_COLS; c++) {
+            const auto &m = meta[r][c];
+            p->Word((uint64_t)(uint8_t)m.fg << 40 | (uint64_t)(uint8_t)m.bg << 32 |
+                    m.bgRgb.ToPackedInt());
+            p->Word((uint64_t)(uint32_t)m.link << 32 | m.data);
+            p->Word((uint64_t)(uintptr_t)m.f);
+            p->Word((uint64_t)(uintptr_t)m.h);
+        }
+    }
+}
+
+uint64_t TextWindow::ShownPrint() {
+    ShownPrinter p;
+    PrintRows(&p, /*onlyDrawn=*/true);
+    // How wide it is, and the link the mouse is over.
+    double width = 0, height = 0;
+    if(window) window->GetContentSize(&width, &height);
+    p.Number(width);
+    p.Number(height);
+    p.Word((uint64_t)hoveredRow);
+    p.Word((uint64_t)hoveredCol);
+    // The line by the active group's radio button, as Paint finds whether
+    // it's drawn.
+    SS.GW.GroupSelection();
+    const auto &gs = SS.GW.gs;
+    p.Word(!SS.GW.pending.description && gs.n == 0 && gs.constraints == 0 &&
+           shown.screen == Screen::LIST_OF_GROUPS);
+    // The icons, each as it shows, and which the mouse is over.
+    for(Button *button : buttons) p.Word(button->State());
+    p.Word((uint64_t)(uintptr_t)hoveredButton);
+    // And the colour picker, and where it's opened.
+    const auto &cp = editControl.colorPicker;
+    p.Word(cp.show);
+    if(cp.show) {
+        p.Word((uint64_t)editControl.col);
+        p.Word((uint64_t)editControl.halfRow);
+        p.Word(cp.rgb.ToPackedInt());
+        p.Number(cp.h);
+        p.Number(cp.s);
+        p.Number(cp.v);
+        p.Word(cp.picker1dActive);
+        p.Word(cp.picker2dActive);
+    }
+    return p.h;
 }
 
 void TextWindow::DrawOrHitTestIcons(UiCanvas *uiCanvas, TextWindow::DrawOrHitHow how,

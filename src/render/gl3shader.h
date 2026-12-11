@@ -73,6 +73,10 @@ public:
 class Shader {
 public:
     GLuint program = 0;
+    // Where each uniform is, as asked for by name, found once.
+    std::vector<std::pair<std::string, GLint>> uniforms;
+
+    GLint UniformLocation(const char *name);
 
     void Init(const std::string &vertexRes,
               const std::string &fragmentRes,
