@@ -170,20 +170,16 @@ void SurfaceRenderer::DrawFaces(const SMesh &m, const std::vector<uint32_t> &fac
     Vector zOffset = {};
     zOffset.z += camera.scale * fill->zIndex;
 
-    size_t facesSize = faces.size();
+    std::unordered_set<uint32_t> ofFaces(faces.begin(), faces.end());
     for(STriangle tr : m.l) {
-        uint32_t face = tr.meta.face;
-        for(size_t j = 0; j < facesSize; j++) {
-            if(faces[j] != face) continue;
-            if(!fill->color.IsEmpty()) {
-                tr.meta.color = fill->color;
-            }
-            mesh.AddTriangle(tr.meta,
-                ProjectPoint3RH(camera, tr.a).Plus(zOffset),
-                ProjectPoint3RH(camera, tr.b).Plus(zOffset),
-                ProjectPoint3RH(camera, tr.c).Plus(zOffset));
-            break;
+        if(!ofFaces.count(tr.meta.face)) continue;
+        if(!fill->color.IsEmpty()) {
+            tr.meta.color = fill->color;
         }
+        mesh.AddTriangle(tr.meta,
+            ProjectPoint3RH(camera, tr.a).Plus(zOffset),
+            ProjectPoint3RH(camera, tr.b).Plus(zOffset),
+            ProjectPoint3RH(camera, tr.c).Plus(zOffset));
     }
 }
 

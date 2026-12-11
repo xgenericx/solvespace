@@ -136,6 +136,7 @@ void Shader::Init(const std::string &vertexRes, const std::string &fragmentRes,
     GLuint frag = CompileShader(fragmentRes, GL_FRAGMENT_SHADER);
 
     program = glCreateProgram();
+    uniforms.clear();
     ssassert(program != 0, "glCreateProgram failed");
 
     glAttachShader(program, vert);
@@ -160,43 +161,53 @@ void Shader::Init(const std::string &vertexRes, const std::string &fragmentRes,
 
 void Shader::Clear() {
     glDeleteProgram(program);
+    uniforms.clear();
+}
+
+GLint Shader::UniformLocation(const char *name) {
+    for(const auto &u : uniforms) {
+        if(u.first == name) return u.second;
+    }
+    GLint location = glGetUniformLocation(program, name);
+    uniforms.emplace_back(name, location);
+    return location;
 }
 
 void Shader::SetUniformMatrix(const char *name, const double *md) {
     Enable();
     float mf[16];
     for(int i = 0; i < 16; i++) mf[i] = (float)md[i];
-    glUniformMatrix4fv(glGetUniformLocation(program, name), 1, false, mf);
+    glUniformMatrix4fv(UniformLocation(name), 1, false, mf);
 }
 
 void Shader::SetUniformVector(const char *name, const Vector &v) {
     Enable();
-    glUniform3f(glGetUniformLocation(program, name), (float)v.x, (float)v.y, (float)v.z);
+    glUniform3f(UniformLocation(name), (float)v.x, (float)v.y, (float)v.z);
 }
 
 void Shader::SetUniformVector(const char *name, const Vector4f &v) {
     Enable();
-    glUniform4f(glGetUniformLocation(program, name), v.x, v.y, v.z, v.w);
+    glUniform4f(UniformLocation(name), v.x, v.y, v.z, v.w);
 }
 
 void Shader::SetUniformColor(const char *name, RgbaColor c) {
     Enable();
-    glUniform4f(glGetUniformLocation(program, name), c.redF(), c.greenF(), c.blueF(), c.alphaF());
+    glUniform4f(UniformLocation(name), c.redF(), c.greenF(), c.blueF(), c.alphaF());
 }
 
 void Shader::SetUniformFloat(const char *name, float v) {
     Enable();
-    glUniform1f(glGetUniformLocation(program, name), v);
+    glUniform1f(UniformLocation(name), v);
 }
 
 void Shader::SetUniformInt(const char *name, GLint v) {
     Enable();
-    glUniform1i(glGetUniformLocation(program, name), v);
+    glUniform1i(UniformLocation(name), v);
 }
 
 void Shader::SetUniformTextureUnit(const char *name, GLint index) {
     Enable();
-    glUniform1i(glGetUniformLocation(program, name), index);
+    glUniform1i(UniformLocation(name), index);
 }
 
 void Shader::Enable() const {

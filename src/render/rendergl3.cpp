@@ -528,12 +528,17 @@ void OpenGl3Renderer::DrawFaces(const SMesh &m, const std::vector<uint32_t> &fac
 
     Fill *fill = SelectFill(hcf);
 
+    // Each face's triangles, found in one pass through the mesh, not one for
+    // each face; and added in the same order as before, face by face.
+    std::unordered_map<uint32_t, std::vector<const STriangle *>> ofFace;
+    for(uint32_t f : faces) ofFace.emplace(f, std::vector<const STriangle *>());
+    for(const STriangle &t : m.l) {
+        auto it = ofFace.find(t.meta.face);
+        if(it != ofFace.end()) it->second.push_back(&t);
+    }
     SMesh facesMesh = {};
     for(uint32_t f : faces) {
-        for(const STriangle &t : m.l) {
-            if(f != t.meta.face) continue;
-            facesMesh.l.Add(&t);
-        }
+        for(const STriangle *t : ofFace[f]) facesMesh.l.Add(t);
     }
 
     meshRenderer.UseFilled(*fill);

@@ -138,6 +138,36 @@ bool Canvas::Stroke::Equals(const Stroke &other) const {
             stippleScale == other.stippleScale);
 }
 
+// Of words, each mixed in at once; and of a number, as what it is, so that
+// nought is nought, whichever its sign, as Equals has it.
+namespace {
+struct Printer {
+    uint64_t h = 1469598103934665603ull;
+    void Word(uint64_t w) {
+        h = (h ^ w) * 1099511628211ull;
+        h ^= h >> 32;
+    }
+    void Number(double d) {
+        if(d == 0) d = 0;
+        uint64_t w;
+        memcpy(&w, &d, sizeof(w));
+        Word(w);
+    }
+};
+}
+
+uint64_t Canvas::Stroke::Print() const {
+    Printer p;
+    p.Word((uint64_t)layer);
+    p.Word((uint64_t)(int64_t)zIndex);
+    p.Word(color.ToPackedInt());
+    p.Number(width);
+    p.Word((uint64_t)unit);
+    p.Word((uint64_t)stipplePattern);
+    p.Number(stippleScale);
+    return p.h;
+}
+
 double Canvas::Stroke::WidthMm(const Camera &camera) const {
     switch(unit) {
         case Canvas::Unit::MM:
@@ -190,25 +220,51 @@ bool Canvas::Fill::Equals(const Fill &other) const {
             texture == other.texture);
 }
 
+uint64_t Canvas::Fill::Print() const {
+    Printer p;
+    p.Word((uint64_t)layer);
+    p.Word((uint64_t)(int64_t)zIndex);
+    p.Word(color.ToPackedInt());
+    p.Word((uint64_t)pattern);
+    p.Word((uint64_t)(uintptr_t)texture.get());
+    return p.h;
+}
+
 void Canvas::Clear() {
     strokes.Clear();
     fills.Clear();
+    strokesByPrint.clear();
+    fillsByPrint.clear();
+}
+
+// The one Equal to it, if there's one yet, by its print; or it, added. Each is
+// added only here, and so only once; and all are found by their prints again
+// if they're not all there.
+template<class T, class H>
+static H FindOrAdd(IdList<T, H> *list, std::unordered_multimap<uint64_t, uint32_t> *byPrint,
+                   const T &item) {
+    if(byPrint->size() != (size_t)list->n) {
+        byPrint->clear();
+        for(const T &t : *list) byPrint->emplace(t.Print(), t.h.v);
+    }
+    uint64_t print = item.Print();
+    auto range = byPrint->equal_range(print);
+    for(auto it = range.first; it != range.second; ++it) {
+        T *t = list->FindByIdNoOops(H{ it->second });
+        if(t && t->Equals(item)) return t->h;
+    }
+    T copy = item;
+    H h = list->AddAndAssignId(&copy);
+    byPrint->emplace(print, h.v);
+    return h;
 }
 
 Canvas::hStroke Canvas::GetStroke(const Stroke &stroke) {
-    for(const Stroke &s : strokes) {
-        if(s.Equals(stroke)) return s.h;
-    }
-    Stroke strokeCopy = stroke;
-    return strokes.AddAndAssignId(&strokeCopy);
+    return FindOrAdd(&strokes, &strokesByPrint, stroke);
 }
 
 Canvas::hFill Canvas::GetFill(const Fill &fill) {
-    for(const Fill &f : fills) {
-        if(f.Equals(fill)) return f.h;
-    }
-    Fill fillCopy = fill;
-    return fills.AddAndAssignId(&fillCopy);
+    return FindOrAdd(&fills, &fillsByPrint, fill);
 }
 
 BitmapFont *Canvas::GetBitmapFont() {

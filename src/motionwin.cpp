@@ -224,44 +224,28 @@ void MotionWindow::Show() {
 }
 
 uint64_t MotionWindow::ShownPrint() const {
-    uint64_t h = 1469598103934665603ull;
-    auto bytes = [&](const void *p, size_t n) {
-        const unsigned char *c = (const unsigned char *)p;
-        for(size_t i = 0; i < n; i++) {
-            h ^= c[i];
-            h *= 1099511628211ull;
-        }
-    };
-    auto add = [&](double v) { bytes(&v, sizeof(v)); };
+    ShownPrinter p;
+    auto add = [&](double v) { p.Number(v); };
     auto addAll = [&](const std::vector<double> &v) {
-        add((double)v.size());
-        if(!v.empty()) bytes(v.data(), v.size() * sizeof(double));
+        p.Word(v.size());
+        if(!v.empty()) p.Bytes(v.data(), v.size() * sizeof(double));
     };
-    add(rows); add(halfRows); add(scrollPos);
-    for(int r = 0; r < rows; r++) {
-        add(top[r]);
-        bytes(text[r], sizeof(text[r]));
-        for(int c = 0; c < MAX_COLS; c++) {
-            const auto &m = meta[r][c];
-            add(m.fg); add(m.bg); add(m.bgRgb.ToPackedInt()); add(m.link); add(m.data);
-            add((double)(uintptr_t)m.f); add((double)(uintptr_t)m.h);
-        }
-    }
+    PrintRows(&p);
     add(plotHeaderRow); add(totalTime); add(nowTime);
     addAll(curveTime);
     addAll(poseTimes);
-    for(const PlotRow &p : plots) {
-        add(p.dim.v); add(p.point.v); add(p.unit); add(p.color); add(p.row);
+    for(const PlotRow &pr : plots) {
+        add(pr.dim.v); add(pr.point.v); add(pr.unit); add(pr.color); add(pr.row);
         for(int q = 0; q < 3; q++) {
-            addAll(p.curve[q]);
-            add(p.low[q]); add(p.high[q]); add(p.limit[q]);
+            addAll(pr.curve[q]);
+            add(pr.low[q]); add(pr.high[q]); add(pr.limit[q]);
         }
     }
     for(const Tip &t : tips) {
         add(t.row); add(t.col0); add(t.col1);
-        bytes(t.text.data(), t.text.size());
+        p.Bytes(t.text.data(), t.text.size());
     }
-    return h;
+    return p.h;
 }
 
 void MotionWindow::ShowMotion() {
