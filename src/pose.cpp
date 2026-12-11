@@ -1967,6 +1967,7 @@ void SolveSpaceUI::ForgetPoseWalkCache() {
     walkCache = {};
     walksKept.clear();
     poseBlendsSolved.clear();
+    poseBlendsSlowed = {};
 }
 
 // Nothing of what was found walking another sketch's moves, as a sketch is
@@ -3271,8 +3272,9 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     // again: through a sketch as big as a drawing's, that takes a second or
     // two, all at once, which held the drag up as long whenever a walk was
     // done. It's shown again once the drag's done, and the moves walked again.
-    if(SolvePoseBlends(hg, previewing ? points : std::vector<hEntity>(), blendFrom,
-                       /*putOff=*/own && Dragging())) {
+    // And the moves either side of a blend slowed for their limits in it.
+    if(SolvePoseBlendsInLimits(hg, previewing ? points : std::vector<hEntity>(), blendFrom,
+                               /*putOff=*/own && Dragging())) {
         poseWalk.dirty = true;
     }
 
@@ -3639,12 +3641,14 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     auto shownTiming = poseTiming;
     WalkCache shownCache = std::move(walkCache);
     std::vector<PoseBlendSolved> shownBlends = std::move(poseBlendsSolved);
+    auto shownSlowed = std::move(poseBlendsSlowed);
     bool previewDirty = GW.previewDirty, previewEditedDirty = GW.previewEditedDirty;
     bool editDrag = g->poseEditDrag, sFree = g->poseSFree;
 
     posePreview = {};
     walkCache = {};
     poseBlendsSolved.clear();
+    poseBlendsSlowed = {};
     poseWalk.dirty = true;
     poseWalk.inProgress = false;
     poseWalk.walking = true;
@@ -3690,6 +3694,7 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
     poseTiming = std::move(shownTiming);
     walkCache = std::move(shownCache);
     poseBlendsSolved = std::move(shownBlends);
+    poseBlendsSlowed = std::move(shownSlowed);
     GW.previewDirty = previewDirty;
     GW.previewEditedDirty = previewEditedDirty;
     for(const Constraint &was : valuesWere) {

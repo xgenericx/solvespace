@@ -101,10 +101,11 @@ TEST_CASE(timing_as_typed_into_the_window) {
         { { "click motion none 1" }, "50", "dimension-limit c:7 speed 50" },
         { { "click motion none 2" }, "100", "dimension-limit c:7 accel 100" },
         { { "click motion none 5" }, "20", "dimension-limit c:b speed 20" },
-        { { "click motion 20.0°/s 1" }, "25", "dimension-peak c:7 B speed 25" },
-        { { "click motion 40.0°/s² 1" }, "60", "dimension-peak c:8 B accel 60" },
+        // In the move, as blended at B, which it goes on through.
+        { { "click motion 22.1°/s 1" }, "25", "dimension-peak c:7 B speed 25" },
+        { { "click motion 50.7°/s² 1" }, "60", "dimension-peak c:8 B accel 60" },
         { { "click motion none 9" }, "20", "point-limit e:60002 speed 20" },
-        { { "click motion \"7.0 mm/s\" 1" }, "8", "point-peak e:60002 B speed 8" },
+        { { "click motion \"7.4 mm/s\" 1" }, "8", "point-peak e:60002 B speed 8" },
         { { "click motion \"0.000 s\" 1" }, "3", "go-to-time g:2 3" },
         { { "click motion \"[step >]\"" }, "", "step-pose g:2 forward" },
     };

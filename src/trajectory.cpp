@@ -725,6 +725,10 @@ void SolveSpaceUI::UpdatePoseTiming(hGroup hg, int steps,
             poseTiming.pointPeakSpeed[i] = max(poseTiming.pointPeakSpeed[i], m.pointPeakSpeed[i]);
             poseTiming.pointPeakAccel[i] = max(poseTiming.pointPeakAccel[i], m.pointPeakAccel[i]);
         }
+        m.blendPeakSpeed.assign(poseTiming.dims.size(), 0);
+        m.blendPeakAccel.assign(poseTiming.dims.size(), 0);
+        m.blendPointPeakSpeed.assign(poseTiming.points.size(), 0);
+        m.blendPointPeakAccel.assign(poseTiming.points.size(), 0);
         poseTiming.moves.push_back(m);
     }
     TimePoseBlends(g);
@@ -1269,6 +1273,28 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
         for(Param &p : SK.param) p.val = saved[i++];
     };
     size_t dims = tm.dims.size(), points = tm.points.size();
+    // The most of each in any move, as the moves themselves have it, which
+    // the blends then add to; and none yet in the blends at either end of
+    // each move. Found again so each time the blends are, as the moves are
+    // slowed for them.
+    tm.peakSpeed.assign(dims, 0);
+    tm.peakAccel.assign(dims, 0);
+    tm.pointPeakSpeed.assign(points, 0);
+    tm.pointPeakAccel.assign(points, 0);
+    for(PoseMoveTiming &m : tm.moves) {
+        for(size_t d = 0; d < dims && d < m.peakSpeed.size(); d++) {
+            tm.peakSpeed[d] = max(tm.peakSpeed[d], m.peakSpeed[d]);
+            tm.peakAccel[d] = max(tm.peakAccel[d], m.peakAccel[d]);
+        }
+        for(size_t d = 0; d < points && d < m.pointPeakSpeed.size(); d++) {
+            tm.pointPeakSpeed[d] = max(tm.pointPeakSpeed[d], m.pointPeakSpeed[d]);
+            tm.pointPeakAccel[d] = max(tm.pointPeakAccel[d], m.pointPeakAccel[d]);
+        }
+        m.blendPeakSpeed.assign(dims, 0);
+        m.blendPeakAccel.assign(dims, 0);
+        m.blendPointPeakSpeed.assign(points, 0);
+        m.blendPointPeakAccel.assign(points, 0);
+    }
     // Kept, one for each pose, if what each is found from is given.
     if(!walked.empty()) poseBlendsSolved.resize(n);
     poseWalk.blendsSolved = 0;
@@ -1435,11 +1461,14 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
                 bw.where.assign(points, std::vector<Vector>(WINDOW + 1, Vector::From(NAN, NAN, NAN)));
                 solved.pathsAdded = true;
                 solved.paths.resize(previewed.size());
-                // And the overlap rules, checked all through the blend too, as
-                // they are along the moves.
-                std::vector<hConstraint> rules;
+                // And the overlap rules, an obstacle's too, and the limits of
+                // what has them, checked all through the blend, as they are
+                // along the moves.
+                std::vector<hConstraint> rules, limited;
                 for(const Constraint &c : SK.constraint) {
-                    if(c.group == hg && c.IsOverlapRule()) rules.push_back(c.h);
+                    if(c.group != hg) continue;
+                    if(c.IsOverlapRule()) rules.push_back(c.h);
+                    if(c.limits != 0 && c.CanBeLimited()) limited.push_back(c.h);
                 }
                 uint64_t stamp = rules.empty() ? 0 : OverlapStructureStamp();
                 for(int j = 0; j <= WINDOW && bw.solved; j++) {
@@ -1465,10 +1494,15 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
                     for(size_t d = 0; d < previewed.size(); d++) {
                         solved.paths[d].push_back(SK.GetEntity(previewed[d])->PointGetNum());
                     }
+                    std::vector<hConstraint> &broken = solved.broken;
                     for(hConstraint hc : rules) {
-                        std::vector<hConstraint> &broken = solved.broken;
                         if(std::find(broken.begin(), broken.end(), hc) != broken.end()) continue;
                         if(OverlapBrokenNow(*SK.GetConstraint(hc), stamp)) broken.push_back(hc);
+                    }
+                    for(hConstraint hc : limited) {
+                        if(std::find(broken.begin(), broken.end(), hc) != broken.end()) continue;
+                        const Constraint *c = SK.GetConstraint(hc);
+                        if(!c->LimitsAllow(c->MeasuredValue())) broken.push_back(hc);
                     }
                 }
                 SK.GetGroup(hg)->poseBlendAt = 0;
@@ -1553,9 +1587,185 @@ bool SolveSpaceUI::SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previe
             tm.pointPeakSpeed[d] = max(tm.pointPeakSpeed[d], bw.pointPeakSpeed[d]);
             tm.pointPeakAccel[d] = max(tm.pointPeakAccel[d], bw.pointPeakAccel[d]);
         }
+        // And of each of the two moves blended, which both go on through it.
+        for(int k : { at - 1, at }) {
+            PoseMoveTiming &m = tm.moves[k];
+            for(size_t d = 0; d < dims && d < m.blendPeakSpeed.size(); d++) {
+                m.blendPeakSpeed[d] = max(m.blendPeakSpeed[d], bw.peakSpeed[d]);
+                m.blendPeakAccel[d] = max(m.blendPeakAccel[d], bw.peakAccel[d]);
+            }
+            for(size_t d = 0; d < points && d < m.blendPointPeakSpeed.size(); d++) {
+                m.blendPointPeakSpeed[d] = max(m.blendPointPeakSpeed[d], bw.pointPeakSpeed[d]);
+                m.blendPointPeakAccel[d] = max(m.blendPointPeakAccel[d], bw.pointPeakAccel[d]);
+            }
+        }
     }
     restore();
     SK.GetGroup(hg)->poseBlendAt = 0;
+    return putOffAny;
+}
+
+// A move made slower, as a move timed auto is for its own limits: its time,
+// and how long it speeds up for, scaled together, so that it goes along the
+// same profile, and whatever goes in it goes as fast as one over that, and
+// speeds up as one over its square.
+void SolveSpaceUI::SlowPoseMove(int k, const PoseMoveSlowed &by) {
+    PoseMoveTiming &m = poseTiming.moves[k];
+    double s = by.scale;
+    m.time *= s;
+    m.accel *= s;
+    for(std::vector<double> *v : { &m.peakSpeed, &m.pointPeakSpeed }) {
+        for(double &x : *v) x /= s;
+    }
+    for(std::vector<double> *v : { &m.peakAccel, &m.pointPeakAccel }) {
+        for(double &x : *v) x /= s * s;
+    }
+    m.why = by.why;
+    m.limitedBy = by.by;
+    m.limitedByPoint = by.byPoint;
+    m.blendAt = by.blendAt;
+}
+
+// The moves timed auto either side of each blend that goes past a speed or
+// acceleration limit, of a dimension or of a point, made slower: by as much
+// as what in the blend goes furthest past, which slows the blend as much, if
+// both are, and meets it. Each by the most that either blend at its ends asks
+// for; a move typed isn't, and the blend's still past its limit, as said.
+// Returns whether any was, adding how to slowed.
+bool SolveSpaceUI::SlowPoseMovesForBlends(Group *g, std::vector<PoseMoveSlowed> *slowed) {
+    auto &tm = poseTiming;
+    int n = g->PoseCount();
+    if((int)tm.moves.size() != n - 1) return false;
+    std::vector<PoseMoveSlowed> now(tm.moves.size(), PoseMoveSlowed{ 1, 0, {}, {}, 0 });
+    for(int at = 1; at + 1 < n && at < (int)tm.blend.size() &&
+                    at < (int)tm.blendWindows.size(); at++) {
+        const PoseBlendWindow &bw = tm.blendWindows[at];
+        if(tm.blend[at] <= 0 || !bw.solved) continue;
+        PoseMoveSlowed most = { 1, 0, {}, {}, at };
+        auto against = [&](double v, double limit, bool accel, hConstraint hc, hEntity he) {
+            if(limit <= 0 || !(v > limit * (1 + 1e-6))) return;
+            double r = accel ? sqrt(v / limit) : v / limit;
+            if(r <= most.scale) return;
+            most.scale = r;
+            most.why = accel ? MOVE_TIME_BLEND_ACCEL : MOVE_TIME_BLEND_SPEED;
+            most.by = hc;
+            most.byPoint = he;
+        };
+        for(size_t d = 0; d < tm.dims.size() && d < bw.peakSpeed.size(); d++) {
+            const Constraint *c = SK.GetConstraint(tm.dims[d]);
+            against(bw.peakSpeed[d], c->maxSpeed, /*accel=*/false, c->h, {});
+            against(bw.peakAccel[d], c->maxAccel, /*accel=*/true, c->h, {});
+        }
+        for(size_t d = 0; d < tm.points.size() && d < bw.pointPeakSpeed.size(); d++) {
+            const Group::PointMotion *pm = g->PointMotionOf(tm.points[d]);
+            if(!pm) continue;
+            against(bw.pointPeakSpeed[d], pm->maxSpeed, /*accel=*/false, {}, tm.points[d]);
+            against(bw.pointPeakAccel[d], pm->maxAccel, /*accel=*/true, {}, tm.points[d]);
+        }
+        if(most.why == 0) continue;
+        for(int k : { at - 1, at }) {
+            if(tm.moves[k].why == MOVE_TIME_TYPED || most.scale <= now[k].scale) continue;
+            now[k] = most;
+        }
+    }
+    bool any = false;
+    for(size_t k = 0; k < now.size(); k++) {
+        if(now[k].why == 0) continue;
+        // A little more, a thousandth, so that what met it isn't past it as
+        // the blend's solved again, only so closely, nor as the moves either
+        // side of another blend are slowed apart.
+        now[k].scale *= 1 + 1e-3;
+        SlowPoseMove((int)k, now[k]);
+        PoseMoveSlowed &was = (*slowed)[k];
+        was = { was.scale * now[k].scale, now[k].why, now[k].by, now[k].byPoint, now[k].blendAt };
+        any = true;
+    }
+    return any;
+}
+
+bool SolveSpaceUI::SolvePoseBlendsInLimits(hGroup hg, const std::vector<hEntity> &previewed,
+                                           const std::vector<PoseBlendFrom> &from,
+                                           bool putOff) {
+    auto &tm = poseTiming;
+    Group *g = SK.GetGroup(hg);
+    // Only blends, of moves with limits on how fast anything goes or speeds
+    // up, can slow them.
+    bool limits = false, blends = false;
+    for(hConstraint hc : tm.dims) {
+        const Constraint *c = SK.GetConstraint(hc);
+        if(c->maxSpeed > 0 || c->maxAccel > 0) limits = true;
+    }
+    for(hEntity he : tm.points) {
+        const Group::PointMotion *pm = g->PointMotionOf(he);
+        if(pm && (pm->maxSpeed > 0 || pm->maxAccel > 0)) limits = true;
+    }
+    for(double b : tm.blend) {
+        if(b > 0) blends = true;
+    }
+    if(!limits || !blends || (int)tm.moves.size() != g->PoseCount() - 1) {
+        poseBlendsSlowed = {};
+        return SolvePoseBlends(hg, previewed, from, putOff);
+    }
+
+    // All that the slowing is found from: how the moves are timed for their
+    // own limits, and the blends, the limits, and all that each blend is found
+    // from, as the walk found it.
+    std::vector<double> key, found;
+    auto add = [&](double v) { key.push_back(v); };
+    add(hg.v); add((double)tm.moves.size());
+    for(const PoseMoveTiming &m : tm.moves) {
+        add(m.law); add(m.why);
+        found.push_back(m.time); found.push_back(m.accel); found.push_back(m.jerk);
+    }
+    for(int i = 0; i < g->PoseCount(); i++) add(g->poseBlend[i]);
+    for(hConstraint hc : tm.dims) {
+        const Constraint *c = SK.GetConstraint(hc);
+        add(hc.v); add(c->maxSpeed); add(c->maxAccel);
+    }
+    for(hEntity he : tm.points) {
+        const Group::PointMotion *pm = g->PointMotionOf(he);
+        add(he.v); add(pm ? pm->maxSpeed : -1); add(pm ? pm->maxAccel : -1);
+    }
+    for(const PoseBlendFrom &f : from) {
+        add((double)f.key.size());
+        key.insert(key.end(), f.key.begin(), f.key.end());
+        found.insert(found.end(), f.values.begin(), f.values.end());
+        if(f.start) found.insert(found.end(), f.start->begin(), f.start->end());
+    }
+
+    // As slowed before, at once, if that's all the same.
+    std::vector<PoseMoveSlowed> slowed(tm.moves.size(), PoseMoveSlowed{ 1, 0, {}, {}, 0 });
+    auto &was = poseBlendsSlowed;
+    if(was.slowed.size() == tm.moves.size() && SameValues(was.key, key) &&
+       NearlySameValues(was.found, found)) {
+        slowed = was.slowed;
+        for(size_t k = 0; k < slowed.size(); k++) {
+            if(slowed[k].why != 0) SlowPoseMove((int)k, slowed[k]);
+        }
+        TimePoseBlends(g);
+    }
+    // Then till nothing's past a limit that a move could be slowed for, each
+    // time found again, as if for the first, all but how many were solved.
+    const std::vector<std::vector<hConstraint>> pastLimits = poseWalk.pastLimits;
+    const size_t paths = posePreview.blendPaths.size();
+    bool putOffAny = SolvePoseBlends(hg, previewed, from, putOff);
+    int solved = poseWalk.blendsSolved;
+    const int MOST_TIMES = 8;
+    for(int i = 0; i < MOST_TIMES && !putOffAny && SlowPoseMovesForBlends(g, &slowed); i++) {
+        TimePoseBlends(g);
+        poseWalk.pastLimits = pastLimits;
+        posePreview.blendPaths.resize(paths);
+        putOffAny = SolvePoseBlends(hg, previewed, from, putOff);
+        solved += poseWalk.blendsSolved;
+    }
+    poseWalk.blendsSolved = solved;
+    if(putOffAny) {
+        was = {};
+    } else {
+        was.key = std::move(key);
+        was.found = std::move(found);
+        was.slowed = std::move(slowed);
+    }
     return putOffAny;
 }
 

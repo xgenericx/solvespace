@@ -1174,8 +1174,11 @@ public:
     // speeds up for, and slows down for; what set that, if not typed; and of
     // the dimensions that drive any move, the fastest each changes in it, and
     // speeds up or slows down.
+    // Or slowed, from that, for the speed or acceleration limit of what goes
+    // past it in the blend at either end of it, at blendAt.
     enum {
-        MOVE_TIME_TYPED = 0, MOVE_TIME_DEFAULT = 1, MOVE_TIME_SPEED = 2, MOVE_TIME_ACCEL = 3
+        MOVE_TIME_TYPED = 0, MOVE_TIME_DEFAULT = 1, MOVE_TIME_SPEED = 2, MOVE_TIME_ACCEL = 3,
+        MOVE_TIME_BLEND_SPEED = 4, MOVE_TIME_BLEND_ACCEL = 5
     };
     struct PoseMoveTiming {
         double              time;
@@ -1185,10 +1188,18 @@ public:
         int                 why;
         hConstraint         limitedBy;
         hEntity             limitedByPoint;
+        int                 blendAt;
         std::vector<double> peakSpeed;
         std::vector<double> peakAccel;
         std::vector<double> pointPeakSpeed;
         std::vector<double> pointPeakAccel;
+        // And in the blends at either end of it, which it's part of: the most
+        // that each goes, and speeds up, in either; zero where it isn't
+        // blended, or the blend isn't solved.
+        std::vector<double> blendPeakSpeed;
+        std::vector<double> blendPeakAccel;
+        std::vector<double> blendPointPeakSpeed;
+        std::vector<double> blendPointPeakAccel;
     };
     // Where two moves are blended at a pose, as solved for: the joints along
     // each of the two moves through where they overlap, at even steps of S,
@@ -1277,7 +1288,8 @@ public:
         bool                                pathsAdded;
         std::vector<std::vector<Vector>>    paths;
         std::vector<double>                 miss;
-        // And the overlap rules that it breaks, anywhere through it.
+        // And the overlap rules that it breaks, anywhere through it, an
+        // obstacle's too, and what has limits that it goes past.
         std::vector<hConstraint>            broken;
     };
     std::vector<PoseBlendSolved> poseBlendsSolved;
@@ -1285,6 +1297,29 @@ public:
     // which isn't there till it is; returns whether any was.
     bool SolvePoseBlends(hGroup hg, const std::vector<hEntity> &previewed,
                          const std::vector<PoseBlendFrom> &from = {}, bool putOff = false);
+    // And so, with the moves timed auto either side of a blend that goes past
+    // a speed or acceleration limit slowed till it doesn't, as they're slowed
+    // for their own; as SolvePoseBlends. What they were slowed by is kept, with
+    // all that it was found from, to slow them by again at once while that's
+    // the same, so that the blends found for that are found again.
+    bool SolvePoseBlendsInLimits(hGroup hg, const std::vector<hEntity> &previewed,
+                                 const std::vector<PoseBlendFrom> &from, bool putOff);
+    // Each move, by how much its time is scaled, for what, as its why, by
+    // which, at which blend.
+    struct PoseMoveSlowed {
+        double      scale;
+        int         why;
+        hConstraint by;
+        hEntity     byPoint;
+        int         blendAt;
+    };
+    bool SlowPoseMovesForBlends(Group *g, std::vector<PoseMoveSlowed> *slowed);
+    void SlowPoseMove(int k, const PoseMoveSlowed &by);
+    struct {
+        std::vector<double>                 key;
+        std::vector<double>                 found;
+        std::vector<PoseMoveSlowed>         slowed;
+    } poseBlendsSlowed;
     PoseWhen PoseWhenAt(hGroup hg, double t);
     bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                            std::vector<std::pair<hConstraint, double>> *joints);
