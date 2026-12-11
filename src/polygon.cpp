@@ -455,6 +455,26 @@ bool SEdgeList::ContainsEdge(const SEdge *set) const {
 //-----------------------------------------------------------------------------
 void SEdgeList::CullExtraneousEdges(bool both) {
     l.ClearTags();
+    if(l.n >= 32) {
+        // With many, each edge is marked as it would be by comparing it with
+        // all the others: if one before it is the same, either way round, or
+        // if both, if one after it is the same the other way round; only
+        // those found by where they start are compared with it.
+        SPointHash starts = {};
+        for(int i = 0; i < l.n; i++) starts.Add(l[i].a, i);
+        for(int k = 0; k < l.n; k++) {
+            const SEdge &e = l[k];
+            bool same = starts.First(e.a, 0, [&](int i) {
+                return i < k && (l[i].a).Equals(e.a) && (l[i].b).Equals(e.b);
+            }) >= 0;
+            bool reversed = !same && starts.First(e.b, 0, [&](int i) {
+                return i != k && (i < k || both) && (l[i].a).Equals(e.b) && (l[i].b).Equals(e.a);
+            }) >= 0;
+            if(same || reversed) l[k].tag = 1;
+        }
+        l.RemoveTagged();
+        return;
+    }
     for(int i = 0; i < l.n; i++) {
         SEdge *se = &(l[i]);
         for(int j = i + 1; j < l.n; j++) {

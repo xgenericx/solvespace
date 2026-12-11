@@ -380,12 +380,26 @@ void SSurface::AllPointsIntersecting(Vector a, Vector b,
     inters.Clear();
 }
 
+// Of all the surfaces, or of only those given, in order; those that the line
+// can't meet skipped by their boxes if they've been found, as each surface
+// itself would skip them, and those well away from it not even looked at.
 void SShell::AllPointsIntersecting(Vector a, Vector b,
                                    List<SInter> *il,
-                                   bool asSegment, bool trimmed, bool inclTangent)
+                                   bool asSegment, bool trimmed, bool inclTangent,
+                                   const std::vector<int> *only)
 {
-    for(SSurface &ss : surface) {
-        ss.AllPointsIntersecting(a, b, il,
+    bool boxed = HasBoundingBoxes();
+    std::vector<int> near;
+    if(!only) {
+        SurfacesNearLine(a, b, asSegment, &near);
+        only = &near;
+    }
+    for(int i : *only) {
+        if(boxed &&
+           SSurface::LineEntirelyOutsideBox(boxMax[i], boxMin[i], a, b, asSegment)) {
+            continue;
+        }
+        surface[i].AllPointsIntersecting(a, b, il,
             asSegment, trimmed, inclTangent);
     }
 }
@@ -471,8 +485,20 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
     int edge_inters = 0;
     Vector inter_surf_n[2], inter_edge_n[2];
     SSurface *inter_srf[2] = {};
-    for(SSurface &srf : surface) {
-        if(srf.LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) continue;
+    // The surfaces near the edge, as each would find them by its box.
+    std::vector<int> near, maybe;
+    bool boxed = HasBoundingBoxes();
+    SurfacesNearLine(ea, eb, /*asSegment=*/true, &maybe);
+    for(int i : maybe) {
+        if(boxed ? SSurface::LineEntirelyOutsideBox(boxMax[i], boxMin[i], ea, eb,
+                                                     /*asSegment=*/true)
+                 : surface[i].LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) {
+            continue;
+        }
+        near.push_back(i);
+    }
+    for(int i : near) {
+        SSurface &srf = surface[i];
 
         SEdgeList *sel = &(srf.edges);
         SEdge *se;
@@ -658,8 +684,8 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
                         .WithMagnitude(1);
         }
 
-        for(SSurface &srf : surface) {
-            if(srf.LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) continue;
+        for(int i : near) {
+            SSurface &srf = surface[i];
 
             SEdgeList *sel = &(srf.edges);
             SEdge *se;
@@ -711,8 +737,8 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
     // are on surface) and for numerical stability, so we don't pick up
     // the additional error from the line intersection.
 
-    for(SSurface &srf : surface) {
-        if(srf.LineEntirelyOutsideBbox(ea, eb, /*asSegment=*/true)) continue;
+    for(int i : near) {
+        SSurface &srf = surface[i];
 
         Point2d puv;
         srf.ClosestPointTo(p, &(puv.x), &(puv.y), /*mustConverge=*/false);
@@ -796,6 +822,7 @@ bool SShell::ClassifyEdge(Class *indir, Class *outdir,
         if(cnt > 5) {
             dbp("can't find a ray that doesn't hit on edge!");
             dbp("on edge = %d, edge_inters = %d", onEdge, edge_inters);
+#pragma omp critical(nakedEdges)
             SS.nakedEdges.AddEdge(ea, eb);
             break;
         }

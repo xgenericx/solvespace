@@ -26,24 +26,10 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
     // identical curve in the shell, then follow that pwl exactly, otherwise
     // calculate from scratch.
     SCurve split, *existing = NULL;
-    SBezier sbrev = *sb;
-    sbrev.Reverse();
     bool backwards = false;
 #pragma omp critical(into)
     {
-        for(SCurve &se : into->curve) {
-            if(se.isExact) {
-                if(sb->Equals(&(se.exact))) {
-                    existing = &se;
-                    break;
-                }
-                if(sbrev.Equals(&(se.exact))) {
-                    existing = &se;
-                    backwards = true;
-                    break;
-                }
-            }
-        }
+        existing = into->ExactCurveLike(sb, &backwards);
         if(existing) {
             // Copy the pwl points while still in the critical section;
             // existing points into into->curve, which reallocates when

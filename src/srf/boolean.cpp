@@ -22,6 +22,231 @@ void SShell::MakeFromIntersectionOf(SShell *a, SShell *b) {
     MakeFromBoolean(a, b, SSurface::CombineAs::INTERSECTION);
 }
 
+// Boxes apart by more than this can't be found to meet by any test of the
+// boxes, which are all to within LENGTH_EPS.
+static const double BOX_APART = 100 * LENGTH_EPS;
+
+static bool BoxesApart(Vector amax, Vector amin, Vector bmax, Vector bmin,
+                       double apart = BOX_APART) {
+    return amax.x < bmin.x - apart || amin.x > bmax.x + apart ||
+           amax.y < bmin.y - apart || amin.y > bmax.y + apart ||
+           amax.z < bmin.z - apart || amin.z > bmax.z + apart;
+}
+
+static bool Finite(Vector v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+// Whether the line through p, along d, could come within apart of the box: by
+// where along it it's within apart of each pair of its sides, if anywhere.
+static bool LineMayMeet(Vector bmax, Vector bmin, Vector p, Vector d, double apart) {
+    double t0 = -VERY_POSITIVE, t1 = VERY_POSITIVE;
+    for(int i = 0; i < 3; i++) {
+        double lo = bmin.Element(i) - apart, hi = bmax.Element(i) + apart,
+               pi = p.Element(i), di = d.Element(i);
+        if(di == 0) {
+            if(pi < lo || pi > hi) return false;
+            continue;
+        }
+        double ta = (lo - pi) / di, tb = (hi - pi) / di;
+        if(ta > tb) std::swap(ta, tb);
+        t0 = std::max(t0, ta);
+        t1 = std::min(t1, tb);
+        if(t0 > t1) return false;
+    }
+    return true;
+}
+
+void SBoxTree::Clear() {
+    nodes.clear();
+    order.clear();
+}
+
+void SBoxTree::Build(const std::vector<Vector> &max, const std::vector<Vector> &min) {
+    Clear();
+    int n = (int)max.size();
+    if(n == 0) return;
+    for(int i = 0; i < n; i++) order.push_back(i);
+    std::vector<Vector> mid(n);
+    for(int i = 0; i < n; i++) {
+        mid[i] = (max[i].Plus(min[i])).ScaledBy(0.5);
+        if(!Finite(mid[i])) mid[i] = Vector::From(0, 0, 0);
+    }
+    // Each node of those from first, as many as count: the box round them all,
+    // and below it, the half nearer the least of them across the way their
+    // middles spread most, and the half nearer the most; down to a few.
+    std::function<int(int, int)> build = [&](int first, int count) {
+        Node nd = {};
+        nd.max = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE);
+        nd.min = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
+        Vector mmax = nd.max, mmin = nd.min;
+        for(int k = first; k < first + count; k++) {
+            int i = order[k];
+            nd.max = Vector::From(std::max(nd.max.x, max[i].x), std::max(nd.max.y, max[i].y),
+                                  std::max(nd.max.z, max[i].z));
+            nd.min = Vector::From(std::min(nd.min.x, min[i].x), std::min(nd.min.y, min[i].y),
+                                  std::min(nd.min.z, min[i].z));
+            mid[i].MakeMaxMin(&mmax, &mmin);
+        }
+        int at = (int)nodes.size();
+        nodes.push_back(nd);
+        if(count <= 4) {
+            nodes[at].first = first;
+            nodes[at].count = count;
+            return at;
+        }
+        Vector spread = mmax.Minus(mmin);
+        int axis = (spread.x >= spread.y && spread.x >= spread.z) ? 0 :
+                   (spread.y >= spread.z) ? 1 : 2;
+        int half = count / 2;
+        std::nth_element(order.begin() + first, order.begin() + first + half,
+                         order.begin() + first + count, [&](int i, int j) {
+            return mid[i].Element(axis) < mid[j].Element(axis);
+        });
+        int below0 = build(first, half);
+        int below1 = build(first + half, count - half);
+        nodes[at].count = 0;
+        nodes[at].below[0] = below0;
+        nodes[at].below[1] = below1;
+        return at;
+    };
+    build(0, n);
+}
+
+void SBoxTree::NearBox(Vector max, Vector min, double apart, std::vector<int> *near) const {
+    near->clear();
+    if(nodes.empty()) return;
+    std::vector<int> stack = { 0 };
+    while(!stack.empty()) {
+        const Node &nd = nodes[stack.back()];
+        stack.pop_back();
+        if(BoxesApart(nd.max, nd.min, max, min, apart)) continue;
+        if(nd.count > 0) {
+            near->insert(near->end(), order.begin() + nd.first,
+                         order.begin() + nd.first + nd.count);
+        } else {
+            stack.push_back(nd.below[0]);
+            stack.push_back(nd.below[1]);
+        }
+    }
+    std::sort(near->begin(), near->end());
+}
+
+void SBoxTree::NearLine(Vector a, Vector b, double apart, std::vector<int> *near) const {
+    near->clear();
+    Vector d = b.Minus(a);
+    if(!Finite(a) || !Finite(d) || !(d.Magnitude() > 1e-100)) {
+        *near = order;
+        std::sort(near->begin(), near->end());
+        return;
+    }
+    if(nodes.empty()) return;
+    std::vector<int> stack = { 0 };
+    while(!stack.empty()) {
+        const Node &nd = nodes[stack.back()];
+        stack.pop_back();
+        if(!LineMayMeet(nd.max, nd.min, a, d, apart)) continue;
+        if(nd.count > 0) {
+            near->insert(near->end(), order.begin() + nd.first,
+                         order.begin() + nd.first + nd.count);
+        } else {
+            stack.push_back(nd.below[0]);
+            stack.push_back(nd.below[1]);
+        }
+    }
+    std::sort(near->begin(), near->end());
+}
+
+void SShell::FindBoundingBoxes() {
+    boxMax.assign(surface.n, Vector{});
+    boxMin.assign(surface.n, Vector{});
+    trimEnds.clear();
+    for(int i = 0; i < surface.n; i++) {
+        const SSurface &ss = surface[i];
+        ss.GetAxisAlignedBounding(&boxMax[i], &boxMin[i]);
+        for(const STrimBy &stb : ss.trim) {
+            trimEnds.push_back(stb.start);
+            trimEnds.push_back(stb.finish);
+        }
+    }
+    boxTree.Build(boxMax, boxMin);
+    trimTree.Build(trimEnds, trimEnds);
+}
+
+void SShell::ForgetBoundingBoxes() {
+    boxMax.clear();
+    boxMin.clear();
+    trimEnds.clear();
+    boxTree.Clear();
+    trimTree.Clear();
+}
+
+bool SShell::HasBoundingBoxes() const {
+    return surface.n > 0 && boxMax.size() == (size_t)surface.n;
+}
+
+static void AllOf(int n, std::vector<int> *near) {
+    near->clear();
+    for(int i = 0; i < n; i++) near->push_back(i);
+}
+
+void SShell::SurfacesNearBox(Vector max, Vector min, std::vector<int> *near) {
+    if(HasBoundingBoxes()) {
+        boxTree.NearBox(max, min, BOX_APART, near);
+        return;
+    }
+    near->clear();
+    for(int i = 0; i < surface.n; i++) {
+        Vector smax, smin;
+        surface[i].GetAxisAlignedBounding(&smax, &smin);
+        if(BoxesApart(smax, smin, max, min)) continue;
+        near->push_back(i);
+    }
+}
+
+void SShell::TrimEndsNearBox(Vector max, Vector min, std::vector<int> *near) {
+    trimTree.NearBox(max, min, BOX_APART, near);
+}
+
+void SShell::SurfacesNearLine(Vector a, Vector b, bool asSegment, std::vector<int> *near) {
+    // A segment, or a line, that's not all somewhere, or that has no length,
+    // could be found to meet any of them.
+    if(!HasBoundingBoxes() || !Finite(a) || !Finite(b) ||
+       !((b.Minus(a)).Magnitude() > 1e-100)) {
+        AllOf(surface.n, near);
+        return;
+    }
+    if(asSegment) {
+        Vector smax = a, smin = a;
+        b.MakeMaxMin(&smax, &smin);
+        boxTree.NearBox(smax, smin, BOX_APART, near);
+    } else {
+        boxTree.NearLine(a, b, BOX_APART, near);
+    }
+}
+
+// The first exact curve made so far, in order, that is the given one, either
+// way round; as looking through all of them in order would find.
+SCurve *SShell::ExactCurveLike(SBezier *sb, bool *backwards) {
+    for(; exactFiled < curve.n; exactFiled++) {
+        const SCurve &sc = curve[exactFiled];
+        if(sc.isExact) exactStarts.Add(sc.exact.ctrl[0], exactFiled);
+    }
+    SBezier sbrev = *sb;
+    sbrev.Reverse();
+    auto like = [&](int i) {
+        SCurve *se = &curve[i];
+        return se->isExact && (sb->Equals(&(se->exact)) || sbrev.Equals(&(se->exact)));
+    };
+    int i = exactStarts.First(sb->ctrl[0], 0, like),
+        j = exactStarts.First(sbrev.ctrl[0], 0, like);
+    int k = (i < 0) ? j : (j < 0) ? i : std::min(i, j);
+    if(k < 0) return NULL;
+    SCurve *se = &curve[k];
+    *backwards = !sb->Equals(&(se->exact));
+    return se;
+}
+
 void SCurve::GetAxisAlignedBounding(Vector *ptMax, Vector *ptMin) const {
     *ptMax = {VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE};
     *ptMin = {VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE};
@@ -48,21 +273,30 @@ static void FindVertsOnCurve(List<SInter> *l, const SCurve *curve, SShell *sh) {
     // splitting some other curve at such a phantom point--which is not a
     // vertex of the trims adjacent across that other curve--produces
     // T-junctions and naked edges in the triangulated shell (issue #1452).
+    auto look = [&](Vector pt) {
+        if(pt.OutsideAndNotOn(amax, amin)) return;
+
+        double t;
+        curve->exact.ClosestPointTo(pt, &t, /*mustConverge=*/false);
+        double d = pt.Minus(curve->exact.PointAt(t)).Magnitude();
+        if((t > LENGTH_EPS) && (t < (1.0 - LENGTH_EPS)) && (d < LENGTH_EPS)) {
+            SInter inter = {};
+            inter.p = pt;
+            l->Add(&inter);
+        }
+    };
+    if(sh->HasBoundingBoxes()) {
+        // In the same order, but only those near the curve's box, which are
+        // all that aren't outside it.
+        std::vector<int> near;
+        sh->TrimEndsNearBox(amax, amin, &near);
+        for(int k : near) look(sh->trimEnds[k]);
+        return;
+    }
     for(const SSurface &ss : sh->surface) {
         for(const STrimBy &stb : ss.trim) {
-            for(int i = 0; i < 2; i++) {
-                Vector pt = (i == 0) ? stb.start : stb.finish;
-                if(pt.OutsideAndNotOn(amax, amin)) continue;
-
-                double t;
-                curve->exact.ClosestPointTo(pt, &t, /*mustConverge=*/false);
-                double d = pt.Minus(curve->exact.PointAt(t)).Magnitude();
-                if((t > LENGTH_EPS) && (t < (1.0 - LENGTH_EPS)) && (d < LENGTH_EPS)) {
-                    SInter inter = {};
-                    inter.p = pt;
-                    l->Add(&inter);
-                }
-            }
+            look(stb.start);
+            look(stb.finish);
         }
     }
 }
@@ -91,22 +325,42 @@ SCurve SCurve::MakeCopySplitAgainst(SShell *agnstA, SShell *agnstB,
             FindVertsOnCurve(&vertpts, this, agnstB);
     }
     
+    // The surfaces of each shell that a piece of the curve could meet: those
+    // whose boxes come near the curve's box, found once for all its pieces;
+    // a piece that has no length, or no place, could meet any.
+    Vector cmax = {VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE},
+           cmin = {VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE};
+    bool finite = true;
+    for(const SCurvePt &pt : pts) {
+        finite = finite && std::isfinite(pt.p.x) && std::isfinite(pt.p.y) &&
+                           std::isfinite(pt.p.z);
+        pt.p.MakeMaxMin(&cmax, &cmin);
+    }
+    std::vector<int> nearA, nearB;
+    if(finite) {
+        if(agnstA) agnstA->SurfacesNearBox(cmax, cmin, &nearA);
+        if(agnstB) agnstB->SurfacesNearBox(cmax, cmin, &nearB);
+    }
+
     const SCurvePt *p = pts.First();
     ssassert(p != NULL, "Cannot split an empty curve");
     SCurvePt prev = *p;
     ret.pts.Add(p);
     p = pts.NextAfter(p);
-            
+
     for(; p; p = pts.NextAfter(p)) {
         List<SInter> il = {};
 
         // Find all the intersections with the two passed shells
+        bool cull = finite && ((p->p).Minus(prev.p)).Magnitude() > 1e-100;
         if(agnstA)
             agnstA->AllPointsIntersecting(prev.p, p->p, &il,
-                /*asSegment=*/true, /*trimmed=*/false, /*inclTangent=*/true);
+                /*asSegment=*/true, /*trimmed=*/false, /*inclTangent=*/true,
+                cull ? &nearA : NULL);
         if(agnstB)
             agnstB->AllPointsIntersecting(prev.p, p->p, &il,
-                /*asSegment=*/true, /*trimmed=*/false, /*inclTangent=*/true);
+                /*asSegment=*/true, /*trimmed=*/false, /*inclTangent=*/true,
+                cull ? &nearB : NULL);
 
         if(!il.IsEmpty()) {
             // The intersections were generated by intersecting the pwl
@@ -370,56 +624,76 @@ static void DEBUGEDGELIST(SEdgeList *sel, SSurface *surf) {
 }
 
 //-----------------------------------------------------------------------------
-// We are given src, with at least one edge, and avoid, a list of points to
-// avoid. We return a chain of edges (that share endpoints), such that no
-// point within the avoid list ever occurs in the middle of a chain. And we
-// delete the edges in that chain from our source list.
+// We are given src, and avoid, a list of points to avoid. We return chains of
+// edges (that share endpoints), such that no point within the avoid list ever
+// occurs in the middle of a chain, until all of src is in one, which leaves it
+// empty. Each chain starts from the first edge left, and then grows by passes
+// through the edges left, in order, each joined at its start or its finish as
+// it's come to; with the edges filed by their ends, so that each next edge
+// that joins is found without looking through all of them.
 //-----------------------------------------------------------------------------
-void SSurface::FindChainAvoiding(SEdgeList *src, SEdgeList *dest,
-                                 SPointList *avoid)
-{
-    ssassert(!src->l.IsEmpty(), "Need at least one edge");
-    // Start with an arbitrary edge.
-    dest->l.Add(src->l.First());
-    src->l.ClearTags();
-    src->l.First()->tag = 1;
+void SSurface::FindChainsAvoiding(SEdgeList *src, SPointList *avoid,
+                                  std::vector<SEdgeList> *chains) {
+    List<SEdge> &l = src->l;
+    SPointHash starts = {}, finishes = {};
+    for(int i = 0; i < l.n; i++) {
+        starts.Add(l[i].a, i);
+        finishes.Add(l[i].b, i);
+    }
+    l.ClearTags();
+    auto take = [&](int i) {
+        l[i].tag = 1;
+        starts.Remove(l[i].a, i);
+        finishes.Remove(l[i].b, i);
+    };
+    int firstLeft = 0;
+    for(;;) {
+        // Starting from the first edge that's left.
+        while(firstLeft < l.n && l[firstLeft].tag) firstLeft++;
+        if(firstLeft >= l.n) break;
+        chains->emplace_back();
+        SEdgeList *dest = &chains->back();
+        dest->l.Add(&l[firstLeft]);
+        take(firstLeft);
 
-    bool added;
-    do {
-        added = false;
-        // The start and finish of the current edge chain
-        Vector s = dest->l.First()->a,
-               f = dest->l.Last()->b;
-
-        // We can attach a new edge at the start or finish, as long as that
-        // start or finish point isn't in the list of points to avoid.
-        bool startOkay  = !avoid->ContainsPoint(s),
-             finishOkay = !avoid->ContainsPoint(f);
-
-        // Now look for an unused edge that joins at the start or finish of
-        // our chain (if permitted by the avoid list).
-        SEdge *se;
-        for(se = src->l.First(); se; se = src->l.NextAfter(se)) {
-            if(se->tag) continue;
-            if(startOkay && s.Equals(se->b)) {
-                dest->l.AddToBeginning(se);
-                s = se->a;
-                se->tag = 1;
-                startOkay = !avoid->ContainsPoint(s);
-            } else if(finishOkay && f.Equals(se->a)) {
-                dest->l.Add(se);
-                f = se->b;
-                se->tag = 1;
-                finishOkay = !avoid->ContainsPoint(f);
-            } else {
-                continue;
+        bool added;
+        do {
+            added = false;
+            Vector s = dest->l.First()->a,
+                   f = dest->l.Last()->b;
+            bool startOkay  = !avoid->ContainsPoint(s),
+                 finishOkay = !avoid->ContainsPoint(f);
+            // Each time, the next edge in order, after the last taken in this
+            // pass through them, that joins at the start or the finish as
+            // they are then; the start first, as the pass checks it first.
+            int from = 0;
+            for(;;) {
+                int i = -1, j = -1;
+                if(startOkay) {
+                    i = finishes.First(s, from, [&](int k) { return s.Equals(l[k].b); });
+                }
+                if(finishOkay) {
+                    j = starts.First(f, from, [&](int k) { return f.Equals(l[k].a); });
+                }
+                if(i < 0 && j < 0) break;
+                int k = (j < 0 || (i >= 0 && i <= j)) ? i : j;
+                SEdge *se = &l[k];
+                if(startOkay && s.Equals(se->b)) {
+                    dest->l.AddToBeginning(se);
+                    s = se->a;
+                    startOkay = !avoid->ContainsPoint(s);
+                } else {
+                    dest->l.Add(se);
+                    f = se->b;
+                    finishOkay = !avoid->ContainsPoint(f);
+                }
+                take(k);
+                added = true;
+                from = k + 1;
             }
-
-            added = true;
-        }
-    } while(added);
-
-    src->l.RemoveTagged();
+        } while(added);
+    }
+    l.Clear();
 }
 
 void SSurface::EdgeNormalsWithinSurface(Point2d auv, Point2d buv,
@@ -498,7 +772,8 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
                                        SShell *sha, SShell *shb,
                                        SShell *into,
                                        SSurface::CombineAs type,
-                                       int dbg_index)
+                                       int dbg_index,
+                                       const std::vector<int> *inters)
 {
     bool opA = (parent == sha);
     SShell *agnst = opA ? shb : sha;
@@ -534,8 +809,11 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
     // And now intersect the other shell against us
     SEdgeList inter = {};
 
+    // Of the curves, all of them, or only those given.
     SSurface *ss;
-    for(SCurve &sc : into->curve) {
+    int curves = inters ? (int)inters->size() : into->curve.n;
+    for(int k = 0; k < curves; k++) {
+        SCurve &sc = into->curve[inters ? (*inters)[k] : k];
         if(sc.source != SCurve::Source::INTERSECTION) continue;
         if(opA) {
             if(sc.surfA != h) continue;
@@ -598,14 +876,28 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
     // they must either both be kept or both be discarded (since that would
     // otherwise create an open contour).
     SPointList choosing = {};
+    // As IncrementTagFor does, but with the points filed by where they are.
+    SPointHash filed = {};
+    auto increment = [&](Vector pt) {
+        int i = filed.First(pt, 0, [&](int k) { return pt.Equals(choosing.l[k].p); });
+        if(i >= 0) {
+            choosing.l[i].tag++;
+            return;
+        }
+        SPoint pa;
+        pa.p = pt;
+        pa.tag = 1;
+        choosing.l.Add(&pa);
+        filed.Add(pt, choosing.l.n - 1);
+    };
     SEdge *se;
     for(se = orig.l.First(); se; se = orig.l.NextAfter(se)) {
-        choosing.IncrementTagFor(se->a);
-        choosing.IncrementTagFor(se->b);
+        increment(se->a);
+        increment(se->b);
     }
     for(se = inter.l.First(); se; se = inter.l.NextAfter(se)) {
-        choosing.IncrementTagFor(se->a);
-        choosing.IncrementTagFor(se->b);
+        increment(se->a);
+        increment(se->b);
     }
     SPoint *sp;
     for(sp = choosing.l.First(); sp; sp = choosing.l.NextAfter(sp)) {
@@ -621,9 +913,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
     // our original and intersecting edge lists.
     SEdgeList final = {};
 
-    while(!orig.l.IsEmpty()) {
-        SEdgeList chain = {};
-        FindChainAvoiding(&orig, &chain, &choosing);
+    std::vector<SEdgeList> chains;
+    FindChainsAvoiding(&orig, &choosing, &chains);
+    for(SEdgeList &chain : chains) {
 
         // Arbitrarily choose an edge within the chain to classify; they
         // should all be the same, though.
@@ -662,9 +954,9 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
         chain.Clear();
     }
 
-    while(!inter.l.IsEmpty()) {
-        SEdgeList chain = {};
-        FindChainAvoiding(&inter, &chain, &choosing);
+    chains.clear();
+    FindChainsAvoiding(&inter, &choosing, &chains);
+    for(SEdgeList &chain : chains) {
 
         // Any edge in the chain, same as above.
         se = &(chain.l[chain.l.n/2]);
@@ -749,11 +1041,23 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
 
 void SShell::CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSurface::CombineAs type) {
     std::vector <SSurface> ssn(surface.n);
+    // The curves of intersection that each of our surfaces is trimmed by, in
+    // order; so that each isn't looked for among all of them.
+    bool opA = (this == sha);
+    std::unordered_map<uint32_t, std::vector<int>> inters;
+    for(int k = 0; k < into->curve.n; k++) {
+        const SCurve &sc = into->curve[k];
+        if(sc.source != SCurve::Source::INTERSECTION) continue;
+        inters[(opA ? sc.surfA : sc.surfB).v].push_back(k);
+    }
+    const std::vector<int> none;
 #pragma omp parallel for
     for (int i = 0; i < surface.n; i++)
     {
         SSurface *ss = &surface[i];
-        ssn[i] = ss->MakeCopyTrimAgainst(this, sha, shb, into, type, i);
+        auto it = inters.find(ss->h.v);
+        ssn[i] = ss->MakeCopyTrimAgainst(this, sha, shb, into, type, i,
+                                         (it != inters.end()) ? &(it->second) : &none);
     }
 
     for (int i = 0; i < surface.n; i++)
@@ -764,15 +1068,24 @@ void SShell::CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSu
 }
 
 void SShell::MakeIntersectionCurvesAgainst(SShell *agnst, SShell *into) {
+    bool boxed = HasBoundingBoxes() && agnst->HasBoundingBoxes();
 #pragma omp parallel for
     for(int i = 0; i< surface.n; i++) {
         SSurface *sa = &surface[i];
 
-        for(SSurface &sb : agnst->surface){
+        // Not those whose boxes are well apart, which IntersectAgainst
+        // would find don't meet.
+        std::vector<int> near;
+        if(boxed) {
+            agnst->SurfacesNearBox(boxMax[i], boxMin[i], &near);
+        } else {
+            AllOf(agnst->surface.n, &near);
+        }
+        for(int j : near) {
             // Intersect every surface from our shell against every surface
             // from agnst; this will add zero or more curves to the curve
             // list for into.
-            sa->IntersectAgainst(&sb, this, agnst, into);
+            sa->IntersectAgainst(&(agnst->surface[j]), this, agnst, into);
         }
     }
 }
@@ -849,6 +1162,10 @@ void SShell::MakeFromAssemblyOf(SShell *a, SShell *b) {
 
 void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
     booleanFailed = false;
+    a->FindBoundingBoxes();
+    b->FindBoundingBoxes();
+    exactStarts = {};
+    exactFiled = 0;
 
     a->MakeClassifyingBsps(NULL);
     b->MakeClassifyingBsps(NULL);
@@ -895,6 +1212,10 @@ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
     // And clean up the piecewise linear things we made as a calculation aid
     a->CleanupAfterBoolean();
     b->CleanupAfterBoolean();
+    a->ForgetBoundingBoxes();
+    b->ForgetBoundingBoxes();
+    exactStarts = {};
+    exactFiled = 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -995,8 +1316,45 @@ SBspUv *SBspUv::InsertOrCreateEdge(SBspUv *where, Point2d ea, Point2d eb, SSurfa
 }
 
 void SBspUv::InsertEdge(Point2d ea, Point2d eb, SSurface *srf) {
-    double dea = ScaledSignedDistanceToLine(ea, a, b, srf),
-           deb = ScaledSignedDistanceToLine(eb, a, b, srf);
+    InsertScaledEdge(ea, eb, ScaleAt(ea, srf), ScaleAt(eb, srf), srf);
+}
+
+Point2d SBspUv::ScaleAt(Point2d p, SSurface *srf) {
+    Vector tu, tv;
+    srf->TangentsAt(p.x, p.y, &tu, &tv);
+    return Point2d::From(tu.Magnitude(), tv.Magnitude());
+}
+
+// As ScaledSignedDistanceToLine, but scaled as given.
+static double SignedDistanceScaledBy(Point2d pt, Point2d a, Point2d b, Point2d s) {
+    pt.x *= s.x; pt.y *= s.y;
+    a .x *= s.x; a .y *= s.y;
+    b .x *= s.x; b .y *= s.y;
+
+    Point2d n = ((b.Minus(a)).Normal()).WithMagnitude(1);
+    double d = a.Dot(n);
+
+    return pt.Dot(n) - d;
+}
+
+SBspUv *SBspUv::InsertOrCreateScaledEdge(SBspUv *where, Point2d ea, Point2d eb,
+                                         Point2d sa, Point2d sb, SSurface *srf) {
+    if(where == NULL) {
+        SBspUv *ret = Alloc();
+        ret->a = ea;
+        ret->b = eb;
+        return ret;
+    }
+    where->InsertScaledEdge(ea, eb, sa, sb, srf);
+    return where;
+}
+
+// The scale at each end is the same at every node an edge goes through, so
+// it's found once, not at each.
+void SBspUv::InsertScaledEdge(Point2d ea, Point2d eb, Point2d sa, Point2d sb,
+                              SSurface *srf) {
+    double dea = SignedDistanceScaledBy(ea, a, b, sa),
+           deb = SignedDistanceScaledBy(eb, a, b, sb);
 
     if(fabs(dea) < LENGTH_EPS && fabs(deb) < LENGTH_EPS) {
         // Line segment is coincident with this one, store in same node
@@ -1008,33 +1366,34 @@ void SBspUv::InsertEdge(Point2d ea, Point2d eb, SSurface *srf) {
     } else if(fabs(dea) < LENGTH_EPS) {
         // Point A lies on this line, but point B does not
         if(deb > 0) {
-            pos = InsertOrCreateEdge(pos, ea, eb, srf);
+            pos = InsertOrCreateScaledEdge(pos, ea, eb, sa, sb, srf);
         } else {
-            neg = InsertOrCreateEdge(neg, ea, eb, srf);
+            neg = InsertOrCreateScaledEdge(neg, ea, eb, sa, sb, srf);
         }
     } else if(fabs(deb) < LENGTH_EPS) {
         // Point B lies on this line, but point A does not
         if(dea > 0) {
-            pos = InsertOrCreateEdge(pos, ea, eb, srf);
+            pos = InsertOrCreateScaledEdge(pos, ea, eb, sa, sb, srf);
         } else {
-            neg = InsertOrCreateEdge(neg, ea, eb, srf);
+            neg = InsertOrCreateScaledEdge(neg, ea, eb, sa, sb, srf);
         }
     } else if(dea > 0 && deb > 0) {
-        pos = InsertOrCreateEdge(pos, ea, eb, srf);
+        pos = InsertOrCreateScaledEdge(pos, ea, eb, sa, sb, srf);
     } else if(dea < 0 && deb < 0) {
-        neg = InsertOrCreateEdge(neg, ea, eb, srf);
+        neg = InsertOrCreateScaledEdge(neg, ea, eb, sa, sb, srf);
     } else {
         // New edge crosses this one; we need to split.
         Point2d n = ((b.Minus(a)).Normal()).WithMagnitude(1);
         double d = a.Dot(n);
         double t = (d - n.Dot(ea)) / (n.Dot(eb.Minus(ea)));
         Point2d pi = ea.Plus((eb.Minus(ea)).ScaledBy(t));
+        Point2d si = ScaleAt(pi, srf);
         if(dea > 0) {
-            pos = InsertOrCreateEdge(pos, ea, pi, srf);
-            neg = InsertOrCreateEdge(neg, pi, eb, srf);
+            pos = InsertOrCreateScaledEdge(pos, ea, pi, sa, si, srf);
+            neg = InsertOrCreateScaledEdge(neg, pi, eb, si, sb, srf);
         } else {
-            neg = InsertOrCreateEdge(neg, ea, pi, srf);
-            pos = InsertOrCreateEdge(pos, pi, eb, srf);
+            neg = InsertOrCreateScaledEdge(neg, ea, pi, sa, si, srf);
+            pos = InsertOrCreateScaledEdge(pos, pi, eb, si, sb, srf);
         }
     }
     return;
@@ -1086,13 +1445,22 @@ SBspUv::Class SBspUv::ClassifyEdge(Point2d ea, Point2d eb, SSurface *srf) const 
 }
 
 double SBspUv::MinimumDistanceToEdge(Point2d p, SSurface *srf) const {
+    // Scaled as ScalePoints does, by the surface's tangents at p; which are
+    // the same at every node, so found just once.
+    Vector tu, tv;
+    srf->TangentsAt(p.x, p.y, &tu, &tv);
+    return MinimumScaledDistanceToEdge(p, tu.Magnitude(), tv.Magnitude());
+}
 
-    double dn = (neg) ? neg->MinimumDistanceToEdge(p, srf) : VERY_POSITIVE;
-    double dp = (pos) ? pos->MinimumDistanceToEdge(p, srf) : VERY_POSITIVE;
+double SBspUv::MinimumScaledDistanceToEdge(Point2d p, double mu, double mv) const {
+    double dn = (neg) ? neg->MinimumScaledDistanceToEdge(p, mu, mv) : VERY_POSITIVE;
+    double dp = (pos) ? pos->MinimumScaledDistanceToEdge(p, mu, mv) : VERY_POSITIVE;
 
-    Point2d as = a, bs = b;
-    ScalePoints(&p, &as, &bs, srf);
-    double d = p.DistanceToLine(as, bs.Minus(as), /*asSegment=*/true);
+    Point2d ps = p, as = a, bs = b;
+    ps.x *= mu; ps.y *= mv;
+    as.x *= mu; as.y *= mv;
+    bs.x *= mu; bs.y *= mv;
+    double d = ps.DistanceToLine(as, bs.Minus(as), /*asSegment=*/true);
 
     return min(d, min(dn, dp));
 }
