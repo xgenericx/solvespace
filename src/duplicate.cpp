@@ -149,6 +149,7 @@ hGroup SolveSpaceUI::DuplicateGroup(hGroup hg, const std::string &suffix) {
     ng.runningShellMade = ng.runningShellFrom = 0;
     ng.displayMesh = {};
     ng.displayOutlines = {};
+    ng.displayMade = ng.displayFrom = 0;
     ng.impMesh = {};
     ng.impShell = {};
     ng.impEntity = {};

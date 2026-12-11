@@ -600,6 +600,12 @@ public:
     bool            displayDirty;
     SMesh           displayMesh;
     SOutlineList    displayOutlines;
+    // What's shown made: new each time it's made, or 0 if it's not known; and
+    // if it's a copy of the group before's, of which, and with the outlines or
+    // not; so as not to copy it again while that's the same.
+    uint64_t        displayMade;
+    uint64_t        displayFrom;
+    bool            displayWithOutlines;
 
     enum class CombineAs : uint32_t {
         UNION           = 0,

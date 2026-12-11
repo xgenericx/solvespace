@@ -246,11 +246,17 @@ void MeshRenderer::Init() {
 void MeshRenderer::Clear() {
     lightShader.Clear();
     fillShader.Clear();
+    if(stream.vertexBuffer != 0) Remove(stream);
+    stream = {};
 }
 
-MeshRenderer::Handle MeshRenderer::Add(const SMesh &m, bool dynamic) {
-    Handle handle;
-    glGenBuffers(1, &handle.vertexBuffer);
+MeshRenderer::Handle MeshRenderer::Add(const SMesh &m, bool dynamic, const Handle *into) {
+    Handle handle = {};
+    if(into) {
+        handle.vertexBuffer = into->vertexBuffer;
+    } else {
+        glGenBuffers(1, &handle.vertexBuffer);
+    }
     glBindBuffer(GL_ARRAY_BUFFER, handle.vertexBuffer);
 
     MeshVertex *vertices = new MeshVertex[m.l.n * 3];
@@ -327,9 +333,12 @@ void MeshRenderer::Draw(const MeshRenderer::Handle &handle,
 }
 
 void MeshRenderer::Draw(const SMesh &mesh, bool useColors, RgbaColor overrideColor) {
-    Handle handle = Add(mesh, /*dynamic=*/true);
-    Draw(handle, useColors, overrideColor);
-    Remove(handle);
+    // Into the same buffer each time, its data given again, which the driver
+    // keeps apart from what's still being drawn from it; not a buffer made and
+    // deleted for each.
+    if(stream.vertexBuffer == 0) glGenBuffers(1, &stream.vertexBuffer);
+    stream = Add(mesh, /*dynamic=*/true, &stream);
+    Draw(stream, useColors, overrideColor);
 }
 
 void MeshRenderer::SetModelview(double *matrix) {
@@ -481,12 +490,19 @@ void EdgeRenderer::Init(const StippleAtlas *a) {
 
 void EdgeRenderer::Clear() {
     shader.Clear();
+    if(stream.vertexBuffer != 0) Remove(stream);
+    stream = {};
 }
 
-EdgeRenderer::Handle EdgeRenderer::Add(const SEdgeList &edges, bool dynamic) {
-    Handle handle;
-    glGenBuffers(1, &handle.vertexBuffer);
-    glGenBuffers(1, &handle.indexBuffer);
+EdgeRenderer::Handle EdgeRenderer::Add(const SEdgeList &edges, bool dynamic, const Handle *into) {
+    Handle handle = {};
+    if(into) {
+        handle.vertexBuffer = into->vertexBuffer;
+        handle.indexBuffer = into->indexBuffer;
+    } else {
+        glGenBuffers(1, &handle.vertexBuffer);
+        glGenBuffers(1, &handle.indexBuffer);
+    }
 
     glBindBuffer(GL_ARRAY_BUFFER, handle.vertexBuffer);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, handle.indexBuffer);
@@ -639,9 +655,13 @@ void EdgeRenderer::Draw(const EdgeRenderer::Handle &handle) {
 }
 
 void EdgeRenderer::Draw(const SEdgeList &edges) {
-    Handle handle = Add(edges, /*dynamic=*/true);
-    Draw(handle);
-    Remove(handle);
+    // Into the same buffers each time, as meshes are.
+    if(stream.vertexBuffer == 0) {
+        glGenBuffers(1, &stream.vertexBuffer);
+        glGenBuffers(1, &stream.indexBuffer);
+    }
+    stream = Add(edges, /*dynamic=*/true, &stream);
+    Draw(stream);
 }
 
 void EdgeRenderer::SetModelview(const double *matrix) {
@@ -681,12 +701,20 @@ void OutlineRenderer::Init(const StippleAtlas *a) {
 
 void OutlineRenderer::Clear() {
     shader.Clear();
+    if(stream.vertexBuffer != 0) Remove(stream);
+    stream = {};
 }
 
-OutlineRenderer::Handle OutlineRenderer::Add(const SOutlineList &outlines, bool dynamic) {
-    Handle handle;
-    glGenBuffers(1, &handle.vertexBuffer);
-    glGenBuffers(1, &handle.indexBuffer);
+OutlineRenderer::Handle OutlineRenderer::Add(const SOutlineList &outlines, bool dynamic,
+                                             const Handle *into) {
+    Handle handle = {};
+    if(into) {
+        handle.vertexBuffer = into->vertexBuffer;
+        handle.indexBuffer = into->indexBuffer;
+    } else {
+        glGenBuffers(1, &handle.vertexBuffer);
+        glGenBuffers(1, &handle.indexBuffer);
+    }
     glBindBuffer(GL_ARRAY_BUFFER, handle.vertexBuffer);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, handle.indexBuffer);
 
@@ -851,9 +879,13 @@ void OutlineRenderer::Draw(const OutlineRenderer::Handle &handle, Canvas::DrawOu
 }
 
 void OutlineRenderer::Draw(const SOutlineList &outlines, Canvas::DrawOutlinesAs drawAs) {
-    Handle handle = Add(outlines, /*dynamic=*/true);
-    Draw(handle, drawAs);
-    Remove(handle);
+    // Into the same buffers each time, as meshes are.
+    if(stream.vertexBuffer == 0) {
+        glGenBuffers(1, &stream.vertexBuffer);
+        glGenBuffers(1, &stream.indexBuffer);
+    }
+    stream = Add(outlines, /*dynamic=*/true, &stream);
+    Draw(stream, drawAs);
 }
 
 void OutlineRenderer::SetModelview(const double *matrix) {
@@ -997,12 +1029,20 @@ void IndexedMeshRenderer::Clear() {
     texaShader.Clear();
     colShader.Clear();
     pointShader.Clear();
+    if(stream.vertexBuffer != 0) Remove(stream);
+    stream = {};
 }
 
-IndexedMeshRenderer::Handle IndexedMeshRenderer::Add(const SIndexedMesh &m, bool dynamic) {
-    Handle handle;
-    glGenBuffers(1, &handle.vertexBuffer);
-    glGenBuffers(1, &handle.indexBuffer);
+IndexedMeshRenderer::Handle IndexedMeshRenderer::Add(const SIndexedMesh &m, bool dynamic,
+                                                     const Handle *into) {
+    Handle handle = {};
+    if(into) {
+        handle.vertexBuffer = into->vertexBuffer;
+        handle.indexBuffer = into->indexBuffer;
+    } else {
+        glGenBuffers(1, &handle.vertexBuffer);
+        glGenBuffers(1, &handle.indexBuffer);
+    }
 
     GLenum mode = dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
     glBindBuffer(GL_ARRAY_BUFFER, handle.vertexBuffer);
@@ -1049,9 +1089,13 @@ void IndexedMeshRenderer::Draw(const IndexedMeshRenderer::Handle &handle) {
 }
 
 void IndexedMeshRenderer::Draw(const SIndexedMesh &mesh) {
-    Handle handle = Add(mesh, /*dynamic=*/true) ;
-    Draw(handle);
-    Remove(handle);
+    // Into the same buffers each time, as meshes are.
+    if(stream.vertexBuffer == 0) {
+        glGenBuffers(1, &stream.vertexBuffer);
+        glGenBuffers(1, &stream.indexBuffer);
+    }
+    stream = Add(mesh, /*dynamic=*/true, &stream);
+    Draw(stream);
 }
 
 bool IndexedMeshRenderer::NeedsTexture() const {

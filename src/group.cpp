@@ -31,6 +31,7 @@ void Group::Clear() {
     runningShellMade = runningShellFrom = 0;
     displayMesh.Clear();
     displayOutlines.Clear();
+    displayMade = displayFrom = 0;
     impMesh.Clear();
     impShell.Clear();
     impEntity.Clear();

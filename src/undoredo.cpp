@@ -219,6 +219,7 @@ void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
         dest.runningShellMade = dest.runningShellFrom = 0;
         dest.displayMesh = {};
         dest.displayOutlines = {};
+        dest.displayMade = dest.displayFrom = 0;
 
         // The remap, shared, is copied only if either maps something more.
 
