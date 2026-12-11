@@ -713,6 +713,9 @@ static void DragTo(hEntity centre, Vector to, int steps) {
     for(int i = 1; i <= steps; i++) {
         SK.GetEntity(centre)->PointForceTo(from.Plus(to.Minus(from).ScaledBy((double)i / steps)));
         SS.MarkGroupDirty(SS.GW.activeGroup);
+        // Walked at every step, not put off for as long as the last walk
+        // took, which on a busy machine left what's checked a walk behind.
+        SS.poseWalk.nextWalk = 0;
         SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
         SS.StepProdDrag();
     }
@@ -724,6 +727,9 @@ static void StartDrag(hEntity centre) {
     SS.GW.pending.points.Add(&he);
     SS.UndoRemember();
     SS.StartProdDrag({ centre });
+    // As long as each step takes, so that it's the same however fast, or
+    // however busy the machine; a step out of time is tested by itself.
+    SS.prodDrag.budget = 0;
 }
 
 // Dragged onto the way the tip goes, the obstacle pushes the soft values at
@@ -973,6 +979,7 @@ TEST_CASE(push_brush_pushes_and_is_gone) {
     Vector on = TipAt(0.5).Plus(Vector::From(0.3, 0, 0)), clear = on.Plus(Vector::From(6, 0, 0));
     CHECK_TRUE(SS.GW.BeginBrushPush(clear));
     CHECK_TRUE(SS.prodDrag.active);
+    SS.prodDrag.budget = 0;
     hRequest brush = SS.GW.pushBrush.circle;
     CHECK_TRUE(brush.v != 0 && SK.GetRequest(brush)->obstacle == Request::OBSTACLE);
     CHECK_EQ_EPS(SK.GetEntity(brush.entity(0))->CircleGetRadiusNum(), 0.5);

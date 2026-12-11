@@ -800,6 +800,9 @@ static void DragPost(const DraggedPost &d, Vector to, int steps) {
     for(int i = 1; i <= steps; i++) {
         SK.GetEntity(d.centre)->PointForceTo(from.Plus(to.Minus(from).ScaledBy((double)i / steps)));
         SS.MarkGroupDirty(SS.GW.activeGroup);
+        // Walked at every step, not put off for as long as the last walk
+        // took, which on a busy machine left what's checked a walk behind.
+        SS.poseWalk.nextWalk = 0;
         SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
         SS.StepProdDrag();
     }
@@ -811,6 +814,9 @@ static void StartDrag(const DraggedPost &d) {
     SS.GW.pending.points.Add(&he);
     SS.UndoRemember();
     SS.StartProdDrag({ d.centre });
+    // As long as each step takes, so that it's the same however fast, or
+    // however busy the machine.
+    SS.prodDrag.budget = 0;
 }
 
 // Dragged onto the way the tip goes, the post pushes the soft values at B,
