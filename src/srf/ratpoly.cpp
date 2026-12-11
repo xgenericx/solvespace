@@ -411,6 +411,20 @@ void SSurface::ClosestPointTo(Vector p, Point2d *puv, bool mustConverge) {
     ClosestPointTo(p, &(puv->x), &(puv->y), mustConverge);
 }
 
+static thread_local std::unordered_map<const SSurface *, Point2d> *seedsNow = NULL;
+
+SeedsOfThisPass::SeedsOfThisPass() : was(seedsNow) {
+    seedsNow = &seeds;
+}
+
+SeedsOfThisPass::~SeedsOfThisPass() {
+    seedsNow = was;
+}
+
+std::unordered_map<const SSurface *, Point2d> *SeedsOfThisPass::Now() {
+    return seedsNow;
+}
+
 void SSurface::ClosestPointTo(Vector p, double *u, double *v, bool mustConverge) {
     // A few special cases first; when control points are coincident the
     // derivative goes to zero at the control points, and would result in
@@ -443,11 +457,18 @@ void SSurface::ClosestPointTo(Vector p, double *u, double *v, bool mustConverge)
     // good if we're working our way along a curve or something else where
     // we project successive points that are close to each other; something
     // like a 20% speedup empirically.
+    // Or this piece of the work's, while surfaces are worked on at once.
+    auto *seeds = SeedsOfThisPass::Now();
+    Point2d *seed = &cached;
+    if(seeds) {
+        // From the cached guess, the first time.
+        seed = &(seeds->emplace(this, cached).first->second);
+    }
     if(mustConverge) {
-        double ut = cached.x, vt = cached.y;
+        double ut = seed->x, vt = seed->y;
         if(ClosestPointNewton(p, &ut, &vt, mustConverge)) {
-            cached.x = *u = ut;
-            cached.y = *v = vt;
+            seed->x = *u = ut;
+            seed->y = *v = vt;
             return;
         }
     }
@@ -471,8 +492,8 @@ void SSurface::ClosestPointTo(Vector p, double *u, double *v, bool mustConverge)
     }
 
     if(ClosestPointNewton(p, u, v, mustConverge)) {
-        cached.x = *u;
-        cached.y = *v;
+        seed->x = *u;
+        seed->y = *v;
         return;
     }
 

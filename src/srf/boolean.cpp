@@ -225,13 +225,20 @@ void SShell::SurfacesNearLine(Vector a, Vector b, bool asSegment, std::vector<in
     }
 }
 
-// The first exact curve made so far, in order, that is the given one, either
-// way round; as looking through all of them in order would find.
-SCurve *SShell::ExactCurveLike(SBezier *sb, bool *backwards) {
+// Each exact curve made since this was last done, by where it starts, to be
+// looked for by that; as must be done before the curves are looked for from
+// many threads at once, which then only look.
+void SShell::FileExactCurves() {
     for(; exactFiled < curve.n; exactFiled++) {
         const SCurve &sc = curve[exactFiled];
         if(sc.isExact) exactStarts.Add(sc.exact.ctrl[0], exactFiled);
     }
+}
+
+// The first exact curve made so far, in order, that is the given one, either
+// way round; as looking through all of them in order would find.
+SCurve *SShell::ExactCurveLike(SBezier *sb, bool *backwards) {
+    FileExactCurves();
     SBezier sbrev = *sb;
     sbrev.Reverse();
     auto like = [&](int i) {
@@ -458,19 +465,22 @@ SCurve SCurve::MakeCopySplitAgainst(SShell *agnstA, SShell *agnstB,
 }
 
 void SShell::CopyCurvesSplitAgainst(bool opA, SShell *agnst, SShell *into) {
-#pragma omp parallel for
+    // Split all at once, then added in order, so that each has the ID it
+    // would have had split one after another.
+    std::vector<SCurve> split(curve.n);
+#pragma omp parallel for schedule(dynamic)
     for(int i=0; i<curve.n; i++) {
         SCurve *sc = &curve[i];
-        SCurve scn = sc->MakeCopySplitAgainst(agnst, NULL,
+        SeedsOfThisPass seeds;
+        split[i] = sc->MakeCopySplitAgainst(agnst, NULL,
                                 surface.FindById(sc->surfA),
                                 surface.FindById(sc->surfB));
-        scn.source = opA ? SCurve::Source::A : SCurve::Source::B;
-#pragma omp critical
-        {
-            hSCurve hsc = into->curve.AddAndAssignId(&scn);
-            // And note the new ID so that we can rewrite the trims appropriately
-            sc->newH = hsc;
-        }
+        split[i].source = opA ? SCurve::Source::A : SCurve::Source::B;
+    }
+    for(int i=0; i<curve.n; i++) {
+        hSCurve hsc = into->curve.AddAndAssignId(&split[i]);
+        // And note the new ID so that we can rewrite the trims appropriately
+        curve[i].newH = hsc;
     }
 }
 
@@ -1024,7 +1034,7 @@ SSurface SSurface::MakeCopyTrimAgainst(SShell *parent,
     SPolygon poly = {};
     final.l.ClearTags();
     if(!final.AssemblePolygon(&poly, NULL, /*keepDir=*/true))
-#pragma omp critical
+#pragma omp critical(nakedEdges)
     {
         into->booleanFailed = true;
         dbp("failed: I=%d, avoid=%d", I+dbg_index, choosing.l.n);
@@ -1051,10 +1061,11 @@ void SShell::CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSu
         inters[(opA ? sc.surfA : sc.surfB).v].push_back(k);
     }
     const std::vector<int> none;
-#pragma omp parallel for
+#pragma omp parallel for schedule(dynamic)
     for (int i = 0; i < surface.n; i++)
     {
         SSurface *ss = &surface[i];
+        SeedsOfThisPass seeds;
         auto it = inters.find(ss->h.v);
         ssn[i] = ss->MakeCopyTrimAgainst(this, sha, shb, into, type, i,
                                          (it != inters.end()) ? &(it->second) : &none);
@@ -1069,9 +1080,15 @@ void SShell::CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSu
 
 void SShell::MakeIntersectionCurvesAgainst(SShell *agnst, SShell *into) {
     bool boxed = HasBoundingBoxes() && agnst->HasBoundingBoxes();
-#pragma omp parallel for
+    // Each surface's found all at once, against the curves as they are now,
+    // which are then only looked at; and added after, surface by surface, in
+    // order, as they would have been found one by one.
+    into->FileExactCurves();
+    std::vector<std::vector<SFoundCurve>> found(surface.n);
+#pragma omp parallel for schedule(dynamic)
     for(int i = 0; i< surface.n; i++) {
         SSurface *sa = &surface[i];
+        SeedsOfThisPass seeds;
 
         // Not those whose boxes are well apart, which IntersectAgainst
         // would find don't meet.
@@ -1085,9 +1102,68 @@ void SShell::MakeIntersectionCurvesAgainst(SShell *agnst, SShell *into) {
             // Intersect every surface from our shell against every surface
             // from agnst; this will add zero or more curves to the curve
             // list for into.
-            sa->IntersectAgainst(&(agnst->surface[j]), this, agnst, into);
+            sa->IntersectAgainst(&(agnst->surface[j]), this, agnst, into, &found[i]);
         }
     }
+    for(int i = 0; i < surface.n; i++) {
+        into->AddFoundCurves(&found[i], this, agnst);
+    }
+}
+
+// What a surface found, added, in the order found: and each exact one followed
+// along the first curve like it, if there is one now, as it would have been
+// had they been found one by one; or as split when found, since then there was
+// none like it, nor is there now.
+void SShell::AddFoundCurves(std::vector<SFoundCurve> *found, SShell *agnstA, SShell *agnstB) {
+    for(SFoundCurve &f : *found) {
+        if(!f.isExact) {
+            curve.AddAndAssignId(&f.split);
+            continue;
+        }
+        bool backwards = false;
+        SCurve *existing = ExactCurveLike(&f.exact, &backwards);
+        SCurve split = {};
+        bool within;
+        if(existing) {
+            SCurve sc = {};
+            sc.surfA = f.srfA->h;
+            sc.surfB = f.srfB->h;
+            sc.exact = f.exact;
+            sc.isExact = true;
+            for(SCurvePt *v = existing->pts.First(); v; v = existing->pts.NextAfter(v)) {
+                sc.pts.Add(v);
+            }
+            if(backwards) sc.pts.Reverse();
+            split = sc;
+            within = f.srfA->CurveWithin(split, f.srfB);
+            f.split.Clear();
+        } else if(f.follows) {
+            // Like one before these were found, which is still there; so
+            // never, but split now if it were.
+            SCurve sc = {};
+            sc.surfA = f.srfA->h;
+            sc.surfB = f.srfB->h;
+            sc.exact = f.exact;
+            sc.isExact = true;
+            f.exact.MakePwlInto(&(sc.pts));
+            split = sc.MakeCopySplitAgainst(agnstA, agnstB, f.srfA, f.srfB);
+            sc.Clear();
+            within = f.srfA->CurveWithin(split, f.srfB);
+        } else {
+            split = f.split;
+            within = f.within;
+        }
+        if(!within) {
+            // Entirely outside one of the surfaces, so it's fake.
+            split.Clear();
+            continue;
+        }
+        ssassert(!(f.exact.Start()).Equals(f.exact.Finish()),
+                 "Unexpected zero-length edge");
+        split.source = SCurve::Source::INTERSECTION;
+        curve.AddAndAssignId(&split);
+    }
+    found->clear();
 }
 
 void SShell::CleanupAfterBoolean() {
@@ -1222,8 +1298,9 @@ void SShell::MakeFromBoolean(SShell *a, SShell *b, SSurface::CombineAs type) {
 // All of the BSP routines that we use to perform and accelerate polygon ops.
 //-----------------------------------------------------------------------------
 void SShell::MakeClassifyingBsps(SShell *useCurvesFrom) {
-#pragma omp parallel for
+#pragma omp parallel for schedule(dynamic)
     for(int i = 0; i<surface.n; i++) {
+        SeedsOfThisPass seeds;
         surface[i].MakeClassifyingBsp(this, useCurvesFrom);
     }
 }

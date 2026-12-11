@@ -140,6 +140,10 @@ add_executable(solvespace-testsuite
 target_link_libraries(solvespace-testsuite
     solvespace-headless
     ${COVERAGE_LIBRARY})
+# As many threads as the library works with, to compare with one.
+if(TARGET slvs_openmp)
+    target_link_libraries(solvespace-testsuite slvs_openmp)
+endif()
 if(WIN32)
     target_link_libraries(solvespace-testsuite ws2_32)
 endif()

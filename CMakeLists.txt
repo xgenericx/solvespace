@@ -72,7 +72,7 @@ set(ENABLE_COVERAGE   OFF CACHE BOOL
     "Whether code coverage information will be collected")
 set(ENABLE_SANITIZERS OFF CACHE BOOL
     "Whether to enable Clang's AddressSanitizer and UndefinedBehaviorSanitizer")
-set(ENABLE_OPENMP     OFF CACHE BOOL
+set(ENABLE_OPENMP     ON  CACHE BOOL
     "Whether geometric operations will be parallelized using OpenMP")
 set(ENABLE_LTO        OFF CACHE BOOL
     "Whether interprocedural (global) optimizations are enabled")
@@ -147,8 +147,15 @@ if(ENABLE_OPENMP)
     if(OPENMP_FOUND)
         add_library(slvs_openmp INTERFACE)
         target_compile_options(slvs_openmp INTERFACE "SHELL:${OpenMP_CXX_FLAGS}")
-        target_link_libraries(slvs_openmp INTERFACE
-            ${OpenMP_CXX_LIBRARIES})
+        if(MINGW)
+            # Linked by the compiler's own flag, so that -static takes the
+            # static runtime, not the DLL's import library FindOpenMP finds;
+            # and what's built still runs with nothing beside it.
+            target_link_options(slvs_openmp INTERFACE ${OpenMP_CXX_FLAGS})
+        else()
+            target_link_libraries(slvs_openmp INTERFACE
+                ${OpenMP_CXX_LIBRARIES})
+        endif()
         target_include_directories(slvs_openmp SYSTEM INTERFACE
             ${OpenMP_CXX_INCLUDE_DIRS})
         message(STATUS "found OpenMP, compiling with flags: " ${OpenMP_CXX_FLAGS} )
