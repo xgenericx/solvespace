@@ -1,3 +1,4 @@
+#include "solvespace.h"
 #include "harness.h"
 
 using Platform::Path;
@@ -209,6 +210,42 @@ TEST_CASE(a_file_named_with_slashes_win32) {
     CHECK_EQ_STR(read, "written");
     Platform::RemoveFile(file);
     CHECK_FALSE(Platform::FileExists(file));
+}
+
+// A file the same file, however Windows takes its name: with slashes or
+// backslashes, in either case, and with or without the \\?\ of a long path.
+TEST_CASE(equals_however_named_win32) {
+    CHECK_TRUE(Path::From("C:/foo/bar.slvs").Equals(Path::From("C:\\foo\\bar.slvs")));
+    CHECK_TRUE(Path::From("c:/Foo\\BAR.slvs").Equals(Path::From("C:\\foo/bar.slvs")));
+    CHECK_TRUE(Path::From("\\\\?\\C:\\foo\\bar.slvs").Equals(Path::From("C:/foo/bar.slvs")));
+    CHECK_FALSE(Path::From("C:/foo/bar.slvs").Equals(Path::From("C:/foo/baz.slvs")));
+    CHECK_FALSE(Path::From("C:/foo/bar.slvs").Equals(Path::From("D:/foo/bar.slvs")));
+    // Not a drive's, after \\?\: as it is.
+    CHECK_FALSE(Path::From("\\\\?\\UNC\\host\\a").Equals(Path::From("UNC\\host\\a")));
+}
+
+// A file to open named in full, as the open dialog names it.
+TEST_CASE(in_full_win32) {
+    CHECK_EQ_STR(SolveSpaceUI::InFull(Path::From("C:/foo/./bar/../a.slvs")).raw,
+                 "C:\\foo\\a.slvs");
+    CHECK_EQ_STR(SolveSpaceUI::InFull(Path::From("C:\\foo\\a.slvs")).raw, "C:\\foo\\a.slvs");
+    Path cwd = SolveSpaceUI::InFull(Path::CurrentDirectory());
+    CHECK_EQ_STR(SolveSpaceUI::InFull(Path::From("foo/a.slvs")).raw,
+                 cwd.raw + "\\foo\\a.slvs");
+}
+
+// Opened as named with slashes, and then as named with backslashes: one file
+// in the recent list, not two.
+TEST_CASE(recent_once_however_named_win32) {
+    std::vector<Path> was = SS.recentFiles;
+    SS.recentFiles.clear();
+    SS.AddToRecentList(Path::From("C:/foo/a.slvs"));
+    SS.AddToRecentList(Path::From("C:/foo/b.slvs"));
+    SS.AddToRecentList(Path::From("C:\\foo\\A.slvs"));
+    CHECK_TRUE(SS.recentFiles.size() == 2);
+    CHECK_EQ_STR(SS.recentFiles[0].raw, "C:\\foo\\A.slvs");
+    CHECK_EQ_STR(SS.recentFiles[1].raw, "C:/foo/b.slvs");
+    SS.recentFiles = was;
 }
 #endif
 
