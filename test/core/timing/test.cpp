@@ -1,0 +1,235 @@
+#include <chrono>
+#include "solvespace.h"
+
+#include "harness.h"
+
+// How long the solves and regenerations that a drag does take, on sketches
+// bigger than a test's usual: with SOLVE_TIMING set, as many times as that
+// says, each said, and what they leave, to be compared before and after a
+// change that should leave it the same. Without it, just a few, for the checks.
+
+namespace {
+
+class NullMenuItem : public Platform::MenuItem {
+public:
+    void SetAccelerator(Platform::KeyboardEvent accel) override {}
+    void SetIndicator(Indicator type) override {}
+    void SetEnabled(bool enabled) override {}
+    void SetActive(bool active) override {}
+};
+
+void StubUndoMenus() {
+    if(!SS.GW.undoMenuItem) SS.GW.undoMenuItem = std::make_shared<NullMenuItem>();
+    if(!SS.GW.redoMenuItem) SS.GW.redoMenuItem = std::make_shared<NullMenuItem>();
+}
+
+hRequest AddLine(Vector a, Vector b) {
+    hRequest hr = SS.GW.AddRequest(Request::Type::LINE_SEGMENT, /*rememberForUndo=*/false);
+    SK.GetEntity(hr.entity(1))->PointForceTo(a);
+    SK.GetEntity(hr.entity(2))->PointForceTo(b);
+    return hr;
+}
+
+int Repeats(int usual) {
+    const char *many = getenv("SOLVE_TIMING");
+    return many ? atoi(many) : usual;
+}
+
+bool Timing() {
+    return getenv("SOLVE_TIMING") != NULL;
+}
+
+// Every parameter's value, to the bit.
+uint64_t ParamPrint() {
+    uint64_t key = 1469598103934665603ULL;
+    for(const Param &p : SK.param) {
+        uint64_t bits;
+        memcpy(&bits, &p.val, sizeof(bits));
+        key = (key ^ bits) * 1099511628211ULL;
+        key = (key ^ p.h.v) * 1099511628211ULL;
+    }
+    return key;
+}
+
+// Every surface of a shell, and its trims, to the bit.
+uint64_t ShellPrint(SShell *s) {
+    uint64_t key = 1469598103934665603ULL;
+    auto mix = [&](double d) {
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof(bits));
+        key = (key ^ bits) * 1099511628211ULL;
+    };
+    for(SSurface &ss : s->surface) {
+        mix((double)ss.h.v);
+        for(int i = 0; i <= ss.degm; i++) {
+            for(int j = 0; j <= ss.degn; j++) {
+                mix(ss.ctrl[i][j].x); mix(ss.ctrl[i][j].y); mix(ss.ctrl[i][j].z);
+            }
+        }
+        for(STrimBy &stb : ss.trim) {
+            mix((double)stb.curve.v);
+            mix(stb.start.x); mix(stb.start.y); mix(stb.start.z);
+            mix(stb.finish.x); mix(stb.finish.y); mix(stb.finish.z);
+        }
+    }
+    for(SCurve &sc : s->curve) {
+        mix((double)sc.h.v);
+        for(SCurvePt &pt : sc.pts) {
+            mix(pt.p.x); mix(pt.p.y); mix(pt.p.z);
+        }
+    }
+    return key;
+}
+
+double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t)
+        .count();
+}
+
+}
+
+// An arm of many links, dimensioned as a chain from its base, so fully
+// determined by hundreds of constraints; and solved again and again as a drag
+// would, each time with a joint angle changed.
+TEST_CASE(solve_long_chain) {
+    CHECK_LOAD("../../analysis/dxf_import/workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    const int LINKS = 100;
+    Vector at = Vector::From(0, 0, 0);
+    double heading = 0;
+    hEntity last = {}, base = {};
+    for(int i = 0; i < LINKS; i++) {
+        heading += ((i % 3) - 1) * 0.3 + 0.05;
+        Vector next = at.Plus(Vector::From(cos(heading), sin(heading), 0).ScaledBy(5 + i % 4));
+        hRequest hr = AddLine(at, next);
+        if(last.v) Constraint::ConstrainCoincident(last, hr.entity(1));
+        if(!base.v) base = hr.entity(1);
+        last = hr.entity(2);
+        at = next;
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.DimensionAsChain(base));
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    CHECK_TRUE(g->IsSolvedOkay());
+    CHECK_TRUE(g->solved.dof == 0);
+    std::vector<hConstraint> angles;
+    for(Constraint &c : SK.constraint) {
+        if(c.group == g->h && c.type == Constraint::Type::ANGLE) angles.push_back(c.h);
+    }
+    CHECK_TRUE(angles.size() == LINKS);
+    int n = Repeats(5);
+    auto t = std::chrono::steady_clock::now();
+    for(int k = 0; k < n; k++) {
+        Constraint *c = SK.GetConstraint(angles[(k * 7) % angles.size()]);
+        c->valA += (k % 2) ? -0.5 : 0.5;
+        SS.MarkGroupDirty(c->group);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+        CHECK_TRUE(SK.GetGroup(c->group)->IsSolvedOkay());
+    }
+    double ms = MsSince(t);
+    if(Timing()) {
+        fprintf(stderr, "solve_long_chain: %zu constraints, %d solves, %.3f ms each, "
+                "params %016llx\n", (size_t)SK.constraint.n, n, ms / n,
+                (unsigned long long)ParamPrint());
+    }
+}
+
+// A solid of many faces, and after it a sketch with a line in it, as drawn on
+// the solid; regenerated as a drag in the sketch does, from the sketch on.
+TEST_CASE(sketch_after_solid) {
+    CHECK_LOAD("../../analysis/dxf_import/workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    const int SQUARES = Timing() ? 16 : 4;
+    for(int x = 0; x < SQUARES; x++) {
+        for(int y = 0; y < SQUARES; y++) {
+            Vector o = Vector::From(x * 10.0, y * 10.0, 0);
+            Vector p0 = o.Plus(Vector::From(1, 1, 0)), p1 = o.Plus(Vector::From(9, 1, 0)),
+                   p2 = o.Plus(Vector::From(9, 9, 0)), p3 = o.Plus(Vector::From(1, 9, 0));
+            AddLine(p0, p1);
+            AddLine(p1, p2);
+            AddLine(p2, p3);
+            AddLine(p3, p0);
+        }
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Group e = {};
+    e.visible = true;
+    e.color = RGBi(100, 100, 100);
+    e.scale = 1;
+    e.type = Group::Type::EXTRUDE;
+    e.opA = SS.GW.activeGroup;
+    e.predef.entityB = SS.GW.ActiveWorkplane();
+    e.subtype = Group::Subtype::ONE_SIDED;
+    e.order = SK.GetGroup(SS.GW.activeGroup)->order + 1;
+    SK.group.AddAndAssignId(&e);
+    hGroup he = e.h;
+    SK.GetGroup(he)->clean = false;
+    SS.GW.activeGroup = he;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetGroup(he)->Activate();
+
+    Group s = {};
+    s.visible = true;
+    s.color = RGBi(100, 100, 100);
+    s.scale = 1;
+    s.type = Group::Type::DRAWING_3D;
+    s.order = SK.GetGroup(he)->order + 1;
+    SK.group.AddAndAssignId(&s);
+    hGroup hs = s.h;
+    SK.GetGroup(hs)->clean = false;
+    SS.GW.activeGroup = hs;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetGroup(hs)->Activate();
+    hRequest line = AddLine(Vector::From(0, 0, 20), Vector::From(10, 0, 20));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Group *gs = SK.GetGroup(hs);
+    CHECK_TRUE(gs->IsSolvedOkay());
+    CHECK_TRUE(gs->runningShell.surface.n == SK.GetGroup(he)->runningShell.surface.n);
+    CHECK_TRUE(SK.GetGroup(he)->runningShell.surface.n >= 6 * SQUARES * SQUARES);
+
+    int n = Repeats(3);
+    hParam px = SK.GetEntity(line.entity(2))->param[0];
+    auto t = std::chrono::steady_clock::now();
+    for(int k = 0; k < n; k++) {
+        SK.GetParam(px)->val = 10 + (k % 5);
+        SS.MarkGroupDirty(hs);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    }
+    double ms = MsSince(t);
+    gs = SK.GetGroup(hs);
+    CHECK_TRUE(gs->IsSolvedOkay());
+    CHECK_TRUE(gs->runningShell.surface.n == SK.GetGroup(he)->runningShell.surface.n);
+    CHECK_TRUE(ShellPrint(&gs->runningShell) == ShellPrint(&SK.GetGroup(he)->runningShell));
+    if(Timing()) {
+        fprintf(stderr, "sketch_after_solid: %d surfaces, %d regenerations, %.3f ms each, "
+                "shell %016llx\n", gs->runningShell.surface.n, n, ms / n,
+                (unsigned long long)ShellPrint(&gs->runningShell));
+    }
+
+    // And the solid changed, the sketch has it as it is now, not as it was.
+    uint64_t was = ShellPrint(&gs->runningShell);
+    SK.GetParam(he.param(2))->val += 3;
+    SS.MarkGroupDirty(he);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    gs = SK.GetGroup(hs);
+    CHECK_TRUE(ShellPrint(&gs->runningShell) != was);
+    CHECK_TRUE(ShellPrint(&gs->runningShell) == ShellPrint(&SK.GetGroup(he)->runningShell));
+    // Or no longer there, the extrusion suppressed; and there again after
+    // that's undone.
+    SS.UndoRemember();
+    SK.GetGroup(he)->suppress = true;
+    SS.MarkGroupDirty(he);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    CHECK_TRUE(SK.GetGroup(hs)->runningShell.surface.n == 0);
+    SS.UndoUndo();
+    gs = SK.GetGroup(hs);
+    CHECK_TRUE(gs->runningShell.surface.n > 0);
+    CHECK_TRUE(gs->runningShell.surface.n == SK.GetGroup(he)->runningShell.surface.n);
+    CHECK_TRUE(ShellPrint(&gs->runningShell) == ShellPrint(&SK.GetGroup(he)->runningShell));
+}

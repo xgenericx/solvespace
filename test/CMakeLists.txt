@@ -45,6 +45,7 @@ set(testsuite_SOURCES
     core/save/test.cpp
     core/stream/test.cpp
     core/undo/test.cpp
+    core/timing/test.cpp
     constraint/points_coincident/test.cpp
     constraint/pt_pt_distance/test.cpp
     constraint/pt_plane_distance/test.cpp

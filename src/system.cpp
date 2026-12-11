@@ -1044,13 +1044,42 @@ SolveResult System::Solve(Group *g, int *dof, List<hConstraint> *bad,
     // We are suppressing or allowing redundant, so we no need to catch unsolveable + redundant
     // Nor while the moves are walked, which only asks if it's solved, and how
     // many degrees of freedom it has after: as the test below says.
-    rankOk = (!g->suppressDofCalculation && !g->allowRedundant && !jacobianByAD) ? TestRank(dof)
-                                                                               : true;
+    rankOk = true;
+    {
+        // Whether it's consistent, as it was before it was solved, is only
+        // asked if it can't be solved; so found then, from where it started,
+        // and not before every solve, which a drag does again and again. But
+        // found first when how near it is to losing rank is asked too, since
+        // each time that's found it starts from where it was last found.
+        bool testRank = !g->suppressDofCalculation && !g->allowRedundant && !jacobianByAD;
+        std::vector<double> started;
+        if(testRank && findConditioning) {
+            rankOk = TestRank(dof);
+            testRank = false;
+        } else if(testRank) {
+            started.reserve(param.n);
+            for(const Param &p : param) started.push_back(p.val);
+        }
 
-    // And do the leftovers as one big system
-    if(!NewtonSolve()) {
-        if(leftSegment) goto left_segment;
-        goto didnt_converge;
+        // And do the leftovers as one big system
+        if(!NewtonSolve()) {
+            if(testRank) {
+                std::vector<double> got;
+                got.reserve(param.n);
+                size_t i = 0;
+                for(Param &p : param) {
+                    got.push_back(p.val);
+                    p.val = started[i++];
+                }
+                tapeRan = false;
+                rankOk = TestRank(dof);
+                i = 0;
+                for(Param &p : param) p.val = got[i++];
+                tapeRan = false;
+            }
+            if(leftSegment) goto left_segment;
+            goto didnt_converge;
+        }
     }
 
     // Here we are want to calculate dof even when redundant is allowed, so just handle suppressing
