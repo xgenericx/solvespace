@@ -11,6 +11,7 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "dsc.h"
 #include "param.h"
@@ -20,6 +21,7 @@ namespace SolveSpace {
 using SubstitutionMap = std::unordered_map<hParam, Param *, HandleHasher<hParam>>;
 
 struct Folded;
+class FoldedMemo;
 
 class Expr {
 public:
@@ -54,6 +56,9 @@ public:
     };
 
     Op      op;
+    // Where something working on many expressions keeps what it found of
+    // this one, if anything, as it says; in what would otherwise be padding.
+    mutable uint32_t mark = 0;
     Expr    *a;
     union {
         double  v;
@@ -117,10 +122,53 @@ public:
     // Each expression in it folded once, however many times it's used, if
     // given where to keep those, for as long as nothing they're of changes.
     Expr *DeepCopyFolded(ParamList *firstTry, ParamList *thenTry,
-                         std::unordered_map<const Expr *, Folded> *memo = NULL) const;
+                         FoldedMemo *memo = NULL) const;
 
     static Expr *Parse(const std::string &input, std::string *error);
     static Expr *From(const std::string &input, bool popUpError);
+};
+
+// An equation's derivatives with respect to each of its parameters, folded:
+// each just the expression that writing it out with PartialWrt and then
+// folding it with FoldConstants makes, node for node, so evaluated to the very
+// same values; but made without writing out, for each parameter, the
+// derivatives of all the parts of it that don't depend on that parameter,
+// which come to the same for every such parameter and are made once, nor of
+// any part used again, each made once for each parameter. Of an equation
+// already folded, with no more than 64 parameters.
+class ExprPartials {
+public:
+    static const int MOST_PARAMS = 64;
+    // Its parameters, in the order first come to; false if there are more.
+    bool Of(const Expr *f);
+    const std::vector<hParam> &Params() const { return params; }
+    // With respect to the k-th of them.
+    Expr *Wrt(int k);
+    // Forgotten, as must be done once the expressions it's of may be gone.
+    void Clear();
+
+private:
+    // What's found of each part: which parameters it depends on, of which
+    // equation; and its derivative with respect to none of them, and to which
+    // of them, if found. Each part marked with where it's kept.
+    struct Slot {
+        const Expr  *e;
+        uint64_t    mask;
+        uint32_t    maskOf, ofThisOf;
+        Expr        *none, *ofThis;
+    };
+    Slot *SlotOf(const Expr *e);
+    uint64_t Mask(const Expr *e);
+    Expr *D(const Expr *e);
+    Expr *Made(const Expr *e);
+    int ParamIndex(hParam h);
+
+    const Expr                                  *f = NULL;
+    int                                         k = -1;
+    // Which equation, and which derivative of it, is being found.
+    uint32_t                                    equation = 0, derivative = 0;
+    std::vector<hParam>                         params;
+    std::vector<Slot>                           slots;
 };
 
 // Expressions written out as a list of operations, each on the results of
@@ -218,6 +266,26 @@ struct Folded {
     Expr   *e;
     bool    constant;
     double  v;
+};
+
+// What each expression folded to, of those folded, for as long as nothing
+// they're of changes: each marked with where it's kept, so found again
+// without looking for it.
+class FoldedMemo {
+public:
+    const Folded *Find(const Expr *e) const {
+        uint32_t m = e->mark;
+        if(m > 0 && m <= kept.size() && kept[m - 1].first == e) return &kept[m - 1].second;
+        return NULL;
+    }
+    void Keep(const Expr *e, const Folded &f) {
+        kept.push_back({ e, f });
+        e->mark = (uint32_t)kept.size();
+    }
+    void Reserve(size_t n) { kept.reserve(n); }
+
+private:
+    std::vector<std::pair<const Expr *, Folded>> kept;
 };
 
 class ExprVector {

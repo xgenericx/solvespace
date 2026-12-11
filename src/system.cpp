@@ -19,6 +19,45 @@ const double System::CONVERGE_TOLERANCE = (LENGTH_EPS/(1e2));
 
 constexpr size_t LikelyPartialCountPerEq = 10;
 
+bool System::checkPartials = false;
+long System::partialsChecked = 0, System::partialsDiffered = 0;
+
+// Whether two expressions are the same, node for node: the same operations,
+// the same constants, bit for bit, and the same parameters.
+static bool SameExpr(const Expr *x, const Expr *y) {
+    if(x == y) return true;
+    if(x->op != y->op) return false;
+    switch(x->op) {
+        case Expr::Op::CONSTANT:  return memcmp(&x->v, &y->v, sizeof(double)) == 0;
+        case Expr::Op::PARAM:     return x->parh == y->parh;
+        case Expr::Op::PARAM_PTR: return x->parp == y->parp;
+        default: break;
+    }
+    int c = x->Children();
+    if(c >= 1 && !SameExpr(x->a, y->a)) return false;
+    if(c >= 2 && !SameExpr(x->b, y->b)) return false;
+    return true;
+}
+
+// Of what an expression is, as a number, to tell if it's changed.
+static uint64_t PrintOf(const Expr *x) {
+    uint64_t h = (uint64_t)x->op * 0x9E3779B97F4A7C15ull;
+    switch(x->op) {
+        case Expr::Op::CONSTANT: {
+            uint64_t bits;
+            memcpy(&bits, &x->v, sizeof(bits));
+            return h ^ bits;
+        }
+        case Expr::Op::PARAM:     return h ^ x->parh.v;
+        case Expr::Op::PARAM_PTR: return h ^ (uint64_t)(uintptr_t)x->parp;
+        default: break;
+    }
+    int c = x->Children();
+    if(c >= 1) h = (h ^ PrintOf(x->a)) * 1099511628211ull;
+    if(c >= 2) h = (h ^ PrintOf(x->b)) * 1099511628211ull;
+    return h;
+}
+
 bool System::WriteJacobian(int tag) {
     tapeWritten = false;
     leastSquaresScale.clear();
@@ -55,8 +94,9 @@ bool System::WriteJacobian(int tag) {
     mat.B.sym.reserve(mat.eq.size());
     // What each of the expressions in them folds to, those used again in the
     // same equation or in another, as many are, folded once.
-    std::unordered_map<const Expr *, Folded> folded;
-    folded.reserve(64 * mat.eq.size());
+    FoldedMemo folded;
+    folded.Reserve(16 * mat.eq.size());
+    ExprPartials partials;
     for(size_t i = 0; i < mat.eq.size(); i++) {
         Equation *e = mat.eq[i];
         // Deep-copy and simplify (fold) the current equation.
@@ -70,6 +110,30 @@ bool System::WriteJacobian(int tag) {
                 auto it = paramToIndex.find(p->h.v);
                 return (it == paramToIndex.end()) ? -1 : it->second;
             });
+            mat.B.sym.push_back(f);
+            continue;
+        }
+
+        // Its derivatives, without writing out again, for each parameter,
+        // what doesn't depend on it, nor what's used again; or, of one of
+        // many parameters, each written out.
+        if(partials.Of(f)) {
+            const std::vector<hParam> &used = partials.Params();
+            for(size_t k = 0; k < used.size(); k++) {
+                auto it = paramToIndex.find(used[k].v);
+                if(it == paramToIndex.end()) continue;
+                const int j = it->second;
+                Expr *pd = partials.Wrt((int)k);
+                if(checkPartials) {
+                    uint64_t was = PrintOf(f);
+                    Expr *before = f->PartialWrt(used[k])->FoldConstants(/*allocCopy=*/false);
+                    partialsChecked++;
+                    if(!SameExpr(pd, before) || PrintOf(f) != was) partialsDiffered++;
+                }
+                if(pd->IsZeroConst())
+                    continue;
+                mat.A.sym.insert(i, j) = pd;
+            }
             mat.B.sym.push_back(f);
             continue;
         }
