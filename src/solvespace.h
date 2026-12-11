@@ -827,6 +827,11 @@ public:
         // rather than copied.
         std::vector<std::pair<hGroup, std::shared_ptr<std::vector<Group::MotionSet>>>>
                                         motionSets;
+        // The background as it was here, of a step that changed it; which is
+        // a setting, not the sketch's, so put back only as such a step is
+        // undone, or redone.
+        bool                            backgroundSet;
+        RgbaColor                       background;
 
         void Clear() {
             group.Clear();
@@ -851,6 +856,17 @@ public:
     // What could be redone as a tool's batch began, set aside, to be put
     // back if it ends with nothing done.
     UndoStack   redoAside;
+    // What could be redone as the last step was remembered, set aside rather
+    // than let go of, and whether the sketch was unsaved, and how many steps
+    // were counted, then: all put back as they were, if that step's let go
+    // of with nothing changed, as if it had never been remembered.
+    UndoStack   redoRemembered;
+    struct {
+        bool        valid;
+        int         cnt, write;
+        uint64_t    steps;
+        bool        unsaved;
+    } lastRemembered;
 
     std::map<Platform::Path, std::shared_ptr<Pixmap>, Platform::PathLess> images;
     bool ReloadLinkedImage(const Platform::Path &saveFile, Platform::Path *filename,
@@ -859,6 +875,9 @@ public:
     void UndoEnableMenus();
     void UndoRemember();
     void UndoForget();
+    void UndoUnremember();
+    void UndoRememberBackground();
+    void PutBackground(RgbaColor rgb);
     void UndoUndo();
     void UndoRedo();
     void PushFromCurrentOnto(UndoStack *uk);

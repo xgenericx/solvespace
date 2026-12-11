@@ -2,6 +2,7 @@
 #include <chrono>
 #include <functional>
 #include "solvespace.h"
+#include "actions.h"
 
 #include "harness.h"
 #if defined(WIN32)
@@ -451,6 +452,120 @@ TEST_CASE(timed_on_a_large_sketch) {
         fwrite(after.data(), 1, after.size(), f);
         fclose(f);
     }
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
+// A group shown or hidden by its own box on the list of groups, as by showing
+// them all: saved with the sketch, so a step, undone and redone.
+TEST_CASE(group_shown_by_its_box_undone) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    hGroup hg = SS.GW.activeGroup;
+    bool was = SK.GetGroup(hg)->visible;
+    TextWindow::ScreenToggleGroupShown(0, hg.v);
+    CHECK_TRUE(SK.GetGroup(hg)->visible == !was);
+    CHECK_TRUE(SS.undo.cnt == 1);
+    SS.UndoUndo();
+    CHECK_TRUE(SK.GetGroup(hg)->visible == was);
+    SS.UndoRedo();
+    CHECK_TRUE(SK.GetGroup(hg)->visible == !was);
+    // And all shown, likewise.
+    CHECK_TRUE(Act::ShowGroups(Act::GroupsShown::ALL));
+    CHECK_TRUE(SS.undo.cnt == 2);
+    SS.UndoUndo();
+    CHECK_TRUE(SK.GetGroup(hg)->visible == !was);
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
+// The styles' factory defaults make the background black, which is a setting,
+// not the sketch's: put back as that's undone, black again as it's redone, and
+// put back still once it's folded into the step before; but not by undoing
+// any other step.
+TEST_CASE(factory_default_styles_background_undone) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    RgbaColor mine = RGBi(10, 20, 30), black = RGBi(0, 0, 0);
+    SS.backgroundColor = mine;
+    CHECK_TRUE(Act::LoadFactoryDefaultStyles());
+    CHECK_TRUE(SS.backgroundColor.Equals(black));
+    SS.UndoUndo();
+    CHECK_TRUE(SS.backgroundColor.Equals(mine));
+    SS.UndoRedo();
+    CHECK_TRUE(SS.backgroundColor.Equals(black));
+    SS.UndoUndo();
+    CHECK_TRUE(SS.backgroundColor.Equals(mine));
+
+    // Another step, before it, which doesn't change the background; undone,
+    // it doesn't put it back.
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    SS.UndoRemember();
+    RgbaColor other = RGBi(40, 50, 60);
+    SS.backgroundColor = other;
+    SS.UndoUndo();
+    CHECK_TRUE(SS.backgroundColor.Equals(other));
+
+    // Folded into the step before it, as a tool's batch is: undoing that
+    // puts it back.
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    SS.backgroundColor = mine;
+    SS.UndoRemember();
+    CHECK_TRUE(Act::LoadFactoryDefaultStyles());
+    SS.UndoForget();
+    CHECK_TRUE(SS.undo.cnt == 1);
+    SS.UndoUndo();
+    CHECK_TRUE(SS.backgroundColor.Equals(mine));
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+}
+
+// A step begun and let go of with nothing changed, as a style given to
+// nothing is: what could be redone before it still can be, the sketch as
+// saved as it was, and the steps counted as they were. But a step that
+// changed something still clears what could be redone.
+TEST_CASE(redo_kept_when_a_step_changes_nothing) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    SS.UndoClearStack(&SS.undo);
+    SS.UndoClearStack(&SS.redo);
+    hRequest hr = AddLine(Vector::From(0, 0, 0), Vector::From(10, 0, 0));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UndoRemember();
+    SK.GetEntity(hr.entity(2))->PointForceTo(Vector::From(20, 0, 0));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.UndoUndo();
+    CHECK_TRUE(SS.redo.cnt == 1);
+    SS.unsaved = false;
+    uint64_t steps = SS.undoSteps;
+    int undone = SS.undo.cnt;
+
+    SS.GW.ClearSelection();
+    CHECK_TRUE(Act::AssignStyle(hStyle{ Style::ACTIVE_GRP }));
+    CHECK_TRUE(SS.undo.cnt == undone);
+    CHECK_TRUE(SS.redo.cnt == 1);
+    CHECK_FALSE(SS.unsaved);
+    CHECK_TRUE(SS.undoSteps == steps);
+    SS.UndoRedo();
+    CHECK_TRUE(SK.GetEntity(hr.entity(2))->PointGetNum().Equals(Vector::From(20, 0, 0)));
+
+    // Let go of after an undo, it's not the step last remembered: as if
+    // forgotten, what's redone isn't put back from before.
+    SS.UndoRemember();
+    SS.UndoUndo();
+    int redoable = SS.redo.cnt;
+    SS.UndoUnremember();
+    CHECK_TRUE(SS.redo.cnt == redoable);
+
+    // And a step that changes something clears it.
+    SS.UndoRemember();
+    CHECK_TRUE(SS.redo.cnt == 0);
     SS.UndoClearStack(&SS.undo);
     SS.UndoClearStack(&SS.redo);
 }

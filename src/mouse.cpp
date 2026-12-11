@@ -2268,7 +2268,6 @@ bool GraphicsWindow::BeginBrushPush(Vector at) {
     if(!g || !g->PosesMove()) return false;
     if(!(pushBrush.radius > 0)) pushBrush.radius = 30 / scale;
     // Undone, all of it, as one, back to before it was pressed.
-    bool wasUnsaved = SS.unsaved;
     SS.UndoRemember();
     // Dragged from now on, so that the bodies of the moves aren't found
     // again for it, as the sketch is made again with it.
@@ -2298,8 +2297,7 @@ bool GraphicsWindow::BeginBrushPush(Vector at) {
         // nothing to undo, and waiting to push again.
         pushBrush.circle = {};
         SK.request.RemoveById(hr);
-        SS.UndoForget();
-        SS.unsaved = wasUnsaved;
+        SS.UndoUnremember();
         pending.points.Clear();
         pending.operation = Pending::COMMAND;
         pending.command = Command::PUSH_BRUSH;

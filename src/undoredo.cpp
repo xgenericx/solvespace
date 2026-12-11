@@ -11,11 +11,23 @@ namespace SolveSpace {
 
 void SolveSpaceUI::UndoRemember() {
     SettleFreedomShake();
+    bool wasUnsaved = unsaved;
     unsaved = true;
     undoSteps++;
     PushFromCurrentOnto(&undo);
-    UndoClearStack(&redo);
+    // What could be redone, set aside, for if this is let go of with nothing
+    // changed; else let go of as the next is remembered.
+    UndoClearStack(&redoRemembered);
+    std::swap(redo, redoRemembered);
+    lastRemembered = { true, undo.cnt, undo.write, undoSteps, wasUnsaved };
     UndoEnableMenus();
+}
+
+// What was set aside as the last step was remembered, let go of: since it's
+// been undone, or redone, or let go of as begun again.
+static void ForgetRemembered() {
+    SS.UndoClearStack(&SS.redoRemembered);
+    SS.lastRemembered = {};
 }
 
 void SolveSpaceUI::UndoUndo() {
@@ -23,10 +35,22 @@ void SolveSpaceUI::UndoUndo() {
     // A freedom being shaken put back first, so that what's remembered is
     // where it was, and what's put back isn't then moved to where it was.
     SettleFreedomShake();
+    ForgetRemembered();
     undoSteps++;
 
+    // The background, of a step that changed it: as it is now, to redo, and
+    // as it was, put back.
+    UndoState *was = &(undo.d[WRAP(undo.write - 1, MAX_UNDO)]);
+    bool background = was->backgroundSet;
+    RgbaColor before = was->background;
     PushFromCurrentOnto(&redo);
+    if(background) {
+        UndoState *now = &(redo.d[WRAP(redo.write - 1, MAX_UNDO)]);
+        now->backgroundSet = true;
+        now->background = backgroundColor;
+    }
     PopOntoCurrentFrom(&undo);
+    if(background) PutBackground(before);
     UndoEnableMenus();
 }
 
@@ -35,20 +59,88 @@ void SolveSpaceUI::UndoRedo() {
     // A freedom being shaken put back first, so that what's remembered is
     // where it was, and what's put back isn't then moved to where it was.
     SettleFreedomShake();
+    ForgetRemembered();
     undoSteps++;
 
+    UndoState *was = &(redo.d[WRAP(redo.write - 1, MAX_UNDO)]);
+    bool background = was->backgroundSet;
+    RgbaColor after = was->background;
     PushFromCurrentOnto(&undo);
+    if(background) {
+        UndoState *now = &(undo.d[WRAP(undo.write - 1, MAX_UNDO)]);
+        now->backgroundSet = true;
+        now->background = backgroundColor;
+    }
     PopOntoCurrentFrom(&redo);
+    if(background) PutBackground(after);
     UndoEnableMenus();
 }
 
-// The last state remembered let go of, the sketch left as it is: of what was
-// begun, and in the end changed nothing.
-void SolveSpaceUI::UndoForget() {
+// The background, as it is, remembered with the step just remembered, which
+// changes it: to be put back as it's undone.
+void SolveSpaceUI::UndoRememberBackground() {
     if(undo.cnt <= 0) return;
+    UndoState *ut = &(undo.d[WRAP(undo.write - 1, MAX_UNDO)]);
+    ut->backgroundSet = true;
+    ut->background = backgroundColor;
+}
+
+// The background put back, as undo or redo of a step that changed it does,
+// and drawn so.
+void SolveSpaceUI::PutBackground(RgbaColor rgb) {
+    backgroundColor = rgb;
+    GW.persistentDirty = true;
+    GW.previewDirty = true;
+    GW.Invalidate();
+    ScheduleShowTW();
+}
+
+// The last state remembered let go of, the sketch left as it is: of what was
+// begun, and in the end changed nothing; or of a step folded into the one
+// before it. What it remembered of the background, if anything, then the one
+// before's, unless that remembers its own, from before.
+static void ForgetLast() {
+    auto &undo = SS.undo;
+    const int MAX_UNDO = SolveSpaceUI::MAX_UNDO;
+    if(undo.cnt <= 0) return;
+    SolveSpaceUI::UndoState *last = &(undo.d[WRAP(undo.write - 1, MAX_UNDO)]);
+    bool background = last->backgroundSet;
+    RgbaColor was = last->background;
     (undo.cnt)--;
     undo.write = WRAP(undo.write - 1, MAX_UNDO);
-    UndoClearState(&(undo.d[undo.write]));
+    SS.UndoClearState(&(undo.d[undo.write]));
+    if(background && undo.cnt > 0) {
+        SolveSpaceUI::UndoState *before = &(undo.d[WRAP(undo.write - 1, MAX_UNDO)]);
+        if(!before->backgroundSet) {
+            before->backgroundSet = true;
+            before->background = was;
+        }
+    }
+}
+
+void SolveSpaceUI::UndoForget() {
+    if(undo.cnt <= 0) return;
+    ForgetLast();
+    ForgetRemembered();
+    UndoEnableMenus();
+}
+
+// The last step remembered let go of, nothing having been changed since: as
+// if it had never been remembered, what could be redone before it can be
+// again, and the sketch is as saved, or not, as it was, with the steps
+// counted as they were. Of a step not the last remembered, as UndoForget.
+void SolveSpaceUI::UndoUnremember() {
+    if(undo.cnt <= 0) return;
+    bool same = lastRemembered.valid && lastRemembered.cnt == undo.cnt &&
+                lastRemembered.write == undo.write && lastRemembered.steps == undoSteps;
+    ForgetLast();
+    if(same) {
+        UndoClearStack(&redo);
+        std::swap(redo, redoRemembered);
+        unsaved = lastRemembered.unsaved;
+        undoSteps--;
+    }
+    ForgetRemembered();
     UndoEnableMenus();
 }
 

@@ -930,7 +930,7 @@ bool SolveSpaceUI::MakeBranchFlipAt(size_t i, bool remember, std::string *why,
         };
         if(!FlipInEveryPose(hg, flip, [&]() { return BranchFlipSide(f); }, &report)) {
             // Put back as it was, so nothing to undo.
-            if(remember) UndoForget();
+            if(remember) UndoUnremember();
             *why = report;
             return false;
         }
@@ -955,7 +955,7 @@ bool SolveSpaceUI::MakeBranchFlipAt(size_t i, bool remember, std::string *why,
         }
         MarkGroupDirty(hg);
         GenerateAll();
-        if(remember) UndoForget();
+        if(remember) UndoUnremember();
         *why = _("That flip doesn't solve from where the sketch is now: something else holds it "
                  "as it is.");
         return false;
