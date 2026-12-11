@@ -2184,3 +2184,164 @@ TEST_CASE(undo_walks_nothing_again) {
     CHECK_TRUE(SS.poseWalk.samplesSolved == 0);
     CHECK_TRUE(SS.posePreview.paths[0].back().Equals(changed[0].back()));
 }
+
+// Lines round a circle, joined end to end into a loop; every other one drawn
+// the other way, if asked.
+static std::vector<hEntity> LinesRound(int n, Vector centre, double r, bool alternate) {
+    std::vector<hEntity> lines;
+    auto at = [&](int i) {
+        double t = 2 * PI * (i % n) / n;
+        return centre.Plus(Vector::From(r * cos(t), r * sin(t), 0));
+    };
+    for(int i = 0; i < n; i++) {
+        Vector a = at(i), b = at(i + 1);
+        lines.push_back((alternate && i % 2) ? AddLine(b, a).entity(0) : AddLine(a, b).entity(0));
+    }
+    return lines;
+}
+
+// What each of an obstacle's lines is of, its loop or just it, is the same
+// whichever of them is asked first, and whichever way each is drawn: as if
+// each were asked alone. Of loops, of a chain not closed, and of a loop with
+// a line off one corner, which isn't one.
+TEST_CASE(obstacle_shape_the_same_from_each_line) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    StubUndoMenus();
+    std::vector<hEntity> all, mixed = LinesRound(12, Vector::From(30, 0, 0), 5, true),
+                              same = LinesRound(8, Vector::From(-30, 0, 0), 5, false),
+                              cornered = LinesRound(6, Vector::From(0, -40, 0), 5, true);
+    std::vector<hEntity> chain;
+    for(int i = 0; i < 6; i++) {
+        Vector a = Vector::From(3.0 * i, 40, 0), b = Vector::From(3.0 * (i + 1), 40 + (i % 2), 0);
+        chain.push_back((i % 3 == 1) ? AddLine(b, a).entity(0) : AddLine(a, b).entity(0));
+    }
+    hEntity spur = AddLine(Vector::From(5, -40, 0), Vector::From(9, -40, 0)).entity(0);
+    for(const auto *list : { &mixed, &same, &cornered, &chain }) {
+        all.insert(all.end(), list->begin(), list->end());
+    }
+    all.push_back(spur);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    MakeObstacle(all);
+    // Each asked alone: a stamp of its own, so that none is found from another.
+    std::vector<std::vector<hEntity>> alone;
+    for(size_t i = 0; i < all.size(); i++) alone.push_back(SS.ObstacleShapeOf(all[i], 1000 + i));
+    for(hEntity he : mixed) CHECK_TRUE(SS.ObstacleShapeOf(he, 999).size() == 12);
+    for(hEntity he : same) CHECK_TRUE(SS.ObstacleShapeOf(he, 999).size() == 8);
+    for(hEntity he : chain) CHECK_TRUE(SS.ObstacleShapeOf(he, 999).size() == 1);
+    // Asked in turn, first to last, and last to first, each as it was alone.
+    for(uint64_t stamp : { 1ULL, 2ULL }) {
+        for(size_t n = 0; n < all.size(); n++) {
+            size_t i = (stamp == 1) ? n : all.size() - 1 - n;
+            CHECK_TRUE(SS.ObstacleShapeOf(all[i], stamp) == alone[i]);
+        }
+    }
+    // And from the middle of each.
+    for(size_t i : { (size_t)5, (size_t)15, (size_t)27, (size_t)29 }) {
+        CHECK_TRUE(SS.ObstacleShapeOf(all[i], 3) == alone[i]);
+    }
+    for(size_t i = 0; i < all.size(); i++) CHECK_TRUE(SS.ObstacleShapeOf(all[i], 3) == alone[i]);
+}
+
+// How long what each of many obstacles' lines is of takes to find, as it's
+// drawn, after the sketch is made again: each line asked; run only with
+// OBSTACLE_TIMING set.
+TEST_CASE(obstacle_shape_timing) {
+    if(!getenv("OBSTACLE_TIMING")) return;
+    for(int n : { 100, 400, 1600 }) {
+        CHECK_LOAD("../poses/workplane.slvs");
+        StubUndoMenus();
+        std::vector<hEntity> lines = LinesRound(n, Vector::From(0, 0, 0), 50, true);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        MakeObstacle(lines);
+        double least = VERY_POSITIVE;
+        for(uint64_t stamp = 1; stamp <= 3; stamp++) {
+            auto t0 = std::chrono::steady_clock::now();
+            for(hEntity he : lines) CHECK_TRUE(SS.ObstacleShapeOf(he, stamp).size() == (size_t)n);
+            least = min(least, std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - t0).count());
+        }
+        fprintf(stderr, "a loop of %d lines, each asked what it's of: %.2f ms\n", n, least);
+    }
+}
+
+// The pieces of each line previewed, at each step, where its ends are then:
+// of a link that's still through one move and moves through the next, as of
+// one that moves through both; with circles that never move beside them.
+TEST_CASE(preview_pieces_of_a_link_still_then_moving) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    for(int i = 0; i < 4; i++) Post(Vector::From(-30 + 4 * i, -30, 0), 1);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.TeachPose(hg, 0);
+    SetValue(arm.elbowAngle, 30);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.shoulderAngle, 60);
+    SetValue(arm.elbowAngle, 10);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0);
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(arm.elbow);
+    SS.GW.MakeSelected(arm.tip);
+    SS.TogglePosePreview(hg);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    const auto &pv = SS.posePreview;
+    CHECK_TRUE(pv.curves.size() == 2);
+    CHECK_TRUE(pv.curves[0] == arm.upperLink && pv.curves[1] == arm.lowerLink);
+    int elbowAt = -1, tipAt = -1;
+    for(size_t i = 0; i < pv.points.size(); i++) {
+        if(pv.points[i] == arm.elbow) elbowAt = (int)i;
+        if(pv.points[i] == arm.tip) tipAt = (int)i;
+    }
+    CHECK_TRUE(elbowAt >= 0 && tipAt >= 0);
+    int checked = 0;
+    for(size_t j = 0; j < pv.frames.size(); j++) {
+        if(pv.flags[j] != SolveSpaceUI::POSE_SAMPLE_OK) continue;
+        const auto &frame = pv.frames[j];
+        CHECK_TRUE(frame.size() == 2);
+        Vector elbow = pv.paths[elbowAt][j], tip = pv.paths[tipAt][j];
+        CHECK_TRUE(frame[0].first.Equals(Vector::From(0, 0, 0), 1e-9));
+        CHECK_TRUE(frame[0].second.Equals(elbow, 1e-9));
+        CHECK_TRUE(frame[1].first.Equals(elbow, 1e-9) && frame[1].second.Equals(tip, 1e-9));
+        checked++;
+    }
+    CHECK_TRUE(checked == 2 * G()->PoseSteps() + 1);
+}
+
+// How long the preview of everything takes to walk, with circles beside the
+// arm that never move, and without; run only with OBSTACLE_TIMING set.
+TEST_CASE(preview_pieces_timing) {
+    if(!getenv("OBSTACLE_TIMING")) return;
+    for(int circles : { 0, 60 }) {
+        CHECK_LOAD("../poses/workplane.slvs");
+        Arm arm = MakeArm(30, 45, 10, 8);
+        hGroup hg = SS.GW.activeGroup;
+        for(int i = 0; i < circles; i++) Post(Vector::From(-40 + 4 * (i % 20), -30 - 4 * (i / 20), 0), 1);
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+        SS.TeachPose(hg, 0);
+        SetValue(arm.shoulderAngle, 60);
+        SetValue(arm.elbowAngle, 30);
+        SS.TeachPose(hg, 1);
+        SetValue(arm.shoulderAngle, 90);
+        SetValue(arm.elbowAngle, 10);
+        SS.TeachPose(hg, 2);
+        SS.SetPoseMode(hg, true);
+        SS.MovePoseTo(hg, 0);
+        SS.GW.ClearSelection();
+        SS.TogglePosePreview(hg);
+        double least = VERY_POSITIVE;
+        for(int i = 0; i < 10; i++) {
+            SS.ForgetPoseWalkCache();
+            SS.poseWalk.dirty = true;
+            auto t0 = std::chrono::steady_clock::now();
+            SS.UpdatePoseWalk();
+            least = min(least, std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - t0).count());
+        }
+        CHECK_TRUE(SS.posePreview.frames.size() == (size_t)(2 * G()->PoseSteps() + 1));
+        fprintf(stderr, "the preview of everything walked, %d circles still beside: %.2f ms\n",
+                circles, least);
+    }
+}

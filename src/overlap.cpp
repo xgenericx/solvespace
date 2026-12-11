@@ -184,52 +184,87 @@ bool Meet(Vector p, Vector q) {
     return p.Minus(q).MagSquared() < JOIN * JOIN;
 }
 
-// The open curves joined end to end with he, if they make a closed loop, all
-// of them, each end meeting just one other; or none. Only those of the same
-// kind, for construction, or an obstacle, as it is.
-std::vector<hEntity> LoopThrough(hEntity he) {
-    Entity *e = SK.GetEntity(he);
+// The open curves of the kind of e, for construction, or an obstacle, as it
+// is, in its group; and where their ends are, gridded, to find those that meet.
+struct LoopIndex {
     std::vector<Ends> all;
-    for(const Entity &o : SK.entity) {
-        if(o.group != e->group || o.construction != e->construction) continue;
-        if(o.obstacle != e->obstacle) continue;
-        Ends ends;
-        if(!EndsOf(&o, &ends) || ends.closed) continue;
-        all.push_back(ends);
+    EndGrid           grid;
+
+    explicit LoopIndex(const Entity *e) {
+        for(const Entity &o : SK.entity) {
+            if(o.group != e->group || o.construction != e->construction) continue;
+            if(o.obstacle != e->obstacle) continue;
+            Ends ends;
+            if(!EndsOf(&o, &ends) || ends.closed) continue;
+            all.push_back(ends);
+        }
+        for(size_t i = 0; i < all.size(); i++) {
+            grid.Add(all[i].a, (int)i);
+            grid.Add(all[i].b, (int)i);
+        }
     }
-    EndGrid grid;
-    for(size_t i = 0; i < all.size(); i++) {
-        grid.Add(all[i].a, (int)i);
-        grid.Add(all[i].b, (int)i);
+    int IndexOf(hEntity he) const {
+        int first = -1;
+        for(size_t i = 0; i < all.size(); i++) if(all[i].h == he) first = (int)i;
+        return first;
     }
-    auto meeting = [&](Vector p, int not_) {
+    std::vector<int> Meeting(Vector p, int not_) const {
         std::vector<int> found;
         grid.Near(p, [&](int j) {
             if(j == not_ || std::find(found.begin(), found.end(), j) != found.end()) return;
             if(Meet(all[j].a, p) || Meet(all[j].b, p)) found.push_back(j);
         });
         return found;
-    };
-    int first = -1;
-    for(size_t i = 0; i < all.size(); i++) if(all[i].h == he) first = (int)i;
-    if(first < 0) return {};
-    // Around it, from its end, each meeting just one other, back to its start.
-    std::vector<hEntity> loop = { he };
+    }
+};
+
+// Round from the curve first, from its end, each meeting just one other, back
+// to its start: the loop; or none. And which were come to on the way, in
+// order, it first, and of each whether at its start; and whether it stopped
+// where an end met other than just one.
+struct LoopWalk {
+    std::vector<hEntity> loop;
+    std::vector<int>     came;
+    std::vector<char>    atStart;
+    bool                 branched = false;
+};
+
+LoopWalk WalkRound(const LoopIndex &ix, int first) {
+    LoopWalk w;
+    w.came.push_back(first);
+    w.atStart.push_back(1);
+    std::vector<hEntity> loop = { ix.all[first].h };
     int at = first;
-    Vector end = all[first].b;
-    for(size_t steps = 0; steps < all.size(); steps++) {
-        std::vector<int> next = meeting(end, at);
-        if(next.size() != 1) return {};
+    Vector end = ix.all[first].b;
+    for(size_t steps = 0; steps < ix.all.size(); steps++) {
+        std::vector<int> next = ix.Meeting(end, at);
+        if(next.size() != 1) {
+            w.branched = true;
+            return w;
+        }
         int j = next[0];
         if(j == first) {
-            if(!Meet(end, all[first].a)) return {};
-            return loop;
+            if(Meet(end, ix.all[first].a)) w.loop = std::move(loop);
+            return w;
         }
-        loop.push_back(all[j].h);
-        end = Meet(all[j].a, end) ? all[j].b : all[j].a;
+        loop.push_back(ix.all[j].h);
+        bool start = Meet(ix.all[j].a, end);
+        end = start ? ix.all[j].b : ix.all[j].a;
+        w.came.push_back(j);
+        w.atStart.push_back(start);
         at = j;
     }
-    return {};
+    return w;
+}
+
+// The open curves joined end to end with he, if they make a closed loop, all
+// of them, each end meeting just one other; or none. Only those of the same
+// kind, for construction, or an obstacle, as it is.
+std::vector<hEntity> LoopThrough(hEntity he) {
+    LoopIndex ix(SK.GetEntity(he));
+    int first = ix.IndexOf(he);
+    if(first < 0) return {};
+    return WalkRound(ix, first).loop;
 }
 
 // A side of a rule, as it's found: which curves; of those, which are joined
@@ -1357,10 +1392,10 @@ int SolveSpaceUI::OverlapParts(const Constraint &c, uint64_t stamp) {
     return ObstacleCounts(c, *sb, *ev) ? (int)ev->parts.size() : 0;
 }
 
-bool SolveSpaceUI::ObstacleRuleCounts(const Constraint &c, std::string *why) {
+bool SolveSpaceUI::ObstacleRuleCounts(const Constraint &c, std::string *why, uint64_t stamp) {
     if(why) why->clear();
     if(!c.IsObstacleRule()) return true;
-    uint64_t stamp = StructureStamp();
+    if(stamp == 0) stamp = StructureStamp();
     if(!FirstOfItsLoop(c, stamp)) {
         if(why) *why = "another of its loop's counts for it";
         return false;
@@ -1418,18 +1453,65 @@ std::vector<hEntity> SolveSpaceUI::ObstacleShapeOf(hEntity he, uint64_t stamp) {
     auto &kept = shapes[he.v];
     if(kept.first == stamp) return kept.second;
     std::vector<hEntity> shape = { he };
-    if(e->type != Entity::Type::CIRCLE && e->type != Entity::Type::CUBIC_PERIODIC) {
-        std::vector<hEntity> loop = LoopThrough(he);
-        if(!loop.empty()) shape = loop;
+    if(e->type == Entity::Type::CIRCLE || e->type == Entity::Type::CUBIC_PERIODIC) {
+        kept = { stamp, shape };
+        return shape;
     }
-    Once(&shape);
+    // And with it, what the others it comes to are of, just as each would be
+    // found on its own, which is round from its end, and so the same as from
+    // here, of each come to at its start: so that a loop of many lines is
+    // walked round once or twice, not once for each, each through the sketch.
+    LoopIndex ix(e);
+    int first = ix.IndexOf(he);
+    if(first < 0) {
+        kept = { stamp, shape };
+        return shape;
+    }
+    std::vector<char> known(ix.all.size(), 0);
+    auto keep = [&](int i, const std::vector<hEntity> &of) {
+        known[i] = 1;
+        if(i == first) return;
+        auto &k = shapes[ix.all[i].h.v];
+        if(k.first != stamp) k = { stamp, of };
+    };
+    std::vector<int> from = { first };
+    for(size_t f = 0; f < from.size(); f++) {
+        int i = from[f];
+        if(known[i]) continue;
+        LoopWalk w = WalkRound(ix, i);
+        std::vector<hEntity> of = w.loop.empty() ? std::vector<hEntity>{ ix.all[i].h } : w.loop;
+        Once(&of);
+        if(i == first) shape = of;
+        keep(i, of);
+        // Come to at its start, and not again: round, the loop the same; and
+        // where it stopped, stopped the same, if not come to after.
+        std::map<int, int> times, last;
+        for(size_t p = 0; p < w.came.size(); p++) {
+            times[w.came[p]]++;
+            last[w.came[p]] = (int)p;
+        }
+        for(size_t p = 1; p < w.came.size(); p++) {
+            int m = w.came[p];
+            if(!w.atStart[p] || known[m]) continue;
+            if(!w.loop.empty() && times[m] == 1) {
+                keep(m, of);
+            } else if(w.branched && last[m] == (int)p) {
+                keep(m, { ix.all[m].h });
+            }
+        }
+        // Round a loop, each of it not yet known walked from too.
+        if(f == 0 && !w.loop.empty()) {
+            for(int m : w.came) if(!known[m]) from.push_back(m);
+        }
+    }
     kept = { stamp, shape };
     return shape;
 }
 
-hEntity SolveSpaceUI::ObstaclePartStandIn(const Constraint &c, int part) {
+hEntity SolveSpaceUI::ObstaclePartStandIn(const Constraint &c, int part, uint64_t stamp) {
     if(!c.IsObstacleRule()) return Entity::NO_ENTITY;
-    Everything *ev = EverythingOf(c, FrameOf(c), StructureStamp());
+    if(stamp == 0) stamp = StructureStamp();
+    Everything *ev = EverythingOf(c, FrameOf(c), stamp);
     if(part < 0 || part >= (int)ev->parts.size() || ev->parts[part].curves.empty()) {
         return Entity::NO_ENTITY;
     }

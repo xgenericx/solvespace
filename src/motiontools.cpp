@@ -1071,7 +1071,10 @@ double LeastGap(const SegmentTree &A, const SegmentTree &B, int *ia, int *ib,
 double RayHit(const SegmentTree &T, double px, double py, double dx, double dy) {
     double best = VERY_POSITIVE;
     if(T.nodes.empty()) return best;
-    std::vector<int> stack = { 0 };
+    // Kept from one ray to the next, as many are cast for each move of the
+    // mouse.
+    static thread_local std::vector<int> stack;
+    stack.assign(1, 0);
     while(!stack.empty()) {
         const SegmentTree::Node &n = T.nodes[stack.back()];
         stack.pop_back();
