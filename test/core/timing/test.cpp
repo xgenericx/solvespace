@@ -51,6 +51,47 @@ uint64_t ParamPrint() {
     return key;
 }
 
+// Every triangle of a mesh, its normals, colour and face, in order; and every
+// outline: to the bit.
+uint64_t DisplayPrint(Group *g) {
+    uint64_t key = 1469598103934665603ULL;
+    auto mix = [&](double d) {
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof(bits));
+        key = (key ^ bits) * 1099511628211ULL;
+    };
+    for(const STriangle &t : g->displayMesh.l) {
+        for(const Vector &v : { t.a, t.b, t.c, t.an, t.bn, t.cn }) {
+            mix(v.x); mix(v.y); mix(v.z);
+        }
+        mix((double)t.meta.face);
+        mix((double)t.meta.color.ToPackedInt());
+    }
+    mix((double)g->displayMesh.isTransparent);
+    for(const SOutline &o : g->displayOutlines.l) {
+        for(const Vector &v : { o.a, o.b, o.nl, o.nr }) {
+            mix(v.x); mix(v.y); mix(v.z);
+        }
+        mix((double)o.tag);
+    }
+    mix((double)g->displayMesh.l.n);
+    mix((double)g->displayOutlines.l.n);
+    return key;
+}
+
+// What a group adding no solid after g shows: a copy of what g shows, its
+// transparent triangles put last again, as they're kept.
+uint64_t CopiedPrint(Group *g) {
+    Group copy = {};
+    copy.displayMesh.MakeFromCopyOf(&g->displayMesh);
+    copy.displayOutlines.MakeFromCopyOf(&g->displayOutlines);
+    copy.displayMesh.PrecomputeTransparency();
+    uint64_t print = DisplayPrint(&copy);
+    copy.displayMesh.Clear();
+    copy.displayOutlines.Clear();
+    return print;
+}
+
 // Every surface of a shell, and its trims, to the bit.
 uint64_t ShellPrint(SShell *s) {
     uint64_t key = 1469598103934665603ULL;
@@ -212,6 +253,25 @@ TEST_CASE(sketch_after_solid) {
                 (unsigned long long)ShellPrint(&gs->runningShell));
     }
 
+    // And with what's shown of it made, as it's drawn after each.
+    SK.GetGroup(he)->GenerateDisplayItems();
+    t = std::chrono::steady_clock::now();
+    for(int k = 0; k < n; k++) {
+        SK.GetParam(px)->val = 10 + (k % 5);
+        SS.MarkGroupDirty(hs);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+        SK.GetGroup(hs)->GenerateDisplayItems();
+    }
+    ms = MsSince(t);
+    gs = SK.GetGroup(hs);
+    CHECK_TRUE(gs->displayMesh.l.n > 0);
+    CHECK_TRUE(DisplayPrint(gs) == CopiedPrint(SK.GetGroup(he)));
+    if(Timing()) {
+        fprintf(stderr, "sketch_after_solid shown: %d triangles, %d outlines, %.3f ms each, "
+                "shown %016llx\n", gs->displayMesh.l.n, gs->displayOutlines.l.n, ms / n,
+                (unsigned long long)DisplayPrint(gs));
+    }
+
     // And the solid changed, the sketch has it as it is now, not as it was.
     uint64_t was = ShellPrint(&gs->runningShell);
     SK.GetParam(he.param(2))->val += 3;
@@ -220,6 +280,25 @@ TEST_CASE(sketch_after_solid) {
     gs = SK.GetGroup(hs);
     CHECK_TRUE(ShellPrint(&gs->runningShell) != was);
     CHECK_TRUE(ShellPrint(&gs->runningShell) == ShellPrint(&SK.GetGroup(he)->runningShell));
+    uint64_t shownWas = DisplayPrint(gs);
+    gs->GenerateDisplayItems();
+    CHECK_TRUE(DisplayPrint(gs) != shownWas);
+    CHECK_TRUE(DisplayPrint(gs) == CopiedPrint(SK.GetGroup(he)));
+    // And without the edges shown, then with them again.
+    bool edgesWere = SS.GW.showEdges, outlinesWere = SS.GW.showOutlines;
+    SS.GW.showEdges = SS.GW.showOutlines = false;
+    SS.MarkGroupDirty(hs);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    gs = SK.GetGroup(hs);
+    gs->GenerateDisplayItems();
+    CHECK_TRUE(gs->displayOutlines.l.n == 0);
+    SS.GW.showEdges = true;
+    SS.MarkGroupDirty(he);
+    SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+    gs = SK.GetGroup(hs);
+    gs->GenerateDisplayItems();
+    CHECK_TRUE(gs->displayOutlines.l.n > 0);
+    CHECK_TRUE(DisplayPrint(gs) == CopiedPrint(SK.GetGroup(he)));
     // Or no longer there, the extrusion suppressed; and there again after
     // that's undone.
     SS.UndoRemember();
@@ -227,11 +306,18 @@ TEST_CASE(sketch_after_solid) {
     SS.MarkGroupDirty(he);
     SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
     CHECK_TRUE(SK.GetGroup(hs)->runningShell.surface.n == 0);
+    SK.GetGroup(hs)->GenerateDisplayItems();
+    CHECK_TRUE(SK.GetGroup(hs)->displayMesh.l.n == 0);
     SS.UndoUndo();
     gs = SK.GetGroup(hs);
     CHECK_TRUE(gs->runningShell.surface.n > 0);
     CHECK_TRUE(gs->runningShell.surface.n == SK.GetGroup(he)->runningShell.surface.n);
     CHECK_TRUE(ShellPrint(&gs->runningShell) == ShellPrint(&SK.GetGroup(he)->runningShell));
+    gs->GenerateDisplayItems();
+    CHECK_TRUE(gs->displayMesh.l.n > 0);
+    CHECK_TRUE(DisplayPrint(gs) == CopiedPrint(SK.GetGroup(he)));
+    SS.GW.showEdges = edgesWere;
+    SS.GW.showOutlines = outlinesWere;
 }
 
 // A chain of links free in 3d, each its length, and at an angle to the one

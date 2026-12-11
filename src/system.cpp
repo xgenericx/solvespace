@@ -826,14 +826,143 @@ void System::WriteEquationsExceptFor(hConstraint hc, Group *g) {
     }
 }
 
+bool System::findingByRebuilding = false;
+
+// The rank of a Jacobian, as CalculateRank finds it, but of a matrix of its
+// own; so that many can be found at once.
+static int RankOf(const Eigen::SparseMatrix<double> &a) {
+    if(a.cols() == 0 || a.rows() == 0) return 0;
+    Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> solver;
+    solver.analyzePattern(a);
+    solver.factorize(a);
+    return (int)solver.rank();
+}
+
+// A Jacobian without some of its rows, or one of its columns: just as it's
+// evaluated when it's written without those equations, or that parameter.
+static Eigen::SparseMatrix<double> Without(const Eigen::SparseMatrix<double> &a,
+                                          const std::vector<char> &rowGone, int colGone) {
+    using namespace Eigen;
+    std::vector<int> rowTo(a.rows(), -1);
+    int rows = 0;
+    for(int r = 0; r < a.rows(); r++) {
+        if(rowGone.empty() || !rowGone[r]) rowTo[r] = rows++;
+    }
+    int cols = (int)a.cols() - (colGone >= 0 ? 1 : 0);
+    SparseMatrix<double> w(rows, cols);
+    w.reserve(a.nonZeros());
+    int k = 0;
+    for(int c = 0; c < a.outerSize(); c++) {
+        if(c == colGone) continue;
+        w.startVec(k);
+        for(SparseMatrix<double>::InnerIterator it(a, c); it; ++it) {
+            if(rowTo[it.row()] < 0) continue;
+            w.insertBack(rowTo[it.row()], k) = it.value();
+        }
+        k++;
+    }
+    w.finalize();
+    return w;
+}
+
+// Which constraints, each removed alone, would leave the group's equations
+// independent: as found by writing them all again without each, which is just
+// the Jacobian written once with that constraint's rows taken out of it, and
+// so found so, each the same, and at once. But for a constraint with an
+// equation that substitutes one parameter for another, or might, without
+// which what's substituted changes: that's found by writing them again, as
+// before; as is the last, so that the system's left as it was left before.
 void System::FindWhichToRemoveToFixJacobian(Group *g, List<hConstraint> *bad, bool forceDofCheck) {
+    if(findingByRebuilding) {
+        FindWhichToRemoveByRebuilding(g, bad, forceDofCheck);
+        return;
+    }
     auto time = GetMilliseconds();
     g->solved.timeout = false;
+
+    // In the order they're tried: all but those that make points coincident,
+    // then those, so they come last.
+    std::vector<ConstraintBase *> order;
+    for(int a = 0; a < 2; a++) {
+        for(auto &con : SK.constraint) {
+            if(con.group != g->h) continue;
+            bool coincident = (con.type == Constraint::Type::POINTS_COINCIDENT);
+            if(coincident != (a == 1)) continue;
+            order.push_back(&con);
+        }
+    }
+    if(order.empty()) return;
+
+    param.ClearTags();
+    eq.Clear();
+    WriteEquationsExceptFor(Constraint::NO_CONSTRAINT, g);
+    eq.ClearTags();
+    // Those with an equation a substitution would use: of a parameter less
+    // another.
+    std::unordered_set<uint32_t> substituting;
+    for(Equation &e : eq) {
+        const Expr *ex = e.e;
+        if(!forceDofCheck && e.h.isFromConstraint() && ex->op == Expr::Op::MINUS &&
+           ex->a->op == Expr::Op::PARAM && ex->b->op == Expr::Op::PARAM) {
+            substituting.insert(e.h.constraint().v);
+        }
+    }
+    if(!forceDofCheck) {
+        SolveBySubstitution();
+    }
+    if(!WriteJacobian(0)) {
+        // Too many to write at all; as each was tried before.
+        FindWhichToRemoveByRebuilding(g, bad, forceDofCheck);
+        return;
+    }
+    EvalJacobian();
+    Eigen::SparseMatrix<double> all = mat.A.num;
+    std::vector<uint32_t> rowOf(mat.m, 0);
+    for(int i = 0; i < mat.m; i++) {
+        hEquation he = mat.eq[i]->h;
+        if(he.isFromConstraint()) rowOf[i] = he.constraint().v;
+    }
+
+    // Each found at once, but for those written again, which are written in
+    // turn after.
+    std::vector<char> fixes(order.size(), 0);
+    const int last = (int)order.size() - 1;
+#pragma omp parallel for schedule(dynamic) if(last >= 8)
+    for(int k = 0; k < last; k++) {
+        uint32_t hc = order[k]->h.v;
+        if(substituting.count(hc)) continue;
+        std::vector<char> gone(rowOf.size(), 0);
+        for(size_t i = 0; i < rowOf.size(); i++) gone[i] = (rowOf[i] == hc);
+        Eigen::SparseMatrix<double> without = Without(all, gone, -1);
+        fixes[k] = (RankOf(without) == without.rows());
+    }
+
+    for(int k = 0; k <= last; k++) {
+        if((GetMilliseconds() - time) > g->solved.findToFixTimeout) {
+            g->solved.timeout = true;
+            return;
+        }
+        ConstraintBase *c = order[k];
+        if(k == last || substituting.count(c->h.v)) {
+            FindWhichToRemoveByRebuilding(g, bad, forceDofCheck, c->h);
+        } else if(fixes[k]) {
+            bad->Add(&(c->h));
+        }
+    }
+}
+
+// As above, but each by writing the whole system again without it; or just
+// the one asked for.
+void System::FindWhichToRemoveByRebuilding(Group *g, List<hConstraint> *bad,
+                                           bool forceDofCheck, hConstraint only) {
+    auto time = GetMilliseconds();
+    if(only.v == 0) g->solved.timeout = false;
     int a;
 
     for(a = 0; a < 2; a++) {
         for(auto &con : SK.constraint) {
-            if((GetMilliseconds() - time) > g->solved.findToFixTimeout) {
+            if(only.v != 0 && con.h != only) continue;
+            if(only.v == 0 && (GetMilliseconds() - time) > g->solved.findToFixTimeout) {
                 g->solved.timeout = true;
                 return;
             }
@@ -1346,7 +1475,49 @@ void System::Clear() {
     mat.A.sym.setZero();
 }
 
+// Which parameters are free: each that the equations' Jacobian keeps its rank
+// without, as found by writing it again without that parameter; which is just
+// the Jacobian written once with its column taken out, and so found so, each
+// the same, and at once. Then the last written again without it, so that the
+// system's left as it was left before.
 void System::MarkParamsFree(bool find) {
+    if(!find || findingByRebuilding) {
+        MarkParamsFreeByRebuilding(find);
+        return;
+    }
+    std::vector<Param *> tested;
+    for(auto &p : param) {
+        p.free = false;
+        if(p.tag == 0) tested.push_back(&p);
+    }
+    if(tested.empty()) return;
+    if(!WriteJacobian(0) || mat.n != (int)tested.size()) {
+        MarkParamsFreeByRebuilding(find);
+        return;
+    }
+    EvalJacobian();
+    Eigen::SparseMatrix<double> all = mat.A.num;
+    const int rows = mat.m, last = (int)tested.size() - 1;
+    std::vector<char> free(tested.size(), 0);
+    const std::vector<char> none;
+#pragma omp parallel for schedule(dynamic) if(last >= 8)
+    for(int j = 0; j < last; j++) {
+        free[j] = (RankOf(Without(all, none, j)) == rows);
+    }
+    for(int j = 0; j < last; j++) tested[j]->free = free[j];
+
+    Param *p = tested[last];
+    p->tag = VAR_DOF_TEST;
+    WriteJacobian(0);
+    EvalJacobian();
+    int rank = CalculateRank();
+    if(rank == mat.m) {
+        p->free = true;
+    }
+    p->tag = 0;
+}
+
+void System::MarkParamsFreeByRebuilding(bool find) {
     // If requested, find all the free (unbound) variables. This might be
     // more than the number of degrees of freedom. Don't always do this,
     // because the display would get annoying and it's slow.

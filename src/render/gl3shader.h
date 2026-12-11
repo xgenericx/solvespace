@@ -111,6 +111,10 @@ public:
         GLsizei     size;
     };
 
+    // What a list is drawn straight from: given its data again each time,
+    // not made and deleted for each.
+    Handle  stream = {};
+
     Shader  lightShader;
     Shader  fillShader;
     Shader *selectedShader = NULL;
@@ -118,7 +122,8 @@ public:
     void Init();
     void Clear();
 
-    Handle Add(const SMesh &m, bool dynamic = false);
+    Handle Add(const SMesh &m, bool dynamic = false,
+               const Handle *into = NULL);
     void Remove(const Handle &handle);
     void Draw(const Handle &handle, bool useColors = true, RgbaColor overrideColor = {});
     void Draw(const SMesh &mesh, bool useColors = true, RgbaColor overrideColor = {});
@@ -161,6 +166,10 @@ public:
         GLenum      indexType;
     };
 
+    // What a list is drawn straight from: given its data again each time,
+    // not made and deleted for each.
+    Handle  stream = {};
+
     Shader              shader;
 
     const StippleAtlas *atlas   = NULL;
@@ -169,7 +178,8 @@ public:
     void Init(const StippleAtlas *atlas);
     void Clear();
 
-    Handle Add(const SEdgeList &edges, bool dynamic = false);
+    Handle Add(const SEdgeList &edges, bool dynamic = false,
+               const Handle *into = NULL);
     void Remove(const Handle &handle);
     void Draw(const Handle &handle);
     void Draw(const SEdgeList &edges);
@@ -201,6 +211,10 @@ public:
         GLsizei     size;
     };
 
+    // What a list is drawn straight from: given its data again each time,
+    // not made and deleted for each.
+    Handle  stream = {};
+
     Shader              shader;
 
     const StippleAtlas *atlas   = NULL;
@@ -209,7 +223,8 @@ public:
     void Init(const StippleAtlas *atlas);
     void Clear();
 
-    Handle Add(const SOutlineList &outlines, bool dynamic = false);
+    Handle Add(const SOutlineList &outlines, bool dynamic = false,
+               const Handle *into = NULL);
     void Remove(const Handle &handle);
     void Draw(const Handle &handle, Canvas::DrawOutlinesAs mode);
     void Draw(const SOutlineList &outlines, Canvas::DrawOutlinesAs mode);
@@ -248,6 +263,10 @@ public:
         GLsizei     size;
     };
 
+    // What a list is drawn straight from: given its data again each time,
+    // not made and deleted for each.
+    Handle  stream = {};
+
     Shader  texShader;
     Shader  texaShader;
     Shader  colShader;
@@ -258,7 +277,8 @@ public:
     void Init();
     void Clear();
 
-    Handle Add(const SIndexedMesh &m, bool dynamic = false);
+    Handle Add(const SIndexedMesh &m, bool dynamic = false,
+               const Handle *into = NULL);
     void Remove(const Handle &handle);
     void Draw(const Handle &handle);
     void Draw(const SIndexedMesh &mesh);
