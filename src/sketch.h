@@ -586,6 +586,13 @@ public:
 
     SShell          thisShell;
     SShell          runningShell;
+    // What made the running shell: new each time it's made, or 0 if it's not
+    // known; and if it's just the running shell of the group before, copied,
+    // and merged or not, which that was then, so as not to do that again
+    // while that's the same.
+    uint64_t        runningShellMade;
+    uint64_t        runningShellFrom;
+    bool            runningShellMerged;
 
     SMesh           thisMesh;
     SMesh           runningMesh;

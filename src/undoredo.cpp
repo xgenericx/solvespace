@@ -216,6 +216,7 @@ void SolveSpaceUI::PushFromCurrentOnto(UndoStack *uk) {
         dest.runningMesh = {};
         dest.thisShell = {};
         dest.runningShell = {};
+        dest.runningShellMade = dest.runningShellFrom = 0;
         dest.displayMesh = {};
         dest.displayOutlines = {};
 
