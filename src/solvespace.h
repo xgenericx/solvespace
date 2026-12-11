@@ -160,6 +160,15 @@ public:
     void WriteEquationsExceptFor(hConstraint hc, Group *g);
     void FindWhichToRemoveToFixJacobian(Group *g, List<hConstraint> *bad,
                                         bool forceDofCheck);
+    // As each is found by writing the whole system again without it, which
+    // the quicker way still does for those it can't do otherwise: those that
+    // change what's substituted, and the last, to end as that did.
+    void FindWhichToRemoveByRebuilding(Group *g, List<hConstraint> *bad,
+                                       bool forceDofCheck, hConstraint only = {});
+    // Whether to find which to remove, and which parameters are free, only by
+    // writing the system again for each, as before, rather than from its
+    // Jacobian written once; to compare the two, which find the same.
+    static bool                     findingByRebuilding;
     SubstitutionMap SolveBySubstitution();
 
     bool IsDragged(hParam p);
@@ -167,6 +176,7 @@ public:
     bool NewtonSolve();
 
     void MarkParamsFree(bool findFree);
+    void MarkParamsFreeByRebuilding(bool findFree);
 
     SolveResult Solve(Group *g, int *dof = NULL, List<hConstraint> *bad = NULL,
                       bool andFindBad = false, bool andFindFree = false,
