@@ -1010,6 +1010,7 @@ public:
     static constexpr const char *SKETCH_EXT = "slvs";
     static constexpr const char *BACKUP_EXT = "slvs~";
     std::vector<Platform::Path> recentFiles;
+    static Platform::Path InFull(const Platform::Path &given);
     bool Load(const Platform::Path &filename);
     bool GetFilenameAndSave(bool saveAs);
     bool OkayToStartNewFile();

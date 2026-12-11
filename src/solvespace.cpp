@@ -135,7 +135,12 @@ void SolveSpaceUI::Init() {
     for(size_t i = 0; i < MAX_RECENT; i++) {
         std::string rawPath = settings->ThawString("RecentFile_" + std::to_string(i), "");
         if(rawPath.empty()) continue;
-        recentFiles.push_back(Platform::Path::From(rawPath));
+        // Each file once, as it was last opened: not again as it was named
+        // another way, with slashes, as two of the same file once were kept.
+        Platform::Path path = Platform::Path::From(rawPath);
+        bool again = false;
+        for(const Platform::Path &p : recentFiles) again = again || p.Equals(path);
+        if(!again) recentFiles.push_back(path);
     }
     // Autosave timer
     autosaveInterval = settings->ThawInt("AutosaveInterval", 5);
@@ -213,7 +218,24 @@ bool SolveSpaceUI::LoadAutosaveFor(const Platform::Path &filename) {
     return false;
 }
 
-bool SolveSpaceUI::Load(const Platform::Path &filename) {
+// A file to open, in full, as the open dialog names it: not as it was typed,
+// with slashes, or from where this was run; so that it's the same file named
+// the same, in the recent list, and to what it's compared with.
+Platform::Path SolveSpaceUI::InFull(const Platform::Path &given) {
+    if(given.IsEmpty()) return given;
+    Platform::Path full = given.Expand(/*fromCurrentDirectory=*/true);
+    if(full.IsEmpty()) return given;
+    // Without the \\?\ that a drive's path is expanded with, on Windows.
+    const std::string &r = full.raw;
+    if(r.size() >= 7 && r.compare(0, 4, "\\\\?\\") == 0 &&
+       isalpha((unsigned char)r[4]) && r[5] == ':' && r[6] == '\\') {
+        full.raw = r.substr(4);
+    }
+    return full;
+}
+
+bool SolveSpaceUI::Load(const Platform::Path &given) {
+    Platform::Path filename = InFull(given);
     bool autosaveLoaded = LoadAutosaveFor(filename);
     bool fileLoaded = autosaveLoaded || LoadFromFile(filename, /*canCancel=*/true);
     if(fileLoaded) {

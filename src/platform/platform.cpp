@@ -370,7 +370,16 @@ Path Path::Expand(bool fromCurrentDirectory) const {
 
 static std::string FilesystemNormalize(const std::string &str) {
 #if defined(WIN32)
-    std::wstring strW = Widen(str);
+    // A slash the same as a backslash, as Windows takes it; and a path of a
+    // drive given as Windows takes a long one, after \\?\, the same as
+    // without: so that a file is the same file however it's named.
+    std::string plain = str;
+    std::replace(plain.begin(), plain.end(), '/', '\\');
+    if(plain.size() >= 7 && plain.compare(0, 4, "\\\\?\\") == 0 &&
+            isalpha((unsigned char)plain[4]) && plain[5] == ':' && plain[6] == '\\') {
+        plain.erase(0, 4);
+    }
+    std::wstring strW = Widen(plain);
     std::transform(strW.begin(), strW.end(), strW.begin(), towlower);
     return Narrow(strW);
 #elif defined(__APPLE__)
