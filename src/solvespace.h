@@ -140,6 +140,7 @@ public:
 
     static const double CONVERGE_TOLERANCE;
     int CalculateRank();
+    int RankOfJacobian();
     bool TestRank(int *dof = NULL, int *rank = NULL);
     bool RedundantOnlyByLocks(Group *g);
     bool FindFreedoms(Group *g, std::vector<std::vector<double>> *ways);
@@ -213,7 +214,7 @@ public:
     std::vector<const Param *>      againFrom;
     // The factorizations kept, of the least squares solve and the rank test.
     struct KeptQR;
-    std::shared_ptr<KeptQR>         leastSquaresQR, rankQR;
+    std::shared_ptr<KeptQR>         leastSquaresQR, rankQR, rankQRTransposed;
     // And how the least squares solve weights each parameter, for as long
     // as the Jacobian is as it was written.
     std::vector<double>             leastSquaresScale;

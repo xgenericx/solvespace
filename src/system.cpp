@@ -401,13 +401,36 @@ struct System::KeptQR {
     }
 };
 
-int System::CalculateRank() {
-    using namespace Eigen;
+// A matrix's transpose, compressed, to be factored.
+static Eigen::SparseMatrix<double> Transposed(const Eigen::SparseMatrix<double> &a) {
+    Eigen::SparseMatrix<double> t = a.transpose();
+    t.makeCompressed();
+    return t;
+}
+
+// The Jacobian itself factored, A P = Q R, and its rank as that finds it: of
+// which R the freedoms and the conditioning are found.
+int System::RankOfJacobian() {
     if(mat.n == 0 || mat.m == 0) return 0;
     if(!rankQR) rankQR = std::make_shared<KeptQR>();
     rankQR->Factor(mat.A.num);
-    int result = rankQR->solver.rank();
-    return result;
+    return (int)rankQR->solver.rank();
+}
+
+// The rank of the Jacobian. A sparse QR finds each column of what it factors
+// that depends on those before it, but not each row that depends on others:
+// of a Jacobian with fewer equations than unknowns, two the same, as when a
+// dimension's made twice, it can count both; and then the sketch is found
+// solved, not redundant, with a degree of freedom fewer than it has, as an
+// arm of fifty links was, and any constraint at all found to fix it. So
+// found of the Jacobian, or of its transpose, whichever's the taller, whose
+// columns are then its equations.
+int System::CalculateRank() {
+    if(mat.n == 0 || mat.m == 0) return 0;
+    if(mat.m >= mat.n) return RankOfJacobian();
+    if(!rankQRTransposed) rankQRTransposed = std::make_shared<KeptQR>();
+    rankQRTransposed->Factor(Transposed(mat.A.num));
+    return (int)rankQRTransposed->solver.rank();
 }
 
 // How near the Jacobian is to losing rank, whatever the units of its
@@ -464,8 +487,14 @@ bool System::TestRank(int *dof, int *rank) {
     EvalJacobian();
     int jacobianRank = CalculateRank();
     conditioning = NAN;
-    if(findConditioning && mat.n > 0 && mat.m > 0 && rankQR) {
-        conditioning = (jacobianRank < std::min(mat.m, mat.n)) ? 0 : FindConditioning(jacobianRank);
+    if(findConditioning && mat.n > 0 && mat.m > 0) {
+        if(jacobianRank < std::min(mat.m, mat.n)) {
+            conditioning = 0;
+        } else {
+            // Of the Jacobian itself factored, if it was its transpose.
+            if(mat.m < mat.n) RankOfJacobian();
+            conditioning = FindConditioning(jacobianRank);
+        }
     }
     // We are calculating dof based on real rank, not mat.m.
     // Using this approach we can calculate real dof even when redundant is allowed.
@@ -520,7 +549,7 @@ bool System::FindFreedoms(Group *g, std::vector<std::vector<double>> *ways) {
     int n = mat.n;
     if(n == 0) return true;
     EvalJacobian();
-    int rank = CalculateRank();
+    int rank = RankOfJacobian();
     if(rank >= n) return true;
     if(mat.m == 0) {
         for(int c = 0; c < n; c++) {
@@ -833,8 +862,14 @@ bool System::findingByRebuilding = false;
 static int RankOf(const Eigen::SparseMatrix<double> &a) {
     if(a.cols() == 0 || a.rows() == 0) return 0;
     Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> solver;
-    solver.analyzePattern(a);
-    solver.factorize(a);
+    if(a.rows() >= a.cols()) {
+        solver.analyzePattern(a);
+        solver.factorize(a);
+    } else {
+        Eigen::SparseMatrix<double> t = Transposed(a);
+        solver.analyzePattern(t);
+        solver.factorize(t);
+    }
     return (int)solver.rank();
 }
 
