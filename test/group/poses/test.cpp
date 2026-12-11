@@ -6321,6 +6321,10 @@ TEST_CASE(motion_sets_swept) {
         CHECK_TRUE(FindRow(&SS.MW, "every motion set of each") >= 0);
         CHECK_TRUE(FindRow(&SS.MW, "in set set 2") >= 0);
     }
+    // Which outlasts the sketch, as the window's choice: not left for the
+    // tests after.
+    SS.ClearSweepGap();
+    SS.sweepGap.everySet = false;
     CHECK_TRUE(G()->activeMotionSet == 0 && Solved());
 }
 

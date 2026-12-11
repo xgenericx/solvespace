@@ -18,10 +18,16 @@
 class Demo : public Windows {
 public:
     Demo() {
+        // As the last left it, and as any test before left what outlasts a
+        // sketch, as the window's choices do: the same each time.
+        Reset();
         SS.bridge.Answer("0 activate g:2");
         SS.analysisVideo = false;
     }
     ~Demo() {
+        Reset();
+    }
+    static void Reset() {
         SS.MW.tab = MotionWindow::TAB_TIMING;
         SS.MW.scrollPos = 0;
         SS.ClearDesignSweep();
