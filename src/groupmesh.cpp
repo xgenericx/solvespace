@@ -221,7 +221,6 @@ void Group::GenerateShellAndMesh() {
 
     thisShell.Clear();
     thisMesh.Clear();
-    runningShell.Clear();
     runningMesh.Clear();
 
     // Don't attempt a lathe or extrusion unless the source section is good:
@@ -431,11 +430,27 @@ void Group::GenerateShellAndMesh() {
 
     if(!IsForcedToMesh()) {
         SShell *prevs = &(prevg->runningShell);
-        GenerateForBoolean<SShell>(prevs, &thisShell, &runningShell,
-            srcg->meshCombine);
+        // Contributing nothing, it's that group's, as it is, copied, and
+        // merged; which, while that's the same as when this one was made of
+        // it, is just what this one is, without copying all of it and merging
+        // it again, as a drag in a sketch on a solid did at every step.
+        bool copying = thisShell.IsEmpty() || suppress,
+             merging = srcg->meshCombine != CombineAs::ASSEMBLE;
+        bool same = copying && prevg->runningShellMade != 0 && runningShellMade != 0 &&
+                    runningShellFrom == prevg->runningShellMade &&
+                    runningShellMerged == merging;
+        if(!same) {
+            runningShell.Clear();
+            GenerateForBoolean<SShell>(prevs, &thisShell, &runningShell,
+                srcg->meshCombine);
 
-        if(srcg->meshCombine != CombineAs::ASSEMBLE) {
-            runningShell.MergeCoincidentSurfaces();
+            if(merging) {
+                runningShell.MergeCoincidentSurfaces();
+            }
+            static uint64_t shellsMade = 0;
+            runningShellMade = ++shellsMade;
+            runningShellFrom = copying ? prevg->runningShellMade : 0;
+            runningShellMerged = merging;
         }
 
         // If the Boolean failed, then we should note that in the text screen
@@ -445,6 +460,8 @@ void Group::GenerateShellAndMesh() {
             SS.ScheduleShowTW();
         }
     } else {
+        runningShell.Clear();
+        runningShellMade = runningShellFrom = 0;
         SMesh prevm, thism;
         prevm = {};
         thism = {};

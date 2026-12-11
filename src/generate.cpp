@@ -377,6 +377,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
                 // and the parameters must be marked as known.
                 for(auto &p : SK.param) {
                     Param *newp = &p;
+                    // Those of the groups before, already, without looking.
+                    if(newp->known) continue;
 
                     Param *prevp = prev.FindByIdNoOops(newp->h);
                     if(prevp) newp->known = true;

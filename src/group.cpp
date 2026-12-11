@@ -28,6 +28,7 @@ void Group::Clear() {
     runningMesh.Clear();
     thisShell.Clear();
     runningShell.Clear();
+    runningShellMade = runningShellFrom = 0;
     displayMesh.Clear();
     displayOutlines.Clear();
     impMesh.Clear();
@@ -764,13 +765,19 @@ void Group::Generate(EntityList *entity, ParamList *param)
                 a0++; n++;
             }
 
+            // What's copied, found and worked out once, not again for each
+            // copy: each copy is of only what that one entity is.
+            std::vector<hEntity> copied;
+            for(i = 0; i < entity->n; i++) {
+                Entity *e = &(entity->Get(i));
+                if(e->group != opA) continue;
+                e->CalculateNumerical(/*forExport=*/false);
+                copied.push_back(e->h);
+            }
             for(a = a0; a < n; a++) {
-                // Not using range-for here because we're changing the size of entity in the loop.
-                for(i = 0; i < entity->n; i++) {
-                    Entity *e = &(entity->Get(i));
-                    if(e->group != opA) continue;
-
-                    e->CalculateNumerical(/*forExport=*/false);
+                for(hEntity he : copied) {
+                    // Found again, since the copies before may have moved it.
+                    Entity *e = entity->FindById(he);
                     CopyEntity(entity, e,
                         a*2 - (subtype == Subtype::ONE_SIDED ? 0 : (n-1)),
                         (a == (n - 1)) ? REMAP_LAST : a,
@@ -800,13 +807,19 @@ void Group::Generate(EntityList *entity, ParamList *param)
                 a0++; n++;
             }
 
+            // What's copied, found and worked out once, not again for each
+            // copy: each copy is of only what that one entity is.
+            std::vector<hEntity> copied;
+            for(i = 0; i < entity->n; i++) {
+                Entity *e = &(entity->Get(i));
+                if(e->group != opA) continue;
+                e->CalculateNumerical(/*forExport=*/false);
+                copied.push_back(e->h);
+            }
             for(a = a0; a < n; a++) {
-                // Not using range-for here because we're changing the size of entity in the loop.
-                for(i = 0; i < entity->n; i++) {
-                    Entity *e = &(entity->Get(i));
-                    if(e->group != opA) continue;
-
-                    e->CalculateNumerical(/*forExport=*/false);
+                for(hEntity he : copied) {
+                    // Found again, since the copies before may have moved it.
+                    Entity *e = entity->FindById(he);
                     CopyEntity(entity, e,
                         a*2 - (subtype == Subtype::ONE_SIDED ? 0 : (n-1)),
                         (a == (n - 1)) ? REMAP_LAST : a,
