@@ -12,7 +12,8 @@ namespace SolveSpace {
 extern int FLAG;
 
 void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
-                                         SShell *agnstA, SShell *agnstB, SShell *into)
+                                         SShell *agnstA, SShell *agnstB, SShell *into,
+                                         std::vector<SFoundCurve> *found)
 {
     SCurve sc = {};
     // Important to keep the order of (surfA, surfB) consistent; when we later
@@ -24,23 +25,37 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
 
     // Now we have to piecewise linearize the curve. If there's already an
     // identical curve in the shell, then follow that pwl exactly, otherwise
-    // calculate from scratch.
-    SCurve split, *existing = NULL;
+    // calculate from scratch. While all the surfaces find theirs at once, the
+    // shell's curves are only looked at, as they were before, and one like
+    // any of them is only held, to be followed once it's added; since the
+    // first like it might be one that another surface finds.
+    SCurve split;
     bool backwards = false;
-#pragma omp critical(into)
-    {
-        existing = into->ExactCurveLike(sb, &backwards);
+    SCurve *existing = into->ExactCurveLike(sb, &backwards);
+    if(found) {
+        SFoundCurve f = {};
+        f.exact = *sb;
+        f.isExact = true;
+        f.srfA = this;
+        f.srfB = srfB;
         if(existing) {
-            // Copy the pwl points while still in the critical section;
-            // existing points into into->curve, which reallocates when
-            // another thread adds a curve.
-            SCurvePt *v;
-            for(v = existing->pts.First(); v; v = existing->pts.NextAfter(v)) {
-                sc.pts.Add(v);
-            }
+            f.follows = true;
+        } else {
+            sb->MakePwlInto(&(sc.pts));
+            f.split = sc.MakeCopySplitAgainst(agnstA, agnstB, this, srfB);
+            f.split.source = SCurve::Source::INTERSECTION;
+            f.within = CurveWithin(f.split, srfB);
+            if(!f.within) f.split.Clear();
         }
-    }// end omp critical
+        sc.Clear();
+        found->push_back(f);
+        return;
+    }
     if(existing) {
+        // Copy the pwl points
+        for(SCurvePt *v = existing->pts.First(); v; v = existing->pts.NextAfter(v)) {
+            sc.pts.Add(v);
+        }
         if(backwards) sc.pts.Reverse();
         split = sc;
         sc = {};
@@ -51,19 +66,33 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
         sc.Clear();
     }
 
-    // Test if the curve lies entirely outside one of the
-    SCurvePt *scpt;
+    if(!CurveWithin(split, srfB)) {
+        // Intersection curve lies entirely outside one of the surfaces, so
+        // it's fake.
+        split.Clear();
+        return;
+    }
+    ssassert(!(sb->Start()).Equals(sb->Finish()),
+             "Unexpected zero-length edge");
+
+    split.source = SCurve::Source::INTERSECTION;
+    into->curve.AddAndAssignId(&split);
+}
+
+// Whether some of the curve lies within both this surface and the other, and
+// not entirely outside one of them, as a fake curve of intersection would.
+bool SSurface::CurveWithin(const SCurve &split, SSurface *srfB) {
     bool withinA = false, withinB = false;
-    for(scpt = split.pts.First(); scpt; scpt = split.pts.NextAfter(scpt)) {
+    for(const SCurvePt &scpt : split.pts) {
         double tol = 0.01;
         Point2d puv;
-        ClosestPointTo(scpt->p, &puv);
+        ClosestPointTo(scpt.p, &puv);
         if(puv.x > -tol && puv.x < 1 + tol &&
            puv.y > -tol && puv.y < 1 + tol)
         {
             withinA = true;
         }
-        srfB->ClosestPointTo(scpt->p, &puv);
+        srfB->ClosestPointTo(scpt.p, &puv);
         if(puv.x > -tol && puv.x < 1 + tol &&
            puv.y > -tol && puv.y < 1 + tol)
         {
@@ -72,39 +101,11 @@ void SSurface::AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
         // Break out early, no sense wasting time if we already have the answer.
         if(withinA && withinB) break;
     }
-    if(!(withinA && withinB)) {
-        // Intersection curve lies entirely outside one of the surfaces, so
-        // it's fake.
-        split.Clear();
-        return;
-    }
-
-#if 0
-    if(sb->deg == 2) {
-        dbp(" ");
-        SCurvePt *prev = NULL, *v;
-        dbp("split.pts.n = %d", split.pts.n);
-        for(v = split.pts.First(); v; v = split.pts.NextAfter(v)) {
-            if(prev) {
-                Vector e = (prev->p).Minus(v->p).WithMagnitude(0);
-                SS.nakedEdges.AddEdge((prev->p).Plus(e), (v->p).Minus(e));
-            }
-            prev = v;
-        }
-    }
-#endif // 0
-    ssassert(!(sb->Start()).Equals(sb->Finish()),
-             "Unexpected zero-length edge");
-
-    split.source = SCurve::Source::INTERSECTION;
-#pragma omp critical(into)
-    {
-        into->curve.AddAndAssignId(&split);
-    }
+    return withinA && withinB;
 }
 
 void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
-                                SShell *into)
+                                SShell *into, std::vector<SFoundCurve> *found)
 {
     Vector amax, amin, bmax, bmin;
     GetAxisAlignedBounding(&amax, &amin);
@@ -178,7 +179,7 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
         if(tmax > tmin + LENGTH_EPS) {
             SBezier bezier = SBezier::From(p.Plus(dl.ScaledBy(tmin)),
                                            p.Plus(dl.ScaledBy(tmax)));
-            AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
+            AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into, found);
         }
     } else if((degm == 1 && degn == 1 && isExtdb) ||
               (b->degm == 1 && b->degn == 1 && isExtdt))
@@ -233,7 +234,7 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                 if((sc.surfA != sext->h) && (sc.surfB != sext->h)) continue;
                 if(splane->ContainsPlaneCurve(&sc)) {
                     SBezier bezier = sc.exact;
-                    AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
+                    AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into, found);
                     exacts.Add(&bezier);
                 }
             }
@@ -262,7 +263,7 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                 Vector al = along.ScaledBy(0.5);
                 SBezier bezier;
                 bezier = SBezier::From((si->p).Minus(al), (si->p).Plus(al));
-                AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
+                AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into, found);
             }
 
             inters.Clear();
@@ -279,7 +280,7 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                     Vector::AtIntersectionOfPlaneAndLine(n, d, p0, p1, NULL);
             }
 
-            AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
+            AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into, found);
         }
     } else if(isExtdt && isExtdb &&
                 sqrt(fabs(alongt.Dot(alongb))) >
@@ -340,7 +341,7 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
 
             SBezier bezier;
             bezier = SBezier::From(p.Plus(axis0), p.Plus(axis1));
-            AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
+            AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into, found);
         }
 
         inters.Clear();
@@ -373,7 +374,7 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                 // does it lie completely in the plane?
                 if(splane->ContainsPlaneCurve(&sc)) {
                     SBezier bezier = sc.exact;
-                    AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into);
+                    AddExactIntersectionCurve(&bezier, b, agnstA, agnstB, into, found);
                     foundExact = true;
                 }
             }
@@ -531,8 +532,15 @@ void SSurface::IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
             // And now we split and insert the curve
             SCurve split = sc.MakeCopySplitAgainst(agnstA, agnstB, this, b);
             sc.Clear();
-#pragma omp critical(into)
-            {
+            if(found) {
+                // Held, to be added in order with the rest.
+                SFoundCurve f = {};
+                f.split = split;
+                f.within = true;
+                f.srfA = this;
+                f.srfB = b;
+                found->push_back(f);
+            } else {
                 into->curve.AddAndAssignId(&split);
             }
         }

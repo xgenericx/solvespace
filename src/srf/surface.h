@@ -259,6 +259,42 @@ public:
     void GetAxisAlignedBounding(Vector *ptMax, Vector *ptMin) const;
 };
 
+// While surfaces are worked on from many threads at once, each piece of the
+// work: where each surface was last found nearest a point, by this piece of
+// work, to start from the next time; not where it was last found by any, as
+// its cached guess has it, which another thread could be writing as it's
+// read, and which would make what's found depend on which thread got there
+// first. Each surface's cached guess, from before, is only read meanwhile.
+class SSurface;
+class SeedsOfThisPass {
+public:
+    SeedsOfThisPass();
+    ~SeedsOfThisPass();
+    // This thread's, while one is on; or none.
+    static std::unordered_map<const SSurface *, Point2d> *Now();
+private:
+    std::unordered_map<const SSurface *, Point2d> seeds;
+    std::unordered_map<const SSurface *, Point2d> *was;
+};
+
+// A curve of intersection, as found by one surface against the other shell
+// while all the surfaces find theirs at once: held, in the order found, to be
+// added to the shell after, one surface after another, just as they'd have
+// been found one by one. An exact one that follows a curve already made is
+// only held, and followed once it's added, since what it follows might be one
+// another surface finds; one not like any made before is split as it's found.
+class SSurface;
+struct SFoundCurve {
+    SBezier     exact;
+    bool        isExact;
+    // Like one made before these were looked for, so not split here.
+    bool        follows;
+    // Split, and within both surfaces, as found; or not, if neither.
+    SCurve      split;
+    bool        within;
+    SSurface   *srfA, *srfB;
+};
+
 // A segment of a curve by which a surface is trimmed: indicates which curve,
 // by its handle, and the starting and ending points of our segment of it.
 // The vector out points out of the surface; it, the surface outer normal,
@@ -318,7 +354,8 @@ public:
     SEdgeList       edges;
 
     // For caching our initial (u, v) when doing Newton iterations to project
-    // a point into our surface.
+    // a point into our surface; only read, not written, while a pass of
+    // SeedsOfThisPass is on.
     Point2d         cached;
 
     static SSurface FromExtrusionOf(SBezier *spc, Vector t0, Vector t1);
@@ -342,9 +379,11 @@ public:
                                     const std::vector<int> *inters = NULL);
     void TrimFromEdgeList(SEdgeList *el, bool asUv);
     void IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
-                          SShell *into);
+                          SShell *into, std::vector<SFoundCurve> *found = NULL);
     void AddExactIntersectionCurve(SBezier *sb, SSurface *srfB,
-                          SShell *agnstA, SShell *agnstB, SShell *into);
+                          SShell *agnstA, SShell *agnstB, SShell *into,
+                          std::vector<SFoundCurve> *found = NULL);
+    bool CurveWithin(const SCurve &split, SSurface *srfB);
 
     typedef struct {
         int     tag;
@@ -461,6 +500,8 @@ public:
     void CopyCurvesSplitAgainst(bool opA, SShell *agnst, SShell *into);
     void CopySurfacesTrimAgainst(SShell *sha, SShell *shb, SShell *into, SSurface::CombineAs type);
     void MakeIntersectionCurvesAgainst(SShell *against, SShell *into);
+    void AddFoundCurves(std::vector<SFoundCurve> *found, SShell *agnstA, SShell *agnstB);
+    void FileExactCurves();
     void MakeClassifyingBsps(SShell *useCurvesFrom);
     void AllPointsIntersecting(Vector a, Vector b, List<SInter> *il,
                                 bool asSegment, bool trimmed, bool inclTangent,

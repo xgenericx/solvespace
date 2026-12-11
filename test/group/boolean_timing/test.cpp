@@ -1,4 +1,7 @@
 #include <chrono>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #include "solvespace.h"
 
 #include "harness.h"
@@ -177,5 +180,43 @@ TEST_CASE(plate_with_rods) {
     CHECK_FALSE(m.failed);
     CHECK_TRUE(m.volume > k * p * k * p * 4 - k * k * PI * r * r * 4);
     plate.Clear();
+    rods.Clear();
+}
+
+// Made by as many threads as there are, as by one, and again: the same, to the
+// last triangle; the curves of intersection, of each surface found at once,
+// added in the order they'd be found one by one.
+TEST_CASE(same_made_by_any_number_of_threads) {
+    SS.chordTolCalculated = 0.02;
+    int k = 4;
+    double p = 10, r = 3;
+    SShell plate = {}, pins = {}, rods = {};
+    Plate(k, p, r, &plate);
+    Pins(k, p, r, &pins);
+    Rods(k, p, &rods);
+#if defined(_OPENMP)
+    int most = omp_get_max_threads();
+    std::vector<int> threads = { 1, 2, most, most };
+#else
+    std::vector<int> threads = { 1, 1 };
+#endif
+    std::vector<uint64_t> less, with;
+    for(int n : threads) {
+#if defined(_OPENMP)
+        omp_set_num_threads(n);
+#endif
+        less.push_back(Combine(&plate, &pins, SSurface::CombineAs::DIFFERENCE).print);
+        with.push_back(Combine(&plate, &rods, SSurface::CombineAs::UNION).print);
+        Platform::FreeAllTemporary();
+    }
+#if defined(_OPENMP)
+    omp_set_num_threads(most);
+#endif
+    for(size_t i = 1; i < threads.size(); i++) {
+        CHECK_EQ_STR(ssprintf("%016llx", (unsigned long long)less[i]), ssprintf("%016llx", (unsigned long long)less[0]));
+        CHECK_EQ_STR(ssprintf("%016llx", (unsigned long long)with[i]), ssprintf("%016llx", (unsigned long long)with[0]));
+    }
+    plate.Clear();
+    pins.Clear();
     rods.Clear();
 }

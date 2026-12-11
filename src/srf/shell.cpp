@@ -587,12 +587,16 @@ void SShell::MakeSectionEdgesInto(Vector n, double d, SEdgeList *sel, SBezierLis
 }
 
 void SShell::TriangulateInto(SMesh *sm) {
-#pragma omp parallel for
+    // All at once, then put together in order, so that the triangles are in
+    // the order they would be made one surface after another.
+    std::vector<SMesh> meshes(surface.n);
+#pragma omp parallel for schedule(dynamic)
     for(int i=0; i<surface.n; i++) {
         SSurface *s = &surface[i];
-        SMesh m;
-        s->TriangulateInto(this, &m);
-        #pragma omp critical
+        SeedsOfThisPass seeds;
+        s->TriangulateInto(this, &meshes[i]);
+    }
+    for(SMesh &m : meshes) {
         sm->MakeFromCopyOf(&m);
         m.Clear();
     }

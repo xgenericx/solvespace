@@ -145,8 +145,6 @@ fill:none;
 <polygon points='5.000,6.419 5.000,6.293 5.000,6.293' stroke='#646464' fill='#646464'/>
 <polygon points='5.000,6.293 5.000,6.419 5.000,6.293' stroke='#646464' fill='#646464'/>
 <polygon points='5.035,6.366 5.146,6.196 5.146,6.196' stroke='#646464' fill='#646464'/>
-<polygon points='5.000,6.419 5.000,6.550 5.035,6.366' stroke='#1e1e1e' fill='#1e1e1e'/>
-<polygon points='5.000,6.550 5.035,6.366 5.000,6.550' stroke='#646464' fill='#646464'/>
 <polygon points='5.000,8.050 5.000,8.050 6.000,6.050' stroke='#4a4a4a' fill='#4a4a4a'/>
 <polygon points='6.000,6.050 6.000,6.050 5.500,7.050' stroke='#4a4a4a' fill='#4a4a4a'/>
 <polygon points='5.000,8.050 6.000,6.050 5.500,7.050' stroke='#4a4a4a' fill='#4a4a4a'/>
@@ -155,6 +153,9 @@ fill:none;
 <polygon points='6.000,6.050 5.000,8.050 5.500,7.050' stroke='#4a4a4a' fill='#4a4a4a'/>
 <polygon points='6.000,6.050 6.000,6.050 5.000,8.050' stroke='#4a4a4a' fill='#4a4a4a'/>
 <polygon points='5.500,6.050 5.316,6.085 5.500,6.050' stroke='#646464' fill='#646464'/>
+<polygon points='5.000,6.550 5.035,6.366 5.035,6.366' stroke='#646464' fill='#646464'/>
+<polygon points='5.000,6.550 5.035,6.366 5.000,6.550' stroke='#646464' fill='#646464'/>
+<polygon points='5.000,6.419 5.000,6.550 5.035,6.366' stroke='#1e1e1e' fill='#1e1e1e'/>
 <polygon points='5.000,6.419 5.000,8.050 5.000,6.550' stroke='#646464' fill='#646464'/>
 <polygon points='5.000,6.550 5.000,6.550 5.000,8.050' stroke='#646464' fill='#646464'/>
 <polygon points='5.000,8.050 5.000,6.419 5.000,6.419' stroke='#646464' fill='#646464'/>
