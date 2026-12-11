@@ -497,6 +497,12 @@ void Group::GenerateShellAndMesh() {
     displayDirty = true;
 }
 
+// A new number for what a group shows, each time it's made.
+static uint64_t NextDisplayMade() {
+    static uint64_t made = 0;
+    return ++made;
+}
+
 void Group::GenerateDisplayItems() {
     // This is potentially slow (since we've got to triangulate a shell, or
     // to find the emphasized edges for a mesh), so we will run it only
@@ -514,12 +520,23 @@ void Group::GenerateDisplayItems() {
             // that's okay.
             pg->GenerateDisplayItems();
 
-            displayMesh.Clear();
-            displayMesh.MakeFromCopyOf(&(pg->displayMesh));
+            // And while that's what it was when this was copied from it, this
+            // is still just what copying it would make, as at every step of a
+            // drag in a sketch on a solid; so not copied again.
+            bool outlines = SS.GW.showEdges || SS.GW.showOutlines;
+            if(!(pg->displayMade != 0 && displayMade != 0 &&
+                 displayFrom == pg->displayMade && displayWithOutlines == outlines)) {
+                displayMesh.Clear();
+                displayMesh.MakeFromCopyOf(&(pg->displayMesh));
 
-            displayOutlines.Clear();
-            if(SS.GW.showEdges || SS.GW.showOutlines) {
-                displayOutlines.MakeFromCopyOf(&pg->displayOutlines);
+                displayOutlines.Clear();
+                if(outlines) {
+                    displayOutlines.MakeFromCopyOf(&pg->displayOutlines);
+                }
+                displayMesh.PrecomputeTransparency();
+                displayMade = NextDisplayMade();
+                displayFrom = pg->displayMade;
+                displayWithOutlines = outlines;
             }
         } else {
             // We do contribute new solid model, so we have to triangulate the
@@ -552,12 +569,14 @@ void Group::GenerateDisplayItems() {
                 builder.GenerateOutlines(&displayOutlines);
                 rawOutlines.Clear();
             }
-        }
 
-        // If we render this mesh, we need to know whether it's transparent,
-        // and we'll want all transparent triangles last, to make the depth test
-        // work correctly.
-        displayMesh.PrecomputeTransparency();
+            // If we render this mesh, we need to know whether it's transparent,
+            // and we'll want all transparent triangles last, to make the depth
+            // test work correctly.
+            displayMesh.PrecomputeTransparency();
+            displayMade = NextDisplayMade();
+            displayFrom = 0;
+        }
 
         // Recalculate mass center if needed
         if(SS.centerOfMass.draw && SS.centerOfMass.dirty && h == SS.GW.activeGroup) {
