@@ -276,6 +276,33 @@ TEST_CASE(only_a_tool_with_the_token_is_answered) {
 }
 
 
+// With no tool connected for a while, polled less often; as soon as one
+// connects, as often as before.
+TEST_CASE(polled_less_often_with_no_tool) {
+    CHECK_LOAD("two_points.slvs");
+    SS.bridge.port = 0;
+    SS.bridge.Start();
+    CHECK_TRUE(SS.bridge.listening > 0);
+    CHECK_TRUE(SS.bridge.NextPollMs() == Bridge::POLL_MS);
+    SS.bridge.Poll();
+    CHECK_TRUE(SS.bridge.NextPollMs() == Bridge::POLL_MS);
+    SS.bridge.busyAt -= Bridge::IDLE_AFTER_MS + 1;
+    CHECK_TRUE(SS.bridge.NextPollMs() == Bridge::IDLE_POLL_MS);
+    SS.bridge.Poll();
+    CHECK_TRUE(SS.bridge.NextPollMs() == Bridge::IDLE_POLL_MS);
+    Socket s = Connect(SS.bridge.listening);
+    CHECK_TRUE(s != (Socket)-1);
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while(SS.bridge.NextPollMs() != Bridge::POLL_MS && std::chrono::steady_clock::now() < until) {
+        SS.bridge.Poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK_TRUE(SS.bridge.NextPollMs() == Bridge::POLL_MS);
+    CloseClient(s);
+    SS.bridge.Stop();
+}
+
+
 TEST_CASE(a_line_drawn_with_the_tool_and_the_mouse) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();

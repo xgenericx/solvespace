@@ -632,6 +632,11 @@ class Bridge {
 public:
     static const int DEFAULT_PORT = 5556;
     static const int POLL_MS      = 20;
+    // With no tool connected for so long, nothing being let go of, and no
+    // batch left, polled only so often: so as not to wake SolveSpace fifty
+    // times a second while nothing will connect.
+    static const int IDLE_POLL_MS  = 100;
+    static const int IDLE_AFTER_MS = 5000;
     // As much as a tool may send in a line.
     static const size_t MOST_LINE = 1024 * 1024;
     // As much as is read from a tool each time it's polled.
@@ -677,6 +682,8 @@ public:
     bool        quit      = false;
     // When a tool last connected or sent anything.
     int64_t     lastHeard = 0;
+    // When a tool was last connected, or one being let go of, or it started.
+    int64_t     busyAt    = 0;
 
     // What a wait watches, and till when: answered by Poll once any of it
     // changes, or then; and what its tool asks after it, after it.
@@ -701,6 +708,8 @@ public:
     void Wait(int milliseconds);
     // The tools that have said hello.
     int Tools() const;
+    // How long till it's polled again, by its timer.
+    int NextPollMs() const;
     // Which tool's request is being answered: a number for each connection,
     // and 0 for one asked by other than a tool, as by a test.
     unsigned Asking() const { return asking; }
@@ -1688,7 +1697,7 @@ public:
     std::vector<hConstraint> ObstacleRulesOf(hEntity he);
     // Of an obstacle's rule, a line or curve of a part of everything that
     // moves, to name it by; or none.
-    hEntity ObstaclePartStandIn(const Constraint &c, int part);
+    hEntity ObstaclePartStandIn(const Constraint &c, int part, uint64_t stamp = 0);
     // Clearances; see clearance.cpp. How far round each obstacle the walk
     // measures exactly how near everything that moves comes to it.
     double ClearanceBand(hGroup hg);
@@ -2328,7 +2337,7 @@ public:
     // another line or curve of the obstacle's loop counts for it, or the
     // obstacle moves with the mechanism, or nothing moves, or of a work area,
     // it has no inside.
-    bool ObstacleRuleCounts(const Constraint &c, std::string *why = NULL);
+    bool ObstacleRuleCounts(const Constraint &c, std::string *why = NULL, uint64_t stamp = 0);
     // Of an obstacle's rule, each part as OverlapMargin has it, with the way
     // out of each, if asked, and whether it's only bound; true if any's broken.
     // And if asked, where each is nearest the obstacle, or of a work area,

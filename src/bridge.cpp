@@ -83,7 +83,7 @@ void Bridge::Init() {
     tick = Platform::CreateTimer();
     tick->onTimeout = [this]() {
         Poll();
-        if(listener != -1 || batchLeft) tick->RunAfter(POLL_MS);
+        if(listener != -1 || batchLeft) tick->RunAfter(NextPollMs());
     };
     if(enabled) Start();
 }
@@ -142,6 +142,7 @@ void Bridge::Start() {
     for(int i = 0; i < 4; i++) token += ssprintf("%08x", (unsigned)random());
     WriteInfo();
     lastHeard = GetMilliseconds();
+    busyAt = lastHeard;
     if(tick) tick->RunAfter(POLL_MS);
 #endif
 }
@@ -561,8 +562,15 @@ void Bridge::Poll() {
     tools.erase(std::remove_if(tools.begin(), tools.end(),
                                [](const Tool &t) { return t.socket == -1; }),
                 tools.end());
+    if(!tools.empty() || !closing.empty()) busyAt = now;
     if(changed && !headless) SS.ScheduleShowTW();
 #endif
+}
+
+int Bridge::NextPollMs() const {
+    bool idle = tools.empty() && closing.empty() && !batchLeft &&
+                GetMilliseconds() - busyAt > IDLE_AFTER_MS;
+    return idle ? IDLE_POLL_MS : POLL_MS;
 }
 
 void Bridge::Wait(int milliseconds) {

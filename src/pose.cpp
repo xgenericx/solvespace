@@ -2108,6 +2108,54 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         return pieces;
     };
 
+    // What a curve's pieces are made from: its points, its normal and its
+    // radius, as they are, and how finely; and, made from the same again, the
+    // same pieces, not made again, as at every step of a curve that doesn't
+    // move. Every step has its pieces still; just not made again each time.
+    struct PiecesKept {
+        bool                made = false;
+        std::vector<double> from;
+        Pieces              pieces;
+    };
+    std::vector<double> fromNow;
+    auto madeFrom = [&](hEntity he, std::vector<double> *from) {
+        from->clear();
+        Entity *e = SK.GetEntity(he);
+        int points = 0;
+        bool normal = false, distance = false;
+        switch(e->type) {
+            case Entity::Type::LINE_SEGMENT:   points = 2; break;
+            case Entity::Type::ARC_OF_CIRCLE:  points = 3; normal = true; break;
+            case Entity::Type::CIRCLE:         points = 1; normal = distance = true; break;
+            case Entity::Type::CUBIC:          points = 4 + e->extraPoints; break;
+            case Entity::Type::CUBIC_PERIODIC: points = 3 + e->extraPoints; break;
+            case Entity::Type::TTF_TEXT:       points = 2; normal = true; break;
+            default: return false;
+        }
+        for(int k = 0; k < points; k++) {
+            Vector p = SK.GetEntity(e->point[k])->PointGetNum();
+            from->insert(from->end(), { p.x, p.y, p.z });
+        }
+        if(normal) {
+            Quaternion q = SK.GetEntity(e->normal)->NormalGetNum();
+            from->insert(from->end(), { q.w, q.vx, q.vy, q.vz });
+        }
+        if(distance) from->push_back(SK.GetEntity(e->distance)->DistanceGetNum());
+        from->insert(from->end(), { SS.ChordTolMm(), (double)SS.GetMaxSegments() });
+        return true;
+    };
+    auto piecesKept = [&](hEntity he, PiecesKept *kept) {
+        bool known = madeFrom(he, &fromNow);
+        if(known && kept->made && fromNow.size() == kept->from.size() &&
+           memcmp(fromNow.data(), kept->from.data(), fromNow.size() * sizeof(double)) == 0) {
+            return kept->pieces;
+        }
+        kept->pieces = piecesOf(he);
+        kept->made = known;
+        std::swap(kept->from, fromNow);
+        return kept->pieces;
+    };
+
     const int n = g->PoseCount(), steps = g->PoseSteps(), lastK = (n - 1) * steps;
     const double s0 = g->poseS;
     int kmin = (int)floor(min(0.0, s0) * steps + 1e-9),
@@ -2120,6 +2168,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
     posePreview.firstStep = kmin;
     posePreview.steps = steps;
     std::vector<std::vector<Pieces>> curveAt(curves.size(), std::vector<Pieces>(count));
+    std::vector<PiecesKept> curveKept(curves.size()), sweepKept;
     // Kept for the next walk, once this one's done with them; taken rather
     // than copied, as many as they are, as those of the last are, used again.
     struct KeepPieces {
@@ -2470,7 +2519,7 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
         for(size_t i = 0; i < points.size(); i++) {
             posePreview.paths[i][j] = SK.GetEntity(points[i])->PointGetNum();
         }
-        for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = piecesOf(curves[i]);
+        for(size_t i = 0; i < curves.size(); i++) curveAt[i][j] = piecesKept(curves[i], &curveKept[i]);
         if(ok && k >= 0 && k <= lastK) {
             conditionAt[k] = sys.conditioning;
             for(size_t i = 0; i < captured.size(); i++) {
@@ -2554,7 +2603,10 @@ void SolveSpaceUI::WalkPoseMoves(int64_t budget, bool own) {
             auto &sweep = sweepCollect;
             if(sweep.on && k < (int)sweep.at.size()) {
                 sweep.at[k].clear();
-                for(hEntity he : sweep.curves) sweep.at[k].push_back(piecesOf(he));
+                if(sweepKept.size() != sweep.curves.size()) sweepKept.assign(sweep.curves.size(), {});
+                for(size_t i = 0; i < sweep.curves.size(); i++) {
+                    sweep.at[k].push_back(piecesKept(sweep.curves[i], &sweepKept[i]));
+                }
             }
         }
     };

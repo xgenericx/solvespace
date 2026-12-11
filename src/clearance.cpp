@@ -128,7 +128,7 @@ const std::vector<SolveSpaceUI::ObstacleClearance> &SolveSpaceUI::ObstacleCleara
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg || !c.IsObstacleRule()) continue;
         std::string why;
-        bool counts = ObstacleRuleCounts(c, &why);
+        bool counts = ObstacleRuleCounts(c, &why, stamp);
         // Each obstacle once, by the first of its lines and curves.
         std::vector<hEntity> shape = ObstacleShapeOf(c.entityB, stamp);
         if(shape.empty() || shape[0] != c.entityB) continue;
@@ -153,7 +153,7 @@ const std::vector<SolveSpaceUI::ObstacleClearance> &SolveSpaceUI::ObstacleCleara
         for(size_t p = 0; p < margins.size(); p++) {
             BodyClearance bc = {};
             bc.part = (int)p;
-            bc.standIn = ObstaclePartStandIn(c, (int)p);
+            bc.standIn = ObstaclePartStandIn(c, (int)p, stamp);
             bc.now = std::isfinite(margins[p]) ? margins[p] + must : NAN;
             bc.nowBound = p < bound.size() && bound[p];
             if(p < nears.size()) bc.nowNear = nears[p];

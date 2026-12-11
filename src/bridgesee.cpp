@@ -241,10 +241,16 @@ static std::vector<Platform::Path> FilesOfTheSketch() {
     std::vector<Platform::Path> files = { SS.saveFile };
     for(Group &g : SK.group) {
         files.push_back(g.linkFile);
-        for(Entity &e : g.impEntity) files.push_back(e.file);
+        for(Entity &e : g.impEntity) {
+            if(!e.file.IsEmpty()) files.push_back(e.file);
+        }
     }
-    for(Request &r : SK.request) files.push_back(r.file);
-    for(Entity &e : SK.entity) files.push_back(e.file);
+    for(Request &r : SK.request) {
+        if(!r.file.IsEmpty()) files.push_back(r.file);
+    }
+    for(Entity &e : SK.entity) {
+        if(!e.file.IsEmpty()) files.push_back(e.file);
+    }
     std::vector<std::string> read;
     for(Group &g : SK.group) {
         if(!g.linkFile.IsEmpty()) LinkedBy(g.linkFile, &files, &read);
