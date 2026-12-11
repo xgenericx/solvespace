@@ -3565,6 +3565,195 @@ TEST_CASE(blend_within_limits) {
     CHECK_TRUE(SS.poseTiming.blendWindows[1].peakAccel[i] < inBlend);
 }
 
+// The blend at a pose counts in both of the moves either side of it, which
+// each go on through it, as it counts in any: listed so, for the move, as it
+// is in any. It counted only in any, and the move showed its own alone.
+TEST_CASE(blend_peaks_in_the_moves_either_side) {
+    CHECK_LOAD("blend_demo.slvs");
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    hConstraint shoulder = tm.joints[0];
+    size_t i = TimedIndex(shoulder);
+    const auto &atB = tm.blendWindows[1], &atC = tm.blendWindows[2];
+    CHECK_TRUE(atB.solved && atC.solved);
+    CHECK_EQ_EPS(tm.moves[0].blendPeakAccel[i], atB.peakAccel[i]);
+    CHECK_EQ_EPS(tm.moves[1].blendPeakAccel[i], max(atB.peakAccel[i], atC.peakAccel[i]));
+    CHECK_EQ_EPS(tm.moves[2].blendPeakAccel[i], atC.peakAccel[i]);
+    CHECK_EQ_EPS(tm.moves[0].blendPeakSpeed[i], atB.peakSpeed[i]);
+    // More than the move's own, which a typed peak sets, and is kept apart.
+    CHECK_TRUE(atB.peakAccel[i] > tm.moves[0].peakAccel[i] + 1);
+    double most = 0;
+    for(const auto &m : tm.moves) most = max(most, max(m.peakAccel[i], m.blendPeakAccel[i]));
+    CHECK_EQ_EPS(tm.peakAccel[i], most);
+
+    // Listed so in A to B, the move chosen, from the first pose.
+    WindowsShown shown;
+    SS.MW.Show();
+    CHECK_TRUE(FindRow(&SS.MW, "in A to B") >= 0);
+    int row = FindRow(&SS.MW, ssprintf("   c%03x-", shoulder.v));
+    CHECK_TRUE(row >= 0);
+    std::string text = RowText(&SS.MW, row);
+    double inMove = max(tm.moves[0].peakAccel[i], tm.moves[0].blendPeakAccel[i]);
+    CHECK_TRUE(text.find(ssprintf("%.1f", inMove)) != std::string::npos);
+    CHECK_TRUE(text.find(ssprintf("%.1f", tm.moves[0].peakAccel[i])) == std::string::npos);
+}
+
+// Moves timed auto are slowed for what goes past a limit in the blend at
+// either end, as for what would in the move: so nothing's past one, and what
+// set each says it was the blend. Typed, they're as typed, and past it still.
+// They weren't, and the move said it was set by its own limit beside the
+// blend past it in red.
+TEST_CASE(blend_slows_moves_timed_auto) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    int n = G()->PoseCount();
+    std::vector<double> typed;
+    for(int to = 1; to < n; to++) {
+        typed.push_back(G()->poseTime[to]);
+        G()->poseTime[to] = 0;
+    }
+    for(hConstraint hc : tm.joints) {
+        Get(hc)->maxSpeed = 40;
+        Get(hc)->maxAccel = 60;
+    }
+    std::vector<double> blends(G()->poseBlend, G()->poseBlend + n);
+    for(int i = 0; i < n; i++) G()->poseBlend[i] = 0;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    std::vector<double> unblended;
+    for(const auto &m : tm.moves) unblended.push_back(m.time);
+
+    for(int i = 0; i < n; i++) G()->poseBlend[i] = blends[i];
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    // Nothing past a limit, in any move or blend.
+    auto pastAny = [&]() {
+        bool past = false;
+        for(size_t i = 0; i < tm.dims.size(); i++) {
+            const Constraint *c = Get(tm.dims[i]);
+            if(c->maxSpeed > 0 && tm.peakSpeed[i] > c->maxSpeed * (1 + 1e-6)) past = true;
+            if(c->maxAccel > 0 && tm.peakAccel[i] > c->maxAccel * (1 + 1e-6)) past = true;
+        }
+        return past;
+    };
+    CHECK_FALSE(pastAny());
+    // Some slowed for a blend, more than for themselves.
+    int slowed = 0;
+    for(size_t k = 0; k < tm.moves.size(); k++) {
+        const auto &m = tm.moves[k];
+        if(m.why != SolveSpaceUI::MOVE_TIME_BLEND_SPEED &&
+           m.why != SolveSpaceUI::MOVE_TIME_BLEND_ACCEL) continue;
+        slowed++;
+        CHECK_TRUE(m.blendAt == (int)k || m.blendAt == (int)k + 1);
+        CHECK_TRUE(m.time > unblended[k] * (1 + 1e-6));
+        CHECK_TRUE(m.limitedBy.v != 0);
+    }
+    CHECK_TRUE(slowed > 0);
+    // Said so, as what set it.
+    {
+        WindowsShown shown;
+        SS.MW.Show();
+        CHECK_TRUE(FindRow(&SS.MW, ": accel limit of ") >= 0 ||
+                   FindRow(&SS.MW, ": speed limit of ") >= 0);
+    }
+
+    // Walked again, all as it was, it's slowed at once, and no blend's
+    // solved again.
+    std::vector<double> times;
+    for(const auto &m : tm.moves) times.push_back(m.time);
+    SS.poseWalk.dirty = true;
+    SS.UpdatePoseWalk();
+    CHECK_TRUE(SS.poseWalk.blendsSolved == 0);
+    CHECK_TRUE(tm.moves.size() == times.size());
+    for(size_t k = 0; k < times.size(); k++) CHECK_EQ_EPS(tm.moves[k].time, times[k]);
+    CHECK_FALSE(pastAny());
+
+    // Typed, each as it was, they're as typed, past it.
+    for(int to = 1; to < n; to++) G()->poseTime[to] = typed[to - 1];
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    for(size_t k = 0; k < tm.moves.size(); k++) {
+        CHECK_TRUE(tm.moves[k].why == SolveSpaceUI::MOVE_TIME_TYPED);
+        CHECK_EQ_EPS(tm.moves[k].time, typed[k]);
+    }
+    CHECK_TRUE(pastAny());
+}
+
+// What has limits is checked all through a blend, as along the moves: where
+// the blend cuts the corner past one, though the moves don't go past it, it's
+// past its limits in the move to the pose blended at. Here how far the tip is
+// from where it is half way through the blend, which the moves never come as
+// near. Only the overlap rules were.
+TEST_CASE(blend_past_a_limit_is_found) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(30, 45, 10, 8);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 90);
+    SS.TeachPose(hg, 1);
+    SetValue(arm.elbowAngle, 120);
+    SS.TeachPose(hg, 2);
+    SS.SetPoseMode(hg, true);
+    G()->poseBlend[1] = 2;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    const auto &bw = tm.blendWindows[1];
+    CHECK_TRUE(bw.solved);
+    size_t is = TimedIndex(arm.shoulderAngle), ie = TimedIndex(arm.elbowAngle);
+    CHECK_TRUE(is < bw.value.size() && ie < bw.value.size());
+    size_t mid = bw.value[is].size() / 2;
+    Vector q = Reach(bw.value[is][mid], bw.value[ie][mid], 10, 8);
+
+    // A point fixed there, and how far the tip is from it, watched, so that
+    // it's walked and solved for through the blend.
+    hRequest at = AddLine(q, q.Plus(Vector::From(1, 0, 0)));
+    for(int i : { 1, 2 }) {
+        Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, at.entity(i), Entity::NO_ENTITY,
+                              Entity::NO_ENTITY, Entity::NO_ENTITY);
+    }
+    hConstraint fromQ = AddConstraint(Constraint::Type::PT_PT_DISTANCE, arm.tip, at.entity(1),
+                                     {}, {}, 1);
+    Get(fromQ)->reference = true;
+    Get(fromQ)->watched = 1;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(tm.blendWindows[1].solved);
+    for(const auto &move : SS.poseWalk.pastLimits) CHECK_TRUE(move.empty());
+    size_t i = TimedIndex(fromQ);
+    CHECK_TRUE(i < tm.values.size() && i < tm.blendWindows[1].value.size());
+    double walked = INFINITY, blended = INFINITY;
+    for(double v : tm.values[i]) {
+        if(std::isfinite(v)) walked = min(walked, v);
+    }
+    for(double v : tm.blendWindows[1].value[i]) {
+        if(std::isfinite(v)) blended = min(blended, v);
+    }
+    CHECK_TRUE(blended < 1e-3);
+    CHECK_TRUE(walked > 0.1);
+
+    // At least half as far as the moves come: past it in the blend.
+    Constraint *c = Get(fromQ);
+    c->limits = Constraint::LIMIT_MIN;
+    c->limitMin = walked / 2;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &into = SS.poseWalk.pastLimits[0];
+    CHECK_TRUE(std::find(into.begin(), into.end(), fromQ) != into.end());
+    CHECK_TRUE(SS.poseWalk.pastLimits[1].empty());
+
+    // Not blended, it isn't past it.
+    G()->poseBlend[1] = 0;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    for(const auto &move : SS.poseWalk.pastLimits) CHECK_TRUE(move.empty());
+}
+
 // A move can speed up and slow down along an S-curve instead of a trapezoid:
 // how hard it speeds up goes up and back down evenly, not at once, so that it
 // never jumps. It takes the same time, speeds up for as long, and ends at the

@@ -331,6 +331,14 @@ void MotionWindow::ShowMotion() {
             case SolveSpaceUI::MOVE_TIME_ACCEL:
                 why = "the acceleration limit of " + byName;
                 break;
+            // Slowed for it in the blend at either end, more than for its own;
+            // said shorter, to fit.
+            case SolveSpaceUI::MOVE_TIME_BLEND_SPEED:
+                why = "blend at " + g->PoseTitle(m.blendAt) + ": speed limit of " + byName;
+                break;
+            case SolveSpaceUI::MOVE_TIME_BLEND_ACCEL:
+                why = "blend at " + g->PoseTitle(m.blendAt) + ": accel limit of " + byName;
+                break;
         }
         char freedomColor = 's';
         if(!walked) {
@@ -469,7 +477,8 @@ void MotionWindow::ShowMotion() {
         }
         col += BLEND_COLS;
         AddTip(col, col + WHY_COLS,
-               "what set the move's time: typed, or the limit that any quicker would go past");
+               "what set the move's time: typed, or the limit that any quicker would go past, "
+               "in it, or in the blend at either end of it");
         col += WHY_COLS;
         AddTip(col, MAX_COLS, "from walking the move: whether what drives it is enough to "
                               "make it");
@@ -538,8 +547,14 @@ void MotionWindow::ShowMotion() {
         if(!c) continue;
         int to = chosen + 1, state = c->TimedStateIn(to);
         bool settable = SS.PosePeakCanBeSet(hg, to, c->h);
+        // In the move, and in the blends at either end of it, which it goes on
+        // through.
         double pv = move.peakSpeed[i], pa = move.peakAccel[i],
                av = tm.peakSpeed[i], aa = tm.peakAccel[i];
+        if(i < move.blendPeakSpeed.size()) {
+            pv = max(pv, move.blendPeakSpeed[i]);
+            pa = max(pa, move.blendPeakAccel[i]);
+        }
         // Over its limit, which only a move with its time typed can be, or a
         // blend.
         auto over = [&](double v, double limit) { return limit > 0 && v > limit * (1 + 1e-6); };
@@ -593,6 +608,14 @@ void MotionWindow::ShowMotion() {
         } else {
             peakTip = "it doesn't change in " + inMove;
         }
+        // And blended at either end, the most of that too.
+        bool blended = (chosen < (int)tm.blend.size() && tm.blend[chosen] > 0) ||
+                       (chosen + 1 < (int)tm.blend.size() && tm.blend[chosen + 1] > 0);
+        if(blended) {
+            peakTip += "; the most in it, or in the blend at either end of it, which it goes on "
+                       "through";
+            if(settable) peakTip += ", though a click sets the move's own";
+        }
         int col = 3;
         AddTip(col, col + NAME_COLS, "click to select it in the sketch");
         col += NAME_COLS;
@@ -622,6 +645,10 @@ void MotionWindow::ShowMotion() {
         bool settable = SS.PosePointPeakCanBeSet(hg, chosen + 1, e->h);
         double pv = move.pointPeakSpeed[i], pa = move.pointPeakAccel[i],
                av = tm.pointPeakSpeed[i], aa = tm.pointPeakAccel[i];
+        if(i < move.blendPointPeakSpeed.size()) {
+            pv = max(pv, move.blendPointPeakSpeed[i]);
+            pa = max(pa, move.blendPointPeakAccel[i]);
+        }
         auto over = [&](double v, double limit) { return limit > 0 && v > limit * (1 + 1e-6); };
         auto peakColor = [&](double v, double limit) {
             if(over(v, limit)) return 'x';
@@ -669,6 +696,13 @@ void MotionWindow::ShowMotion() {
                       "its time to set this";
         } else {
             peakTip = "it doesn't move in " + inMove;
+        }
+        bool blended = (chosen < (int)tm.blend.size() && tm.blend[chosen] > 0) ||
+                       (chosen + 1 < (int)tm.blend.size() && tm.blend[chosen + 1] > 0);
+        if(blended) {
+            peakTip += "; the most in it, or in the blend at either end of it, which it goes on "
+                       "through";
+            if(settable) peakTip += ", though a click sets the move's own";
         }
         int col = 3;
         AddTip(col, col + NAME_COLS, "the point of " + e->DescriptionString() +
