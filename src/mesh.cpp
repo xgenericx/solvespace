@@ -307,6 +307,8 @@ void SMesh::MakeFromIntersectionOf(SMesh *a, SMesh *b) {
 
 void SMesh::MakeFromCopyOf(SMesh *a) {
     ssassert(this != a, "Can't make from copy of self");
+    // Into an empty mesh, all at once; added to one, as the list grows.
+    if(l.n == 0) l.ReserveMore(a->l.n);
     for(int i = 0; i < a->l.n; i++) {
         AddTriangle(&(a->l[i]));
     }

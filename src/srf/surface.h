@@ -53,15 +53,42 @@ public:
 
     void InsertEdge(Point2d a, Point2d b, SSurface *srf);
     static SBspUv *InsertOrCreateEdge(SBspUv *where, Point2d ea, Point2d eb, SSurface *srf);
+    // The same, with each end's scale, as ScalePoints finds it there, given.
+    static Point2d ScaleAt(Point2d p, SSurface *srf);
+    void InsertScaledEdge(Point2d ea, Point2d eb, Point2d sa, Point2d sb, SSurface *srf);
+    static SBspUv *InsertOrCreateScaledEdge(SBspUv *where, Point2d ea, Point2d eb,
+                                            Point2d sa, Point2d sb, SSurface *srf);
     Class ClassifyPoint(Point2d p, Point2d eb, SSurface *srf) const;
     Class ClassifyEdge(Point2d ea, Point2d eb, SSurface *srf) const;
     double MinimumDistanceToEdge(Point2d p, SSurface *srf) const;
+    double MinimumScaledDistanceToEdge(Point2d p, double mu, double mv) const;
 };
 
 // Now the data structures to represent a shell of trimmed rational polynomial
 // surfaces.
 
 class SShell;
+
+// Boxes, by their numbers, in a tree of the boxes round them; so that those
+// near a box, or a line, are found without looking at all of them.
+class SBoxTree {
+public:
+    struct Node {
+        Vector  max, min;
+        // Of a leaf, its boxes, in order; or the two nodes below it.
+        int     first, count;
+        int     below[2];
+    };
+    std::vector<Node>   nodes;
+    std::vector<int>    order;
+
+    void Build(const std::vector<Vector> &max, const std::vector<Vector> &min);
+    void Clear();
+    // The numbers, in order, of the boxes that come within apart of the box.
+    void NearBox(Vector max, Vector min, double apart, std::vector<int> *near) const;
+    // Or of the line through a and b; but if that's not a line, of them all.
+    void NearLine(Vector a, Vector b, double apart, std::vector<int> *near) const;
+};
 
 class hSSurface {
 public:
@@ -308,9 +335,11 @@ public:
                                   Vector *surfn,
                                   uint32_t auxA,
                                   SShell *shell, SShell *sha, SShell *shb);
-    void FindChainAvoiding(SEdgeList *src, SEdgeList *dest, SPointList *avoid);
+    static void FindChainsAvoiding(SEdgeList *src, SPointList *avoid,
+                                   std::vector<SEdgeList> *chains);
     SSurface MakeCopyTrimAgainst(SShell *parent, SShell *a, SShell *b,
-                                    SShell *into, SSurface::CombineAs type, int dbg_index);
+                                    SShell *into, SSurface::CombineAs type, int dbg_index,
+                                    const std::vector<int> *inters = NULL);
     void TrimFromEdgeList(SEdgeList *el, bool asUv);
     void IntersectAgainst(SSurface *b, SShell *agnstA, SShell *agnstB,
                           SShell *into);
@@ -351,6 +380,8 @@ public:
     Vector NormalAt(Point2d puv) const;
     Vector NormalAt(double u, double v) const;
     bool LineEntirelyOutsideBbox(Vector a, Vector b, bool asSegment) const;
+    static bool LineEntirelyOutsideBox(Vector amax, Vector amin, Vector a, Vector b,
+                                       bool asSegment);
     void GetAxisAlignedBounding(Vector *ptMax, Vector *ptMin) const;
     bool CoincidentWithPlane(Vector n, double d) const;
     bool CoincidentWith(SSurface *ss, bool sameNormal) const;
@@ -391,6 +422,30 @@ public:
 
     bool                        booleanFailed;
 
+    // While a Boolean is made of it, the bounding box of each surface, by its
+    // place in the list, and the ends of the surfaces' trims, in order, each
+    // in a tree: found once, since a shell's surfaces don't change while it's
+    // combined with another.
+    std::vector<Vector>         boxMax, boxMin, trimEnds;
+    SBoxTree                    boxTree, trimTree;
+    // And while one is made into it, the exact curves of it so far, filed by
+    // where they start, so that one made again is found without looking
+    // through all of them; those before the first not filed are.
+    SPointHash                  exactStarts;
+    int                         exactFiled;
+
+    void FindBoundingBoxes();
+    void ForgetBoundingBoxes();
+    bool HasBoundingBoxes() const;
+    // Those of its surfaces whose boxes come near the given box, in order;
+    // or of the ends of its trims, those that do, if they've been found.
+    void SurfacesNearBox(Vector max, Vector min, std::vector<int> *near);
+    void TrimEndsNearBox(Vector max, Vector min, std::vector<int> *near);
+    // Those that the line or segment through a and b could meet, as each would
+    // find by its box: but all of them if that can't be known by the boxes.
+    void SurfacesNearLine(Vector a, Vector b, bool asSegment, std::vector<int> *near);
+    SCurve *ExactCurveLike(SBezier *sb, bool *backwards);
+
     void MakeFromExtrusionOf(SBezierLoopSet *sbls, Vector t0, Vector t1,
                              RgbaColor color);
     bool CheckNormalAxisRelationship(SBezierLoopSet *sbls, Vector pt, Vector axis, double da, double dx);
@@ -408,7 +463,8 @@ public:
     void MakeIntersectionCurvesAgainst(SShell *against, SShell *into);
     void MakeClassifyingBsps(SShell *useCurvesFrom);
     void AllPointsIntersecting(Vector a, Vector b, List<SInter> *il,
-                                bool asSegment, bool trimmed, bool inclTangent);
+                                bool asSegment, bool trimmed, bool inclTangent,
+                                const std::vector<int> *only = NULL);
     void MakeCoincidentEdgesInto(SSurface *proto, bool sameNormal,
                                  SEdgeList *el, SShell *useCurvesFrom);
     void RewriteSurfaceHandlesForCurves(SShell *a, SShell *b);
