@@ -10,6 +10,242 @@
 
 namespace SolveSpace {
 
+static bool RayIsInside(Vector a, Vector c, Vector b, Vector d);
+
+namespace {
+
+bool Finite(Vector v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+// The points of a contour filed in a grid by where they are, across the
+// plane; so that those that could be in a triangle are found without looking
+// at all of them.
+class PointGrid {
+public:
+    double              x0 = 0, y0 = 0, cell = 1;
+    int                 nx = 1, ny = 1;
+    std::vector<std::vector<int>> cells;
+    // Those not finite, which could be anywhere.
+    std::vector<int>    everywhere;
+
+    void Build(const List<SPoint> &l) {
+        cells.clear();
+        everywhere.clear();
+        Vector hi = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE),
+               lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
+        int n = 0;
+        for(const SPoint &sp : l) {
+            if(!Finite(sp.p)) continue;
+            sp.p.MakeMaxMin(&hi, &lo);
+            n++;
+        }
+        x0 = lo.x;
+        y0 = lo.y;
+        // About as many cells as points, about square.
+        double w = max(hi.x - lo.x, 0.0), h = max(hi.y - lo.y, 0.0);
+        cell = (n > 0 && w * h > 0) ? sqrt(w * h / n) : max(max(w, h) / max(n, 1), 1e-9);
+        if(!(cell > 0) || !std::isfinite(cell)) cell = 1;
+        nx = (int)min(w / cell + 1, 2048.0);
+        ny = (int)min(h / cell + 1, 2048.0);
+        nx = max(nx, 1);
+        ny = max(ny, 1);
+        cells.assign((size_t)nx * ny, std::vector<int>());
+        for(int i = 0; i < l.n; i++) {
+            Vector p = l[i].p;
+            if(!Finite(p)) {
+                everywhere.push_back(i);
+                continue;
+            }
+            cells[(size_t)CellY(p.y) * nx + CellX(p.x)].push_back(i);
+        }
+    }
+    int CellX(double x) const {
+        double c = floor((x - x0) / cell);
+        return (int)max(0.0, min(c, (double)(nx - 1)));
+    }
+    int CellY(double y) const {
+        double c = floor((y - y0) / cell);
+        return (int)max(0.0, min(c, (double)(ny - 1)));
+    }
+    // Each point that's not outside the box, and perhaps others, until found
+    // says it's found what's looked for; and whether it did.
+    template<class F> bool Any(Vector maxv, Vector minv, F found) const {
+        for(int i : everywhere) {
+            if(found(i)) return true;
+        }
+        int cx0 = 0, cx1 = nx - 1, cy0 = 0, cy1 = ny - 1;
+        if(Finite(maxv) && Finite(minv)) {
+            const double e = 2 * LENGTH_EPS;
+            cx0 = CellX(minv.x - e);
+            cx1 = CellX(maxv.x + e);
+            cy0 = CellY(minv.y - e);
+            cy1 = CellY(maxv.y + e);
+        }
+        for(int cy = cy0; cy <= cy1; cy++) {
+            for(int cx = cx0; cx <= cx1; cx++) {
+                for(int i : cells[(size_t)cy * nx + cx]) {
+                    if(found(i)) return true;
+                }
+            }
+        }
+        return false;
+    }
+};
+
+// The edges of a list filed in a grid by where they are, across the plane; to
+// find quickly one that crosses a segment, if one near it does.
+class EdgeGrid {
+public:
+    double              x0 = 0, y0 = 0, cell = 1;
+    int                 nx = 1, ny = 1;
+    std::vector<std::vector<int>> cells;
+
+    int CellX(double x) const {
+        double c = floor((x - x0) / cell);
+        return (int)max(0.0, min(c, (double)(nx - 1)));
+    }
+    int CellY(double y) const {
+        double c = floor((y - y0) / cell);
+        return (int)max(0.0, min(c, (double)(ny - 1)));
+    }
+    void Build(const SEdgeList *el) {
+        Vector hi = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE),
+               lo = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
+        int n = 0;
+        for(const SEdge &se : el->l) {
+            if(!Finite(se.a) || !Finite(se.b)) continue;
+            se.a.MakeMaxMin(&hi, &lo);
+            se.b.MakeMaxMin(&hi, &lo);
+            n++;
+        }
+        x0 = lo.x;
+        y0 = lo.y;
+        double w = max(hi.x - lo.x, 0.0), h = max(hi.y - lo.y, 0.0);
+        cell = (n > 0 && w * h > 0) ? sqrt(w * h / n) : max(max(w, h) / max(n, 1), 1e-9);
+        if(!(cell > 0) || !std::isfinite(cell)) cell = 1;
+        nx = max((int)min(w / cell + 1, 1024.0), 1);
+        ny = max((int)min(h / cell + 1, 1024.0), 1);
+        cells.assign((size_t)nx * ny, std::vector<int>());
+        for(int i = 0; i < el->l.n; i++) {
+            const SEdge &se = el->l[i];
+            // Those not anywhere are left to be looked at with all of them.
+            if(!Finite(se.a) || !Finite(se.b)) continue;
+            for(int cy = CellY(min(se.a.y, se.b.y)); cy <= CellY(max(se.a.y, se.b.y)); cy++) {
+                for(int cx = CellX(min(se.a.x, se.b.x)); cx <= CellX(max(se.a.x, se.b.x));
+                    cx++) {
+                    cells[(size_t)cy * nx + cx].push_back(i);
+                }
+            }
+        }
+    }
+    bool AnyCrossing(const SEdgeList *el, Vector a, Vector b) const {
+        if(!Finite(a) || !Finite(b) || cells.empty()) return false;
+        const double e = 2 * LENGTH_EPS;
+        for(int cy = CellY(min(a.y, b.y) - e); cy <= CellY(max(a.y, b.y) + e); cy++) {
+            for(int cx = CellX(min(a.x, b.x) - e); cx <= CellX(max(a.x, b.x) + e); cx++) {
+                for(int i : cells[(size_t)cy * nx + cx]) {
+                    if(el->l[i].EdgeCrosses(a, b)) return true;
+                }
+            }
+        }
+        return false;
+    }
+};
+
+// As SContour::IsEar, of the point bp between ap and cp; but looking only at
+// the points the grid has near it, that are still in the contour, and with
+// the points before and after each as the contour has them now. Whether it's
+// an ear doesn't depend on which order the points are looked at in.
+template<class Alive, class Before, class After>
+bool EarAmong(const List<SPoint> &l, int ap, int bp, int cp, double scaledEps,
+              const PointGrid &grid, Alive alive, Before before, After after) {
+    STriangle tr = {};
+    tr.a = l[ap].p;
+    tr.b = l[bp].p;
+    tr.c = l[cp].p;
+
+    if((tr.a).Equals(tr.c)) {
+        // This is two coincident and anti-parallel edges. Zero-area, so
+        // won't generate a real triangle, but we certainly can clip it.
+        return true;
+    }
+
+    Vector n = {0, 0, -1};
+    if((tr.Normal()).Dot(n) < scaledEps) {
+        // This vertex is reflex, or between two collinear edges; either way,
+        // it's not an ear.
+        return false;
+    }
+
+    // Accelerate with an axis-aligned bounding box test
+    Vector maxv = tr.a, minv = tr.a;
+    (tr.b).MakeMaxMin(&maxv, &minv);
+    (tr.c).MakeMaxMin(&maxv, &minv);
+
+    bool inside = grid.Any(maxv, minv, [&](int i) {
+        if(i == ap || i == bp || i == cp || !alive(i)) return false;
+
+        Vector p = l[i].p;
+        if(p.OutsideAndNotOn(maxv, minv)) return false;
+
+        // A point on the edge of the triangle is considered to be inside,
+        // and therefore makes it a non-ear; but a point on the vertex is
+        // "outside", since that's necessary to make bridges work.
+        if(p.EqualsExactly(tr.a)) return false;
+        if(p.EqualsExactly(tr.c)) return false;
+        // points coincident with bp have to be allowed for bridges but edges
+        // from that other point must not cross through our triangle.
+        if(p.EqualsExactly(tr.b)) {
+            Vector jp = l[before(i)].p;
+            Vector kp = l[after(i)].p;
+
+            // two consecutive bridges (A,B,C) and later (C,B,A) are not an ear
+            if (jp.Equals(tr.c) && kp.Equals(tr.a)) return true;
+            // check both edges from the point in question
+            if (!RayIsInside(tr.a, tr.c, p,jp) && !RayIsInside(tr.a, tr.c, p,kp))
+                return false;
+        }
+
+        return tr.ContainsPointProjd(n, p);
+    });
+    return !inside;
+}
+
+// As SContour::IsEmptyTriangle, looking only at the points the grid has near.
+bool EmptyAmong(const List<SPoint> &l, int ap, int bp, int cp, const PointGrid &grid) {
+    STriangle tr = {};
+    tr.a = l[ap].p;
+    tr.b = l[bp].p;
+    tr.c = l[cp].p;
+
+    // Accelerate with an axis-aligned bounding box test
+    Vector maxv = tr.a, minv = tr.a;
+    (tr.b).MakeMaxMin(&maxv, &minv);
+    (tr.c).MakeMaxMin(&maxv, &minv);
+
+    Vector n = {0, 0, -1};
+
+    bool inside = grid.Any(maxv, minv, [&](int i) {
+        if(i == ap || i == bp || i == cp) return false;
+
+        Vector p = l[i].p;
+        if(p.OutsideAndNotOn(maxv, minv)) return false;
+
+        // A point on the edge of the triangle is considered to be inside,
+        // and therefore makes it a non-ear; but a point on the vertex is
+        // "outside", since that's necessary to make bridges work.
+        if(p.EqualsExactly(tr.a)) return false;
+        if(p.EqualsExactly(tr.b)) return false;
+        if(p.EqualsExactly(tr.c)) return false;
+
+        return tr.ContainsPointProjd(n, p);
+    });
+    return !inside;
+}
+
+} // namespace
+
 void SPolygon::UvTriangulateInto(SMesh *m, SSurface *srf) {
     if(l.n <= 0) return;
 
@@ -137,7 +373,33 @@ bool SContour::BridgeToContour(SContour *sc,
 
     int thisp, scp;
 
-    Vector a, b, *f;
+    Vector a, b;
+
+    // The points to avoid, and those of the new hole by the order they're
+    // tried in, filed by where they are; so that each point of ours is
+    // checked against them without looking through all of them.
+    int holeN = sc->l.n - 1;
+    SPointHash avoiding = {}, holePts = {};
+    for(i = 0; i < avoidPts->n; i++) avoiding.Add((*avoidPts)[i], i);
+    Vector holeMax = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE),
+           holeMin = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
+    bool holeFinite = true;
+    for(j = 0; j < holeN; j++) {
+        Vector p = sc->l[WRAP(j+sco, holeN)].p;
+        holePts.Add(p, j);
+        p.MakeMaxMin(&holeMax, &holeMin);
+        holeFinite = holeFinite && Finite(p);
+    }
+    if(!holeFinite) {
+        holeMax = Vector::From(VERY_POSITIVE, VERY_POSITIVE, VERY_POSITIVE);
+        holeMin = Vector::From(VERY_NEGATIVE, VERY_NEGATIVE, VERY_NEGATIVE);
+    }
+    // And the edges, filed once a bridge is to be tested against them.
+    EdgeGrid nearEdges;
+    int tried = 0;
+    auto avoided = [&](Vector p) {
+        return avoiding.First(p, 0, [&](int k) { return ((*avoidPts)[k]).Equals(p); }) >= 0;
+    };
 
     // First check if the contours share a point; in that case we should
     // merge them there, without a bridge.
@@ -145,19 +407,18 @@ bool SContour::BridgeToContour(SContour *sc,
         thisp = WRAP(i+thiso, l.n-1);
         a = l[thisp].p;
 
-        for(f = avoidPts->First(); f; f = avoidPts->NextAfter(f)) {
-            if(f->Equals(a)) break;
-        }
-        if(f) continue;
-
-        for(j = 0; j < (sc->l.n - 1); j++) {
-            scp = WRAP(j+sco, (sc->l.n - 1));
+        // Only a point near the hole could be one of its points; whether
+        // it's to be avoided is asked only of those.
+        if(a.OutsideAndNotOn(holeMax, holeMin)) continue;
+        j = holePts.First(a, 0, [&](int k) {
+            return a.Equals(sc->l[WRAP(k+sco, holeN)].p);
+        });
+        if(j >= 0 && avoided(a)) j = -1;
+        if(j >= 0) {
+            scp = WRAP(j+sco, holeN);
             b = sc->l[scp].p;
-
-            if(a.Equals(b)) {
-                withbridge = false;
-                goto haveEdge;
-            }
+            withbridge = false;
+            goto haveEdge;
         }
     }
 
@@ -166,21 +427,20 @@ bool SContour::BridgeToContour(SContour *sc,
         thisp = WRAP(i+thiso, l.n);
         a = l[thisp].p;
 
-        for(f = avoidPts->First(); f; f = avoidPts->NextAfter(f)) {
-            if(f->Equals(a)) break;
-        }
-        if(f) continue;
+        if(avoided(a)) continue;
 
         for(j = 0; j < (sc->l.n - 1); j++) {
             scp = WRAP(j+sco, (sc->l.n - 1));
             b = sc->l[scp].p;
 
-            for(f = avoidPts->First(); f; f = avoidPts->NextAfter(f)) {
-                if(f->Equals(b)) break;
-            }
-            if(f) continue;
+            if(avoided(b)) continue;
 
-            if(avoidEdges->AnyEdgeCrossings(a, b) > 0) {
+            // After the first bridge tried, an edge near the bridge that
+            // crosses it is found first, if there is one; if not, all of
+            // them are looked at, as before.
+            if(tried++ == 1) nearEdges.Build(avoidEdges);
+            if((tried > 1 && nearEdges.AnyCrossing(avoidEdges, a, b)) ||
+               avoidEdges->AnyEdgeCrossings(a, b) > 0) {
                 // doesn't work, bridge crosses an existing edge
             } else {
                 goto haveEdge;
@@ -366,6 +626,96 @@ void SContour::ClipEarInto(SMesh *m, int bp, double scaledEps) {
     l.RemoveTagged();
 }
 
+// The ears of a plane's contour clipped as UvTriangulateInto clips them, until
+// three points are left: each time the first ear, of the points left in order,
+// starting from the last of them every other time; with whether each is an
+// ear found as it's come to, and found again only once a neighbour's clipped.
+// But each tested against only the points near it, and with those left linked
+// in order, rather than moved up each time one's clipped; and those known not
+// to be ears not come to at all. False, and none left, if there's no ear.
+bool SContour::ClipEarsOfPlane(SMesh *m, double scaledEps) {
+    int n = l.n;
+    PointGrid grid;
+    grid.Build(l);
+    std::vector<int> before(n), after(n);
+    std::vector<char> alive(n, 1);
+    for(int i = 0; i < n; i++) {
+        before[i] = WRAP(i-1, n);
+        after[i]  = WRAP(i+1, n);
+    }
+    int first = 0, last = n - 1, left = n;
+    // Those that could be ears, in order: all that aren't known not to be.
+    std::set<int> could;
+    for(int i = 0; i < n; i++) {
+        if(l[i].ear != EarType::NOT_EAR) could.insert(i);
+    }
+    auto earAt = [&](int bp) {
+        if(l[bp].ear == EarType::UNKNOWN) {
+            bool ear = EarAmong(l, before[bp], bp, after[bp], scaledEps, grid,
+                                [&](int i) { return alive[i] != 0; },
+                                [&](int i) { return before[i]; },
+                                [&](int i) { return after[i]; });
+            l[bp].ear = ear ? EarType::EAR : EarType::NOT_EAR;
+            if(!ear) could.erase(bp);
+        }
+        return l[bp].ear == EarType::EAR;
+    };
+
+    bool toggle = false;
+    while(left > 3) {
+        // Alternate the starting position so we generate strip-like
+        // triangulations instead of fan-like
+        toggle = !toggle;
+        int bestEar = -1;
+        if(toggle && earAt(last)) bestEar = last;
+        for(auto it = could.begin(); bestEar < 0 && it != could.end(); ) {
+            int i = *it;
+            ++it;
+            if(toggle && i == last) continue;
+            if(earAt(i)) bestEar = i;
+        }
+        if(bestEar < 0) {
+            dbp("couldn't find an ear! fail");
+            return false;
+        }
+
+        int ap = before[bestEar], cp = after[bestEar];
+        STriangle tr = {};
+        tr.a = l[ap].p;
+        tr.b = l[bestEar].p;
+        tr.c = l[cp].p;
+        if(tr.Normal().MagSquared() < scaledEps*scaledEps) {
+            // A vertex with more than two edges will cause us to generate
+            // zero-area triangles, which must be culled.
+        } else {
+            m->AddTriangle(&tr);
+        }
+
+        // By deleting the point at bp, we may change the ear-ness of the
+        // points on either side.
+        l[ap].ear = EarType::UNKNOWN;
+        l[cp].ear = EarType::UNKNOWN;
+        could.insert(ap);
+        could.insert(cp);
+
+        alive[bestEar] = 0;
+        could.erase(bestEar);
+        after[ap] = cp;
+        before[cp] = ap;
+        left--;
+        if(bestEar == first) first = cp;
+        if(bestEar == last) last = ap;
+    }
+
+    List<SPoint> kept = {};
+    for(int k = 0, i = first; k < left; k++, i = after[i]) {
+        kept.Add(&l[i]);
+    }
+    l.Clear();
+    l = kept;
+    return true;
+}
+
 void SContour::UvTriangulateInto(SMesh *m, SSurface *srf) {
     Vector tu, tv;
     srf->TangentsAt(0.5, 0.5, &tu, &tv);
@@ -391,8 +741,20 @@ void SContour::UvTriangulateInto(SMesh *m, SSurface *srf) {
     }
     l.RemoveTagged();
 
+    // Of a plane, whose contours can have many points, each ear is tested
+    // against only the points near it.
+    bool plane = (srf->degm == 1 && srf->degn == 1);
+    PointGrid grid;
+
     // Handle simple triangle fans all at once. This pass is optional.
-    if(srf->degm == 1 && srf->degn == 1) {
+    if(plane) {
+        grid.Build(l);
+        auto isEar = [&](int bp) {
+            return EarAmong(l, WRAP(bp-1, l.n), bp, WRAP(bp+1, l.n), scaledEps, grid,
+                            [](int) { return true; },
+                            [&](int i) { return WRAP(i-1, l.n); },
+                            [&](int i) { return WRAP(i+1, l.n); });
+        };
         l.ClearTags();
         int j=0;
         int pstart = 0;
@@ -416,9 +778,9 @@ void SContour::UvTriangulateInto(SMesh *m, SSurface *srf) {
             double slen = l[pstart].p.Minus(l[i].p).MagSquared();
             if (slen < oldspan) end = true;
 
-            if (!IsEar(i-1, scaledEps) ) end = true;
+            if (!isEar(i-1) ) end = true;
 //            if ((j>0) && !IsEar(pstart, i-1, i, scaledEps)) end = true;
-            if ((j>0) && !IsEmptyTriangle(pstart, i-1, i, scaledEps)) end = true;
+            if ((j>0) && !EmptyAmong(l, pstart, i-1, i, grid)) end = true;
             // the new segment is valid so add to the fan
             if (!end) {
                 j++;
@@ -455,6 +817,10 @@ void SContour::UvTriangulateInto(SMesh *m, SSurface *srf) {
         }
         l.RemoveTagged();
     }  // end optional fan creation pass
+
+    if(plane && l.n > 3) {
+        if(!ClipEarsOfPlane(m, scaledEps)) return;
+    }
 
     bool toggle = false;
     while(l.n > 3) {
