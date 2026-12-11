@@ -1935,6 +1935,33 @@ double Constraint::TypedValueNow(double *step) const {
     return value;
 }
 
+// What's typed for valA to be value: in the units shown, and as a radius, if
+// shown so; and of a distance whose sign isn't shown, negative only to turn
+// it to the other side, as typing does.
+std::string Constraint::TypedTextFor(double value) const {
+    double typed;
+    switch(type) {
+        case Type::ANGLE:
+            typed = jointAngle ? value : fabs(value);
+            break;
+        case Type::LENGTH_RATIO:
+        case Type::ARC_ARC_LEN_RATIO:
+        case Type::ARC_LINE_LEN_RATIO:
+            typed = fabs(value);
+            break;
+        default:
+            if(ShowsSign()) {
+                typed = value;
+            } else {
+                typed = ((value < 0) == (valA < 0)) ? fabs(value) : -fabs(value);
+            }
+            typed /= SS.MmPerUnit();
+            if(type == Type::DIAMETER && other) typed /= 2;
+            break;
+    }
+    return ssprintf("%.17g", typed);
+}
+
 // What's typed for it stepped that way, by that many steps; or nothing, if
 // that would make what can't be negative zero or less.
 std::string Constraint::NudgedText(double direction) const {
@@ -1970,6 +1997,8 @@ bool Constraint::Nudge(double direction) {
         done = !to.empty() && ApplyEditedValue(to);
     }
     SS.nudgeContinues = false;
+    // And the prods it concerns pushed clear, as when it's typed.
+    if(done) SS.PushProdsAfterEdit(hc);
     SS.lastNudge.h = SS.bridge.Answering() ? hConstraint{} : hc;
     SS.lastNudge.at = GetMilliseconds();
     return done;
@@ -1999,27 +2028,6 @@ bool Constraint::ApplyEditedValue(const std::string &typed) {
         double delta = ValueIsDistance() ? SS.ExprToMm(by) / SS.MmPerUnit() : by->Eval();
         s = ssprintf("%.12g", TypedValueNow(NULL) + ((s[0] == '+') ? delta : -delta));
     }
-    // A dimension driving its group's move holds the value at S; to give it
-    // another at a pose, that pose is edited, so that the value is recorded
-    // in it. Between the poses, pose mode goes off instead, with every
-    // dimension where it is, and a pose can then be taught. One that's held
-    // just holds its new value.
-    if(IsPoseDriver()) {
-        Group *g = SK.GetGroup(group);
-        int nearest = (int)floor(g->poseS + 0.5);
-        if(fabs(g->poseS - nearest) < 1e-6) SS.EditPose(group, nearest);
-        g = SK.GetGroup(group);
-        if(g->PoseEditing() < 0) {
-            g->poseMode = 0;
-            g->poseEditing = 0;
-            SS.StopPosePlay();
-            Message(_("Pose mode is now off, so that this dimension can be changed, "
-                      "since the group was between two poses. To change a pose "
-                      "instead, choose edit beside it, in the poses in the Property "
-                      "Browser."));
-        }
-    }
-
     bool isJoint = (type == Type::ANGLE && jointAngle != 0);
     // What the joint angle is now, and the fields that decide it.
     double from = FollowedValue();
@@ -2094,19 +2102,111 @@ bool Constraint::ApplyEditedValue(const std::string &typed) {
         }
     }
 
+    // Only once it's known to be taken: a dimension driving its group's move
+    // holds the value at S; to give it another at a pose, that pose is
+    // edited, so that the value is recorded in it. Between the poses, pose
+    // mode goes off instead, with every dimension where it is, and a pose
+    // can then be taught. One that's held just holds its new value. Each
+    // remembered for undo with the value, as one step, as it was before.
+    bool remembered = false;
+    if(IsPoseDriver()) {
+        double valT = valA, ratioT = jointRatio, offsetT = jointOffset;
+        valA = valA0;
+        jointRatio = ratio0;
+        jointOffset = offset0;
+        hConstraint hc = h;
+        hGroup hg = group;
+        Group *g = SK.GetGroup(hg);
+        int nearest = (int)floor(g->poseS + 0.5);
+        bool remember = !SS.nudgeContinues;
+        if(fabs(g->poseS - nearest) < 1e-6) {
+            SS.EditPose(hg, nearest, remember);
+            remembered = remember;
+        }
+        g = SK.GetGroup(hg);
+        if(g->PoseEditing() < 0) {
+            if(remember && !remembered) SS.UndoRemember();
+            remembered = remember;
+            g = SK.GetGroup(hg);
+            g->poseMode = 0;
+            g->poseEditing = 0;
+            SS.StopPosePlay();
+            Message(_("Pose mode is now off, so that this dimension can be changed, "
+                      "since the group was between two poses. To change a pose "
+                      "instead, choose edit beside it, in the poses in the Property "
+                      "Browser."));
+        }
+        // From where it is now, as the pose has it.
+        Constraint *c = SK.GetConstraint(hc);
+        from = c->FollowedValue();
+        valA0 = c->valA;
+        ratio0 = c->jointRatio;
+        offset0 = c->jointOffset;
+        c->valA = valT;
+        c->jointRatio = ratioT;
+        c->jointOffset = offsetT;
+    }
+
     // One that measures at a pose, or is held there, is met by what drives
-    // the pose, unless the rest can follow it as it is.
+    // the pose, unless the rest can follow it as it is; and one that drives
+    // it, keeping what's locked or pinned there, as a drag does.
     if(JogsDrivers()) {
         double want = valA;
         valA = valA0;
-        SolveSpaceUI::Jog jog = SS.JogDimension(h, want);
-        if(jog != SolveSpaceUI::Jog::PLAIN) return jog == SolveSpaceUI::Jog::DONE;
-        valA = want;
+        hConstraint hc = h;
+        // A joint angle that drives turns through the values in between, a
+        // step at a time, as below, so that what's kept is kept on the way,
+        // and the rest turn on from where the step before left them. Shorter
+        // steps than below: each is first taken with the rest as they were,
+        // and then they're changed to keep what's kept, which from too far
+        // may find the elbow bent the other way.
+        const double MAX_STEP = 10;
+        int steps = 1;
+        if(isJoint && !ActsAsReference() &&
+           (IsJointLeader() || fabs(remainder(want - valA0, 360.0)) >= 1e-9)) {
+            steps = max(1, (int)ceil(fabs(want - valA0) / MAX_STEP));
+        }
+        // Said once, as the last step left it, not at each.
+        std::vector<std::string> said, *saidWas = SS.jogSaid;
+        if(steps > 1) SS.jogSaid = &said;
+        bool jogged = false, done = true;
+        for(int i = 1; i <= steps && done; i++) {
+            double at = (i == steps) ? want : valA0 + (want - valA0) * i / steps;
+            SolveSpaceUI::Jog jog = SS.JogDimension(hc, at, remembered);
+            if(jog == SolveSpaceUI::Jog::REFUSED) {
+                done = false;
+            } else if(jog == SolveSpaceUI::Jog::DONE) {
+                jogged = true;
+            } else if(i < steps || jogged) {
+                // The rest followed as they were; but on the way, or after a
+                // step that changed them, put there here.
+                if(!remembered && !SS.nudgeContinues) SS.UndoRemember();
+                Constraint *c = SK.GetConstraint(hc);
+                c->valA = at;
+                SS.MarkGroupDirty(c->group);
+                SS.GenerateAll();
+                jogged = true;
+            }
+            remembered = remembered || jogged || !done;
+        }
+        SS.jogSaid = saidWas;
+        if(!said.empty()) {
+            if(saidWas) {
+                saidWas->push_back(said.back());
+            } else {
+                Message("%s", said.back().c_str());
+            }
+        }
+        if(jogged || !done) {
+            if(done) HoldInEveryPose(hc);
+            return done;
+        }
+        SK.GetConstraint(hc)->valA = want;
     }
 
     // Remembered for undo as it was before it was typed, which is put back
     // for that, and then as typed again.
-    if(!SS.nudgeContinues) {
+    if(!SS.nudgeContinues && !remembered) {
         double valT = valA, ratioT = jointRatio, offsetT = jointOffset;
         valA = valA0;
         jointRatio = ratio0;

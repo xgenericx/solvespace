@@ -63,13 +63,43 @@ std::function<double()> ValueOf(hConstraint h) {
     return [h]() { return SK.GetConstraint(h)->MeasuredValue(); };
 }
 
-// What measures but is locked, as it is, but other.
-void AddLockedAims(hGroup hg, hConstraint other, std::vector<Aim> *aims) {
+// What measures but is locked, but other.
+std::vector<hConstraint> LockedOf(hGroup hg, hConstraint other) {
+    std::vector<hConstraint> locked;
     for(const Constraint &d : SK.constraint) {
         if(d.group != hg || d.h.v == other.v || !d.poseLocked || !d.HasLabel() ||
            d.type == Constraint::Type::COMMENT || !d.ActsAsReference()) continue;
-        aims->push_back({ ValueOf(d.h), d.MeasuredValue(), StepOf(d), 1000 });
+        locked.push_back(d.h);
     }
+    return locked;
+}
+
+// What measures but is locked, as it is, but other.
+void AddLockedAims(hGroup hg, hConstraint other, std::vector<Aim> *aims) {
+    for(hConstraint h : LockedOf(hg, other)) {
+        const Constraint &d = *SK.GetConstraint(h);
+        aims->push_back({ ValueOf(h), d.MeasuredValue(), StepOf(d), 1000 });
+    }
+}
+
+// Of those, what isn't as it was, by name and as it is now.
+std::string LockedOff(const std::vector<hConstraint> &locked, const std::vector<double> &was) {
+    std::string off;
+    for(size_t i = 0; i < locked.size(); i++) {
+        const Constraint *d = SK.GetConstraint(locked[i]);
+        double now = d->MeasuredValue();
+        if(fabs(now - was[i]) <= 1e-7 * std::max(1.0, fabs(was[i]))) continue;
+        std::string is;
+        if(d->type == Constraint::Type::ANGLE) {
+            is = SS.DegreeToString(now) + "°";
+        } else if(d->ValueIsDistance()) {
+            is = SS.MmToString(now, true);
+        } else {
+            is = ssprintf("%.6g", now);
+        }
+        off += (off.empty() ? "" : ", ") + d->DescriptionString() + " at " + is;
+    }
+    return off;
 }
 
 // A point at, by each way it's measured in; and a line, from a to b, by how
@@ -260,28 +290,42 @@ std::vector<int> Group::TickedPoses() const {
 
 // Whether a value given to it is met by changing what drives the pose: it
 // measures, or is held, at a pose of the active group, and something that
-// drives there may be changed for it.
+// drives there may be changed for it. Or it drives the pose, and what
+// measures there but is locked is kept, as a drag keeps it, and the pose's
+// pins, by changing the rest of what drives the pose; or if nothing else
+// can change, that's said.
 bool Constraint::JogsDrivers() const {
     if(!HasLabel() || type == Type::COMMENT || JointLeader() || FollowsCurve() ||
        heldByRigid || designVar) return false;
     if(group != SS.GW.activeGroup) return false;
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || !g->poseMode) return false;
-    if(IsPoseEditable() && !ActsAsReference()) return false;
+    bool drives = IsPoseEditable() && !ActsAsReference();
+    if(drives && LockedOf(group, h).empty() && g->posePins.empty()) return false;
     if(g->PosesMove() && fabs(g->poseS - floor(g->poseS + 0.5)) > 1e-6) return false;
+    if(drives) return true;
     for(const Constraint &c : SK.constraint) {
         if(Yields(c, group, h)) return true;
     }
     return false;
 }
 
-SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
+SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want, bool remembered) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->JogsDrivers()) return Jog::PLAIN;
     const hGroup hg = c->group;
     const bool held = !c->ActsAsReference();
+    // One that drives the pose itself, which is only ever held at its value,
+    // as typed; the rest of what drives the pose is changed only for what's
+    // locked or pinned.
+    const bool drives = held && c->IsPoseEditable();
     const double valAWas = c->valA;
     jogStalled = false;
+    // What measures but is locked, as it is now, to say which couldn't be
+    // kept.
+    const std::vector<hConstraint> locked = LockedOf(hg, hc);
+    std::vector<double> lockedWas;
+    for(hConstraint h : locked) lockedWas.push_back(SK.GetConstraint(h)->MeasuredValue());
 
     auto solve = [&](const Group::Config &from) {
         Group::PutConfig(from);
@@ -290,8 +334,9 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
     };
     // One that's held, that the rest can follow, just holds its new value, as
     // it always has; what drives the pose then needn't change at all. Unless
-    // that moves what's pinned there: then it's held at its new value, and
-    // what drives the pose is changed to keep the pins.
+    // that moves what's pinned there, or what measures there but is locked:
+    // then it's held at its new value, and what drives the pose is changed to
+    // keep those, as a drag keeps them.
     bool holdAtWant = false;
     if(held) {
         Group::Config base;
@@ -316,18 +361,22 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
         for(size_t i = 0; i < heldBefore.size(); i++) {
             if(heldBefore[i] && !heldAfter[i]) movesPins = true;
         }
+        if(solves && !LockedOff(locked, lockedWas).empty()) movesPins = true;
         SK.GetConstraint(hc)->valA = was;
         Group::PutConfig(base);
         if(solves && !movesPins) return Jog::PLAIN;
+        // What drives the pose and can't be solved at its new value is put
+        // there as it always was, to say why.
+        if(drives && !solves) return Jog::PLAIN;
         holdAtWant = solves;
     }
 
-    // At a pose between two moves, that pose is edited, as for a driver.
+    // At a pose between two moves, that pose is edited, as for a driver; as
+    // one step for undo with the change, or with the steps it goes on from.
     Group *g = SK.GetGroup(hg);
-    bool remembered = false;
     if(g->PosesMove()) {
         StopPosePlay();
-        EditPose(hg, (int)floor(g->poseS + 0.5));
+        EditPose(hg, (int)floor(g->poseS + 0.5), !remembered && !nudgeContinues);
         remembered = true;
         g = SK.GetGroup(hg);
         if(g->PosesMove()) return Jog::REFUSED;
@@ -335,14 +384,16 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
     if(!g->PoseShaping()) return Jog::PLAIN;
     if(!remembered && !nudgeContinues) UndoRemember();
 
-    // What may change, and what must be met: the value given, and as they
-    // are, what measures but is locked, and the pose's pins.
+    // What may change, and what must be met: the value given, unless it's
+    // held there itself as what drives the pose, and as they are, what
+    // measures but is locked, and the pose's pins.
     std::vector<hConstraint> drivers;
     std::vector<double> x, unit, x0;
     DriversOf(hg, hc, &drivers, &x, &unit);
     x0 = x;
     c = SK.GetConstraint(hc);
-    std::vector<Aim> aims = { { ValueOf(hc), want, StepOf(*c), 1 } };
+    std::vector<Aim> aims;
+    if(!drives) aims.push_back({ ValueOf(hc), want, StepOf(*c), 1 });
     AddLockedAims(hg, hc, &aims);
     std::vector<Group::PosePin> pins;
     AddPinAims(SK.GetGroup(hg), SK.GetGroup(hg)->PoseHere(), &aims, &pins);
@@ -373,7 +424,7 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
                      std::vector<double> *into) {
         return TryAt(hg, drivers, at, aims, from, into);
     };
-    auto met = [&](const std::vector<double> &v) { return AimMet(aims[0], v[0]); };
+    auto met = [&](const std::vector<double> &v) { return drives || AimMet(aims[0], v[0]); };
 
     Group::Config here;
     SK.GetGroup(hg)->KeepConfig(&here);
@@ -409,9 +460,11 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
     MarkGroupDirty(hg);
     GenerateAll();
 
-    // Pins that couldn't all be kept, with the value as near as it gets.
-    std::string pinsOff = PinsOff(hg, pins);
-    if(!met(r) || !pinsOff.empty()) {
+    // What's locked or pinned that couldn't all be kept, with the value as
+    // near as it gets.
+    std::string notKept = LockedOff(locked, lockedWas), pinsOff = PinsOff(hg, pins);
+    if(!pinsOff.empty()) notKept += (notKept.empty() ? "" : ", ") + pinsOff;
+    if(!met(r) || !notKept.empty()) {
         jogStalled = true;
         const Constraint *t = SK.GetConstraint(hc);
         auto show = [&](double v) {
@@ -426,11 +479,12 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want) {
                               "been put at."),
                             t->DescriptionString().c_str(), show(want).c_str(),
                             show(reached).c_str());
-            if(!pinsOff.empty()) said += " Not kept: " + pinsOff + ".";
+            if(!notKept.empty()) said += " Not kept: " + notKept + ".";
         } else {
-            said = ssprintf(_("%s is %s, but the pose's pins couldn't all be kept: %s."),
+            said = ssprintf(_("%s is %s, but what's locked and pinned at this pose couldn't "
+                              "all be kept, by the rest of what drives it: %s."),
                             t->DescriptionString().c_str(), show(want).c_str(),
-                            pinsOff.c_str());
+                            notKept.c_str());
         }
         // Said once, not at each step of the spinners past it; or for poses
         // ticked, with the rest.

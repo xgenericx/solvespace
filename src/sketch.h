@@ -1609,6 +1609,7 @@ public:
     void SetValueFromExpr(Expr *e);
     bool ApplyEditedValue(const std::string &typed);
     double TypedValueNow(double *step) const;
+    std::string TypedTextFor(double value) const;
     std::string NudgedText(double direction) const;
     bool CanNudge() const;
     bool Nudge(double direction);

@@ -886,15 +886,11 @@ TEST_CASE(prod_dragged_stops_where_it_cant_push) {
     CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
 }
 
-// A value typed that moves the post onto the way the tip goes pushes the
-// soft values at B, as once dragging would.
-TEST_CASE(prod_moved_by_a_value_typed_pushes) {
-    CHECK_LOAD("../poses/workplane.slvs");
-    DraggedPost d = PostToDrag();
+// The post's centre held by its distances from the line through the shoulder,
+// across, and from the base line, not where it's dragged: the first of those.
+static hConstraint PostHeldByDistances(const DraggedPost &d) {
     hGroup hg = SS.GW.activeGroup;
     const Arm &arm = d.p.arm;
-    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
-    SS.SetPoseSoft(arm.elbowAngle, 1, true);
     // Where the post is across, from the line through the shoulder.
     hEntity across = Entity::NO_ENTITY;
     for(const Entity &e : SK.entity) {
@@ -903,7 +899,7 @@ TEST_CASE(prod_moved_by_a_value_typed_pushes) {
             across = e.h;
         }
     }
-    CHECK_TRUE(across.v != 0);
+    if(across.v == 0) return {};
     // The post's centre held by its distance from that line, not where dragged.
     for(Constraint &c : SK.constraint) {
         if(c.type == Constraint::Type::WHERE_DRAGGED && c.ptA == d.centre) c.tag = 1;
@@ -918,6 +914,19 @@ TEST_CASE(prod_moved_by_a_value_typed_pushes) {
     Get(y)->ModifyToSatisfy();
     SS.MarkGroupDirty(hg);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    return x;
+}
+
+// A value typed that moves the post onto the way the tip goes pushes the
+// soft values at B, as once dragging would.
+TEST_CASE(prod_moved_by_a_value_typed_pushes) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    DraggedPost d = PostToDrag();
+    const Arm &arm = d.p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    hConstraint x = PostHeldByDistances(d);
+    CHECK_TRUE(x.v != 0);
     CHECK_TRUE(G()->IsSolvedOkay());
     std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
     CHECK_TRUE(Least(MarginsAlong(d.p.prod)) > 0);
@@ -926,6 +935,30 @@ TEST_CASE(prod_moved_by_a_value_typed_pushes) {
     CHECK_TRUE(Get(x)->ApplyEditedValue(ssprintf("%.6f", (was < 0 ? -1 : 1) * d.on.x)));
     SS.GenerateAll();
     SS.PushProdsAfterEdit(x);
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
+    CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
+}
+
+// Stepped there by its spinners, the same, with nothing more done: the step
+// pushes as typing does. It didn't, and the prod was left broken.
+TEST_CASE(prod_moved_by_a_value_stepped_pushes) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    DraggedPost d = PostToDrag();
+    const Arm &arm = d.p.arm;
+    SS.SetPoseSoft(arm.shoulderAngle, 1, true);
+    SS.SetPoseSoft(arm.elbowAngle, 1, true);
+    hConstraint x = PostHeldByDistances(d);
+    CHECK_TRUE(x.v != 0);
+    CHECK_TRUE(G()->IsSolvedOkay());
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle);
+    StubUndoMenus();
+    // One step of the spinners, so far.
+    double was = fabs(Get(x)->valA), nudgeWas = SS.nudgeLength;
+    SS.nudgeLength = fabs(fabs(d.on.x) - was);
+    CHECK_TRUE(Get(x)->Nudge(fabs(d.on.x) > was ? 1 : -1));
+    SS.nudgeLength = nudgeWas;
+    SS.GenerateAll();
+    CHECK_TRUE(fabs(fabs(Get(x)->valA) - fabs(d.on.x)) < 1e-6);
     CHECK_TRUE(PoseValues(arm.shoulderAngle) != shoulder);
     CHECK_TRUE(Least(MarginsAlong(d.p.prod)) >= 0);
 }

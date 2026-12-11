@@ -1967,9 +1967,9 @@ public:
     // given the value want: what drives the pose changed as little as it can
     // be for it, counted in steps of the spinners, or as nearly as it can be,
     // which is said. PLAIN if it's just set, as one held that the rest can
-    // follow is. See jog.cpp.
+    // follow is. Remembered for undo, unless it already was. See jog.cpp.
     enum class Jog { PLAIN, DONE, REFUSED };
-    Jog JogDimension(hConstraint hc, double want);
+    Jog JogDimension(hConstraint hc, double want, bool remembered = false);
     // Whether the last one given came as near as it could, not there; and
     // the one before, for steps of the spinners that go on past it.
     bool jogStalled = false;

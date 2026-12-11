@@ -2425,13 +2425,22 @@ void TextWindow::ScreenStepDimSteps(int link, uint32_t v) {
     SS.TW.ShowEditControl(12, ssprintf("%d", SS.TW.stepDim.steps));
 }
 // Each step solved before the next; stopped if one can't be. Its dimension
-// found again at each, as anything may be done between them.
+// found again at each, as anything may be done between them. Each step as if
+// typed, so that in pose mode, the pose is edited, and what's locked or
+// pinned there is kept, and limits are kept; all one step for undo.
 bool Act::StepDimension(hConstraint hc, double finish, int steps) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c) return false;
-    if(!c->HasLabel() || c->reference) {
+    if(!c->HasLabel() || c->type == Constraint::Type::COMMENT ||
+       (c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c))) {
         Error(_("Constraint must have a label, and must not be "
                 "a reference dimension."));
+        return false;
+    }
+    if(c->JointLeader()) {
+        Error(_("%s follows a joint angle, so it can't be stepped by itself; step "
+                "the joint angle that it follows."),
+              c->DescriptionString().c_str());
         return false;
     }
     SS.UndoRemember();
@@ -2448,13 +2457,18 @@ bool Act::StepDimension(hConstraint hc, double finish, int steps) {
     SS.TW.stepDim.timer->onTimeout = [=] {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
         if(c && SS.TW.stepDim.step <= SS.TW.stepDim.steps) {
-            c->valA = start + ((finish - start)*SS.TW.stepDim.step)/SS.TW.stepDim.steps;
-            SS.MarkGroupDirty(c->group);
+            double value = start + ((finish - start)*SS.TW.stepDim.step)/SS.TW.stepDim.steps;
+            // Remembered for undo once, as it began.
+            SS.nudgeContinues = true;
+            bool taken = c->ApplyEditedValue(c->TypedTextFor(value));
+            SS.nudgeContinues = false;
+            SS.MarkGroupDirty(SK.GetConstraint(hc)->group);
             SS.GenerateAll();
-            if(!SS.ActiveGroupsOkay()) {
-                // Failed to solve, so quit
+            if(!taken || !SS.ActiveGroupsOkay()) {
+                // Refused, or failed to solve, so quit
                 return;
             }
+            if(SS.TW.stepDim.step == SS.TW.stepDim.steps) SS.PushProdsAfterEdit(hc);
             SS.TW.stepDim.step++;
 
             const int64_t STEP_MILLIS = 50;

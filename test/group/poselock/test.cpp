@@ -1,4 +1,5 @@
 #include "solvespace.h"
+#include "actions.h"
 
 #include "harness.h"
 
@@ -291,6 +292,198 @@ TEST_CASE(locked_reference_kept_by_drag) {
     std::string label = Get(arm.tipY)->Label(/*marked=*/false);
     CHECK_TRUE(label.find(" REF") != std::string::npos);
     CHECK_TRUE(label.find(" LOCKED") != std::string::npos);
+}
+
+// What only measures, locked, is kept as what drives the pose is typed or
+// stepped, as a drag keeps it: the shoulder turned, and the rest of what
+// drives the pose follows, so that the tip's x stays. It was moved, as the
+// shoulder turned with the rest as they were. Unlocked, they are again.
+TEST_CASE(locked_reference_kept_as_a_driver_is_stepped) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm(/*tip=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    CHECK_TRUE(Solved());
+    double x = Get(arm.tipX)->valA, elbow = Get(arm.elbowAngle)->valA;
+
+    SS.LockAgainstShaping({ arm.tipX }, true);
+    CHECK_TRUE(Get(arm.shoulderAngle)->JogsDrivers());
+    SetValue(arm.shoulderAngle, 35);
+    CHECK_TRUE(Solved());
+    CHECK_FALSE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 35);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 35);
+    CHECK_TRUE(Close(Get(arm.tipX)->valA, x));
+    CHECK_FALSE(Close(Get(arm.elbowAngle)->valA, elbow));
+
+    // By its spinners, the same.
+    double nudgeWas = SS.nudgeAngle;
+    SS.nudgeAngle = 1;
+    CHECK_TRUE(Get(arm.shoulderAngle)->Nudge(1));
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.nudgeAngle = nudgeWas;
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 36);
+    CHECK_TRUE(Close(Get(arm.tipX)->valA, x));
+
+    // More locked than the rest can keep: it's still as typed, the rest as
+    // near as they come, and that's said.
+    double lower = Get(arm.lowerLength)->valA;
+    SS.LockAgainstShaping({ arm.tipY, arm.lowerLength }, true);
+    SetValue(arm.shoulderAngle, 40);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 40);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, lower);
+
+    // Unlocked, only the shoulder turns, and the tip with it.
+    SS.LockAgainstShaping({ arm.tipX, arm.tipY, arm.lowerLength }, false);
+    CHECK_FALSE(Get(arm.shoulderAngle)->JogsDrivers());
+    x = Get(arm.tipX)->valA;
+    elbow = Get(arm.elbowAngle)->valA;
+    SetValue(arm.shoulderAngle, 45);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 45);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, elbow);
+    CHECK_FALSE(Close(Get(arm.tipX)->valA, x));
+}
+
+// A length held through every move, typed with what's locked kept: held at
+// its new value at every pose, as it is with nothing locked. It was left as
+// it was at the other poses.
+TEST_CASE(held_typed_with_locked_kept_at_every_pose) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm(/*tip=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    SS.LockAgainstShaping({ arm.tipX }, true);
+    double x = Get(arm.tipX)->valA;
+    SetValue(arm.upperLength, 11);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.upperLength)->valA, 11);
+    CHECK_TRUE(Close(Get(arm.tipX)->valA, x));
+    CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[0], 11);
+    CHECK_EQ_EPS(Get(arm.upperLength)->poseValue[1], 11);
+}
+
+// With nothing else that drives the pose left free, what's locked can't be
+// kept: the shoulder is as typed, and that's said. It was moved silently.
+TEST_CASE(locked_reference_not_kept_with_nothing_free) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm(/*tip=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    SS.LockAgainstShaping({ arm.tipX, arm.elbowAngle, arm.lowerLength }, true);
+    double elbow = Get(arm.elbowAngle)->valA, lower = Get(arm.lowerLength)->valA;
+    CHECK_TRUE(Get(arm.shoulderAngle)->JogsDrivers());
+    SetValue(arm.shoulderAngle, 40);
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 40);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, elbow);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, lower);
+}
+
+// A joint typed far, with what's locked kept, turns there through the values
+// in between, as it does with nothing locked: where the rest end up is where
+// stepping it there a little at a time leaves them, the elbow bent the same
+// way, not flipped by one solve from so far away.
+TEST_CASE(locked_kept_as_a_joint_turns_far) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm(/*tip=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    // The lower link's length locked too, so that only the elbow can keep
+    // the tip's height: there, bent one way or the other.
+    SS.LockAgainstShaping({ arm.tipY, arm.lowerLength }, true);
+    double y = Get(arm.tipY)->valA;
+
+    SetValue(arm.shoulderAngle, 90);
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 90);
+    CHECK_TRUE(Close(Get(arm.tipY)->valA, y));
+    double elbowAtOnce = Get(arm.elbowAngle)->valA, lowerAtOnce = Get(arm.lowerLength)->valA;
+    // Undone as one step.
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 30);
+    CHECK_EQ_EPS(Get(arm.elbowAngle)->valA, 45);
+
+    double nudgeWas = SS.nudgeAngle;
+    SS.nudgeAngle = 5;
+    for(int i = 0; i < 12; i++) {
+        CHECK_TRUE(Get(arm.shoulderAngle)->Nudge(1));
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    }
+    SS.nudgeAngle = nudgeWas;
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 90);
+    CHECK_TRUE(Close(Get(arm.tipY)->valA, y));
+    CHECK_TRUE(fabs(Get(arm.elbowAngle)->valA - elbowAtOnce) < 1e-3);
+    CHECK_EQ_EPS(Get(arm.lowerLength)->valA, lowerAtOnce);
+    // Held down, the steps undone as one.
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 30);
+}
+
+// Stepped to a value over time, as the Step Dimension screen does: as if
+// typed at each step, so what's locked is kept, and undone as one. It wrote
+// the value straight in, and the locked tip moved.
+TEST_CASE(locked_kept_as_a_dimension_is_stepped_over_time) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm(/*tip=*/true);
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    SS.EditPose(hg, 0);
+    SS.LockAgainstShaping({ arm.tipX }, true);
+    double x = Get(arm.tipX)->valA;
+
+    CHECK_TRUE(Act::StepDimension(arm.shoulderAngle, 40, 4));
+    for(int i = 0; i < 5; i++) SS.TW.stepDim.timer->onTimeout();
+    CHECK_TRUE(Solved());
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 40);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 40);
+    CHECK_TRUE(Close(Get(arm.tipX)->valA, x));
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 30);
+    CHECK_TRUE(Close(Get(arm.tipX)->valA, x));
+}
+
+// What drives the move, typed at a pose the group is at but isn't editing:
+// the pose edited and the value given, undone together as one step, not
+// two. Between poses, something that can't be taken, refused, leaves pose
+// mode on, and nothing to undo; taken, it turns pose mode off, undone with it.
+TEST_CASE(driver_typed_at_and_between_poses_undone_as_one) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TaughtArm();
+    hGroup hg = SS.GW.activeGroup;
+    SS.SetPoseMode(hg, true);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(G()->PoseEditing() < 0);
+    SetValue(arm.shoulderAngle, 35);
+    CHECK_TRUE(G()->PoseEditing() == 0);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 35);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 30);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[0], 30);
+    CHECK_TRUE(G()->PoseEditing() < 0);
+
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    int undoWas = SS.undo.cnt;
+    double shoulder = Get(arm.shoulderAngle)->valA;
+    CHECK_FALSE(Get(arm.shoulderAngle)->ApplyEditedValue("-"));
+    CHECK_TRUE(G()->poseMode);
+    CHECK_TRUE(SS.undo.cnt == undoWas);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, shoulder);
+
+    SetValue(arm.shoulderAngle, 70);
+    CHECK_FALSE(G()->poseMode);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 70);
+    SS.UndoUndo();
+    CHECK_TRUE(G()->poseMode);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, shoulder);
 }
 
 // With everything that drives the move locked, a drag can't shape the pose,

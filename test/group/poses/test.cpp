@@ -5900,13 +5900,23 @@ TEST_CASE(pins_at_ticked_poses_and_on_a_line) {
     CHECK_TRUE(fabs(Get(arm.tipY)->valA - y) > 0.1);
     CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
 
-    // And off it, said how far.
+    // A joint typed, the other follows to keep it, as a drag would.
+    CHECK_TRUE(Get(arm.shoulderAngle)->ApplyEditedValue("105"));
+    SS.GenerateAll();
+    CHECK_FALSE(SS.jogStalled);
+    CHECK_EQ_EPS(Get(arm.shoulderAngle)->valA, 105);
+    CHECK_TRUE(SS.PinHeldNow(G(), G()->posePins[0]));
+    SS.UndoUndo();
+
+    // And with the other locked, off it, said how far.
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.elbowAngle }, true));
     CHECK_TRUE(Get(arm.shoulderAngle)->ApplyEditedValue("120"));
     SS.GenerateAll();
     std::string how;
     CHECK_FALSE(SS.PinHeldNow(G(), G()->posePins[0], &how));
     CHECK_TRUE(how.find("off its line") != std::string::npos);
     SS.UndoUndo();
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.elbowAngle }, false));
 
     Group::PosePin was = G()->posePins[0];
     Platform::Path path = helper->GetAssetPath(__FILE__, "pins_on_line.slvs", "out");
