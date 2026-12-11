@@ -233,3 +233,122 @@ TEST_CASE(sketch_after_solid) {
     CHECK_TRUE(gs->runningShell.surface.n == SK.GetGroup(he)->runningShell.surface.n);
     CHECK_TRUE(ShellPrint(&gs->runningShell) == ShellPrint(&SK.GetGroup(he)->runningShell));
 }
+
+// A chain of links free in 3d, each its length, and at an angle to the one
+// before: the equations of angles in 3d, which are big, with square roots and
+// quotients, and many parameters each. Solved again and again as a drag
+// would, each time with a length changed.
+TEST_CASE(solve_3d_chain) {
+    CHECK_LOAD("../../analysis/dxf_import/workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    Group s = {};
+    s.visible = true;
+    s.color = RGBi(100, 100, 100);
+    s.scale = 1;
+    s.type = Group::Type::DRAWING_3D;
+    s.order = SK.GetGroup(SS.GW.activeGroup)->order + 1;
+    SK.group.AddAndAssignId(&s);
+    hGroup hs = s.h;
+    SK.GetGroup(hs)->clean = false;
+    SS.GW.activeGroup = hs;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SK.GetGroup(hs)->Activate();
+    const int LINKS = 40;
+    Vector at = Vector::From(0, 0, 0);
+    hRequest prev = {};
+    std::vector<hConstraint> lengths;
+    for(int i = 0; i < LINKS; i++) {
+        double t = i * 0.7;
+        Vector next = at.Plus(Vector::From(cos(t), sin(t), 0.3 + 0.2 * sin(2 * t)).ScaledBy(5));
+        hRequest hr = AddLine(at, next);
+        lengths.push_back(Constraint::Constrain(Constraint::Type::PT_PT_DISTANCE,
+                                                hr.entity(1), hr.entity(2), Entity::NO_ENTITY));
+        SK.GetConstraint(lengths.back())->valA = next.Minus(at).Magnitude();
+        if(prev.v) {
+            Constraint::ConstrainCoincident(prev.entity(2), hr.entity(1));
+            hConstraint ha = Constraint::Constrain(Constraint::Type::ANGLE, Entity::NO_ENTITY,
+                                                   Entity::NO_ENTITY, prev.entity(0),
+                                                   hr.entity(0));
+            SK.GetConstraint(ha)->ModifyToSatisfy();
+        }
+        prev = hr;
+        at = next;
+    }
+    // Its derivatives, as written out, the same.
+    System::checkPartials = true;
+    System::partialsChecked = 0;
+    System::partialsDiffered = 0;
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    System::checkPartials = false;
+    CHECK_TRUE(System::partialsChecked > 300);
+    CHECK_TRUE(System::partialsDiffered == 0);
+    Group *g = SK.GetGroup(hs);
+    CHECK_TRUE(g->IsSolvedOkay());
+    int n = Repeats(5);
+    auto t = std::chrono::steady_clock::now();
+    for(int k = 0; k < n; k++) {
+        Constraint *c = SK.GetConstraint(lengths[(k * 7) % lengths.size()]);
+        c->valA += (k % 2) ? -0.25 : 0.25;
+        SS.MarkGroupDirty(hs);
+        SS.GenerateAll(SolveSpaceUI::Generate::DIRTY);
+        CHECK_TRUE(SK.GetGroup(hs)->IsSolvedOkay());
+    }
+    double ms = MsSince(t);
+    if(Timing()) {
+        fprintf(stderr, "solve_3d_chain: %zu constraints, dof %d, %d solves, %.3f ms each, "
+                "params %016llx\n", (size_t)SK.constraint.n, SK.GetGroup(hs)->solved.dof, n,
+                ms / n, (unsigned long long)ParamPrint());
+    }
+}
+
+// Every equation's derivatives, as written without writing out again what
+// doesn't depend on the parameter, the same, node for node, as each written
+// out and folded: of every sketch the tests have, solved.
+TEST_CASE(partials_as_written_out) {
+    // The tests' own folder, and every sketch in it, or in one in it.
+    std::vector<Platform::Path> files, dirs = {
+        helper->GetAssetPath(__FILE__, "../../any").Parent().Expand() };
+    while(!dirs.empty()) {
+        Platform::Path dir = dirs.back();
+        dirs.pop_back();
+        std::vector<Platform::Path> entries;
+        if(!Platform::ListDirectory(dir, &entries)) continue;
+        for(const Platform::Path &e : entries) {
+            if(e.HasExtension("slvs")) {
+                files.push_back(e);
+            } else if(e.Extension().empty()) {
+                dirs.push_back(e);
+            }
+        }
+    }
+    std::sort(files.begin(), files.end(), [](const Platform::Path &a, const Platform::Path &b) {
+        return a.raw < b.raw;
+    });
+    CHECK_TRUE(files.size() > 100);
+    StubUndoMenus();
+    System::checkPartials = true;
+    System::partialsChecked = 0;
+    System::partialsDiffered = 0;
+    int loaded = 0;
+    for(const Platform::Path &path : files) {
+        // Not what the tests write, nor one with no groups to solve.
+        if(path.FileName().find(".out") != std::string::npos) continue;
+        if(!SS.LoadFromFile(path) || SK.group.IsEmpty()) continue;
+        SS.AfterNewFile();
+        // And again with what's free found, which writes them again for
+        // each parameter.
+        SS.GenerateAll(SolveSpaceUI::Generate::ALL, /*andFindFree=*/true);
+        loaded++;
+    }
+    System::checkPartials = false;
+    if(Timing()) {
+        fprintf(stderr, "partials_as_written_out: %d sketches, %ld derivatives, %ld differed\n",
+                loaded, System::partialsChecked, System::partialsDiffered);
+    }
+    CHECK_TRUE(loaded > 100);
+    CHECK_TRUE(System::partialsChecked > 2000);
+    CHECK_TRUE(System::partialsDiffered == 0);
+}

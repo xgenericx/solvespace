@@ -156,6 +156,11 @@ public:
 
     bool WriteJacobian(int tag);
     void EvalJacobian();
+    // For a test: each derivative also written out as PartialWrt then
+    // FoldConstants would, and compared, node for node; how many were, and
+    // how many weren't the same.
+    static bool                     checkPartials;
+    static long                     partialsChecked, partialsDiffered;
 
     void WriteEquationsExceptFor(hConstraint hc, Group *g);
     void FindWhichToRemoveToFixJacobian(Group *g, List<hConstraint> *bad,

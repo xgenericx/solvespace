@@ -318,20 +318,19 @@ Expr *Expr::DeepCopy() const {
 // the expressions that are, which in an equation can be most of it: as of a
 // workplane, or of anything else of another group, all known.
 static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *thenTry,
-                             std::unordered_map<const Expr *, Folded> *memo);
+                             FoldedMemo *memo);
 static Folded CopyFolded(const Expr *e, ParamList *firstTry, ParamList *thenTry,
-                         std::unordered_map<const Expr *, Folded> *memo) {
+                         FoldedMemo *memo) {
     // An expression used again, as many are, in the one equation and in
     // others, is folded once: its copy used again.
-    auto found = memo->find(e);
-    if(found != memo->end()) return found->second;
+    if(const Folded *found = memo->Find(e)) return *found;
     Folded f = CopyFoldedOnce(e, firstTry, thenTry, memo);
-    (*memo)[e] = f;
+    memo->Keep(e, f);
     return f;
 }
 
 static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *thenTry,
-                             std::unordered_map<const Expr *, Folded> *memo) {
+                             FoldedMemo *memo) {
     typedef Expr::Op Op;
     auto node = [](const Expr *of) {
         Expr *n = AllocExpr();
@@ -421,8 +420,8 @@ static Folded CopyFoldedOnce(const Expr *e, ParamList *firstTry, ParamList *then
 }
 
 Expr *Expr::DeepCopyFolded(ParamList *firstTry, ParamList *thenTry,
-                           std::unordered_map<const Expr *, Folded> *memo) const {
-    std::unordered_map<const Expr *, Folded> own;
+                           FoldedMemo *memo) const {
+    FoldedMemo own;
     Folded f = CopyFolded(this, firstTry, thenTry, memo ? memo : &own);
     if(!f.constant) return f.e;
     Expr *n = AllocExpr();
@@ -1225,6 +1224,181 @@ void ExprJacobian::Evaluate(std::vector<Entry> *entries) {
             entries->push_back({ (int)r, col, derivative[i] });
         }
     }
+}
+
+//-----------------------------------------------------------------------------
+// An equation's derivatives, each the same expression as PartialWrt then
+// FoldConstants make, but without writing out again what doesn't depend on
+// the parameter, nor what's used again.
+//-----------------------------------------------------------------------------
+void ExprPartials::Clear() {
+    f = NULL;
+    k = -1;
+    params.clear();
+    slots.clear();
+}
+
+int ExprPartials::ParamIndex(hParam h) {
+    for(size_t i = 0; i < params.size(); i++) {
+        if(params[i] == h) return (int)i;
+    }
+    params.push_back(h);
+    return (int)params.size() - 1;
+}
+
+// Where what's found of a part is kept, as it's marked with; or new, if it's
+// not, or marked by another.
+ExprPartials::Slot *ExprPartials::SlotOf(const Expr *e) {
+    uint32_t m = e->mark;
+    if(m > 0 && m <= slots.size() && slots[m - 1].e == e) return &slots[m - 1];
+    slots.push_back({ e, 0, 0, 0, NULL, NULL });
+    e->mark = (uint32_t)slots.size();
+    return &slots.back();
+}
+
+// Which of the parameters it depends on, a bit for each.
+uint64_t ExprPartials::Mask(const Expr *e) {
+    typedef Expr::Op Op;
+    if(e->op == Op::PARAM || e->op == Op::PARAM_PTR) {
+        int i = ParamIndex(e->op == Op::PARAM ? e->parh : e->parp->h);
+        return (i < MOST_PARAMS) ? (1ull << i) : 0;
+    }
+    int c = e->Children();
+    if(c == 0) return 0;
+    Slot *s = SlotOf(e);
+    if(s->maskOf == equation) return s->mask;
+    uint64_t m = Mask(e->a);
+    if(c > 1) m |= Mask(e->b);
+    // Found again, since the slots may have moved.
+    s = SlotOf(e);
+    s->mask = m;
+    s->maskOf = equation;
+    return m;
+}
+
+bool ExprPartials::Of(const Expr *of) {
+    // What doesn't depend on any is the same of every equation, so kept.
+    f = of;
+    k = -1;
+    params.clear();
+    equation++;
+    Mask(f);
+    return params.size() <= (size_t)MOST_PARAMS;
+}
+
+Expr *ExprPartials::Wrt(int kk) {
+    k = kk;
+    derivative++;
+    return D(f);
+}
+
+Expr *ExprPartials::D(const Expr *e) {
+    if(e->Children() == 0) return Made(e);
+    bool depends = (Mask(e) >> k) & 1;
+    Slot *s = SlotOf(e);
+    if(depends ? (s->ofThisOf == derivative) : (s->none != NULL)) {
+        return depends ? s->ofThis : s->none;
+    }
+    Expr *d = Made(e);
+    s = SlotOf(e);
+    if(depends) {
+        s->ofThis = d;
+        s->ofThisOf = derivative;
+    } else {
+        s->none = d;
+    }
+    return d;
+}
+
+// As PartialWrt writes it, each part folded as FoldConstants would, from the
+// bottom up, once its parts are.
+Expr *ExprPartials::Made(const Expr *e) {
+    typedef Expr::Op Op;
+    // Folded as FoldConstants folds a node whose parts are, to what it would
+    // be the same as; but a constant, or one of its parts, as it is, without
+    // making a node first.
+    auto fold = [](Op op, Expr *a, Expr *b) {
+        bool binary = (b != NULL);
+        if(a->op == Op::CONSTANT && (!binary || b->op == Op::CONSTANT)) {
+            Expr n;
+            n.op = op;
+            n.a = a;
+            n.b = b;
+            // But -0 as it is, which From would make 0.
+            double v = n.Eval();
+            if(v == 0.0 && std::signbit(v)) {
+                Expr *c = AllocExpr();
+                c->op = Op::CONSTANT;
+                c->v = v;
+                return c;
+            }
+            return Expr::From(v);
+        }
+        if(binary) {
+            bool ac = (a->op == Op::CONSTANT), bc = (b->op == Op::CONSTANT);
+            if(op == Op::PLUS && bc && Expr::Tol(b->v, 0)) return a;
+            if(op == Op::PLUS && ac && Expr::Tol(a->v, 0)) return b;
+            if(op == Op::TIMES && bc && Expr::Tol(b->v, 1)) return a;
+            if(op == Op::TIMES && ac && Expr::Tol(a->v, 1)) return b;
+            if(op == Op::TIMES && bc && Expr::Tol(b->v, 0)) return Expr::From(0.0);
+            if(op == Op::TIMES && ac && Expr::Tol(a->v, 0)) return Expr::From(0.0);
+        }
+        return a->AnyOp(op, b);
+    };
+    auto from = [](double v) { return Expr::From(v); };
+    Expr *a = e->a, *b = e->b;
+    switch(e->op) {
+        case Op::PARAM_PTR:
+        case Op::PARAM: {
+            bool depends = (Mask(e) >> k) & 1;
+            return from(depends ? 1 : 0);
+        }
+        case Op::CONSTANT:  return from(0.0);
+        case Op::VARIABLE:  ssassert(false, "Not supported yet");
+
+        case Op::PLUS:      return fold(Op::PLUS,  D(a), D(b));
+        case Op::MINUS:     return fold(Op::MINUS, D(a), D(b));
+
+        case Op::TIMES: {
+            Expr *da = D(a), *db = D(b);
+            return fold(Op::PLUS, fold(Op::TIMES, a, db), fold(Op::TIMES, b, da));
+        }
+        case Op::DIV: {
+            Expr *da = D(a), *db = D(b);
+            return fold(Op::DIV,
+                        fold(Op::MINUS, fold(Op::TIMES, da, b), fold(Op::TIMES, a, db)),
+                        fold(Op::SQUARE, b, NULL));
+        }
+        case Op::ATAN2: {
+            Expr *da = D(a), *db = D(b);
+            return fold(Op::DIV,
+                        fold(Op::MINUS, fold(Op::TIMES, b, da), fold(Op::TIMES, a, db)),
+                        fold(Op::PLUS, fold(Op::SQUARE, a, NULL), fold(Op::SQUARE, b, NULL)));
+        }
+        case Op::SQRT:
+            return fold(Op::TIMES, fold(Op::DIV, from(0.5), fold(Op::SQRT, a, NULL)), D(a));
+        case Op::SQUARE:
+            return fold(Op::TIMES, fold(Op::TIMES, from(2.0), a), D(a));
+        case Op::NEGATE:
+            return fold(Op::NEGATE, D(a), NULL);
+        case Op::SIN:
+            return fold(Op::TIMES, fold(Op::COS, a, NULL), D(a));
+        case Op::COS:
+            return fold(Op::NEGATE, fold(Op::TIMES, fold(Op::SIN, a, NULL), D(a)), NULL);
+        case Op::ASIN:
+            return fold(Op::TIMES,
+                        fold(Op::DIV, from(1),
+                             fold(Op::SQRT, fold(Op::MINUS, from(1), fold(Op::SQUARE, a, NULL)),
+                                  NULL)),
+                        D(a));
+        case Op::ACOS:
+            return fold(Op::TIMES,
+                        fold(Op::DIV, from(-1),
+                             fold(Op::SQRT, fold(Op::MINUS, from(1), fold(Op::SQUARE, a, NULL)),
+                                  NULL)),
+                        D(a));
+    }
+    ssassert(false, "Unexpected operation");
 }
 
 void ExprTape::Clear() {
