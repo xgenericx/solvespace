@@ -1852,6 +1852,9 @@ public:
     } branchFlips;
     bool FindBranchFlips(const std::vector<hEntity> &selection, std::string *why);
     bool BranchFlipsFoundFor(const std::vector<hEntity> &selection);
+    // Those found, as they're given, keyed to the sketch as it is: of
+    // another session's, to be found in this one as they were in it.
+    void KeyBranchFlips();
     int BranchFlipSide(const BranchFlip &f);
     // Which of them are flipped from as found, a bit for each.
     uint64_t BranchArrangement();

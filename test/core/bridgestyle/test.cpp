@@ -204,6 +204,49 @@ TEST_CASE(a_styles_choices_as_clicked) {
                    "width|text-height mm|pixels"));
 }
 
+// A style's units changed at the zoom given, as a sandbox's journal gives it,
+// not the view's, which is answered when none is given; and a click on the
+// units link answers the zoom it was done at, for the journal to record.
+TEST_CASE(style_units_at_the_zoom_given) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    hStyle hs = { Style::CreateCustomStyle() };
+    Style::Get(hs)->widthAs = Style::Get(hs)->textHeightAs = Style::UnitsAs::MM;
+    double width = Style::Get(hs)->width, height = Style::Get(hs)->textHeight;
+    std::string h = H(hs);
+    double zoom = SS.GW.scale;
+    std::string answer = SS.bridge.Answer("1 act set-style-units " + h + " width pixels");
+    CHECK_TRUE(Has(answer, "\"widthUnits\": \"pixels\""));
+    CHECK_TRUE(Has(answer, "\"scale\": " + ssprintf("%.17g", zoom)));
+    CHECK_EQ_EPS(Style::Get(hs)->width, width * zoom);
+    // At another zoom than the view's: as at that.
+    answer = SS.bridge.Answer("2 act set-style-units " + h + " text-height pixels 2.5");
+    CHECK_TRUE(Has(answer, "\"scale\": 2.5"));
+    CHECK_EQ_EPS(Style::Get(hs)->textHeight, height * 2.5);
+    CHECK_TRUE(SS.GW.scale == zoom);
+    SS.bridge.Answer("3 act set-style-units " + h + " width mm 4");
+    CHECK_EQ_EPS(Style::Get(hs)->width, width * zoom / 4);
+    for(const char *bad : { "0", "-1", "big", "inf" }) {
+        CHECK_TRUE(Has(SS.bridge.Answer(std::string("4 act set-style-units ") + h +
+                                        " width pixels " + bad),
+                       "is a number of pixels to the mm"));
+    }
+    CHECK_TRUE(Style::Get(hs)->widthAs == Style::UnitsAs::MM);
+    // By its link: the zoom answered with what was clicked.
+    ShowStyle(hs);
+    answer = SS.bridge.Answer("5 click property id:change-style-yes-no.W:" +
+                              ssprintf("%x", hs.v));
+    CHECK_TRUE(Has(answer, "\"scale\": " + ssprintf("%.17g", zoom)));
+    CHECK_TRUE(Style::Get(hs)->widthAs == Style::UnitsAs::PIXELS);
+    ShowStyle(hs);
+    answer = SS.bridge.Answer("6 click property id:change-style-yes-no.e:" +
+                              ssprintf("%x", hs.v));
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_FALSE(Has(answer, "\"scale\""));
+}
+
 TEST_CASE(factory_default_styles_as_clicked) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();

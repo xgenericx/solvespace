@@ -168,17 +168,31 @@ bool SetStyleOption(const Args &args, std::string *result, std::string *why) {
     return Done(hs, result);
 }
 
+// At the view's zoom, or that given; which it's answered with, as a sandbox's
+// journal records it, so that it's done the same at any zoom.
 bool SetStyleUnits(const Args &args, std::string *result, std::string *why) {
     hStyle hs;
-    if(args.size() != 3 || !StyleAt(args, 0, &hs, why) ||
+    if((args.size() != 3 && args.size() != 4) || !StyleAt(args, 0, &hs, why) ||
        (args[1] != "width" && args[1] != "text-height") ||
        (args[2] != "mm" && args[2] != "pixels")) {
         return Usage("set-style-units", why);
     }
+    double scale = SS.GW.scale;
+    if(args.size() == 4) {
+        char *end;
+        scale = strtod(args[3].c_str(), &end);
+        if(args[3].empty() || *end != '\0' || !std::isfinite(scale) || scale <= 0) {
+            *why = "the zoom, '" + args[3] + "', is a number of pixels to the mm, more than 0";
+            return false;
+        }
+    }
     if(!OfferedForStyle(hs, "its units", why)) return false;
     Style::UnitsAs units = (args[2] == "mm") ? Style::UnitsAs::MM : Style::UnitsAs::PIXELS;
-    if(!Act::SetStyleUnits(hs, args[1] == "text-height", units)) return false;
-    return Done(hs, result);
+    if(!Act::SetStyleUnits(hs, args[1] == "text-height", units, scale)) return false;
+    // The style, as the others answer it, and the zoom.
+    *result = Described(hs);
+    result->insert(result->size() - 1, ", \"scale\": " + ssprintf("%.17g", scale));
+    return true;
 }
 
 bool SetStyleTextOrigin(const Args &args, std::string *result, std::string *why) {
@@ -304,9 +318,10 @@ const Action styleList[] = {
     { "set-style-option",       "s:<style> exportable|visible|filled on|off",
       "whether what's in a style is exported, shown on the screen, or its contours filled; "
       "but for exportable, only of a custom style", SetStyleOption },
-    { "set-style-units",        "s:<style> width|text-height mm|pixels",
+    { "set-style-units",        "s:<style> width|text-height mm|pixels [<pixels per mm>]",
       "whether a custom style's line width and stipple period, or its text height, are in mm "
-      "or pixels, kept the size they're drawn at the view's zoom", SetStyleUnits },
+      "or pixels, kept the size they're drawn at the view's zoom, or the zoom given; answered "
+      "with the zoom", SetStyleUnits },
     { "set-style-text-origin",  "s:<style> left|center|right|bottom|middle|top",
       "where a custom style's text is put from, across or up", SetStyleTextOrigin },
     { "new-style",              "[<name>]",

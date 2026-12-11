@@ -179,6 +179,12 @@ class FakeBridge:
         self.view = {"projRight": [1.0, 0.0, 0.0], "projUp": [0.0, 1.0, 0.0],
                      "offset": [0.0, 0.0, 0.0], "scale": 1.0, "width": 800, "height": 600}
         self.icons = {"workplanes": True, "constraints": True}
+        # The poses ticked and the branch flips found, as `session` gives
+        # them: none, as a sketch just opened has. And a design sweep, running
+        # so many more of `state`s, or till `settle`, when headless.
+        self.session_state = "1.0.0.0"
+        self.sweep_left = 0
+        self.sweep_runs = 3  # as many `state`s as the live one's sweep runs for
         # The settings, by name, as `config` answers them (`perspective` is
         # the view's too).
         self.config = {k: v for k, (_, v) in SETTINGS.items()}
@@ -756,6 +762,25 @@ class FakeBridge:
             self._push_undo()
             s.setdefault("names", {})[g] = text
             return [dict(self._item(g), name=text)], []
+        # A design sweep: begun, and its runs applied, as the real one, which
+        # refuses that while it's still running.
+        if name == "sweep":
+            self.sweep_left = self.sweep_runs
+            return {"window": "motion"}, []
+        if name == "apply-sweep":
+            if self.sweep_left > 0:
+                raise FakeFail("the sweep is running; stop it first, with stop-sweep")
+            self._push_undo()
+            s["dims"]["c:1"] = 50.0
+            return {"window": "motion"}, []
+        if name == "set-style-units":
+            if len(rest) not in (3, 4):
+                raise FakeFail("set-style-units s:<style> width|text-height mm|pixels "
+                               "[<pixels per mm>]")
+            scale = float(rest[3]) if len(rest) == 4 else self.view["scale"]
+            self._push_undo()
+            s["dims"]["c:1"] = scale
+            return {"h": rest[0], "kind": "style", "scale": scale}, []
         if name == "set-dimension":
             if len(rest) != 2:
                 raise FakeFail("set-dimension c:<constraint> <value>")
@@ -845,13 +870,33 @@ class FakeBridge:
             st = {"file": self.file, "unsaved": self.unsaved,
                   "headless": self.headless, "activeGroup": s["active"],
                   "pending": self._pending(), "dragging": self._dragging, "editing": None,
-                  "dialog": False, "batching": self.batching, "groups": 2,
+                  "dialog": False, "batching": self.batching, "sweeping": self.sweep_left > 0,
+                  "groups": 2,
                   "entities": len(s["points"]), "constraints": len(s["dims"]),
                   "selected": len(self.selection), "undo": len(self.undo_stack),
                   "redo": len(self.redo_stack), "units": "in" if units == "ft-in" else units}
             if not self.old:
                 st["steps"] = self.steps
+            else:
+                del st["sweeping"]
+            if self.sweep_left > 0 and not self.headless:
+                self.sweep_left -= 1  # the live one walks it by itself
             return st, []
+        if verb == "session":
+            if self.old:
+                raise FakeFail("there's no verb session")
+            if args:
+                if len(args) != 2 or args[0] != "set":
+                    raise FakeFail("session, or session set <state>, as session gives it")
+                if not self.headless:
+                    raise FakeFail("session set is for a headless SolveSpace, given another's")
+                if not args[1].startswith("1."):
+                    raise FakeFail("that isn't a state that session gives")
+                self.session_state = args[1]
+            plain = self.session_state == "1.0.0.0"
+            return {"ticked": {} if plain else {"g:2": ["B"]},
+                    "branchFlips": {"found": False, "everyPose": False},
+                    "state": self.session_state}, []
         if verb == "config":
             if self.old:
                 raise FakeFail("there's no verb config")
@@ -953,6 +998,7 @@ class FakeBridge:
         if verb == "settle":
             if not self.headless:
                 raise FakeFail("settle is only for a headless SolveSpace")
+            self.sweep_left = 0  # run to its end
             return {"settled": True, "ms": 0}, []
         if verb == "context-menu":
             pos = [float(x) for x in args[0:3]]
@@ -1843,6 +1889,111 @@ class TestSandbox(BridgeTestCase):
         self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
         self.assertEqual(len(sb.load_sandbox("sb1")["journal"]), 1)
 
+    def test_apply_compares_ticks_and_flips(self):
+        # The poses ticked and the branch flips found, as the journal began
+        # with them: changed live since, apply is refused, saying so, unless
+        # forced, which leaves the sandbox diverged.
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        with sb._connect_sandbox("sb1", journal=False) as c:
+            sb._set_start("sb1", None, None, sb.read_session(c))
+        live.session_state = "1.1.2.1.1.0.0"
+        with sb.connect("sb1") as c:
+            c.call("set", "c:1", "20")
+        with self.assertRaises(sb.SandboxError) as cm:
+            sb.sandbox_apply("sb1")
+        self.assertIn("the poses ticked or the branch flips found differ", cm.exception.error)
+        self.assertIn('the poses ticked: {"g:2": ["B"]} (live) vs {} (sandbox)',
+                      cm.exception.error)
+        self.assertIn("nothing was applied", cm.exception.error)
+        self.assertEqual(live.sketch["dims"]["c:1"], 10.0)
+        out = sb.sandbox_apply("sb1", force=True)
+        self.assertTrue(out["forced"])
+        self.assertIn("poses ticked", out["session_differ"])
+        self.assertIn("apply was forced", out["diverged"])
+        # The same, applied, and matched after.
+        live.session_state = box.session_state = "1.0.0.0"
+        box2 = self.inproc_sandbox("sb2", live)
+        with sb._connect_sandbox("sb2", journal=False) as c:
+            sb._set_start("sb2", None, None, sb.read_session(c))
+        with sb.connect("sb2") as c:
+            c.call("set", "c:1", "21")
+        out = sb.sandbox_apply("sb2")
+        self.assertTrue(out["match"])
+        self.assertNotIn("session_differ", out)
+        self.assertEqual(sb.load_sandbox("sb2")["session"]["state"], box2.session_state)
+
+    def test_sweep_run_through_by_settle_is_waited_for(self):
+        # In the sandbox a sweep runs only as it's told to settle; one run to
+        # its end so is recorded, and apply waits for the live one's, which
+        # runs by itself, before what came after: else that's refused as the
+        # sweep is still running.
+        live = self.fake()
+        self.inproc_sandbox("sb1", live)
+        with sb.connect("sb1") as c:
+            c.call("settle")  # no sweep: not recorded
+            c.call("act", "sweep", "c:1", "9", "11", "3")
+            c.call("settle")
+            c.call("settle")  # nothing more to run: not recorded
+            c.call("act", "apply-sweep", "1")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["act", "sweep", "c:1", "9", "11", "3"], ["settle"],
+                          ["act", "apply-sweep", "1"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertEqual(out["applied"], 3)
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 50.0)
+        verbs = [r[0] for r in live.received]
+        self.assertNotIn("settle", verbs)  # not sent: waited for
+        self.assertGreaterEqual(verbs.count("state"), 3)
+        # Still running after as long as apply waits: that step fails.
+        live2 = self.fake()
+        self.inproc_sandbox("sb2", live2)
+        with sb.connect("sb2") as c:
+            c.call("act", "sweep", "c:1", "9", "11", "3")
+            c.call("settle")
+        live2.sweep_runs = 10 ** 9
+        old = sb.SWEEP_WAIT
+        sb.SWEEP_WAIT = 0.3
+        try:
+            with self.assertRaises(sb.ApplyError) as cm:
+                sb.sandbox_apply("sb2")
+        finally:
+            sb.SWEEP_WAIT = old
+        self.assertEqual(cm.exception.step, 2)
+        self.assertIn("still running", cm.exception.error)
+
+    def test_style_units_recorded_at_their_zoom(self):
+        # A style's units changed keep the size it's drawn at, at the zoom:
+        # recorded at the sandbox's, so that it's done the same at the live
+        # one's, which may differ.
+        live = self.fake()
+        box = self.inproc_sandbox("sb1", live)
+        box.view["scale"] = 2.5
+        live.view["scale"] = 4.0
+        with sb.connect("sb1") as c:
+            c.call("act", "set-style-units", "s:100", "width", "pixels")
+        self.assertEqual(sb.sandbox_journal("sb1")["journal"],
+                         [["act", "set-style-units", "s:100", "width", "pixels", "2.5"]])
+        out = sb.sandbox_apply("sb1")
+        self.assertTrue(out["match"])
+        self.assertEqual(live.sketch["dims"]["c:1"], 2.5)
+        # By its link, clicked: recorded as the act, at the zoom it answered.
+        clicked = {"clicked": {"text": "pixels", "n": 1, "id": "change-style-yes-no.G:100",
+                               "row": 3, "col": 4, "scale": 0.1}}
+        self.assertEqual(sb.journal_step("click", ["property", "@3:4"], clicked),
+                         ["act", "set-style-units", "s:100", "text-height", "pixels", "0.1"])
+        # One without the zoom (an older server), or another link: as before.
+        del clicked["clicked"]["scale"]
+        self.assertEqual(sb.journal_step("click", ["property", "@3:4"], clicked),
+                         ["click", "property", "id:change-style-yes-no.G:100"])
+        self.assertEqual(sb.journal_step("act", ["set-style-units", "s:100", "width", "mm"],
+                                         {"h": "s:100"}),
+                         ["act", "set-style-units", "s:100", "width", "mm"])
+        self.assertEqual(sb.journal_step("act", ["set-style-units", "s:100", "width", "mm", "3"],
+                                         {"scale": 3.0}),
+                         ["act", "set-style-units", "s:100", "width", "mm", "3"])
+
     def test_apply_forced(self):
         live = self.fake()
         self.inproc_sandbox("sb1", live)
@@ -1890,6 +2041,7 @@ class TestSandbox(BridgeTestCase):
         live.config.update({"units": "in", "chord-tolerance": 0.25,
                             "edit-new-dimensions": False, "perspective": True,
                             "export-every": 1.5e-11, "max-segments": 20})
+        live.session_state = "1.1.2.1.1.0.0"  # a pose ticked
         # Each save of its record under the journal's lock, the first too.
         real_save, unlocked = sb._save_sandbox, []
 
@@ -1911,8 +2063,10 @@ class TestSandbox(BridgeTestCase):
         self.assertNotIn("token", out)
         self.assertNotIn("warnings", out)
         self.assertEqual(out["size"], "1234x567")
-        # Read before the snapshot: the view, the settings.
-        self.assertEqual(live.received[:3], [["view"], ["config"], ["snapshot", out["file"]]])
+        # Read before the snapshot: the view, the settings, the poses ticked
+        # and branch flips found.
+        self.assertEqual(live.received[:4], [["view"], ["config"], ["session"],
+                                             ["snapshot", out["file"]]])
         with sb._connect_sandbox("spawned", journal=False) as c:
             # Started with the live window's size; given its settings and its
             # view, then sent home, as soon as it was up, before the
@@ -1928,9 +2082,10 @@ class TestSandbox(BridgeTestCase):
                               sent["units"], sent["perspective"], sent["max-segments"]),
                              ("0.25", "off", "in", "on", "20"))
             self.assertEqual(sent["export-every"], "0.000000000015")  # no signed exponent
-            self.assertEqual([r[0] for r in got[n:]], ["view", "home", "config", "state",
+            self.assertEqual([r[0] for r in got[n:]], ["session", "view", "home", "config",
+                                                       "session", "state",
                                                        "fingerprint", "argv", "received"])
-            self.assertEqual(got[n], ["view", "set", "projRight", "0", "1", "0",
+            self.assertEqual(got[n + 1], ["view", "set", "projRight", "0", "1", "0",
                                       "projUp", "0", "0", "1", "offset", "1.5", "-2", "3",
                                       "scale", "2.5", "perspective", "on"])
             view = c.call("view")
@@ -1940,6 +2095,9 @@ class TestSandbox(BridgeTestCase):
             self.assertEqual(c.call("state")["units"], "in")
         self.assertEqual(sb.load_sandbox("spawned")["journal"], [])
         rec = sb.load_sandbox("spawned")
+        # Given the live poses ticked and branch flips found, which the copy
+        # hasn't, and its journal begun with them.
+        self.assertEqual(rec["session"]["state"], "1.1.2.1.1.0.0")
         self.assertTrue(sb.process_is(pid, rec["started"]))  # its start time, recorded
         self.assertEqual(Path(rec["file"]).name, "my part.slvs")
         self.assertEqual(rec["live_pid"], live.pid)
@@ -2010,7 +2168,8 @@ class TestSandbox(BridgeTestCase):
             self.assertNotIn("--size", c.call("argv"))
             verbs = [r[0] for r in c.call("received")]
             self.assertEqual(verbs[:38], ["config"] * 38)  # the 37, and only-live
-            self.assertEqual(verbs[38:43], ["view", "home", "config", "state", "fingerprint"])
+            self.assertEqual(verbs[38:45], ["session", "view", "home", "config", "session",
+                                            "state", "fingerprint"])
         # Settings that differ, whichever has one the other hasn't, refuse apply.
         with self.assertRaises(sb.SandboxError) as cm:
             sb.sandbox_apply("nosize")
@@ -2030,8 +2189,9 @@ class TestSandbox(BridgeTestCase):
         self.assertIn("doesn't know `config`", out["warnings"][1])  # warned, not refused
         with sb._connect_sandbox("noview", journal=False) as c:
             self.assertNotIn("--size", c.call("argv"))
-            self.assertEqual([r[0] for r in c.call("received")][:4],
-                             ["home", "config", "state", "fingerprint"])
+            # An older live one has no `session`: the sandbox isn't given it.
+            self.assertEqual([r[0] for r in c.call("received")][:5],
+                             ["home", "config", "session", "state", "fingerprint"])
         # Diverged: refused until it's reset, which stops it and copies again.
         sb._mark_diverged("noview", "for the test")
         with self.assertRaises(sb.SandboxError):

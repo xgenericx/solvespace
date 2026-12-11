@@ -107,7 +107,8 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 |---|---|
 | `hello <token>` | `{"version", "pid", "headless", "file"}` |
 | `ping` | `"pong"` |
-| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
+| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, whether the design sweep is running (`sweeping`), how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
+| `session` | the poses ticked and the branch flips found, which aren't saved (see the poses' actions); `session set <state>`, headless only, gives them |
 | `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `show-full-file-path`, `back-faces`, `show-contour-areas`, `export-shaded-triangles`, `export-pwl-curves`, `fix-export-colors`, `export-background-color`, `canvas-size-auto`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false`. `turntable-navigation` turned on turns the view so that Z is up, at once |
 | `selection` | `{"selected": [item...], "hover": item or null}` |
 | `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom; a text request's `font`, by its file's name, and whether it's kerned, `kerning` |
@@ -418,7 +419,12 @@ and then the image; `image-fit rotates` changes the user's setting, so it's
 refused, as `config set` is, while "and change these settings" is off.
 
 Of the styles' actions, a custom style is 0x100 or more; one every sketch has
-offers only its stipple pattern and whether it's exported. `assign-style`,
+offers only its stipple pattern and whether it's exported. `set-style-units`
+keeps the size a width or text height is drawn at, at the view's zoom, or at
+`<pixels per mm>` if that's given, and answers the style with the zoom it
+used, `"scale"`; a click on the style page's units links answers that zoom in
+`clicked` too. A sandbox records either as the action, at that zoom, so that
+apply does it the same at whatever zoom the user's window is at. `assign-style`,
 given no handles, is of what's selected; it's refused if any of it is derived
 from another, which can't be given a style, rather than given to the rest.
 `factory-default-styles` makes the background black, which is the user's
@@ -440,12 +446,12 @@ obstacle's. What isn't saved answers what it changed, not the sketch: `{"kind": 
 the page does. `select-moving` answers the selection, as `selection` does.
 Ticks, the loop, the envelope and every-pose aren't remembered to undo;
 showing only what drives, or only what has an alias, is saved with the group,
-and is. In a sandbox, what isn't saved is the copy's own, as in a sketch just
-opened: no poses ticked, no flips found, every-pose off. Apply does what's
-recorded with the user's own, so a tool that copies to the poses ticked, or
-makes a flip while a pose is edited, sets those first, in what's recorded
-(`untick-poses`, then `tick-pose`; `branch-flips-every-pose`); else the
-replay may differ, which apply then says, the sandbox diverged.
+and is. The poses ticked and the branch flips found, with every-pose, aren't
+saved: `session` answers them, `{"ticked": {"g:<group>": ["<pose>", ...]},
+"branchFlips": {"found", "everyPose", "group", "held", "flips"}, "state"}`,
+`state` being all of it as one word; and `session set <state>`, headless
+only, makes a SolveSpace's those of another with the same sketch, as a
+sandbox is given the live one's when it's made (see below).
 
 `act export-analysis g:<group> <path> [overwrite]` writes the analysis as its
 link does, a page there and beside it a folder for each motion set not left
@@ -512,5 +518,16 @@ What's recorded in a sandbox, and done again by apply: `select`, `select-add`,
 `redo`, `click`, `type`, `answer-next`, `mouse`, `key`, `home`,
 `context-menu` (with or without `choose`: the right press itself selects, and
 ends a line being drawn), `scrub`, `click-icon`, `act` and `edit`. Not: what
-only looks, the view, `resize`, `settle`, `wait`. After an apply, the sandbox
-is sent `home` too, so that both start the next from there.
+only looks, the view, `resize`, `settle`, `wait`; but a `settle` that runs a
+design sweep (`act sweep`) to its end is recorded as `settle`, and apply,
+replaying it, doesn't send it but waits, up to 600 s, till the user's own
+sweep, which runs by itself, has ended (`state`'s `"sweeping"`), so that what
+came after it in the sandbox, as `apply-sweep` or `clear-sweep`, comes after
+it there too. After an apply, the sandbox is sent `home` too, so that both
+start the next from there.
+
+A sandbox is given the settings, and the poses ticked and branch flips found
+(`session`), of the SolveSpace it's copied from, as it's made; and apply is
+refused, saying which, if the user's differ from those its journal began
+with, as what's recorded may then mean something else there (unless forced,
+which leaves the sandbox diverged), and compares them again after.

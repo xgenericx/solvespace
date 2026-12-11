@@ -121,6 +121,22 @@ BUSY_RETRY = 30.0
 BUSY_FIRST = 0.1
 BUSY_MOST = 1.0
 
+# A sweep (`act sweep`, the design sweep) is walked by a timer, so in a
+# sandbox, headless, only as it's told to `settle`; one that ran to its end
+# so is recorded as a `settle` step, and apply, replaying that, waits as long
+# as SWEEP_WAIT s for the live one's to end (`state`'s "sweeping"), asking
+# again after SWEEP_FIRST s, then twice as long each time, BUSY_MOST s at
+# most, since the live one walks it meanwhile by itself: so that what came
+# after it in the sandbox, as `apply-sweep` or `clear-sweep`, comes after it
+# there too, and isn't refused as the sweep is still running.
+SWEEP_WAIT = 600.0
+SWEEP_FIRST = 0.05
+
+
+def is_settle_step(step: Sequence[str]) -> bool:
+    """Whether a journal's step is a `settle` that ran a sweep to its end."""
+    return list(step[:1]) == ["settle"]
+
 
 def user_busy(error: str, drawing_too: bool = False) -> bool:
     """Whether a refusal is because the user is dragging something ("the user
@@ -947,6 +963,9 @@ class SandboxConnection(Connection):
             raise SandboxError(refusal)
         recorded = is_journaled(verb, args)
         kind = undo_kind(verb, args)
+        # A settle is recorded if it runs a sweep that was running to its end.
+        # (Not asked after an answer-next, which asking would use up.)
+        sweeping = verb == "settle" and not self._answering and self._sweeping()
         # Whatever this request is, it takes this connection's answers, or
         # drops them. The state before a request that follows an answer-next
         # isn't asked for between the two, since asking would use the answers
@@ -1010,7 +1029,22 @@ class SandboxConnection(Connection):
                 self._follow_full_history(before)
         elif waiting:
             _drop_answer(name, self.conn_id)
+        if sweeping and isinstance(result, dict) and result.get("settled") is True \
+                and not self._sweeping():
+            self._record_done(["settle"], False)
         return result
+
+    def _sweeping(self) -> bool:
+        """Whether the sandbox's design sweep is running, as `state` says (not,
+        for a server that doesn't say); the last messages left as they were."""
+        kept = (self.last_messages, self.last_codes)
+        try:
+            st = Connection.call(self, "state")
+        except BridgeError:
+            return False
+        finally:
+            self.last_messages, self.last_codes = kept
+        return isinstance(st, dict) and st.get("sweeping") is True
 
     def _record_done(self, step: list[str], waiting: bool,
                      answer_step: list[str] | None = None) -> None:
@@ -1130,6 +1164,9 @@ def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
     nothing in the sandbox, and mustn't be told on the live one that it may.
     """
     step = [verb] + [format_arg(a) for a in args]
+    units = style_units_step(verb, step, result)
+    if units:
+        return units
     if verb == "act" and len(step) > 1 and step[1] in _ACT_PATH_ARGS:
         if step[-1] != "overwrite" and len(step) == _ACT_PATH_ARGS[step[1]] + 2:
             step.append("overwrite")
@@ -1146,6 +1183,36 @@ def journal_step(verb: str, args: Sequence[Any], result: Any) -> list[str]:
                 return ["click", format_arg(args[0]), str(clicked["text"]),
                         str(clicked.get("n") or 1)]
     return step
+
+
+# A click on a custom style's units links, by its id: which it changes, and to
+# what (TextWindow::ScreenChangeStyleYesNo, w W g G).
+_STYLE_UNITS_LINK = re.compile(r"^change-style-yes-no\.([wWgG]):([0-9a-f]+)$")
+_STYLE_UNITS_OF = {"w": ("width", "mm"), "W": ("width", "pixels"),
+                   "g": ("text-height", "mm"), "G": ("text-height", "pixels")}
+
+
+def style_units_step(verb: str, step: Sequence[str], result: Any) -> list[str] | None:
+    """A style's units changed, as recorded: `act set-style-units s:<style>
+    width|text-height mm|pixels <zoom>`, at the zoom it was done at (its
+    answer's "scale", or its click's), so that it's done the same at whatever
+    zoom it's replayed; for the act given none, and for a click on the units
+    links. None for anything else, or an answer without the zoom (an older
+    server)."""
+    if verb == "act" and len(step) == 5 and step[1] == "set-style-units":
+        scale = result.get("scale") if isinstance(result, dict) else None
+        if _num(scale) and scale > 0:
+            return list(step) + [repr(float(scale))]
+        return None
+    if verb == "click" and isinstance(result, dict) and isinstance(result.get("clicked"), dict):
+        clicked = result["clicked"]
+        m = _STYLE_UNITS_LINK.match(str(clicked.get("id") or ""))
+        scale = clicked.get("scale")
+        if m and _num(scale) and scale > 0:
+            what, units = _STYLE_UNITS_OF[m.group(1)]
+            return ["act", "set-style-units", "s:" + m.group(2), what, units,
+                    repr(float(scale))]
+    return None
 
 
 def _answer_files(step: Sequence[str]) -> list[str]:
@@ -1868,10 +1935,12 @@ def _view_set_args(view: dict | None) -> list[str]:
     return out
 
 
-def _set_start(name: str, st: dict | None, settings: dict | None) -> None:
+def _set_start(name: str, st: dict | None, settings: dict | None,
+               session: dict | None = None) -> None:
     """Where the sandbox's journal begins: its undo and redo depths now, and
-    its settings, which apply compares the live one's with."""
-    if st is None and settings is None:
+    its settings, and the poses ticked and branch flips found, which apply
+    compares the live one's with."""
+    if st is None and settings is None and session is None:
         return
     with journal_lock(name):
         rec = load_sandbox(name)
@@ -1879,6 +1948,8 @@ def _set_start(name: str, st: dict | None, settings: dict | None) -> None:
             rec["floor"] = {"undo": int(st["undo"]), "redo": int(st["redo"])}
         if settings is not None:
             rec["config"] = settings
+        if session is not None:
+            rec["session"] = session
         _save_sandbox(rec)
 
 
@@ -1948,6 +2019,38 @@ def read_config(conn: Connection) -> dict | None:
     if not isinstance(got, dict):
         raise BridgeError("config didn't answer settings by name: %r" % (got,))
     return got
+
+
+def read_session(conn: Connection) -> dict | None:
+    """`session`: the poses ticked and the branch flips found, which aren't
+    saved with the sketch, with all of it as one "state"; or None from a server
+    that doesn't know it (an older one). Any other failure is raised."""
+    try:
+        got = conn.call("session")
+    except ConnectionLost:
+        raise
+    except BridgeError as e:
+        if _no_verb(e):
+            return None
+        raise
+    if not isinstance(got, dict) or not isinstance(got.get("state"), str):
+        raise BridgeError("session didn't answer a state: %r" % (got,))
+    return got
+
+
+def session_difference(live: dict, sandbox: dict) -> str | None:
+    """How the poses ticked and the branch flips found differ, the live one's
+    and the sandbox's, or None if they don't."""
+    if live.get("state") == sandbox.get("state"):
+        return None
+    out = []
+    for key, what in (("ticked", "the poses ticked"), ("branchFlips", "the branch flips found")):
+        if json.dumps(live.get(key), sort_keys=True) != json.dumps(sandbox.get(key),
+                                                                   sort_keys=True):
+            out.append("%s: %s (live) vs %s (sandbox)" % (what, json.dumps(live.get(key)),
+                                                          json.dumps(sandbox.get(key))))
+    return "; ".join(out) or ("the poses ticked or the branch flips found: %s (live) vs %s "
+                              "(sandbox)" % (live.get("state"), sandbox.get("state")))
 
 
 def config_text(value: Any) -> str:
@@ -2061,6 +2164,16 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
         except BridgeError as e:
             warnings.append("couldn't read the live settings (%s), so the sandbox has the "
                             "default ones; its units may differ" % e.error)
+        # And the poses ticked and the branch flips found, which aren't saved
+        # with the copy: what copy-pose-to-ticked and make-branch-flip act on.
+        session = None
+        try:
+            session = read_session(conn)
+        except ConnectionLost:
+            raise
+        except BridgeError as e:
+            warnings.append("couldn't read the live poses ticked and branch flips found (%s), "
+                            "so the sandbox has none" % e.error)
         d.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             os.chmod(sandboxes_dir(), 0o700)
@@ -2140,6 +2253,15 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
         with _connect_sandbox(name, timeout, journal=False) as s:
             if settings:
                 warnings += _copy_settings(s, settings)
+            if session:
+                try:
+                    s.call("session", "set", session["state"])
+                except ConnectionLost:
+                    raise
+                except BridgeError as e:
+                    warnings.append("the sandbox wasn't given the live poses ticked and branch "
+                                    "flips found (%s), so it has none; apply will refuse it if "
+                                    "the live one has any" % e.error)
             view_args = _view_set_args(view)
             if view_args:
                 try:
@@ -2164,7 +2286,13 @@ def sandbox_new(name: str, live: Any = None, *, serve_prefix: Sequence[str] | No
                 raise
             except BridgeError:
                 start_settings = None
-            _set_start(name, state_snapshot(s.call("state")), start_settings)
+            try:
+                start_session = read_session(s)
+            except ConnectionLost:
+                raise
+            except BridgeError:
+                start_session = None
+            _set_start(name, state_snapshot(s.call("state")), start_settings, start_session)
             out["matches_live"] = s.call("fingerprint").get("hash") == base_hash
     except (BridgeError, AttributeError) as e:
         out["matches_live"] = None
@@ -2187,6 +2315,29 @@ def _sandbox_look(name: str, timeout: float) -> tuple[dict | None, dict | None, 
     if got is None:
         return None, st, "the sandbox's SolveSpace doesn't know `config` (an older one?)"
     return got, st, None
+
+
+def _sweep_ended(conn: Connection, meanwhile: Any = None, most: float | None = None) -> None:
+    """Once the live SolveSpace's design sweep isn't running, as `state` says
+    (at once, for a server that doesn't say), asked again as SWEEP_WAIT says;
+    `meanwhile()` called as it waits. Raises BridgeError if it's still running
+    after `most` s (SWEEP_WAIT if not given)."""
+    most = SWEEP_WAIT if most is None else most
+    started = time.monotonic()
+    pause = SWEEP_FIRST
+    while True:
+        st = conn.call("state")
+        if not (isinstance(st, dict) and st.get("sweeping") is True):
+            return
+        waited = time.monotonic() - started
+        if waited >= most:
+            raise BridgeError("the design sweep was still running after %.0f s; what came "
+                              "after it in the sandbox, as it ran to its end, would be done "
+                              "while it's still running" % waited)
+        if meanwhile:
+            meanwhile()
+        time.sleep(min(pause, max(0.0, most - waited)))
+        pause = min(pause * 2, BUSY_MOST)
 
 
 def _asked_till_free(conn: Connection, step: Sequence[str], drawing_too: bool, tries: dict,
@@ -2386,6 +2537,9 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     end_messages: list[str] = []
     changed = False
     differences: list[str] = []
+    session_differs: str | None = None
+    start_session: dict | None = None
+    live_session_after: dict | None = None
     live_pid = None
     new_hash = None
     live_after = None
@@ -2493,7 +2647,15 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                                 "ones; units and the like may differ")
             else:
                 differences = config_differences(live_settings, start_settings)
-            if (changed or differences) and not force:
+            # The poses ticked and the branch flips found, as the journal began
+            # with them: what's replayed acts on those.
+            if isinstance(rec.get("session"), dict):
+                start_session = rec["session"]
+            if start_session is not None:
+                live_session = read_session(conn)
+                if live_session is not None:
+                    session_differs = session_difference(live_session, start_session)
+            if (changed or differences or session_differs) and not force:
                 why = []
                 if changed:
                     why.append("the sketch open in SolveSpace (pid %s) has changed since "
@@ -2503,6 +2665,11 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                     why.append("the settings differ from those the sandbox's journal began "
                                "with, so what was recorded (as what's typed, in the units "
                                "shown) may not mean the same there: " + "; ".join(differences))
+                if session_differs:
+                    why.append("the poses ticked or the branch flips found differ from those "
+                               "the sandbox's journal began with, so what was recorded (as "
+                               "copy-pose-to-ticked, or make-branch-flip) may act on others "
+                               "there: " + session_differs)
                 raise SandboxError(
                     "%s; nothing was applied. Apply with force to do it anyway, or reset the "
                     "sandbox to copy what's open now." % "; and ".join(why))
@@ -2527,7 +2694,11 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                     still_applying()
                     steps_sent = True
                     try:
-                        _asked_till_free(conn, step, False, tries, before)
+                        if is_settle_step(step):
+                            # Not sent: the live sweep's waited for instead.
+                            _sweep_ended(conn, still_applying)
+                        else:
+                            _asked_till_free(conn, step, False, tries, before)
                     except BridgeError as e:
                         failure = (i, step, e)
                         break
@@ -2578,6 +2749,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         try:
             new_hash = conn.call("fingerprint")["hash"]
             live_after = read_config(conn)
+            if start_session is not None:
+                live_session_after = read_session(conn)
         except BridgeError as e:
             live_note = "couldn't look at the live SolveSpace after applying (%s)" % e.error
     except Exception as e:
@@ -2593,7 +2766,7 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     finally:
         if ours:
             conn.close()
-    forced = bool(force and (changed or differences))
+    forced = bool(force and (changed or differences or session_differs))
 
     # The sandbox to its home too, as the live one is sent before the next
     # apply: so that what's recorded next is recorded from where it will be
@@ -2604,11 +2777,18 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
     sandbox_home = False
     floor = None
     box_after = None
+    box_session_after = None
     note = None
     try:
         with _connect_sandbox(name, timeout, journal=False) as s:
             sandbox_hash = s.call("fingerprint")["hash"]
             box_after = read_config(s)
+            try:
+                box_session_after = read_session(s)
+            except ConnectionLost:
+                raise
+            except BridgeError:
+                box_session_after = None
             try:
                 w = _send_home(s)
             except BridgeError as e:
@@ -2623,15 +2803,19 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         note = "couldn't fingerprint the sandbox: %s" % e
     after_differ = (config_differences(live_after, box_after)
                     if live_after is not None and box_after is not None else [])
+    session_after_differs = (session_difference(live_session_after, box_session_after)
+                             if live_session_after is not None and box_session_after is not None
+                             else None)
     match = (sandbox_hash is not None and new_hash is not None and sandbox_hash == new_hash
-             and not after_differ)
+             and not after_differ and not session_after_differs)
 
     diverged = None
     if forced:
         diverged = ("apply was forced (%s), so the sandbox isn't a copy of what the user has "
                     "open" % "; ".join((["the live sketch had changed"] if changed else []) +
                                        (["settings differ: " + "; ".join(differences)]
-                                        if differences else [])))
+                                        if differences else []) +
+                                       ([session_differs] if session_differs else [])))
     elif sandbox_hash is None:
         diverged = ("after apply the sandbox couldn't be fingerprinted (%s), so it can't be "
                     "told to be what the user has open" % note)
@@ -2644,6 +2828,9 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         diverged = ("after apply the live settings and the sandbox's differ (%s): what changed "
                     "them in the sandbox wasn't all recorded (as `view set perspective`, which "
                     "isn't)" % "; ".join(after_differ))
+    elif session_after_differs:
+        diverged = ("after apply the live poses ticked or branch flips found and the sandbox's "
+                    "differ (%s): the replay wasn't faithful" % session_after_differs)
     try:
         with journal_lock(name):
             rec = load_sandbox(name)
@@ -2658,6 +2845,8 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
                 rec["floor"] = {"undo": int(floor["undo"]), "redo": int(floor["redo"])}
             if box_after is not None:
                 rec["config"] = box_after
+            if box_session_after is not None:
+                rec["session"] = box_session_after
             rec.pop("applying", None)
             if diverged and not rec.get("diverged"):
                 rec["diverged"] = diverged
@@ -2681,6 +2870,10 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         out["settings_differ"] = differences
     if after_differ:
         out["settings_differ_after"] = after_differ
+    if session_differs:
+        out["session_differ"] = session_differs
+    if session_after_differs:
+        out["session_differ_after"] = session_after_differs
     if warnings:
         out["warnings"] = warnings
     if diverged:
@@ -2689,7 +2882,9 @@ def sandbox_apply(name: str, force: bool = False, live: Any = None,
         out["note"] = "; ".join(n for n in (live_note, note) if n)
     elif not match:
         out["note"] = ("the live %s and the sandbox's now differ" % (
-                           "sketch" if sandbox_hash != new_hash else "settings") +
+                           "sketch" if sandbox_hash != new_hash else
+                           "settings" if after_differ else
+                           "poses ticked or branch flips found") +
                        (" (expected: the live sketch had changed and apply was forced)"
                         if forced and changed else "; the replay wasn't faithful") +
                        "; reset the sandbox before working in it again")

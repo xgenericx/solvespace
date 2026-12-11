@@ -402,6 +402,44 @@ TEST_CASE(sweep_gap_as_by_its_links) {
     G()->poseMode = 1;
 }
 
+// Every motion set of each, with the other group the window shows, which is
+// the first, before the window's been shown since the sketch was opened and
+// none's been chosen: offered by the window, and so done, when only the other
+// group has more than the one motion set; as it was refused, the action
+// looking only at the group chosen, which was none.
+TEST_CASE(sweep_gap_every_set_of_the_first_other) {
+    InEnglish();
+    CHECK_LOAD("analysis_demo.slvs");
+    Demo demo;
+    SS.sweepGap.other = {};
+    Group *wall = SK.GetGroup(hGroup{ 3 });
+    std::vector<Group::MotionSet> sets = wall->motionSets;
+    wall->motionSets.resize(2);
+    CHECK_TRUE(G()->MotionSetCount() == 1);
+    std::string answer = SS.bridge.Answer("1 act sweep-gap-every-set on");
+    CHECK_TRUE(Has(answer, "\"ok\": true"));
+    CHECK_TRUE(SS.sweepGap.everySet);
+    CHECK_TRUE(SS.sweepGap.other.v == 3);
+    // As the window shows it, after: the link's there.
+    SS.bridge.Answer("2 click motion [checks]");
+    CHECK_TRUE(Has(SS.bridge.Answer("3 textwindow motion"), "every motion set of each"));
+    SK.GetGroup(hGroup{ 3 })->motionSets = sets;
+}
+
+// Whether the design sweep's running, as state says: from when it's begun till
+// its last run's made.
+TEST_CASE(state_says_a_sweep_runs) {
+    InEnglish();
+    CHECK_LOAD("analysis_demo.slvs");
+    Demo demo;
+    for(const std::string &done : swept) SS.bridge.Answer("1 " + done);
+    CHECK_TRUE(SS.designSweep.running);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 state"), "\"sweeping\": true"));
+    while(SS.StepDesignSweep()) {}
+    CHECK_FALSE(SS.designSweep.running);
+    CHECK_TRUE(Has(SS.bridge.Answer("3 state"), "\"sweeping\": false"));
+}
+
 //-----------------------------------------------------------------------------
 // Clearances
 //-----------------------------------------------------------------------------

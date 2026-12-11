@@ -534,6 +534,70 @@ TEST_CASE(branch_flips_forgotten_with_the_sketch) {
     Fresh();
 }
 
+// The state that session answers, as it's given back.
+static std::string SessionState(const std::string &answer) {
+    size_t at = answer.find("\"state\": \"");
+    if(at == std::string::npos) return "";
+    at += 10;
+    return answer.substr(at, answer.find('"', at) - at);
+}
+
+// What isn't saved, the poses ticked and the branch flips found: given, as
+// session has them, to another SolveSpace with the same sketch, as a sandbox
+// is given the live one's; and what acts on them, copying to the ticked
+// poses and making a flip, done the same there. Given only one headless.
+TEST_CASE(ticks_and_flips_given_by_session) {
+    InEnglish();
+    StubUndoMenus();
+    bool headless = SS.bridge.headless;
+    std::string state, done;
+    {
+        CHECK_LOAD("blend_demo.slvs");
+        Fresh();
+        Windows windows;
+        SS.bridge.Answer("1 act tick-pose g:2 D on");
+        Flippable();
+        std::string answer = SS.bridge.Answer("2 session");
+        CHECK_TRUE(Has(answer, "\"ticked\": {\"g:2\": [\"D\"]}"));
+        CHECK_TRUE(Has(answer, "\"branchFlips\": {\"found\": true, \"everyPose\": false, "
+                               "\"group\": \"g:2\", \"held\": [\"e:40001\"], \"flips\": 1}"));
+        state = SessionState(answer);
+        CHECK_TRUE(!state.empty());
+        // Not given to the user's own.
+        SS.bridge.headless = false;
+        CHECK_TRUE(Has(SS.bridge.Answer("3 session set " + state),
+                       "session set is for a headless SolveSpace"));
+        SS.bridge.headless = headless;
+        CHECK_TRUE(Ok(SS.bridge.Answer("4 act make-branch-flip 1")));
+        CHECK_TRUE(Ok(SS.bridge.Answer("5 act copy-pose-to-ticked g:2 all")));
+        done = Print();
+        Fresh();
+    }
+    CHECK_LOAD("blend_demo.slvs");
+    Fresh();
+    Windows windows;
+    SS.bridge.headless = true;
+    SS.bridge.Answer("6 act go-to-pose g:2 C");
+    std::string none = SS.bridge.Answer("7 session");
+    CHECK_TRUE(Has(none, "\"ticked\": {}"));
+    CHECK_TRUE(Has(none, "\"found\": false"));
+    // What isn't a state is refused, changing nothing.
+    for(const char *bad : { "1.1", "2.0.0.0", "1.0.0.1.2", "1.x" }) {
+        CHECK_TRUE(Has(SS.bridge.Answer(std::string("8 session set ") + bad),
+                       "that isn't a state that session gives"));
+    }
+    CHECK_TRUE(Has(SS.bridge.Answer("9 session set 1.1.9.1.0.0.0"), "there's no g:9 here"));
+    CHECK_EQ_STR(SessionState(SS.bridge.Answer("10 session")), SessionState(none));
+    std::string given = SS.bridge.Answer("11 session set " + state);
+    CHECK_TRUE(Ok(given));
+    CHECK_EQ_STR(SessionState(given), state);
+    CHECK_TRUE(Ok(SS.bridge.Answer("12 act make-branch-flip 1")));
+    CHECK_TRUE(Ok(SS.bridge.Answer("13 act copy-pose-to-ticked g:2 all")));
+    CHECK_EQ_STR(Print(), done);
+    SS.bridge.headless = headless;
+    Fresh();
+}
+
 //-----------------------------------------------------------------------------
 // Drive sets, and the drivers added from the poses
 //-----------------------------------------------------------------------------

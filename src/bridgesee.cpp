@@ -28,6 +28,7 @@ bool VerbState(const Args &, std::string *result, std::string *) {
      .Add("editing", SketchEditing())
      .Add("dialog", Boolean(Platform::dialogsUp > 0))
      .Add("batching", Boolean(SS.bridge.batching))
+     .Add("sweeping", Boolean(SS.designSweep.running))
      .Add("groups", Number(SK.group.n))
      .Add("entities", Number(SK.entity.n))
      .Add("constraints", Number(SK.constraint.n))
@@ -685,6 +686,209 @@ bool VerbConfig(const Args &args, std::string *result, std::string *why) {
     return false;
 }
 
+//-----------------------------------------------------------------------------
+// What's kept only while SolveSpace is open, of the sketch, that what's done
+// next acts on: the poses ticked, and the branch flips found. Not saved, so a
+// sandbox, its copy opened, has none; given the live one's, by `session set`
+// with its state, so that what's replayed acts on the same in both.
+//-----------------------------------------------------------------------------
+
+namespace {
+
+// As numbers, joined by dots: the groups with poses ticked, each with how
+// many and which; whether a flip is made in every pose; whether flips are
+// found, and if so, of which group, what's held, and each flip, its line,
+// witness, side, the points it moves, and those it's within; and what more
+// was found of them.
+std::string SessionState() {
+    std::vector<int64_t> n = { 1 };
+    std::vector<int64_t> ticked;
+    int groups = 0;
+    for(const Group &g : SK.group) {
+        std::vector<int> poses = g.TickedPoses();
+        if(poses.empty()) continue;
+        groups++;
+        ticked.push_back(g.h.v);
+        ticked.push_back((int64_t)poses.size());
+        ticked.insert(ticked.end(), poses.begin(), poses.end());
+    }
+    n.push_back(groups);
+    n.insert(n.end(), ticked.begin(), ticked.end());
+    const auto &bf = SS.branchFlips;
+    n.push_back(bf.everyPose ? 1 : 0);
+    n.push_back(bf.found ? 1 : 0);
+    if(bf.found) {
+        n.push_back(bf.group.v);
+        n.push_back((int64_t)bf.selection.size());
+        for(hEntity he : bf.selection) n.push_back(he.v);
+        n.push_back((int64_t)bf.flips.size());
+        for(const SolveSpaceUI::BranchFlip &f : bf.flips) {
+            n.push_back(f.a.v);
+            n.push_back(f.b.v);
+            n.push_back(f.witness.v);
+            n.push_back(f.side);
+            n.push_back((int64_t)f.points.size());
+            for(hEntity he : f.points) n.push_back(he.v);
+            n.push_back((int64_t)f.within.size());
+            n.insert(n.end(), f.within.begin(), f.within.end());
+        }
+        n.push_back(bf.mirrored);
+        n.push_back(bf.free);
+        n.push_back(bf.failed);
+        n.push_back(bf.stopped ? 1 : 0);
+    }
+    std::string s;
+    for(size_t i = 0; i < n.size(); i++) s += (i ? "." : "") + std::to_string(n[i]);
+    return s;
+}
+
+std::string Session() {
+    Object ticked;
+    for(const Group &g : SK.group) {
+        std::vector<int> poses = g.TickedPoses();
+        if(poses.empty()) continue;
+        std::vector<std::string> names;
+        for(int i : poses) names.push_back(Quote(std::string(1, Group::PoseName(i))));
+        ticked.Add(ssprintf("g:%x", g.h.v).c_str(), Array(names));
+    }
+    const auto &bf = SS.branchFlips;
+    Object flips;
+    flips.Add("found", Boolean(bf.found))
+         .Add("everyPose", Boolean(bf.everyPose));
+    if(bf.found) {
+        std::vector<std::string> held;
+        for(hEntity he : bf.selection) held.push_back(Handle(he));
+        flips.Add("group", Handle(bf.group))
+             .Add("held", Array(held))
+             .Add("flips", Number((double)bf.flips.size()));
+    }
+    return Object()
+        .Add("ticked", ticked.Done())
+        .Add("branchFlips", flips.Done())
+        .Add("state", Quote(SessionState()))
+        .Done();
+}
+
+// The state, as SessionState gives it, made this session's; or why not, and
+// nothing changed.
+bool SetSessionState(const std::string &text, std::string *why) {
+    std::vector<int64_t> n;
+    for(size_t at = 0; at <= text.size();) {
+        size_t end = text.find('.', at);
+        if(end == std::string::npos) end = text.size();
+        std::string one = text.substr(at, end - at);
+        char *stop;
+        long long v = strtoll(one.c_str(), &stop, 10);
+        if(one.empty() || *stop != '\0') {
+            *why = "that isn't a state that session gives";
+            return false;
+        }
+        n.push_back(v);
+        at = end + 1;
+    }
+    size_t i = 0;
+    bool bad = false;
+    auto next = [&]() -> int64_t {
+        if(i >= n.size()) {
+            bad = true;
+            return 0;
+        }
+        return n[i++];
+    };
+    // A count, of no more than are left.
+    auto count = [&]() -> size_t {
+        int64_t c = next();
+        if(c < 0 || (size_t)c > n.size() - i) {
+            bad = true;
+            return 0;
+        }
+        return (size_t)c;
+    };
+    if(next() != 1) bad = true;
+    std::vector<std::pair<hGroup, std::vector<int>>> ticked;
+    for(size_t k = 0, groups = count(); k < groups && !bad; k++) {
+        hGroup hg = { (uint32_t)next() };
+        std::vector<int> poses(count());
+        for(int &p : poses) p = (int)next();
+        Group *g = SK.group.FindByIdNoOops(hg);
+        if(!g) {
+            *why = ssprintf("there's no g:%x here to tick poses of", hg.v);
+            return false;
+        }
+        for(int p : poses) bad = bad || p < 0 || p >= g->PoseCount();
+        ticked.push_back({ hg, poses });
+    }
+    auto flips = SS.branchFlips;
+    flips = {};
+    flips.everyPose = next() != 0;
+    flips.found = next() != 0;
+    if(flips.found && !bad) {
+        flips.group = { (uint32_t)next() };
+        flips.selection.resize(count());
+        for(hEntity &he : flips.selection) he.v = (uint32_t)next();
+        flips.flips.resize(count());
+        for(SolveSpaceUI::BranchFlip &f : flips.flips) {
+            f.a.v = (uint32_t)next();
+            f.b.v = (uint32_t)next();
+            f.witness.v = (uint32_t)next();
+            f.side = (int)next();
+            f.points.resize(count());
+            for(hEntity &he : f.points) he.v = (uint32_t)next();
+            f.within.resize(count());
+            for(int &w : f.within) w = (int)next();
+        }
+        flips.mirrored = (int)next();
+        flips.free = (int)next();
+        flips.failed = (int)next();
+        flips.stopped = next() != 0;
+        if(!bad && !SK.group.FindByIdNoOops(flips.group)) {
+            *why = ssprintf("there's no g:%x here, whose branch flips were found",
+                            flips.group.v);
+            return false;
+        }
+    }
+    if(bad || i != n.size()) {
+        *why = "that isn't a state that session gives";
+        return false;
+    }
+    for(Group &g : SK.group) g.poseTicked.clear();
+    for(const auto &t : ticked) {
+        Group *g = SK.GetGroup(t.first);
+        for(int p : t.second) g->TickPose(p, true);
+    }
+    SS.branchFlips = flips;
+    if(flips.found) SS.KeyBranchFlips();
+    SS.ScheduleShowTW();
+    SS.ScheduleShowMW();
+    SS.GW.Invalidate();
+    return true;
+}
+
+}
+
+bool VerbSession(const Args &args, std::string *result, std::string *why) {
+    if(args.empty()) {
+        *result = Session();
+        return true;
+    }
+    if(args.size() != 2 || args[0] != "set") {
+        *why = "session, or session set <state>, as session gives it";
+        return false;
+    }
+    // Given only a sandbox, of the live one's; the user's own are theirs.
+    if(!SS.bridge.headless) {
+        *why = "session set is for a headless SolveSpace, given another's; the poses ticked "
+               "and the branch flips found here are the user's";
+        return false;
+    }
+    if(SS.bridge.batching && SS.bridge.batchBy != SS.bridge.Asking()) {
+        *why = "another tool's batch is open; till it ends, only that tool changes anything";
+        return false;
+    }
+    if(!SetSessionState(args[1], why)) return false;
+    *result = Session();
+    return true;
+}
 
 const Verb seeList[] = {
     { "ping",            false, false, VerbPing },
@@ -699,6 +903,7 @@ const Verb seeList[] = {
     { "fingerprint",     false, false, VerbFingerprint },
     { "snapshot",        false, false, VerbSnapshot },
     { "config",          false, false, VerbConfig },
+    { "session",         false, false, VerbSession },
 };
 const Verbs seeVerbs = { seeList, sizeof(seeList) / sizeof(seeList[0]) };
 

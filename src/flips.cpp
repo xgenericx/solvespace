@@ -844,6 +844,10 @@ bool SolveSpaceUI::FindBranchFlips(const std::vector<hEntity> &selection, std::s
     return true;
 }
 
+void SolveSpaceUI::KeyBranchFlips() {
+    branchFlips.key = BranchKey(branchFlips.group, branchFlips.selection);
+}
+
 bool SolveSpaceUI::BranchFlipsFoundFor(const std::vector<hEntity> &selection) {
     return branchFlips.found && branchFlips.group == GW.activeGroup &&
            SK.group.FindByIdNoOops(branchFlips.group) &&

@@ -264,14 +264,23 @@ bool VerbClick(const Args &args, std::string *result, std::string *why) {
     uint32_t data = m.data;
     // What changes the user's settings left to them, as config set leaves it.
     if(ChangesUsersSettings(LinkId(link, data, f)) && SettingsLeftToUser(why)) return false;
+    // A style's units changed, by what it's drawn at, at the view's zoom:
+    // the zoom said, for a sandbox's journal to do it at, whatever the zoom
+    // where it's done again.
+    const std::string units = "change-style-yes-no.";
+    bool zoomed = clicked.id.compare(0, units.size(), units) == 0 &&
+                  clicked.id.size() > units.size() &&
+                  strchr("wWgG", clicked.id[units.size()]) != NULL;
+    double scale = SS.GW.scale;
     f(link, data);
     ShowAgain(w);
+    Object said;
+    said.Add("text", Quote(clicked.text)).Add("n", Number(clicked.n))
+        .Add("id", Quote(clicked.id))
+        .Add("row", Number(clicked.row)).Add("col", Number(clicked.col));
+    if(zoomed) said.Add("scale", ssprintf("%.17g", scale));
     *result = Object()
-        .Add("clicked", Object()
-            .Add("text", Quote(clicked.text)).Add("n", Number(clicked.n))
-            .Add("id", Quote(clicked.id))
-            .Add("row", Number(clicked.row)).Add("col", Number(clicked.col))
-            .Done())
+        .Add("clicked", said.Done())
         .Add("textwindow", Window(name))
         .Done();
     return true;
