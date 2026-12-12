@@ -195,6 +195,37 @@ std::vector<std::string> SolveSpaceUI::PoseWalkWarnings(hGroup hg) {
             }
             said.push_back(move + "past the limits of " + names);
         }
+        // And over a speed or acceleration limit, in it or in the blend at
+        // either end of it, as the motion window has it in red.
+        const auto &tm = poseTiming;
+        if(tm.group == hg && k < (int)tm.moves.size()) {
+            std::string speeds, accels;
+            for(const PoseRateOver &o : PoseMoveRatesOver(hg, tm.moves[k], tm.dims, tm.points)) {
+                std::string name;
+                if(o.dim.v) {
+                    name = Constraint::NameOf(o.dim);
+                } else {
+                    size_t i = std::find(tm.points.begin(), tm.points.end(), o.point) -
+                               tm.points.begin();
+                    std::vector<hConstraint> placedBy;
+                    if(i < tm.pointDims.size()) placedBy = tm.pointDims[i];
+                    name = PosePointName(o.point, placedBy);
+                }
+                std::string &list = o.accel ? accels : speeds;
+                list += (list.empty() ? "" : ", ") + name;
+            }
+            if(!speeds.empty()) said.push_back(move + "over the speed limits of " + speeds);
+            if(!accels.empty()) said.push_back(move + "over the acceleration limits of " + accels);
+        }
+        // Nor counted in those, a blend at the pose it goes to that isn't
+        // solved.
+        int unsolved = (tm.group == hg) ? PoseBlendUnsolved(to) : 0;
+        if(unsolved) {
+            said.push_back(move + "blending at " + g->PoseTitle(to) +
+                           (unsolved == 1 ? ": can't be solved through"
+                                          : ": not solved through yet") +
+                           ", so how fast anything goes in it isn't counted");
+        }
         if(PoseNearSingularIn(k)) {
             said.push_back(move + ssprintf("near singular, %.2g of usual",
                                            walk.leastCondition[k]));
@@ -572,11 +603,16 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         // The trajectory and its plots, if the moves make one; which they
         // don't, without arriving as the poses define, as the warnings say.
         step(i, 3 + n, steps, "the trajectory");
-        std::string why;
+        // Nor where the sketch can't be solved, which is said why.
+        std::string why, whyNot;
         set.trajectory = PoseMovesArriveAsDefined(hg, &why) &&
                          ExportPoseTrajectory(hg, dir.Join("trajectory.csv"),
-                                              dir.Join("trajectory.svg"));
-        if(!set.trajectory) set.warnings.push_back("no trajectory: the moves don't make one");
+                                              dir.Join("trajectory.svg"), &whyNot);
+        if(!set.trajectory) {
+            set.warnings.push_back("no trajectory: " +
+                                   (whyNot.empty() ? std::string("the moves don't make one")
+                                                   : whyNot));
+        }
 
         // And a video of the moves, played in time, as viewed, and as the
         // paths are previewed; each frame captioned with when it is, and in

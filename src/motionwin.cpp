@@ -370,6 +370,7 @@ void MotionWindow::ShowMotion() {
         double f = hasNext ? g->poseBlend[to] : 0, overlap = hasNext ? tm.blend[to] : 0;
         std::string how, overlapText, miss, past;
         bool overLimit = false;
+        int unsolved = 0;
         if(hasNext) {
             how = (f > 0) ? ssprintf("%.3g", f) : std::string("stop");
             if(f > 0 && tm.joints.empty()) {
@@ -420,6 +421,10 @@ void MotionWindow::ShowMotion() {
                             PointName(tm.points[i]));
                 }
                 if(!past.empty()) overLimit = true;
+                // Or not solved through, so that how fast anything goes in it
+                // isn't known, nor counted.
+                unsolved = SS.PoseBlendUnsolved(to);
+                if(unsolved == 1) overLimit = true;
             }
         }
         std::string blend = how + overlapText;
@@ -514,7 +519,13 @@ void MotionWindow::ShowMotion() {
 
         // And likewise, in red, what the blend at the pose it goes to can't do:
         // with nothing to blend in, or going furthest past its limit in it.
-        if(overLimit) {
+        if(overLimit && unsolved == 1) {
+            Printf(false, "%Bp     %Fxblending at %s: can't be solved through, so how fast "
+                          "anything goes in it isn't counted%E",
+                   here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str());
+            AddTip(0, MAX_COLS, "solving through the blend failed, so the peaks of the moves "
+                                "either side of it, and in any, leave it out");
+        } else if(overLimit) {
             std::string what = past.empty() ? miss : past;
             Printf(false, "%Bp     %Fxblending at %s: %s%E",
                    here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str(), what.c_str());
@@ -523,6 +534,11 @@ void MotionWindow::ShowMotion() {
                    "the most past its limit of anything in the blend, as found by solving "
                    "through it: overlap the moves for longer, blending more gently, or slow "
                    "them down");
+        } else if(unsolved == 2) {
+            Printf(false, "%Bp     %Fg(blending at %s: not solved through yet, so how fast "
+                          "anything goes in it isn't counted)%E",
+                   here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str());
+            AddTip(0, MAX_COLS, "put off while dragging, and solved once the drag's done");
         }
     }
     if(tm.dims.empty()) {
@@ -533,6 +549,13 @@ void MotionWindow::ShowMotion() {
     // The dimensions that drive any move: their limits, and how fast each
     // goes, and speeds up or slows down, in the move and in any.
     const auto &move = tm.moves[chosen];
+    // Of the blends at either end of it, any that isn't solved, which its
+    // peaks leave out, as said with the moves.
+    std::string uncounted;
+    for(int at : { chosen, chosen + 1 }) {
+        if(!SS.PoseBlendUnsolved(at)) continue;
+        uncounted += (uncounted.empty() ? "" : " or ") + g->PoseTitle(at);
+    }
     std::string moveName = "in " + SK.GetGroup(hg)->PoseMoveName(chosen);
     Printf(true, "%Ft dimensions%E  %Fg(that drive any move, or are watched: their limits, "
                  "and how fast each goes, and speeds up)%E");
@@ -550,15 +573,11 @@ void MotionWindow::ShowMotion() {
         bool settable = SS.PosePeakCanBeSet(hg, to, c->h);
         // In the move, and in the blends at either end of it, which it goes on
         // through.
-        double pv = move.peakSpeed[i], pa = move.peakAccel[i],
-               av = tm.peakSpeed[i], aa = tm.peakAccel[i];
-        if(i < move.blendPeakSpeed.size()) {
-            pv = max(pv, move.blendPeakSpeed[i]);
-            pa = max(pa, move.blendPeakAccel[i]);
-        }
+        double pv, pa, av = tm.peakSpeed[i], aa = tm.peakAccel[i];
+        SolveSpaceUI::PoseMovePeaks(move, i, /*point=*/false, &pv, &pa);
         // Over its limit, which only a move with its time typed can be, or a
         // blend.
-        auto over = [&](double v, double limit) { return limit > 0 && v > limit * (1 + 1e-6); };
+        auto over = &SolveSpaceUI::PosePeakOver;
         // In the move: a link, if it can be set; nothing, if it's held there.
         auto peakColor = [&](double v, double limit) {
             if(over(v, limit)) return 'x';
@@ -616,6 +635,9 @@ void MotionWindow::ShowMotion() {
             peakTip += "; the most in it, or in the blend at either end of it, which it goes on "
                        "through";
             if(settable) peakTip += ", though a click sets the move's own";
+            if(!uncounted.empty()) {
+                peakTip += "; but not the blend at " + uncounted + ", which isn't solved";
+            }
         }
         int col = 3;
         AddTip(col, col + NAME_COLS, "click to select it in the sketch");
@@ -644,13 +666,9 @@ void MotionWindow::ShowMotion() {
         const Group::PointMotion *pm = g->PointMotionOf(e->h);
         double maxSpeed = pm ? pm->maxSpeed : 0, maxAccel = pm ? pm->maxAccel : 0;
         bool settable = SS.PosePointPeakCanBeSet(hg, chosen + 1, e->h);
-        double pv = move.pointPeakSpeed[i], pa = move.pointPeakAccel[i],
-               av = tm.pointPeakSpeed[i], aa = tm.pointPeakAccel[i];
-        if(i < move.blendPointPeakSpeed.size()) {
-            pv = max(pv, move.blendPointPeakSpeed[i]);
-            pa = max(pa, move.blendPointPeakAccel[i]);
-        }
-        auto over = [&](double v, double limit) { return limit > 0 && v > limit * (1 + 1e-6); };
+        double pv, pa, av = tm.pointPeakSpeed[i], aa = tm.pointPeakAccel[i];
+        SolveSpaceUI::PoseMovePeaks(move, i, /*point=*/true, &pv, &pa);
+        auto over = &SolveSpaceUI::PosePeakOver;
         auto peakColor = [&](double v, double limit) {
             if(over(v, limit)) return 'x';
             return settable ? 'l' : 'd';
@@ -704,6 +722,9 @@ void MotionWindow::ShowMotion() {
             peakTip += "; the most in it, or in the blend at either end of it, which it goes on "
                        "through";
             if(settable) peakTip += ", though a click sets the move's own";
+            if(!uncounted.empty()) {
+                peakTip += "; but not the blend at " + uncounted + ", which isn't solved";
+            }
         }
         int col = 3;
         AddTip(col, col + NAME_COLS, "the point of " + e->DescriptionString() +
