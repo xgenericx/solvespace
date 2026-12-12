@@ -583,6 +583,100 @@ TEST_CASE(prod_lock_and_defines_make_it_hard) {
     CHECK_TRUE(Get(arm.tipX)->SoftAtPose(2));
 }
 
+// What a dimension measures at a pose, the group moved there and back.
+static double MeasuredAt(hConstraint hc, int pose) {
+    hGroup hg = SS.GW.activeGroup;
+    double s = G()->poseS;
+    SS.MovePoseTo(hg, pose);
+    double v = Get(hc)->MeasuredValue();
+    SS.MovePoseTo(hg, s);
+    return v;
+}
+
+// One that only measures, added after the poses were taught, and so learned
+// at each, as the arm's reach from the shoulder to the tip: locked against
+// drags, a prod keeps it at every pose too, as a drag keeps it. At B, that
+// holds how the elbow's bent, which leaves the shoulder alone to slide the
+// post along the moves; so nothing's changed, and what held it is said, as a
+// pin is. Unlocked, the elbow pushes it clear.
+TEST_CASE(prod_keeps_a_locked_dimension_added_after_teaching) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm(0.85, 0.4, 0.2);
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    hConstraint reach = AddConstraint(Constraint::Type::PT_PT_DISTANCE, arm.shoulder, arm.tip,
+                                      {}, {}, 0);
+    Get(reach)->reference = true;
+    Get(reach)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(Get(reach)->HasAllPoses());
+    CHECK_TRUE(Get(arm.shoulderAngle)->SoftAtPose(1) && Get(arm.elbowAngle)->SoftAtPose(1));
+    CHECK_TRUE(SS.LockAgainstShaping({ reach }, true));
+    double atB = MeasuredAt(reach, 1);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+    CHECK_EQ_EPS(MeasuredAt(reach, 1), atB);
+    std::string held = "B (locked dimension: " + Get(reach)->DescriptionString() + ")";
+    CHECK_TRUE(SS.prodBlocked.said.find(held) != std::string::npos);
+
+    CHECK_TRUE(SS.LockAgainstShaping({ reach }, false));
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    CHECK_TRUE(fabs(MeasuredAt(reach, 1) - atB) > 1e-3);
+}
+
+// A plain angle, which can't be posed, and has no value at each pose: the way
+// the upper link points, locked against drags, is kept by a prod at every
+// pose, as a drag keeps it, and the elbow alone pushes the post clear. And
+// with the way the lower link points locked too, nothing's left at B to push
+// it, so nothing's changed, and both are said. Unlocked, it's turned. It was
+// turned, locked, and nothing said.
+TEST_CASE(prod_keeps_a_locked_plain_angle) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Prodded p = ProddedArm(0.85, 0.4, 0.2);
+    hGroup hg = SS.GW.activeGroup;
+    const Arm &arm = p.arm;
+    std::vector<hConstraint> pointing;
+    for(hEntity end : { arm.elbow, arm.tip }) {
+        hConstraint hc = AddConstraint(Constraint::Type::ANGLE, {}, {}, arm.baseLine,
+                                       end.request().entity(0), 0);
+        Get(hc)->reference = true;
+        Get(hc)->ModifyToSatisfy();
+        pointing.push_back(hc);
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hConstraint upper = pointing[0], lower = pointing[1];
+    CHECK_FALSE(Get(upper)->CanBePosed() || Get(upper)->HasAllPoses());
+    CHECK_TRUE(SS.LockAgainstShaping({ upper }, true));
+    double atB = MeasuredAt(upper, 1);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(Least(MarginsAlong(p.prod)) >= 0);
+    CHECK_TRUE(fabs(MeasuredAt(upper, 1) - atB) < 1e-3);
+    CHECK_TRUE(fabs(Get(arm.shoulderAngle)->poseValue[1] - shoulder[1]) < 1e-3);
+    CHECK_TRUE(fabs(Get(arm.elbowAngle)->poseValue[1] - elbow[1]) > 0.1);
+    SS.UndoUndo();
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+
+    CHECK_TRUE(SS.LockAgainstShaping({ lower }, true));
+    CHECK_FALSE(SS.PushProdsClear(hg));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+    std::string held = "B (locked dimensions: " + Get(upper)->DescriptionString() + ", " +
+                       Get(lower)->DescriptionString() + ")";
+    CHECK_TRUE(SS.prodBlocked.said.find(held) != std::string::npos);
+
+    CHECK_TRUE(SS.LockAgainstShaping({ upper, lower }, false));
+    CHECK_TRUE(SS.PushProdsClear(hg));
+    CHECK_TRUE(fabs(MeasuredAt(upper, 1) - atB) > 1e-3);
+}
+
 // Another rule, broken somewhere along the moves before the prod's dragged,
 // is no worse after: broken by no more than it was at its worst, wherever it's
 // broken along the moves now.
