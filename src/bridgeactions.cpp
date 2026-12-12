@@ -168,7 +168,7 @@ static bool Opens(TextWindow::Edit meaning, hGroup hg, hConstraint hc, hRequest 
         case Edit::CONSTRAINT_VALUE:
             if(!c->HasLabel() || c->type == Constraint::Type::COMMENT) {
                 *why = ssprintf("c:%x has no value to edit", hc.v);
-            } else if(c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c)) {
+            } else if(!c->CanBeTyped()) {
                 *why = ssprintf("c:%x is a reference: it's measured, not set", hc.v);
             }
             break;

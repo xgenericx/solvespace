@@ -589,7 +589,7 @@ static bool SetPoseMode(const Args &args, std::string *result, std::string *why)
         return Usage("set-pose-mode", why);
     }
     if(!NotReferences(g, why)) return false;
-    SS.SetPoseMode(g->h, on);
+    if(!Act::SetPoseMode(g->h, on)) return false;
     return Done(g, result);
 }
 

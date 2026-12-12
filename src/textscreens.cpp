@@ -53,11 +53,11 @@ void TextWindow::ScreenSelectGroup(int link, uint32_t v) {
 }
 void TextWindow::ScreenToggleGroupShown(int link, uint32_t v) {
     hGroup hg = { v };
-    // Saved with the sketch, so remembered to undo, as showing them all is,
-    // and as a tool's set-group-option visible is.
-    SS.UndoRemember();
+    // Saved with the sketch, so remembered to undo, as showing them all is;
+    // and what's selected let go of, as a tool's set-group-option visible
+    // does, being the same.
     Group *g = SK.GetGroup(hg);
-    g->visible = !(g->visible);
+    if(!Act::SetGroupOption(hg, Act::GroupOption::VISIBLE, !g->visible)) return;
     // If a group was just shown, then it might not have been generated
     // previously, so regenerate.
     SS.GenerateAll();
@@ -222,16 +222,37 @@ void TextWindow::ShowListOfGroups() {
 // active group, once it has a pose, so that playing a move is always to hand.
 //-----------------------------------------------------------------------------
 
+// Not the references, which have no poses.
+bool Act::SetPoseMode(hGroup hg, bool on) {
+    if(!SK.group.FindByIdNoOops(hg)) return false;
+    if(hg == Group::HGROUP_REFERENCES) {
+        Error(_("The references have no poses, to be in pose mode."));
+        return false;
+    }
+    SS.SetPoseMode(hg, on);
+    return true;
+}
 void TextWindow::ScreenPoseMode(int link, uint32_t v) {
     Group *g = SK.GetGroup(hGroup{ v });
-    SS.SetPoseMode(g->h, !g->poseMode);
+    Act::SetPoseMode(g->h, !g->poseMode);
 }
 void TextWindow::ScreenPoseTeach(int link, uint32_t v) {
     SS.TeachPose(PoseLinkGroup(v), PoseLinkIndex(v));
 }
+// Refused before it moved, which it says, nothing's changed, so there's no
+// step to undo; but stopped on the way, where it is is one.
 bool Act::GoToPose(hGroup hg, int pose) {
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
+    double s = g->poseS;
+    int editing = g->poseEditing, blendAt = g->poseBlendAt;
     SS.UndoRemember();
-    return SS.MovePoseTo(hg, pose);
+    if(SS.MovePoseTo(hg, pose)) return true;
+    g = SK.GetGroup(hg);
+    if(g->poseS == s && g->poseEditing == editing && g->poseBlendAt == blendAt) {
+        SS.UndoUnremember();
+    }
+    return false;
 }
 void TextWindow::ScreenPoseGo(int link, uint32_t v) {
     Act::GoToPose(PoseLinkGroup(v), PoseLinkIndex(v));
@@ -458,11 +479,12 @@ void TextWindow::ShowPoseInfo() {
     Printf(true, "(or %Fl%Ll%fback to home screen%E)", &ScreenHome);
 }
 
+// Each as a tool's is, saying why not.
 void TextWindow::ScreenPoseStep(int link, uint32_t v) {
-    SS.StepPose(hGroup{ v }, (link == '>') ? 1 : -1);
+    Act::StepPose(hGroup{ v }, (link == '>') ? 1 : -1);
 }
 void TextWindow::ScreenPosePlay(int link, uint32_t v) {
-    SS.TogglePosePlay(hGroup{ v });
+    Act::PlayPoses(hGroup{ v }, !SS.posePlay.playing);
 }
 bool Act::SetPlayLoop(bool loop) {
     SS.posePlay.loop = loop;
@@ -1277,7 +1299,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
 void TextWindow::ScreenEditConstraintValue(int link, uint32_t v) {
     hConstraint hc = { v };
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
-    if(!c || (c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c))) return;
+    if(!c || !c->CanBeTyped()) return;
 
     // The value starts after the three columns of indentation.
     SS.TW.ShowEditControl(3, c->EditValueString());
@@ -1730,7 +1752,14 @@ bool Act::SetGroupOption(hGroup hg, GroupOption option, bool on) {
                          : (skew ? Group::Subtype::ONE_SKEWED : Group::Subtype::ONE_SIDED);
     }
 
-    SS.MarkGroupDirty(g->h);
+    // Shown or hidden, it's only drawn again, not solved again with all
+    // after it, which for a long sketch takes a while.
+    if(option == GroupOption::VISIBLE) {
+        SS.GW.persistentDirty = true;
+        SS.GW.previewDirty = true;
+    } else {
+        SS.MarkGroupDirty(g->h);
+    }
     SS.GW.ClearSuper();
     return true;
 }
@@ -2410,15 +2439,18 @@ void TextWindow::ShowGroupSolveInfo() {
 // how many steps to take in between current and finish, re-solving each
 // time.
 //-----------------------------------------------------------------------------
+// Its finish as it's typed, into the dimension's own box: in the units
+// shown, and as a radius, if shown so.
+static std::string StepDimFinishText(const Constraint *c) {
+    Constraint at = *c;
+    at.valA = SS.TW.stepDim.finish;
+    return at.EditValueString();
+}
 void TextWindow::ScreenStepDimFinish(int link, uint32_t v) {
+    Constraint *c = SK.constraint.FindByIdNoOops(SS.TW.shown.constraint);
+    if(!c) return;
     SS.TW.edit.meaning = Edit::STEP_DIM_FINISH;
-    std::string edit_value;
-    if(SS.TW.stepDim.isDistance) {
-        edit_value = SS.MmToString(SS.TW.stepDim.finish, true);
-    } else {
-        edit_value = ssprintf("%.3f", SS.TW.stepDim.finish);
-    }
-    SS.TW.ShowEditControl(12, edit_value);
+    SS.TW.ShowEditControl(12, StepDimFinishText(c));
 }
 void TextWindow::ScreenStepDimSteps(int link, uint32_t v) {
     SS.TW.edit.meaning = Edit::STEP_DIM_STEPS;
@@ -2431,8 +2463,7 @@ void TextWindow::ScreenStepDimSteps(int link, uint32_t v) {
 bool Act::StepDimension(hConstraint hc, double finish, int steps) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c) return false;
-    if(!c->HasLabel() || c->type == Constraint::Type::COMMENT ||
-       (c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c))) {
+    if(c->type == Constraint::Type::COMMENT || !c->CanBeTyped()) {
         Error(_("Constraint must have a label, and must not be "
                 "a reference dimension."));
         return false;
@@ -2502,15 +2533,10 @@ void TextWindow::ShowStepDimension() {
 
     Printf(true, "%FtSTEP DIMENSION%E %s", c->DescriptionString().c_str());
 
-    if(stepDim.isDistance) {
-        Printf(true,  "%Ba   %Ftstart%E    %s", SS.MmToString(c->valA).c_str());
-        Printf(false, "%Bd   %Ftfinish%E   %s %Fl%Ll%f[change]%E",
-            SS.MmToString(stepDim.finish).c_str(), &ScreenStepDimFinish);
-    } else {
-        Printf(true,  "%Ba   %Ftstart%E    %@", c->valA);
-        Printf(false, "%Bd   %Ftfinish%E   %@ %Fl%Ll%f[change]%E",
-            stepDim.finish, &ScreenStepDimFinish);
-    }
+    // As typed into its box, both.
+    Printf(true,  "%Ba   %Ftstart%E    %s", c->EditValueString().c_str());
+    Printf(false, "%Bd   %Ftfinish%E   %s %Fl%Ll%f[change]%E",
+        StepDimFinishText(c).c_str(), &ScreenStepDimFinish);
     Printf(false, "%Ba   %Ftsteps%E    %d %Fl%Ll%f%D[change]%E",
         stepDim.steps, &ScreenStepDimSteps);
 
@@ -2620,12 +2646,11 @@ void TextWindow::EditControlDone(std::string s) {
             break;
 
         case Edit::STEP_DIM_FINISH:
+            // As typed into the dimension's box.
             if(Expr *e = Expr::From(s, /*popUpError=*/true)) {
-                if(stepDim.isDistance) {
-                    stepDim.finish = SS.ExprToMm(e);
-                } else {
-                    stepDim.finish = e->Eval();
-                }
+                Constraint *c = SK.constraint.FindByIdNoOops(shown.constraint);
+                double finish;
+                if(c && c->ValueTyped(e, &finish)) stepDim.finish = finish;
             }
             break;
 

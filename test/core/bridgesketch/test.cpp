@@ -381,6 +381,107 @@ TEST_CASE(a_dimension_stepped_as_clicked) {
                    "must not be a reference dimension"));
 }
 
+// A length typed less than nothing, or so much less, refused, as its spinner
+// won't step it there, rather than taken as its opposite; and its spinner,
+// at the least it steps to, saying why, as typing does. Nor is one that's
+// measured set, which its box isn't opened for.
+TEST_CASE(a_length_not_typed_or_stepped_past_zero) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    int undoWas = SS.undo.cnt;
+    CHECK_TRUE(Has(SS.bridge.Answer("1 set c:1 -=15"), "can't be zero or negative"));
+    CHECK_EQ_EPS(Apart(), 10);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 set c:1 -3"), "can't be zero or negative"));
+    CHECK_EQ_EPS(Apart(), 10);
+    CHECK_TRUE(Has(SS.bridge.Answer("3 set c:1 -=10"), "can't be zero or negative"));
+    CHECK_EQ_EPS(Apart(), 10);
+    CHECK_TRUE(SS.undo.cnt == undoWas);
+    CHECK_TRUE(Ok(SS.bridge.Answer("4 set c:1 -=4")));
+    CHECK_EQ_EPS(Apart(), 6);
+
+    double least = SS.nudgeLength / 2;
+    CHECK_TRUE(Ok(SS.bridge.Answer(ssprintf("5 set c:1 %.6g", least))));
+    SS.bridge.Answer("6 click property g002-sketch-in-plane");
+    CHECK_TRUE(Has(Click("nudge-constraint.-:1"), "can't be zero or negative"));
+    CHECK_EQ_EPS(Apart(), least);
+    // And as a tool steps it, stopped short, as it was.
+    CHECK_TRUE(Has(SS.bridge.Answer("7 act nudge c:1 - 1"), "can't be stepped down"));
+
+    SS.bridge.Answer("8 act set-reference c:1 on");
+    CHECK_TRUE(Has(SS.bridge.Answer("9 set c:1 12"), "c:1 is a reference: it's measured, not set"));
+    CHECK_EQ_EPS(Apart(), least);
+}
+
+// A diameter shown as a radius stepped as it's typed, as a radius: its start
+// and finish on Step Dimension's page so, and the finish taken so, there and
+// as a tool asks; and not to less than nothing.
+TEST_CASE(a_diameter_shown_as_a_radius_stepped_as_typed) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.bridge.Answer("1 command circle");
+    SS.bridge.Answer("2 mouse click 0 -20 0");
+    SS.bridge.Answer("3 mouse click 5 -20 0");
+    SS.bridge.Answer("4 key esc");
+    for(Request &r : SK.request) {
+        if(r.type == Request::Type::CIRCLE) {
+            SS.bridge.Answer(ssprintf("5 select e:%x", r.h.entity(0).v));
+        }
+    }
+    SS.bridge.Answer("6 command distance-diameter");
+    hConstraint dia = {};
+    for(Constraint &c : SK.constraint) {
+        if(c.type == Constraint::Type::DIAMETER) dia = c.h;
+    }
+    CHECK_TRUE(dia.v != 0);
+    CHECK_TRUE(Ok(SS.bridge.Answer(ssprintf("7 act set-show-as-radius c:%x on", dia.v))));
+    CHECK_EQ_EPS(SK.GetConstraint(dia)->valA, 10);
+
+    SS.bridge.Answer(ssprintf("8 select c:%x", dia.v));
+    SS.bridge.Answer("9 command step-dimension");
+    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::STEP_DIMENSION);
+    CHECK_TRUE(Has(SS.bridge.Answer("10 textwindow"), "start    5"));
+    SS.bridge.Answer("11 edit step-dim-finish 8");
+    CHECK_EQ_EPS(SS.TW.stepDim.finish, 16);
+    CHECK_TRUE(Has(SS.bridge.Answer("12 textwindow"), "finish   8"));
+    CHECK_TRUE(Has(SS.bridge.Answer("13 edit step-dim-finish -8"), "can't be zero or negative"));
+    CHECK_EQ_EPS(SS.TW.stepDim.finish, 16);
+    SS.bridge.Answer("14 edit step-dim-steps 2");
+    CHECK_TRUE(Ok(Click("step-dim-go:0")));
+    for(int i = 0; i < 3; i++) SS.TW.stepDim.timer->onTimeout();
+    CHECK_EQ_EPS(SK.GetConstraint(dia)->valA, 16);
+
+    CHECK_TRUE(Has(SS.bridge.Answer(ssprintf("15 act step-dimension c:%x 4 2", dia.v)),
+                   "\"toValA\": 8"));
+    for(int i = 0; i < 3; i++) SS.TW.stepDim.timer->onTimeout();
+    CHECK_EQ_EPS(SK.GetConstraint(dia)->valA, 8);
+}
+
+// What's being drawn, taken away by Esc, isn't then there to redo; what could
+// be redone before it was begun can be again.
+TEST_CASE(what_esc_takes_away_not_redone) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    StubUndoMenus();
+    Windows windows;
+    SS.bridge.Answer("1 set c:1 20");
+    SS.bridge.Answer("2 undo");
+    CHECK_EQ_EPS(Apart(), 10);
+    int requests = SK.request.n;
+    SS.bridge.Answer("3 command circle");
+    SS.bridge.Answer("4 mouse click 0 -20 0");
+    CHECK_TRUE(SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_NEW_RADIUS);
+    CHECK_TRUE(SK.request.n == requests + 1);
+    SS.bridge.Answer("5 key esc");
+    CHECK_TRUE(SK.request.n == requests);
+    SS.bridge.Answer("6 redo");
+    CHECK_TRUE(SK.request.n == requests);
+    CHECK_EQ_EPS(Apart(), 20);
+}
+
 TEST_CASE(pasted_transformed_as_clicked) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();

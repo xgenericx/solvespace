@@ -692,7 +692,6 @@ public:
     static void ScreenAllowRedundant(int link, uint32_t v);
 
     struct {
-        bool    isDistance;
         double  finish;
         int     steps;
 

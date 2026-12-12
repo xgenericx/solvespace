@@ -1402,14 +1402,31 @@ bool Act::StepPose(hGroup hg, int direction) {
 }
 
 // Playing the moves, as above, or not; whatever was playing stopped first.
+// Saying why not, if they can't be.
 bool Act::PlayPoses(hGroup hg, bool play) {
-    if(!SK.group.FindByIdNoOops(hg)) return false;
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return false;
     if(SS.posePlay.playing) {
         if(play && SS.posePlay.group == hg) return true;
         SS.StopPosePlay();
     }
     if(!play) return true;
+    // Out of pose mode, which playing says.
+    if(g->poseMode && !g->PoseModeActive()) {
+        Error(_("Teach the active group two poses or more, and turn on pose mode, to move "
+                "between them."));
+        return false;
+    }
+    if(g->poseMode && hg != SS.GW.activeGroup) {
+        Error(_("%s isn't the active group, whose moves are played; activate it first."),
+              g->DescriptionString().c_str());
+        return false;
+    }
     SS.TogglePosePlay(hg);
+    if(!SS.posePlay.playing && SK.GetGroup(hg)->PoseModeActive()) {
+        Error(_("The moves aren't walked and timed yet, to be played as they're timed; play "
+                "them once they are."));
+    }
     return SS.posePlay.playing;
 }
 

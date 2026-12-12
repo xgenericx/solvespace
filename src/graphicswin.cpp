@@ -1220,14 +1220,15 @@ void GraphicsWindow::MenuEdit(Command id) {
                     }
                 }
             }
-            // some pending operations need an Undo to properly clean up on ESC
+            // some pending operations need an Undo to properly clean up on ESC;
+            // cancelled, so what's taken away isn't then there to redo
             if ( (SS.GW.pending.operation == Pending::DRAGGING_NEW_POINT)
               || (SS.GW.pending.operation == Pending::DRAGGING_NEW_LINE_POINT)
               || (SS.GW.pending.operation == Pending::DRAGGING_NEW_ARC_POINT)
               || (SS.GW.pending.operation == Pending::DRAGGING_NEW_RADIUS) )
             {
               SS.GW.ClearSuper();
-              SS.UndoUndo();
+              SS.UndoCancel();
             }
             SS.GW.ClearSuper();
             SS.TW.HideEditControl();

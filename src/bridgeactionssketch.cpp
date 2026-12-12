@@ -344,7 +344,13 @@ bool Nudge(const Args &args, std::string *result, std::string *why) {
     }
     hConstraint hc = c->h;
     int direction = (args[1] == "+") ? 1 : -1, done = 0;
-    while(done < times && Act::Nudge(hc, direction)) {
+    // Stopped short of zero, for what can't be, not refused there, which its
+    // spinner says.
+    auto further = [&]() {
+        Constraint *at = SK.constraint.FindByIdNoOops(hc);
+        return at && (SS.AppliesAtTickedPoses(at) || !at->NudgedText(direction).empty());
+    };
+    while(done < times && further() && Act::Nudge(hc, direction)) {
         done++;
         if(SS.jogStalled) break;
     }
@@ -372,23 +378,6 @@ bool SelectRigidBody(const Args &args, std::string *result, std::string *why) {
     return VerbSelection({}, result, why);
 }
 
-// Whether its finish is a distance, typed in the units shown, as Step
-// Dimension has it; or as its value, as an angle, in degrees, or a ratio.
-bool StepsAsDistance(const Constraint *c) {
-    switch(c->type) {
-        case Constraint::Type::ANGLE:
-        case Constraint::Type::LENGTH_RATIO:
-        case Constraint::Type::ARC_ARC_LEN_RATIO:
-        case Constraint::Type::ARC_LINE_LEN_RATIO:
-        case Constraint::Type::LENGTH_DIFFERENCE:
-        case Constraint::Type::ARC_ARC_DIFFERENCE:
-        case Constraint::Type::ARC_LINE_DIFFERENCE:
-            return false;
-        default:
-            return true;
-    }
-}
-
 bool StepDimension(const Args &args, std::string *result, std::string *why) {
     if(args.size() != 3) return Usage("step-dimension", why);
     Constraint *c = ConstraintArg(args[0], why);
@@ -401,7 +390,9 @@ bool StepDimension(const Args &args, std::string *result, std::string *why) {
     if(!CountArg(args[2], 300, &steps, why)) return false;
     Expr *e = Expr::From(args[1], /*popUpError=*/true);
     if(!e) return false;
-    double finish = StepsAsDistance(c) ? SS.ExprToMm(e) : e->Eval();
+    // As typed into the dimension's box.
+    double finish;
+    if(!c->ValueTyped(e, &finish)) return false;
     if(!std::isfinite(finish)) {
         *why = "'" + args[1] + "' isn't a number";
         return false;

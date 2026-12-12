@@ -32,9 +32,10 @@ bool SetGroupCombine(hGroup hg, Group::CombineAs how);
 // as the toolbar has them, always or never, as Group::SHOW_AS_TOOLBAR...
 bool SetGroupShow(hGroup hg, int what, int how);
 // How many steps the moves between its poses are walked in; and the group
-// moved to a pose, as its [go] does.
+// moved to a pose, as its [go] does; and in pose mode, or not.
 bool SetPoseSteps(hGroup hg, int steps);
 bool GoToPose(hGroup hg, int pose);
+bool SetPoseMode(hGroup hg, bool on);
 // A dimension made a reference, or not: solved again only in its own group,
 // as the home screen's list does, or in those after it too.
 bool SetReference(hConstraint hc, bool on, bool onlyThisGroup = false);

@@ -1910,6 +1910,15 @@ bool Constraint::CanNudge() const {
     return true;
 }
 
+// Whether what's typed for it is taken, however it's typed: a comment's text;
+// or a value, that it holds, not measures; or measures at a pose, where what
+// drives the pose is changed for it; or at poses ticked.
+bool Constraint::CanBeTyped() const {
+    if(!HasLabel()) return false;
+    if(type == Type::COMMENT) return true;
+    return !ActsAsReference() || JogsDrivers() || SS.AppliesAtTickedPoses(this);
+}
+
 // Its value as it's typed: in the units shown, and as a radius, if shown so;
 // and how far one step of its spinners takes that.
 double Constraint::TypedValueNow(double *step) const {
@@ -1962,13 +1971,64 @@ std::string Constraint::TypedTextFor(double value) const {
     return ssprintf("%.17g", typed);
 }
 
+// Whether what's typed for it is how much, its sign not its own: so a
+// negative value typed is refused, not taken as its opposite. A distance
+// whose sign isn't shown is negative to turn it to the other side, and a
+// joint angle is signed.
+static bool TypedAsHowMuch(const Constraint *c) {
+    switch(c->type) {
+        case Constraint::Type::PROJ_PT_DISTANCE:
+        case Constraint::Type::PT_LINE_DISTANCE:
+        case Constraint::Type::PT_FACE_DISTANCE:
+        case Constraint::Type::PT_PLANE_DISTANCE:
+        case Constraint::Type::LENGTH_DIFFERENCE:
+        case Constraint::Type::ARC_ARC_DIFFERENCE:
+        case Constraint::Type::ARC_LINE_DIFFERENCE:
+            return false;
+        case Constraint::Type::ANGLE:
+            return !c->jointAngle;
+        default:
+            return true;
+    }
+}
+
+// Why it can't be the value typed, in the units shown, as its spinners and
+// typing both say.
+static void SayCantBeNegative(const Constraint *c, double typed) {
+    std::string what = c->ValueIsDistance() ? SS.MmToString(typed * SS.MmPerUnit(), true)
+                                            : ssprintf("%.6g", typed);
+    Error(_("This would make %s %s, but what it measures can't be zero or negative.%s"),
+          c->DescriptionString().c_str(), what.c_str(), SS.HowToMakeSigned(c->h).c_str());
+}
+
+// Whether what it measures stepped to a typed value would be zero or less,
+// which can't be.
+static bool SteppedPastZero(const Constraint *c, double to) {
+    bool plainAngle = (c->type == Constraint::Type::ANGLE && !c->jointAngle);
+    return (!c->ValueCanBeNegative() || plainAngle) && to <= 1e-9;
+}
+
 // What's typed for it stepped that way, by that many steps; or nothing, if
 // that would make what can't be negative zero or less.
 std::string Constraint::NudgedText(double direction) const {
     double step, to = TypedValueNow(&step) + direction * step;
-    bool plainAngle = (type == Type::ANGLE && !jointAngle);
-    if((!ValueCanBeNegative() || plainAngle) && to <= 1e-9) return "";
+    if(SteppedPastZero(this, to)) return "";
     return ssprintf("%.12g", to);
+}
+
+// What valA would be, for that typed: in the units shown, and as a radius, if
+// shown so, and on the side it is, for a distance whose sign isn't shown; or
+// false, having said why, for how much it is typed negative, as typing it
+// into its box is refused.
+bool Constraint::ValueTyped(Expr *e, double *value) const {
+    if(!JointLeader() && TypedAsHowMuch(this) && e->Eval() < 0) {
+        SayCantBeNegative(this, e->Eval());
+        return false;
+    }
+    Constraint c = *this;
+    c.SetValueFromExpr(e);
+    *value = c.valA;
+    return true;
 }
 
 // Step it up or down, as its spinners do, by the step for its kind, as if the
@@ -1993,7 +2053,12 @@ bool Constraint::Nudge(double direction) {
             return c->NudgedText(direction);
         });
     } else {
+        // Not past zero, which it says, as typing does.
         std::string to = NudgedText(direction);
+        if(to.empty()) {
+            double step, would = TypedValueNow(&step) + direction * step;
+            SayCantBeNegative(this, would);
+        }
         done = !to.empty() && ApplyEditedValue(to);
     }
     SS.nudgeContinues = false;
@@ -2020,13 +2085,19 @@ bool Constraint::ApplyEditedValue(const std::string &typed) {
     if(SS.AppliesAtTickedPoses(this)) {
         return SS.ChangeAtTickedPoses(h, [typed](Constraint *) { return typed; });
     }
-    // Typed as += or -= so much, so much more or less than it is.
+    // Typed as += or -= so much, so much more or less than it is; not past
+    // zero, for what can't be, as its spinners don't step it there.
     std::string s = typed;
     if(s.size() >= 2 && (s[0] == '+' || s[0] == '-') && s[1] == '=') {
         Expr *by = Expr::From(s.substr(2), /*popUpError=*/true);
         if(!by) return false;
         double delta = ValueIsDistance() ? SS.ExprToMm(by) / SS.MmPerUnit() : by->Eval();
-        s = ssprintf("%.12g", TypedValueNow(NULL) + ((s[0] == '+') ? delta : -delta));
+        double to = TypedValueNow(NULL) + ((s[0] == '+') ? delta : -delta);
+        if(!JointLeader() && SteppedPastZero(this, to)) {
+            SayCantBeNegative(this, to);
+            return false;
+        }
+        s = ssprintf("%.12g", to);
     }
     bool isJoint = (type == Type::ANGLE && jointAngle != 0);
     // What the joint angle is now, and the fields that decide it.
@@ -2044,6 +2115,11 @@ bool Constraint::ApplyEditedValue(const std::string &typed) {
     } else {
         Expr *e = Expr::From(s, /*popUpError=*/true);
         if(!e) return false;
+        // How much it is, typed negative, refused, not taken as positive.
+        if(!JointLeader() && TypedAsHowMuch(this) && e->Eval() < 0) {
+            SayCantBeNegative(this, e->Eval());
+            return false;
+        }
         SetValueFromExpr(e);
     }
 
@@ -2259,7 +2335,7 @@ void GraphicsWindow::EditConstraint(hConstraint constraint) {
         // Not meaningful to edit a constraint without a dimension
         return;
     }
-    if(c->ActsAsReference() && !c->JogsDrivers() && !SS.AppliesAtTickedPoses(c)) {
+    if(!c->CanBeTyped()) {
         // Not meaningful to edit a reference dimension, or one that only
         // measures during the move between poses that its group is in,
         // unless at a pose, where what drives it is changed for it

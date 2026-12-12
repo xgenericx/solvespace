@@ -276,11 +276,7 @@ bool Play(const Args &args, std::string *result, std::string *why) {
     Group *g = GroupArg(args[0], why);
     bool on;
     if(!g || !OnOff(args[1], &on, why)) return false;
-    if(on && g->h != SS.GW.activeGroup) {
-        *why = g->DescriptionString() + " isn't the active group, whose moves are played; "
-               "activate it first";
-        return false;
-    }
+    // Why not, as it's said, as for the link.
     return Answer(Act::PlayPoses(g->h, on), g->h, result, why);
 }
 

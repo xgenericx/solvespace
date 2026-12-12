@@ -54,6 +54,32 @@ void SolveSpaceUI::UndoUndo() {
     UndoEnableMenus();
 }
 
+// The last step undone as cancelled, not as undone: what it changed put back,
+// but not to be redone; and if nothing's been remembered since it, what could
+// be redone before it can be again, and the sketch is as saved, or not, as
+// it was, as if it had never begun.
+void SolveSpaceUI::UndoCancel() {
+    if(undo.cnt <= 0) return;
+    SettleFreedomShake();
+    bool same = lastRemembered.valid && lastRemembered.cnt == undo.cnt &&
+                lastRemembered.write == undo.write && lastRemembered.steps == undoSteps;
+    UndoState *was = &(undo.d[WRAP(undo.write - 1, MAX_UNDO)]);
+    bool background = was->backgroundSet;
+    RgbaColor before = was->background;
+    PopOntoCurrentFrom(&undo);
+    if(background) PutBackground(before);
+    if(same) {
+        UndoClearStack(&redo);
+        std::swap(redo, redoRemembered);
+        unsaved = lastRemembered.unsaved;
+        undoSteps--;
+    } else {
+        undoSteps++;
+    }
+    ForgetRemembered();
+    UndoEnableMenus();
+}
+
 void SolveSpaceUI::UndoRedo() {
     if(redo.cnt <= 0) return;
     // A freedom being shaken put back first, so that what's remembered is

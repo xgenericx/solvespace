@@ -879,6 +879,7 @@ public:
     void UndoRememberBackground();
     void PutBackground(RgbaColor rgb);
     void UndoUndo();
+    void UndoCancel();
     void UndoRedo();
     void PushFromCurrentOnto(UndoStack *uk);
     void PopOntoCurrentFrom(UndoStack *uk);

@@ -1,5 +1,6 @@
 #include "solvespace.h"
 #include "bridge.h"
+#include "actions.h"
 
 #include "harness.h"
 // Of the bridge's tests' own fixture too, which this one's isn't.
@@ -237,6 +238,34 @@ TEST_CASE(loop_and_envelope_shown) {
     CHECK_TRUE(Has(SS.bridge.Answer("1 act envelope g:2 on"), "g:2 isn't in pose mode"));
     CHECK_FALSE(SS.poseEnvelope.shown);
     CHECK_TRUE(Has(SS.bridge.Answer("2 act play-loop again"), "'again' is on or off"));
+    Fresh();
+}
+
+// A group hidden by its box, what's selected let go of, as a tool's action
+// does; played by its link, as a tool plays it, saying why not the same; and
+// a pose gone to that's refused, before it's moved, no step to undo.
+TEST_CASE(links_as_actions) {
+    InEnglish();
+    StubUndoMenus();
+    CHECK_LOAD("blend_demo.slvs");
+    Windows windows;
+    Fresh();
+    SS.bridge.Answer("1 select e:50002");
+    CHECK_TRUE(SS.GW.selection.n == 1);
+    SS.bridge.Answer("2 home");
+    CHECK_TRUE(Ok(SS.bridge.Answer("3 click property id:toggle-group-shown:2")));
+    CHECK_FALSE(G()->visible);
+    CHECK_TRUE(SS.GW.selection.n == 0);
+    SS.bridge.Answer("4 undo");
+    CHECK_TRUE(G()->visible);
+
+    G()->poseMode = 0;
+    CHECK_TRUE(Has(SS.bridge.Answer("5 act play g:2 on"), "Turn on pose mode"));
+    int undoWas = SS.undo.cnt;
+    CHECK_FALSE(Act::GoToPose(hGroup{ 2 }, 1));
+    CHECK_TRUE(SS.undo.cnt == undoWas);
+    CHECK_TRUE(Has(SS.bridge.Answer("6 act step-pose g:2 forward"), "turn on pose mode"));
+    CHECK_TRUE(SS.undo.cnt == undoWas);
     Fresh();
 }
 

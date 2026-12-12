@@ -121,6 +121,10 @@ bool VerbSet(const Args &args, std::string *result, std::string *why) {
     } else if(!c->HasLabel()) {
         *why = args[0] + " has no value to set";
         return false;
+    } else if(!c->CanBeTyped()) {
+        // Nor one that's measured, as its box isn't opened for it.
+        *why = args[0] + " is a reference: it's measured, not set";
+        return false;
     } else {
         hConstraint hc = c->h;
         // Why not, as it's said.

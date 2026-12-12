@@ -1023,17 +1023,11 @@ void SolveSpaceUI::MenuAnalyze(Command id) {
         case Command::STEP_DIM:
             if(gs.constraints == 1 && gs.n == 0) {
                 Constraint *c = SK.GetConstraint(gs.constraint[0]);
-                if(c->HasLabel() && !c->reference) {
+                // Any that its value can be typed for, as Step Dimension
+                // takes each step as typed.
+                if(c->type != Constraint::Type::COMMENT && c->CanBeTyped()) {
                     SS.TW.stepDim.finish = c->valA;
                     SS.TW.stepDim.steps = 10;
-                    SS.TW.stepDim.isDistance =
-                        (c->type != Constraint::Type::ANGLE) &&
-                        (c->type != Constraint::Type::LENGTH_RATIO) &&
-                        (c->type != Constraint::Type::ARC_ARC_LEN_RATIO) &&
-                        (c->type != Constraint::Type::ARC_LINE_LEN_RATIO) &&
-                        (c->type != Constraint::Type::LENGTH_DIFFERENCE) &&
-                        (c->type != Constraint::Type::ARC_ARC_DIFFERENCE) &&
-                        (c->type != Constraint::Type::ARC_LINE_DIFFERENCE) ;
                     SS.TW.shown.constraint = c->h;
                     SS.TW.shown.screen = TextWindow::Screen::STEP_DIMENSION;
 
