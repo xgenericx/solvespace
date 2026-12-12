@@ -6049,6 +6049,78 @@ TEST_CASE(pose_copied_to_ticked_poses) {
     CHECK_EQ_EPS(Get(arm.tipX)->poseValue[2], Get(arm.tipX)->poseValue[0]);
 }
 
+// Where the tip is copied from A to C, with where it is at C locked against
+// drags, which a copy keeps, as a jog does: the tip held at C, as near to A's
+// as it comes, and what's locked that the copy moved, however little, said
+// with that as not kept, as a jog says it, and as a pin is. It was said only
+// of pins.
+TEST_CASE(pose_copied_says_what_locked_it_couldnt_keep) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmAtThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    double x = Get(arm.tipX)->poseValue[2], y = Get(arm.tipY)->poseValue[2];
+    CHECK_TRUE(fabs(x - Get(arm.tipX)->poseValue[0]) > 1);
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.tipX, arm.tipY }, true));
+    G()->TickPose(2, true);
+    CHECK_TRUE(SS.CopyPoseToTicked(hg, false, arm.tip, {}));
+    CHECK_TRUE(Solved());
+    CHECK_TRUE(fabs(Get(arm.tipX)->poseValue[2] - x) < 1e-3);
+    CHECK_TRUE(fabs(Get(arm.tipY)->poseValue[2] - y) < 1e-3);
+    const std::string &said = SS.poseCopySaid;
+    CHECK_TRUE(said.find("as near as it could be") != std::string::npos);
+    size_t at = said.find(": C ");
+    CHECK_TRUE(at != std::string::npos);
+    CHECK_TRUE(said.find(" off (not kept: ", at) != std::string::npos);
+    CHECK_TRUE(said.find(Get(arm.tipX)->DescriptionString() + " at ", at) != std::string::npos);
+}
+
+// Every value of A copied to B and C, ticked, with a joint and where the tip
+// is locked against drags, and the tip pinned at C: copying every value is
+// asked for, so they're overwritten, as A's; but that's said, what was locked
+// at each, and the pin at C, with what each is now. It was overwritten, and
+// nothing said. With nothing locked or pinned, nothing's said.
+TEST_CASE(pose_copied_in_all_says_what_locked_it_overwrote) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = ArmAtThreePoses();
+    hGroup hg = SS.GW.activeGroup;
+    double shoulderA = Get(arm.shoulderAngle)->poseValue[0];
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    CHECK_TRUE(SS.TogglePosePin(arm.tip));
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.shoulderAngle, arm.tipX }, true));
+    G()->TickPose(1, true);
+    G()->TickPose(2, true);
+    CHECK_TRUE(SS.CopyPoseToTicked(hg, true, {}, {}));
+    CHECK_TRUE(Solved());
+    for(int i = 1; i < 3; i++) {
+        CHECK_EQ_EPS(Get(arm.shoulderAngle)->poseValue[i], shoulderA);
+        CHECK_EQ_EPS(Get(arm.tipX)->poseValue[i], Get(arm.tipX)->poseValue[0]);
+    }
+    const std::string &said = SS.poseCopySaid;
+    CHECK_TRUE(said.find("overwriting what was locked or pinned") != std::string::npos);
+    std::string shoulder = Get(arm.shoulderAngle)->DescriptionString() + " at " +
+                           SS.DegreeToString(shoulderA),
+                tipX = Get(arm.tipX)->DescriptionString() + " at ";
+    size_t atB = said.find("at B, "), atC = said.find("; at C, ");
+    CHECK_TRUE(atB != std::string::npos && atC != std::string::npos && atB < atC);
+    CHECK_TRUE(said.find(shoulder, atB) < atC && said.find(tipX, atB) < atC);
+    CHECK_TRUE(said.find(shoulder, atC) != std::string::npos);
+    CHECK_TRUE(said.find(SS.PosePinName(G()->posePins[0]) + " ", atC) != std::string::npos);
+    CHECK_TRUE(said.find(SS.PosePinName(G()->posePins[0])) > atC);
+    SS.UndoUndo();
+
+    CHECK_TRUE(SS.LockAgainstShaping({ arm.shoulderAngle, arm.tipX }, false));
+    G()->poseTicked.clear();
+    CHECK_TRUE(SS.MovePoseTo(hg, 2));
+    CHECK_TRUE(SS.TogglePosePin(arm.tip));
+    CHECK_TRUE(G()->posePins.empty());
+    CHECK_TRUE(SS.MovePoseTo(hg, 0));
+    G()->TickPose(1, true);
+    G()->TickPose(2, true);
+    CHECK_TRUE(SS.CopyPoseToTicked(hg, true, {}, {}));
+    CHECK_TRUE(SS.poseCopySaid.empty());
+}
+
 // Pinned with B and C ticked: at each, where the tip is there; again, at
 // neither. And held on a line, the lower link's, as it is at B: on it, and
 // where the tip is typed across, it goes along the line, not off it; saved
