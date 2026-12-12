@@ -3754,6 +3754,331 @@ TEST_CASE(blend_past_a_limit_is_found) {
     for(const auto &move : SS.poseWalk.pastLimits) CHECK_TRUE(move.empty());
 }
 
+// What goes over its speed or acceleration limit in a move, or in the blend
+// at either end of it, is said with what's wrong along the moves, as what goes
+// past its position limits is, and counts as past a limit for the motion
+// tools: from the very numbers the motion window shows, red there, so that
+// just under them it isn't, and just over, it is. Only the motion window said
+// so.
+TEST_CASE(rate_limits_said_as_position_limits_are) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    hConstraint shoulder = tm.joints[0];
+    size_t i = TimedIndex(shoulder);
+    // The move it speeds up most in, blended or not, as the window has it.
+    int most = 0;
+    double peak = 0;
+    for(size_t k = 0; k < tm.moves.size(); k++) {
+        double v, a;
+        SolveSpaceUI::PoseMovePeaks(tm.moves[k], i, /*point=*/false, &v, &a);
+        if(a > peak) {
+            peak = a;
+            most = (int)k;
+        }
+    }
+    CHECK_EQ_EPS(peak, tm.peakAccel[i]);
+    auto said = [&](const std::string &what) {
+        for(const std::string &w : SS.PoseWalkWarnings(hg)) {
+            if(w.find(what) != std::string::npos) return true;
+        }
+        return false;
+    };
+    std::string over = G()->PoseMoveName(most) + ": over the acceleration limits of " +
+                       Constraint::NameOf(shoulder);
+    Get(shoulder)->maxAccel = peak * (1 + 1e-5);
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_FALSE(said("over the acceleration limits"));
+    SolveSpaceUI::PoseWalkResult r;
+    CHECK_TRUE(SS.WalkPoseWith(hg, {}, &r));
+    CHECK_FALSE(r.PastAnyLimit());
+
+    Get(shoulder)->maxAccel = peak * (1 - 1e-5);
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(said(over));
+    // Each move said so as it's red in the window.
+    for(size_t k = 0; k < tm.moves.size(); k++) {
+        double v, a;
+        SolveSpaceUI::PoseMovePeaks(tm.moves[k], i, /*point=*/false, &v, &a);
+        CHECK_TRUE(said(G()->PoseMoveName((int)k) + ": over the acceleration") ==
+                   SolveSpaceUI::PosePeakOver(a, Get(shoulder)->maxAccel));
+    }
+    // Past a limit, for the motion tools, as walked with nothing past its
+    // position limits.
+    CHECK_TRUE(SS.WalkPoseWith(hg, {}, &r));
+    for(const auto &past : r.pastLimits) CHECK_TRUE(past.empty());
+    CHECK_TRUE(r.PastAnyLimit());
+    CHECK_TRUE(most < (int)r.overRates.size() && !r.overRates[most].empty());
+    CHECK_TRUE(r.overRates[most][0].dim == shoulder && r.overRates[most][0].accel);
+
+    // And a point's speed limit likewise.
+    Get(shoulder)->maxAccel = 0;
+    CHECK_TRUE(!tm.points.empty());
+    hEntity tip = tm.points[0];
+    std::string name = SS.PosePointName(tip, tm.pointDims[0]);
+    G()->AddPointMotion(tip)->maxSpeed = tm.pointPeakSpeed[0] * (1 + 1e-5);
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_FALSE(said("over the speed limits of " + name));
+    G()->AddPointMotion(tip)->maxSpeed = tm.pointPeakSpeed[0] * (1 - 1e-5);
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(said("over the speed limits of " + name));
+    CHECK_FALSE(said("over the acceleration limits"));
+}
+
+// A blend whose peaks aren't counted, as it isn't solved, says so: in the
+// motion window, beside the move into it, and with what's wrong along the
+// moves; put off while dragging, as not yet, and gone once it is. Its peaks
+// went missing, and nothing said so.
+TEST_CASE(blend_unsolved_said_so) {
+    CHECK_LOAD("blend_demo.slvs");
+    StubUndoMenus();
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    CHECK_TRUE(tm.blendWindows[1].solved && tm.blendWindows[2].solved);
+    CHECK_TRUE(SS.PoseBlendUnsolved(1) == 0 && SS.PoseBlendUnsolved(2) == 0);
+    auto said = [&](const std::string &what) {
+        for(const std::string &w : SS.PoseWalkWarnings(hg)) {
+            if(w.find(what) != std::string::npos) return true;
+        }
+        return false;
+    };
+    auto shown = [&](const std::string &what) {
+        WindowsShown windows;
+        SS.MW.Show();
+        return FindRow(&SS.MW, what) >= 0;
+    };
+    CHECK_FALSE(said("isn't counted"));
+    CHECK_FALSE(shown("isn't counted"));
+    auto walk = [&]() {
+        SS.poseWalk.dirty = true;
+        SS.poseWalk.posesChanged = true;
+        SS.poseWalk.nextWalk = 0;
+        SS.UpdatePoseWalk();
+    };
+
+    // Put off while dragging, the value of a pose between them changed.
+    Constraint *driver = NULL;
+    for(Constraint &dc : SK.constraint) {
+        if(dc.group == hg && dc.HasAllPoses() && dc.TimedStateIn(3) == Constraint::POSE_DRIVES &&
+           dc.IsJointAngle()) {
+            driver = &dc;
+        }
+    }
+    CHECK_TRUE(driver != NULL);
+    SS.GW.pending.operation = GraphicsWindow::Pending::DRAGGING_POINTS;
+    driver->poseValue[2] += 5;
+    walk();
+    CHECK_TRUE(SS.PoseBlendUnsolved(1) == 2 && SS.PoseBlendUnsolved(2) == 2);
+    std::string toB = G()->PoseMoveName(0) + ": blending at " + G()->PoseTitle(1);
+    CHECK_TRUE(said(toB + ": not solved through yet, so how fast anything goes in it isn't "
+                          "counted"));
+    CHECK_TRUE(shown("(blending at " + G()->PoseTitle(1) + ": not solved through yet"));
+    SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
+    walk();
+    CHECK_TRUE(SS.PoseBlendUnsolved(1) == 0 && SS.PoseBlendUnsolved(2) == 0);
+    CHECK_FALSE(said("isn't counted"));
+
+    // Tried, and not solved, as where the sketch can't be solved through it.
+    SS.poseTiming.blendWindows[1].solved = false;
+    CHECK_TRUE(SS.PoseBlendUnsolved(1) == 1 && SS.PoseBlendUnsolved(2) == 0);
+    CHECK_TRUE(said(toB + ": can't be solved through"));
+    CHECK_FALSE(said(G()->PoseMoveName(1) + ": blending at"));
+    CHECK_TRUE(shown("blending at " + G()->PoseTitle(1) + ": can't be solved through"));
+}
+
+// Stepping goes through a blend as playing does: at each step that S is at
+// some time, at that time, held as played there, S and the time agreeing; and
+// those that S is at no time, of the move that counts less there, at half way
+// through the blend, where S goes on from the one move to the other. Back
+// again, through the same. It went to the steps of the move, unblended, where
+// playing never goes, and playing on from there jumped.
+TEST_CASE(step_through_a_blend_as_played) {
+    CHECK_LOAD("workplane.slvs");
+    Arm arm = TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseSteps = 10;
+    G()->poseBlend[1] = 1;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_EQ_EPS(SS.poseTiming.start[1], 1.5);
+    CHECK_EQ_EPS(SS.poseTiming.blend[1], 0.5);
+    CHECK_TRUE(SS.MovePoseTo(hg, 0.5));
+    std::vector<double> forward = { SS.PoseTimeNow(hg) };
+    int inBlend = 0;
+    auto asPlayed = [&](double *now) {
+        CHECK_TRUE(Solved());
+        double t = *now = SS.PoseTimeNow(hg);
+        SolveSpaceUI::PoseWhen w = SS.PoseWhenAt(hg, t);
+        CHECK_EQ_EPS(w.s, G()->poseS);
+        if(w.next >= 0) {
+            inBlend++;
+            CHECK_TRUE(G()->poseBlendAt == 1);
+        }
+        // Played on from there, it's just where it is.
+        Vector tip = PointAt(arm.tip);
+        CHECK_TRUE(SS.MovePoseToTime(hg, t));
+        CHECK_TRUE(PointAt(arm.tip).Equals(tip, 1e-6));
+    };
+    while(G()->poseS < 1.5 - 1e-9) {
+        SS.StepPose(hg, 1);
+        double t;
+        asPlayed(&t);
+        CHECK_TRUE(t > forward.back());
+        forward.push_back(t);
+    }
+    CHECK_TRUE(inBlend >= 2);
+    // At B, which the blend goes past, half way through it.
+    CHECK_TRUE(std::find_if(forward.begin(), forward.end(),
+                            [](double t) { return fabs(t - 1.75) < 1e-9; }) != forward.end());
+    std::vector<double> back;
+    while(G()->poseS > 0.5 + 1e-9) {
+        SS.StepPose(hg, -1);
+        double t;
+        asPlayed(&t);
+        back.push_back(t);
+    }
+    std::vector<double> expected(forward.rbegin() + 1, forward.rend());
+    CHECK_TRUE(back.size() == expected.size());
+    for(size_t k = 0; k < back.size() && k < expected.size(); k++) {
+        CHECK_EQ_EPS(back[k], expected[k]);
+    }
+}
+
+// The time at S, as the motion window shows it, and S at that time, agree
+// through a blend: going on in time as S does, and S at the time at S as it
+// was; or, where S is at no time, of the move that counts less in the blend,
+// the time half way through it, as a pose blended past is timed. Past half
+// way, the time was of the move counting less, at which S was of the other.
+TEST_CASE(time_and_s_agree_through_a_blend) {
+    CHECK_LOAD("workplane.slvs");
+    TimedArm();
+    hGroup hg = SS.GW.activeGroup;
+    G()->poseBlend[1] = 1;
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    double mid = SS.poseTiming.start[1] + SS.poseTiming.blend[1] / 2, was = -1;
+    int nowhere = 0;
+    for(int k = 0; k <= 400; k++) {
+        double s = 2.0 * k / 400, t = SS.PoseTimeAtS(hg, s);
+        CHECK_TRUE(t >= was - 1e-12);
+        was = t;
+        double back = SS.PoseWhenAt(hg, t).s;
+        if(fabs(back - s) > 1e-6) {
+            nowhere++;
+            CHECK_EQ_EPS(t, mid);
+        }
+    }
+    CHECK_TRUE(nowhere > 0);
+    CHECK_EQ_EPS(SS.PoseTimeAtS(hg, 1), mid);
+    WindowsShown shown;
+    SS.MW.Show();
+    CHECK_TRUE(SS.MW.poseTimes.size() == 3);
+    CHECK_EQ_EPS(SS.MW.poseTimes[1], mid);
+}
+
+// Speeds and accelerations exported through a blend, as a table or for a
+// controller, are as the motion window has them, plotted, and its peaks found
+// from: exactly, for the joints blended; not from the samples either side,
+// each format at its own rate. And none past those peaks.
+TEST_CASE(blend_exported_as_the_window_has_it) {
+    CHECK_LOAD("blend_demo.slvs");
+    hGroup hg = SS.GW.activeGroup;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    const auto &tm = SS.poseTiming;
+    CHECK_TRUE(tm.blendWindows[1].solved && tm.blendWindows[2].solved);
+    SolveSpaceUI::PoseTrajectory table = SS.SamplePoseTrajectory(hg, 100),
+                                 ticks = SS.SamplePoseTrajectoryEvery(hg, 0.01, {});
+    for(const SolveSpaceUI::PoseTrajectory *tr : { &table, &ticks }) {
+        CHECK_TRUE(tr->solved);
+        std::vector<double> times;
+        std::vector<size_t> at;
+        for(size_t i = 0; i < tr->time.size(); i++) {
+            if(SS.PoseWhenAt(hg, tr->time[i]).next < 0) continue;
+            times.push_back(tr->time[i]);
+            at.push_back(i);
+        }
+        CHECK_TRUE(times.size() > 50);
+        SolveSpaceUI::PoseTrajectory plotted = SS.PoseCurves(hg, times);
+        CHECK_TRUE(plotted.dims == tr->dims && plotted.points.size() == tr->points.size());
+        for(size_t j = 0; j < times.size(); j++) {
+            int blend = SS.PoseWhenAt(hg, times[j]).next;
+            const auto &bw = tm.blendWindows[blend];
+            for(size_t d = 0; d < tr->dims.size(); d++) {
+                CHECK_EQ_EPS(tr->speed[d][at[j]], plotted.speed[d][j]);
+                CHECK_EQ_EPS(tr->accel[d][at[j]], plotted.accel[d][j]);
+                CHECK_TRUE(fabs(tr->accel[d][at[j]]) <= bw.peakAccel[d] * (1 + 1e-3) + 1e-9);
+            }
+            for(size_t d = 0; d < tr->points.size(); d++) {
+                CHECK_EQ_EPS(tr->pointSpeed[d][at[j]], plotted.pointSpeed[d][j]);
+                CHECK_EQ_EPS(tr->pointAccel[d][at[j]], plotted.pointAccel[d][j]);
+                CHECK_TRUE(tr->pointAccel[d][at[j]] <= bw.pointPeakAccel[d] * (1 + 1e-3) + 1e-9);
+            }
+        }
+    }
+    // As written for a controller, in radians.
+    using Format = SolveSpaceUI::TrajectoryFormat;
+    std::string ros = SS.PoseTrajectoryText(hg, Format::ROS_JSON, 0.01);
+    hConstraint shoulder = tm.joints[0];
+    std::vector<hConstraint> joints = SS.PoseExportedJoints(hg);
+    CHECK_TRUE(!joints.empty() && joints[0] == shoulder);
+    size_t d = std::find(ticks.dims.begin(), ticks.dims.end(), shoulder) - ticks.dims.begin();
+    size_t i = (size_t)lround(tm.start[1] / 0.01) + 10;
+    CHECK_TRUE(SS.PoseWhenAt(hg, ticks.time[i]).next == 1);
+    CHECK_TRUE(ros.find("\"accelerations\": [" +
+                        ssprintf("%.9g", ticks.accel[d][i] * PI / 180 + 0.0)) !=
+               std::string::npos);
+}
+
+// Where the sketch can't be solved all the way along the moves, the table and
+// its plots aren't written, as a controller's format isn't, and that's why:
+// here a move by the tip along a line through where the arm, folded, can't
+// reach, exported as the bridge can, with another group active, as last
+// walked, which isn't walked again to see how it arrives. They were written,
+// of what could be solved.
+TEST_CASE(trajectory_not_exported_where_unsolved) {
+    CHECK_LOAD("workplane.slvs");
+    StubUndoMenus();
+    Arm arm = MakeArm(0, 170, 10, 8);
+    AddTipCoordinates(&arm);
+    hGroup hg = SS.GW.activeGroup;
+    SS.TeachPose(hg, 0);
+    SetValue(arm.shoulderAngle, 150);
+    SS.TeachPose(hg, 1);
+    SS.SetPoseMode(hg, true);
+    SS.MovePoseTo(hg, 0.5);
+    DriveByTip(arm);
+    SS.MovePoseTo(hg, 0);
+    Retime();
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    CHECK_TRUE(SS.poseWalk.segmentSolved.size() == 1 && !SS.poseWalk.segmentSolved[0]);
+    hGroup other = SK.groupOrder[0];
+    CHECK_TRUE(other != hg);
+    SS.GW.activeGroup = other;
+    CHECK_TRUE(SS.PoseTimingReady(hg));
+    std::string why;
+    CHECK_TRUE(SS.PoseMovesArriveAsDefined(hg, &why));
+    CHECK_FALSE(SS.SamplePoseTrajectory(hg, 100).solved);
+    Platform::Path csv = helper->GetAssetPath(__FILE__, "unsolved.csv", "out"),
+                   svg = csv.WithExtension("svg");
+    RemoveFile(csv);
+    RemoveFile(svg);
+    std::string whyNot;
+    CHECK_FALSE(SS.ExportPoseTrajectory(hg, csv, svg, &whyNot));
+    CHECK_TRUE(whyNot == "the moves can't be solved all the way");
+    CHECK_FALSE(Platform::PathExists(csv) || Platform::PathExists(svg));
+    using Format = SolveSpaceUI::TrajectoryFormat;
+    CHECK_TRUE(SS.PoseTrajectoryText(hg, Format::ROS_JSON, 0.01, &why).empty());
+    CHECK_TRUE(why == whyNot);
+    SS.GW.activeGroup = hg;
+}
+
 // A move can speed up and slow down along an S-curve instead of a trapezoid:
 // how hard it speeds up goes up and back down evenly, not at once, so that it
 // never jumps. It takes the same time, speeds up for as long, and ends at the

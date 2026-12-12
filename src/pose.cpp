@@ -1284,7 +1284,10 @@ bool SolveSpaceUI::MovePoseToTime(hGroup hg, double t) {
     return SK.GetGroup(hg)->IsSolvedOkay();
 }
 
-// Step S to the next of the steps in the moves, either way.
+// Step S to the next of the steps in the moves, either way. Where two moves
+// are blended, as they're played, through the blend, at the time S is at the
+// step: not those steps that S isn't at any time, of the move that counts
+// less there, which playing never goes to.
 void SolveSpaceUI::StepPose(hGroup hg, int direction) {
     Group *g = SK.GetGroup(hg);
     if(!g->PoseModeActive()) return;
@@ -1292,7 +1295,25 @@ void SolveSpaceUI::StepPose(hGroup hg, int direction) {
     double k = g->poseS * steps;
     double next = (direction > 0) ? floor(k + 1e-6) + 1 : ceil(k - 1e-6) - 1;
     UndoRemember();
-    MovePoseTo(hg, next / steps);
+    // Beyond the poses, where nothing's blended, as S is.
+    double last = (g->PoseCount() - 1) * steps;
+    bool blended = false;
+    for(int at = 1; at < g->PoseCount() - 1; at++) blended = blended || g->poseBlend[at] > 0;
+    if(!blended || k < -1e-6 || k > last + 1e-6 || next < 0 || next > last ||
+       !PoseTimingReady(hg)) {
+        MovePoseTo(hg, next / steps);
+        return;
+    }
+    double now = PoseTimeNow(hg), t = PoseTimeAtS(hg, next / steps);
+    while((direction > 0) ? (t <= now + 1e-9 && next < last) : (t >= now - 1e-9 && next > 0)) {
+        next += direction;
+        t = PoseTimeAtS(hg, next / steps);
+    }
+    if(PoseWhenAt(hg, t).next < 0) {
+        MovePoseTo(hg, next / steps);
+    } else {
+        MovePoseToTime(hg, t);
+    }
 }
 
 // Play the moves in time, as they're timed, towards the first or the last
@@ -3487,6 +3508,10 @@ bool SolveSpaceUI::PoseWalkResult::PastAnyLimit() const {
     for(const auto &past : pastLimits) {
         if(!past.empty()) return true;
     }
+    // Or over a speed or acceleration limit.
+    for(const auto &over : overRates) {
+        if(!over.empty()) return true;
+    }
     return false;
 }
 
@@ -3683,6 +3708,9 @@ bool SolveSpaceUI::WalkPoseWith(hGroup hg, const std::vector<PoseOverride> &over
             r.values = tm.values;
             r.moves = tm.moves;
             r.timedPoints = tm.points;
+            for(const PoseMoveTiming &m : tm.moves) {
+                r.overRates.push_back(PoseMoveRatesOver(hg, m, tm.dims, tm.points));
+            }
             if(!tm.start.empty() && tm.start.size() == tm.moves.size()) {
                 r.time = tm.start.back() + tm.moves.back().time;
             }

@@ -1207,8 +1207,11 @@ public:
     // blend itself, at even steps in time from t0, every h, each of the
     // dimensions that drive any move, and each of the points followed; and the
     // most that each goes, and speeds up, in the blend.
+    // Not solved, if it couldn't be, as tried; or if it wasn't tried yet, as
+    // when put off while dragging.
     struct PoseBlendWindow {
         bool                                solved;
+        bool                                tried;
         double                              t0, h;
         double                              beforeFrom, beforeTo, afterFrom, afterTo;
         std::vector<std::vector<double>>    before, after;
@@ -1320,6 +1323,28 @@ public:
         std::vector<double>                 found;
         std::vector<PoseMoveSlowed>         slowed;
     } poseBlendsSlowed;
+    // Of a move, the most that the dimension at i of those timed goes, and
+    // speeds up, in it or in the blend at either end of it, which it goes on
+    // through; or of the point at i, if a point. As the motion window shows
+    // it, and whether that's over a limit, red there.
+    static void PoseMovePeaks(const PoseMoveTiming &m, size_t i, bool point, double *speed,
+                              double *accel);
+    static bool PosePeakOver(double v, double limit);
+    // What goes over its speed or acceleration limit in a move, so: a
+    // dimension, or a point, which, and how fast, against what limit.
+    struct PoseRateOver {
+        hConstraint dim;
+        hEntity     point;
+        bool        accel;
+        double      peak, limit;
+    };
+    std::vector<PoseRateOver> PoseMoveRatesOver(hGroup hg, const PoseMoveTiming &m,
+                                                const std::vector<hConstraint> &dims,
+                                                const std::vector<hEntity> &points);
+    // And of each pose that two moves are blended at, whether that's solved,
+    // as its peaks are counted only if it is: 0 if it's solved, or not
+    // blended; 1 if it couldn't be; 2 if it isn't yet.
+    int PoseBlendUnsolved(int at);
     PoseWhen PoseWhenAt(hGroup hg, double t);
     bool PoseBlendedJoints(hGroup hg, const PoseWhen &w,
                            std::vector<std::pair<hConstraint, double>> *joints);
@@ -1371,7 +1396,8 @@ public:
     PoseTrajectory SolvePoseTrajectoryAt(hGroup hg, const std::vector<double> &times,
                                          const std::vector<hEntity> &tracked);
     PoseTrajectory PoseCurves(hGroup hg, const std::vector<double> &times);
-    bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg);
+    bool ExportPoseTrajectory(hGroup hg, const Platform::Path &csv, const Platform::Path &svg,
+                              std::string *whyNot = NULL);
     // For analysis, of each motion set of the group, all at once, into the
     // folder of the page given, which shows it all: an image of the sketch at
     // each pose, as it's viewed, with the values of the dimensions that have
@@ -1642,6 +1668,8 @@ public:
         int                                     steps;
         std::vector<int>                        segmentDof, segmentSolved, mismatch;
         std::vector<std::vector<hConstraint>>   pastLimits;
+        // And of each move, what goes over its speed or acceleration limit.
+        std::vector<std::vector<PoseRateOver>>  overRates;
         std::vector<hEntity>                    points;
         std::vector<std::vector<Vector>>        pointsAt;
         std::vector<hConstraint>                dims;
