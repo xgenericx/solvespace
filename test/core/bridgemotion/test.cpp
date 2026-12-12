@@ -578,3 +578,31 @@ TEST_CASE(mirrored_as_from_the_menu) {
     CHECK_TRUE(Has(SS.bridge.Answer("1 act mirror-motion-set g:2 e:60002"),
                    "isn't a line segment"));
 }
+
+// Set as it is already, a blend, or how long a move speeds up for, or S
+// pressed on the plots where it is: nothing to undo. Changed, one step.
+TEST_CASE(nothing_to_undo_set_as_it_is) {
+    InEnglish();
+    StubUndoMenus();
+    CHECK_LOAD("blend_demo.slvs");
+    MotionWindows windows;
+    int undoWas = SS.undo.cnt;
+    double blend = G()->poseBlend[1];
+    CHECK_TRUE(Has(SS.bridge.Answer(ssprintf("1 act blend g:2 B %.17g", blend)), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == undoWas);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 act move-ramp g:2 B 0.4"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == undoWas + 1);
+    CHECK_TRUE(Has(SS.bridge.Answer("2 act move-ramp g:2 B 0.4"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == undoWas + 1);
+    SS.UndoUndo();
+    CHECK_EQ_EPS(G()->poseS, 0);
+    CHECK_TRUE(Has(SS.bridge.Answer("3 scrub 0"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == undoWas);
+
+    CHECK_TRUE(Has(SS.bridge.Answer(ssprintf("4 act blend g:2 B %.17g", blend / 2)),
+                   "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == undoWas + 1);
+    CHECK_TRUE(Has(SS.bridge.Answer("5 scrub 0.5"), "\"ok\": true"));
+    CHECK_TRUE(SS.undo.cnt == undoWas + 2);
+    CHECK_TRUE(G()->poseS > 0);
+}

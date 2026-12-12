@@ -499,8 +499,8 @@ bool VerbScrub(const Args &args, std::string *result, std::string *why) {
     // which remembers it to undo, and stops it playing.
     CloseEditBoxes();
     if(SS.posePlay.playing) SS.StopPosePlay();
-    SS.UndoRemember();
     mw.scrubbing   = true;
+    mw.scrubRemembered = false;
     mw.scrubColumn = MotionWindow::VALUE;
     const int steps = 20;
     for(int i = 0; i <= steps; i++) mw.ScrubTo(t * i / steps);

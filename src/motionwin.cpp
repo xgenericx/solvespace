@@ -150,6 +150,7 @@ void MotionWindow::Init() {
     HideEditControl();
     edit = {};
     scrubbing = false;
+    scrubRemembered = false;
     shownTip.clear();
     scrollPos = 0;
     ClearScreen();
@@ -893,10 +894,24 @@ double MotionWindow::PlotTimeAcross(double width, int column, double x) {
 }
 
 // Move S to where it is at a time, as the moves are timed.
+// Remembered to undo once, as S is first moved by a press or a drag; not for
+// one that leaves it where it was, or can't move it.
 void MotionWindow::ScrubTo(double t) {
     Group *g = SK.group.FindByIdNoOops(group);
     if(!g || !g->PoseModeActive() || totalTime <= 0) return;
-    SS.MovePoseToTime(group, max(0.0, min(totalTime, t)));
+    hGroup hg = group;
+    double s = g->poseS;
+    bool remember = !scrubRemembered;
+    if(remember) SS.UndoRemember();
+    SS.MovePoseToTime(hg, max(0.0, min(totalTime, t)));
+    if(remember) {
+        g = SK.group.FindByIdNoOops(hg);
+        if(g && g->poseS == s) {
+            SS.UndoUnremember();
+        } else {
+            scrubRemembered = true;
+        }
+    }
     SS.ScheduleShowTW();
 }
 
@@ -1028,9 +1043,9 @@ void MotionWindow::MouseEvent(bool isClick, bool leftDown, double x, double y) {
     double t;
     if(isClick && leftDown && PlotTimeAt(width, x, y, &column, &t)) {
         scrubbing = true;
+        scrubRemembered = false;
         scrubColumn = column;
         if(SS.posePlay.playing) SS.StopPosePlay();
-        SS.UndoRemember();
         ScrubTo(t);
         return;
     }
@@ -1462,6 +1477,8 @@ bool Act::SetBlend(hGroup hg, int at, const std::string &s) {
             return false;
         }
     }
+    // As it is already, nothing to undo.
+    if(g->poseBlend[at] == f) return true;
     SS.UndoRemember();
     g->poseBlend[at] = f;
     SS.MarkGroupDirty(hg);
@@ -1483,6 +1500,8 @@ bool Act::SetMoveRamp(hGroup hg, int to, const std::string &s) {
               ssprintf("%.4g s", T / 2).c_str());
         return false;
     }
+    // As it is already, but for rounding, nothing to undo.
+    if(fabs(g->poseAccel[to] - min(ta, T / 2) / T) < 1e-12) return true;
     SS.UndoRemember();
     g->poseAccel[to] = min(ta, T / 2) / T;
     SS.MarkGroupDirty(g->h);

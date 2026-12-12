@@ -874,6 +874,7 @@ public:
     double                              totalTime;
     double                              nowTime;
     bool                                scrubbing;
+    bool                                scrubRemembered;
     int                                 scrubColumn;
 
     // Where each plot is in the window, for a window this wide; which column
