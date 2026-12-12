@@ -745,6 +745,48 @@ TEST_CASE(pin_at_a_locked_pose_cant_be_pulled) {
     CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
 }
 
+// The way the upper link points, a plain angle, locked against drags, is kept
+// by a pin's drag as a prod keeps it, as a drag does: the tip pinned at B,
+// dragged straight out from the elbow, which only turning the shoulder could
+// reach, stays where it is, nothing's changed, and that the angle's locked is
+// said. Unlocked, the pin pulls the shoulder round. It was turned, and
+// nothing said.
+TEST_CASE(pin_drag_keeps_a_locked_plain_angle) {
+    CHECK_LOAD("../poses/workplane.slvs");
+    Arm arm = ThreePoses();
+    hConstraint upper = AddConstraint(Constraint::Type::ANGLE, {}, {}, arm.baseLine,
+                                      arm.elbow.request().entity(0), 0);
+    Get(upper)->reference = true;
+    Get(upper)->ModifyToSatisfy();
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_FALSE(Get(upper)->CanBePosed());
+    StubUndoMenus();
+    CHECK_TRUE(SS.LockAgainstShaping({ upper }, true));
+    CHECK_TRUE(PinAt(arm.tip, 1));
+    Vector from = PinOf(0).at, out = from.Minus(At(arm.elbow, 1)).WithMagnitude(1);
+    std::vector<double> shoulder = PoseValues(arm.shoulderAngle),
+                        elbow = PoseValues(arm.elbowAngle);
+    CHECK_TRUE(SS.StartPinDrag(0));
+    SS.pinDrag.budget = 0;
+    SS.PinDragTo(from.Plus(out.ScaledBy(0.2)));
+    CHECK_TRUE(PinOf(0).at.EqualsExactly(from));
+    std::string held = "B (pinned: " + SS.PosePinName(PinOf(0)) +
+                       "; locked dimension: " + Get(upper)->DescriptionString() + ")";
+    CHECK_TRUE(Has(SS.prodBlocked.said, held.c_str()));
+    SS.EndPinDrag();
+    CHECK_TRUE(PinOf(0).at.EqualsExactly(from));
+    CHECK_TRUE(PoseValues(arm.shoulderAngle) == shoulder);
+    CHECK_TRUE(PoseValues(arm.elbowAngle) == elbow);
+
+    CHECK_TRUE(SS.LockAgainstShaping({ upper }, false));
+    CHECK_TRUE(SS.StartPinDrag(0));
+    SS.pinDrag.budget = 0;
+    SS.PinDragTo(from.Plus(out.ScaledBy(0.2)));
+    SS.EndPinDrag();
+    CHECK_TRUE(At(arm.tip, 1).Equals(from.Plus(out.ScaledBy(0.2)), 1e-3));
+    CHECK_TRUE(fabs(Get(arm.shoulderAngle)->poseValue[1] - shoulder[1]) > 0.1);
+}
+
 // One undo takes back a pin's drag, and the poses with it.
 TEST_CASE(pin_drag_undone) {
     CHECK_LOAD("../poses/workplane.slvs");

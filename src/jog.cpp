@@ -82,13 +82,18 @@ void AddLockedAims(hGroup hg, hConstraint other, std::vector<Aim> *aims) {
     }
 }
 
-// Of those, what isn't as it was, by name and as it is now.
-std::string LockedOff(const std::vector<hConstraint> &locked, const std::vector<double> &was) {
+// Of those, what isn't as it was, by name and as it is now: to be said, off
+// by as much as a pin is said to be, not by what can't be seen, which a
+// locked value weighed against what can't be met moves by; or, for whether
+// a jog is needed, at all.
+std::string LockedOff(const std::vector<hConstraint> &locked, const std::vector<double> &was,
+                      bool said = true) {
     std::string off;
     for(size_t i = 0; i < locked.size(); i++) {
         const Constraint *d = SK.GetConstraint(locked[i]);
         double now = d->MeasuredValue();
-        if(fabs(now - was[i]) <= 1e-7 * std::max(1.0, fabs(was[i]))) continue;
+        double within = said ? 1e-3 : 1e-7 * std::max(1.0, fabs(was[i]));
+        if(fabs(now - was[i]) <= within) continue;
         std::string is;
         if(d->type == Constraint::Type::ANGLE) {
             is = SS.DegreeToString(now) + "°";
@@ -361,7 +366,7 @@ SolveSpaceUI::Jog SolveSpaceUI::JogDimension(hConstraint hc, double want, bool r
         for(size_t i = 0; i < heldBefore.size(); i++) {
             if(heldBefore[i] && !heldAfter[i]) movesPins = true;
         }
-        if(solves && !LockedOff(locked, lockedWas).empty()) movesPins = true;
+        if(solves && !LockedOff(locked, lockedWas, /*said=*/false).empty()) movesPins = true;
         SK.GetConstraint(hc)->valA = was;
         Group::PutConfig(base);
         if(solves && !movesPins) return Jog::PLAIN;
@@ -514,12 +519,14 @@ namespace {
 
 // At each of the poses, in turn, the group there, as edited, and changed by
 // change, which says why not, if it can't be, and whether it's said so
-// itself; then solved, and kept so. Then back where it was, editing or not,
-// and true; or if any can't be, everything as it was remembered for undo,
-// and false, with why in failed.
+// itself; then solved, and kept so, and solved, if given, told so while it's
+// still there. Then back where it was, editing or not, and true; or if any
+// can't be, everything as it was remembered for undo, and false, with why in
+// failed.
 bool AtEachPose(hGroup hg, const std::vector<int> &poses,
                 const std::function<bool(int, std::string *, bool *)> &change,
-                std::string *failed, bool *saidWhy) {
+                std::string *failed, bool *saidWhy,
+                const std::function<void(int)> &solved = nullptr) {
     Group *g = SK.GetGroup(hg);
     const int editingWas = g->poseEditing;
     const double sWas = g->poseS;
@@ -544,6 +551,7 @@ bool AtEachPose(hGroup hg, const std::vector<int> &poses,
             *failed = ssprintf(_("Changed so, pose %s can't be solved."), title.c_str());
             break;
         }
+        if(solved) solved(i);
     }
     if(!failed->empty()) {
         SS.PopOntoCurrentFrom(&SS.undo);
@@ -650,10 +658,13 @@ bool SolveSpaceUI::ChangeAtTickedPoses(hConstraint hc,
 
 // Every value, as at the pose copied: each that the pose has its own of, and
 // where everything was there, to solve from, so that it's on the same
-// branch too. Or else where the point is, and the way the line points,
+// branch too; which overwrites what's locked and pinned at each, as asked,
+// and that's said. Or else where the point is, and the way the line points,
 // there; and so at each, what drives it changed as little as it can be for
-// that, as a jog does, keeping what's locked and pinned there.
+// that, as a jog does, keeping what's locked and pinned there, or saying
+// what of it couldn't be.
 bool SolveSpaceUI::CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity line) {
+    poseCopySaid.clear();
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || !g->PoseModeActive()) return false;
     const int from = g->PoseHere();
@@ -718,12 +729,31 @@ bool SolveSpaceUI::CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity 
     if(!TickedCanChange(hg, "copy to")) return false;
 
     UndoRemember();
-    std::vector<std::string> near;
+    std::vector<std::string> near, overwrote;
+    // Copying every value, what's locked against drags at each pose, and its
+    // pins that are held, as they are there before, to say what's overwritten.
+    std::vector<hConstraint> locked;
+    std::vector<double> lockedWas;
+    std::vector<Group::PosePin> pinsHeld;
     std::string failed;
     bool saidWhy;
     bool done = AtEachPose(hg, poses, [&](int i, std::string *why, bool *saidIt) {
         const std::string title = SK.GetGroup(hg)->PoseTitle(i);
         if(all) {
+            locked.clear();
+            lockedWas.clear();
+            for(const Constraint &c : SK.constraint) {
+                if(c.group != hg || !c.LockedAgainstProds()) continue;
+                locked.push_back(c.h);
+                lockedWas.push_back(c.MeasuredValue());
+            }
+            std::vector<Aim> pinAims;
+            std::vector<Group::PosePin> pins;
+            AddPinAims(SK.GetGroup(hg), i, &pinAims, &pins);
+            pinsHeld.clear();
+            for(const Group::PosePin &pin : pins) {
+                if(PinHeldNow(SK.GetGroup(hg), pin, NULL)) pinsHeld.push_back(pin);
+            }
             for(const auto &v : values) {
                 if(Constraint *c = SK.constraint.FindByIdNoOops(v.first)) c->valA = v.second;
             }
@@ -742,6 +772,11 @@ bool SolveSpaceUI::CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity 
         }
         const size_t copied = aims.size();
         AddLockedAims(hg, {}, &aims);
+        const std::vector<hConstraint> lockedHere = LockedOf(hg, {});
+        std::vector<double> lockedHereWas;
+        for(hConstraint h : lockedHere) {
+            lockedHereWas.push_back(SK.GetConstraint(h)->MeasuredValue());
+        }
         std::vector<Group::PosePin> pins;
         AddPinAims(gi, i, &aims, &pins);
         Group::Config here;
@@ -762,10 +797,12 @@ bool SolveSpaceUI::CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity 
             *why = ssprintf(_("Pose %s couldn't be solved on the way."), title.c_str());
             return false;
         }
-        // As near as it comes: how far off, and the pins it couldn't keep.
+        // As near as it comes: how far off, and what's locked and the pins
+        // it couldn't keep.
         bool met = true;
         for(size_t j = 0; j < copied; j++) met = met && AimMet(aims[j], r[j]);
-        std::string off = PinsOff(hg, pins);
+        std::string off = LockedOff(lockedHere, lockedHereWas), pinsOff = PinsOff(hg, pins);
+        if(!pinsOff.empty()) off += (off.empty() ? "" : ", ") + pinsOff;
         if(met && off.empty()) return true;
         std::string how = title;
         if(!met) {
@@ -786,17 +823,31 @@ bool SolveSpaceUI::CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity 
         if(!off.empty()) how += " (not kept: " + off + ")";
         near.push_back(how);
         return true;
-    }, &failed, &saidWhy);
+    }, &failed, &saidWhy, [&](int i) {
+        // Of what was locked and pinned there, what's changed.
+        if(!all) return;
+        std::string off = LockedOff(locked, lockedWas), pinsOff = PinsOff(hg, pinsHeld);
+        if(!pinsOff.empty()) off += (off.empty() ? "" : ", ") + pinsOff;
+        if(!off.empty()) overwrote.push_back("at " + SK.GetGroup(hg)->PoseTitle(i) + ", " + off);
+    });
     if(!done) {
         if(!saidWhy) Error("%s Nothing was changed.", failed.c_str());
         return false;
     }
+    if(!overwrote.empty()) {
+        std::string at;
+        for(const std::string &s : overwrote) at += (at.empty() ? "" : "; ") + s;
+        poseCopySaid = ssprintf(_("Copied every value of pose %s, overwriting what was locked "
+                                  "or pinned at the poses ticked: %s."),
+                                SK.GetGroup(hg)->PoseTitle(from).c_str(), at.c_str());
+    }
     if(!near.empty()) {
         std::string at;
         for(const std::string &s : near) at += (at.empty() ? "" : "; ") + s;
-        Message(_("Copied, as near as it could be, keeping what's locked and pinned: %s."),
-                at.c_str());
+        poseCopySaid = ssprintf(_("Copied, as near as it could be, keeping what's locked and "
+                                  "pinned: %s."), at.c_str());
     }
+    if(!poseCopySaid.empty()) Message("%s", poseCopySaid.c_str());
     return true;
 }
 

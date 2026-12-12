@@ -336,6 +336,15 @@ bool SolveSpaceUI::StartPoseReshape(hGroup hg, PoseReshape *pr,
             }
             continue;
         }
+        // Locked against drags, and so against prods, with no value at each
+        // pose to be soft or hard by: a plain angle, as the way a tool points,
+        // or one not yet taught at every pose. Where it only measures, hard at
+        // every pose, as a drag keeps it there.
+        if(!c.HasAllPoses() && c.LockedAgainstProds() && c.ActsAsReferenceApartFromDrag()) {
+            for(int k = 0; k < n; k++) {
+                if(g->PoseRoot(k) == k) pr->hard.push_back({ c.h, k, 0 });
+            }
+        }
         for(int k = 0; k < n; k++) {
             if(g->PoseRoot(k) != k || !c.CanBeSoftAtPose(k)) continue;
             if(c.SoftAtPose(k)) {
@@ -1304,7 +1313,8 @@ void SolveSpaceUI::EndPinDrag() {
 
 // Of what was found broken last, the poses at the ends of the moves where it
 // is, and where what's hard is off, or a pin: of those, the ones locked, or
-// with nothing soft, or pins; and the pins; as said, each pose with why.
+// with nothing soft, or pins, or what's locked against drags there; and the
+// pins; as said, each pose with why.
 void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
     prodBlocked = {};
     prodPushed.clear();
@@ -1335,7 +1345,26 @@ void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
             }
             pins.push_back(row.pin);
         }
-        if(!locked && soft && pins.empty()) continue;
+        // What's locked against drags, and so against prods, that would be
+        // soft there but for that; or with no value at each pose, as a plain
+        // angle, kept there only for it, the pose not locked. By name, as a
+        // pin is.
+        std::vector<std::string> kept;
+        for(const Constraint &c : SK.constraint) {
+            if(c.group != pr.group || !c.LockedAgainstProds()) continue;
+            bool held = false;
+            if(c.HasAllPoses()) {
+                Constraint unlocked = c;
+                unlocked.poseLocked = 0;
+                held = unlocked.SoftAtPose(pose);
+            } else if(!locked) {
+                for(const PoseReshape::Hard &h : pr.hard) {
+                    held = held || (h.c.v == c.h.v && h.pose == pose);
+                }
+            }
+            if(held) kept.push_back(c.DescriptionString());
+        }
+        if(!locked && soft && pins.empty() && kept.empty()) continue;
         prodBlocked.poses.push_back(pose);
         std::string why = locked ? "locked" : !soft ? "nothing soft" : "";
         std::string names;
@@ -1346,6 +1375,11 @@ void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
             }
         }
         if(!names.empty()) why += (why.empty() ? "pinned: " : "; pinned: ") + names;
+        if(!kept.empty()) {
+            why += why.empty() ? "" : "; ";
+            why += (kept.size() == 1) ? "locked dimension: " : "locked dimensions: ";
+            for(size_t i = 0; i < kept.size(); i++) why += (i ? ", " : "") + kept[i];
+        }
         said += ssprintf("%s%s (%s)", said.empty() ? "" : ", ", g->PoseTitle(pose).c_str(),
                          why.c_str());
     }

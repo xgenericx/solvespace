@@ -2061,8 +2061,11 @@ public:
     // ticked: all of it, every value, if all; or else where a point is, and
     // with a line, the way that points, a line alone by its first point, as
     // near as each can be by what drives it there, keeping what's locked and
-    // pinned there. Refused, with nothing changed, if any can't be.
+    // pinned there. Refused, with nothing changed, if any can't be. And what
+    // the last said, of what's locked or pinned that it couldn't keep, or of
+    // all, overwrote; or nothing.
     bool CopyPoseToTicked(hGroup hg, bool all, hEntity point, hEntity line);
+    std::string poseCopySaid;
     // A copy of the group, just after it, with its poses and sets, and the
     // aliases of its dimensions with the suffix, active; or nothing, and why
     // shown, if it can't be. And the first suffix, as _2, that would do. See
