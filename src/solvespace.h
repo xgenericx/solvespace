@@ -2094,17 +2094,73 @@ public:
     // Set i walked, as it would be with some dimensions otherwise.
     bool WalkMotionSet(hGroup hg, int i, const std::vector<PoseOverride> &overrides,
                        PoseWalkResult *result);
-    static RgbaColor MotionSetColor(int i);
-    // The group's other sets, drawn over the sketch, or not.
+
+    // The paths of groups between their poses, drawn over the sketch, as each
+    // group says; see grouppaths.cpp. The active group's in the motion set
+    // it's in is the preview, as walked and drawn as it goes; the rest, of
+    // that group's other sets, and of the groups before it, each walked once,
+    // and again only when what it's of changes, as a ghost: its lines and
+    // curves at every step, faintly, in the colour of its group, a shade for
+    // each set; and the paths of the points it follows.
+    struct GroupPathLine {
+        std::vector<Vector> points;
+        int                 step;   // of its frame, or -1 for a point's path
+    };
+    struct GroupPath {
+        hGroup                       group;
+        int                          set;
+        uint64_t                     key;
+        bool                         walked;
+        int                          steps, failedAt;
+        std::vector<GroupPathLine>   lines;
+        std::vector<Vector>          fails;
+        Vector                       lo, hi;
+        std::shared_ptr<BatchCanvas> batch;
+        bool                         dirty, lit;
+    };
     struct {
-        bool                        shown;
-        hGroup                      group;
-        std::vector<std::string>    overlays;
+        std::vector<GroupPath>      ghosts;
+        // Those still to walk, as last found, and how many there were.
+        std::vector<std::pair<hGroup, int>> queue;
+        int                         queued;
+        hGroup                      walking;
         Platform::TimerRef          timer;
-    } otherMotionSets;
-    void ShowOtherMotionSets(hGroup hg);
-    void HideOtherMotionSets();
-    void ScheduleOtherMotionSets();
+        bool                        armed;
+        // Not drawn, nor walked, while an analysis is exported.
+        int                         held;
+        // The one under the mouse, if any, and the step of it.
+        int                         hovered, hoveredStep;
+    } groupPaths;
+    static RgbaColor GroupPathColor(int color);
+    // Of a group's paths, those of set i, in the shade they're drawn in.
+    RgbaColor GroupPathShade(const Group *g, int set);
+    // Which of a group's sets have their paths drawn: the one it's in, if it
+    // can be walked, and if asked, the others with poses but tests.
+    std::vector<int> GroupPathSets(const Group *g);
+    // Which of its paths a group says are drawn, set undoably, with a colour
+    // given it if it had none; false if that's as it was.
+    bool SetGroupPathsShown(hGroup hg, int paths);
+    // Whether a group's paths can be drawn, where it is in the groups; why
+    // not, if not, in *why.
+    bool GroupPathsDrawable(const Group *g, std::string *why = NULL);
+    // The groups before it, with poses, that it's built on, whose S says where
+    // its paths are drawn from.
+    std::vector<hGroup> GroupPathsDrawnFrom(const Group *g);
+    void ScheduleGroupPaths();
+    // Walk one ghost that's out of date, or all of them; true if there's
+    // more left to walk.
+    bool RefreshGroupPaths(bool all);
+    void ClearGroupPaths();
+    // The active group's preview, begun if it's to be drawn, and ended if
+    // it's not, or of another group.
+    void SyncPosePreview();
+    // The ghost nearest the point on the screen, within reach, if any, and
+    // the step of it there.
+    int GroupPathAt(Point2d mp, double reach, int *step);
+    std::string GroupPathName(int ghost, int step);
+    // The preview begun, of the points given, without changing what the
+    // group says is drawn.
+    void StartPosePreview(hGroup hg, const std::vector<hEntity> &points);
 
     // A group's degrees of freedom shown one after another, each by wiggling
     // what it moves a little either way about where it is, without solving,

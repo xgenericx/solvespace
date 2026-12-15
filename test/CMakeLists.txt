@@ -34,6 +34,7 @@ set(testsuite_SOURCES
     core/bridgestyle/test.cpp
     core/bridgepose/test.cpp
     core/bridgeanalysis/test.cpp
+    core/bridgepaths/test.cpp
     core/bridgegestures/test.cpp
     core/expr/test.cpp
     core/idlist/test.cpp

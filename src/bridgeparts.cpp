@@ -311,6 +311,22 @@ std::string Item(const GraphicsWindow::Selection &s) {
     return "null";
 }
 
+std::string GhostHovered() {
+    const auto &gp = SS.groupPaths;
+    if(gp.hovered < 0 || gp.hovered >= (int)gp.ghosts.size()) return "null";
+    const SolveSpaceUI::GroupPath &ghost = gp.ghosts[gp.hovered];
+    Group *g = SK.group.FindByIdNoOops(ghost.group);
+    if(!g) return "null";
+    Object o;
+    o.Add("group", Handle(ghost.group))
+     .Add("set", Quote(g->MotionSetName(ghost.set)))
+     .Add("step", gp.hoveredStep >= 0 ? Number(gp.hoveredStep) : std::string("null"));
+    if(gp.hoveredStep >= 0 && ghost.steps > 0) {
+        o.Add("s", Number((double)gp.hoveredStep / ghost.steps));
+    }
+    return o.Add("tip", Quote(SS.GroupPathName(gp.hovered, gp.hoveredStep))).Done();
+}
+
 std::string Workplane(hEntity wrkpl) {
     return (wrkpl == Entity::FREE_IN_3D) ? "null" : Handle(wrkpl);
 }
@@ -387,19 +403,55 @@ std::string Describe(Group *g) {
         if(hg == g->h) break;
         order++;
     }
-    return Object()
-        .Add("h", Handle(g->h))
-        .Add("kind", Quote("group"))
-        .Add("type", Quote(NameOf(GroupNames, (uint32_t)g->type)))
-        .Add("name", Quote(g->name))
-        .Add("desc", Quote(g->DescriptionString()))
-        .Add("order", Number(order))
-        .Add("active", Boolean(SS.GW.activeGroup == g->h))
-        .Add("visible", Boolean(g->visible))
-        .Add("suppress", Boolean(g->suppress))
-        .Add("solve", Quote(SolveName(g->solved.how)))
-        .Add("dof", Number(g->solved.dof))
-        .Done();
+    Object o;
+    o.Add("h", Handle(g->h))
+     .Add("kind", Quote("group"))
+     .Add("type", Quote(NameOf(GroupNames, (uint32_t)g->type)))
+     .Add("name", Quote(g->name))
+     .Add("desc", Quote(g->DescriptionString()))
+     .Add("order", Number(order))
+     .Add("active", Boolean(SS.GW.activeGroup == g->h))
+     .Add("visible", Boolean(g->visible))
+     .Add("suppress", Boolean(g->suppress))
+     .Add("solve", Quote(SolveName(g->solved.how)))
+     .Add("dof", Number(g->solved.dof));
+    // Which of its paths are drawn, in what colour; its sets, which are tests;
+    // and what's drawn as a ghost, of each set, walked as it is.
+    static const char *const paths[] = { "none", "set", "sets" };
+    int shown = std::max(0, std::min(2, g->pathsShown));
+    o.Add("paths", Quote(paths[shown]));
+    if(g->pathColor > 0) {
+        RgbaColor c = SolveSpaceUI::GroupPathColor(g->pathColor);
+        o.Add("pathColor", Quote(ssprintf("#%02x%02x%02x", c.red, c.green, c.blue)));
+    }
+    if(g->motionSets.size() > 1) {
+        std::vector<std::string> sets;
+        for(int i = 0; i < (int)g->motionSets.size(); i++) {
+            sets.push_back(Object()
+                .Add("name", Quote(g->MotionSetName(i)))
+                .Add("own", Boolean(i == g->activeMotionSet))
+                .Add("test", Boolean(g->motionSets[i].leftOut))
+                .Done());
+        }
+        o.Add("motionSets", Array(sets));
+    }
+    std::vector<std::string> drawn;
+    for(const SolveSpaceUI::GroupPath &ghost : SS.groupPaths.ghosts) {
+        if(ghost.group != g->h) continue;
+        int frames = 0;
+        for(const SolveSpaceUI::GroupPathLine &line : ghost.lines) frames += (line.step >= 0);
+        drawn.push_back(Object()
+            .Add("set", Quote(g->MotionSetName(ghost.set)))
+            .Add("walked", Boolean(ghost.walked))
+            .Add("steps", Number(ghost.steps))
+            .Add("lines", Number(frames))
+            .Add("failedAt", ghost.failedAt >= 0 && ghost.steps > 0
+                                 ? Number((double)ghost.failedAt / ghost.steps)
+                                 : std::string("null"))
+            .Done());
+    }
+    if(!drawn.empty()) o.Add("pathsDrawn", Array(drawn));
+    return o.Done();
 }
 
 std::string Describe(Request *r) {

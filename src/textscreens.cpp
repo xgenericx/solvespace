@@ -62,6 +62,25 @@ void TextWindow::ScreenToggleGroupShown(int link, uint32_t v) {
     // previously, so regenerate.
     SS.GenerateAll();
 }
+// A group's paths drawn over the sketch: t, from the list of groups, those of
+// the set it's in, or none; or as chosen on its page, n for none, o for the
+// set it's in, a for every set but the tests.
+void TextWindow::ScreenGroupPaths(int link, uint32_t v) {
+    hGroup hg = { v };
+    Group *g = SK.group.FindByIdNoOops(hg);
+    if(!g) return;
+    int paths = Group::PATHS_NONE;
+    switch(link) {
+        case 't':
+            paths = (g->pathsShown == Group::PATHS_NONE) ? Group::PATHS_OWN_SET
+                                                         : Group::PATHS_NONE;
+            break;
+        case 'o': paths = Group::PATHS_OWN_SET; break;
+        case 'a': paths = Group::PATHS_EVERY_SET; break;
+    }
+    Act::SetGroupPaths(hg, paths);
+}
+
 // Which groups are shown is saved with the sketch, so it's remembered to undo.
 bool Act::ShowGroups(GroupsShown which) {
     auto shown = [which](const Group *g) {
@@ -137,8 +156,16 @@ void TextWindow::ShowListOfGroups() {
                *checkTrue  = " " CHECK_TRUE  " ",
                *checkFalse = " " CHECK_FALSE " ";
 
+    // The row's background, for where a group has no colour for its paths.
+    auto rowColor = [](char bg) {
+        for(const Color *c = bgColors; c->c; c++) {
+            if(c->c == bg) return c->color;
+        }
+        return RgbaColor::From(0, 0, 0);
+    };
+
     Printf(true, "%Ft active");
-    Printf(false, "%Ft    shown dof group-name%E");
+    Printf(false, "%Ft    shown dof path group-name%E");
     bool afterActive = false;
     bool backgroundParity = false;
     for(hGroup hg : SK.groupOrder) {
@@ -168,11 +195,32 @@ void TextWindow::ShowListOfGroups() {
         }
 
         bool ref = (g->h == Group::HGROUP_REFERENCES);
+        // Whether it has poses to draw the paths between, in any of its sets;
+        // ticked if they're drawn, grey if they can't be, as it isn't in pose
+        // mode with none but those; and by it, the colour they're drawn in.
+        bool posed = false;
+        for(int i = 0; i < g->MotionSetCount() && !posed; i++) {
+            int own = g->motionSets.empty() ? 0 : g->activeMotionSet;
+            int n = 0;
+            if(i == own) {
+                n = g->PoseCount();
+            } else {
+                while(n < Group::MAX_POSES && (g->motionSets[i].posesTaught & (1 << n))) n++;
+            }
+            posed = (n >= 2);
+        }
+        bool pathable = !ref && !afterActive && posed;
+        bool pathsOn = pathable && g->pathsShown != Group::PATHS_NONE;
+        bool pathsDrawn = pathsOn && !SS.GroupPathSets(g).empty();
+        char bg = backgroundParity ? 'd' : 'a';
+        RgbaColor swatch = (pathsOn && g->pathColor > 0) ? SolveSpaceUI::GroupPathColor(g->pathColor)
+                                                         : rowColor(bg);
         Printf(false,
                "%Bp%Fd "
                "%Ft%s%Fb%D%f%Ll%s%E "
                "%Fb%s%D%f%Ll%s%E  "
                "%Fp%D%f%s%Ll%s%E "
+               "%Fp%s%D%f%Lt%s%E%Bz %Bp "
                "%Fp%Ll%D%f%s%E%s",
                // Alternate between light and dark backgrounds, for readability
                backgroundParity ? 'd' : 'a',
@@ -189,6 +237,12 @@ void TextWindow::ShowListOfGroups() {
                g->h.v, (&TextWindow::ScreenHowGroupSolved),
                ok ? ((warn && SS.checkClosedContour) ? "err" : sdof) : "",
                ok ? "" : "ERR",
+               // Link that draws its paths, or not, and their colour
+               (pathsOn && !pathsDrawn) ? 'g' : 'l',
+               afterActive ? " - " : (pathable ? "" : "   "),
+               g->h.v, (&TextWindow::ScreenGroupPaths),
+               pathable ? (pathsOn ? checkTrue : checkFalse) : "",
+               &swatch, bg,
                // Link to a screen that gives more details on the group
                g->suppress ? 'g' : 'l',
                g->h.v, (&TextWindow::ScreenSelectGroup), s.c_str(),
@@ -772,8 +826,8 @@ void TextWindow::ScreenPoseSelectMoving(int link, uint32_t v) {
 }
 
 // A group's motion sets: s to make one the group's own, n for a new one, c
-// for a copy of the group's own, r to rename one, x to delete one, and o to
-// show the others over the sketch, or not.
+// for a copy of the group's own, r to rename one, x to delete one, t to mark
+// one as a test, or not, and o to draw the paths of the others too, or not.
 void TextWindow::ScreenMotionSet(int link, uint32_t v) {
     hGroup hg = PoseLinkGroup(v);
     int i = PoseLinkIndex(v);
@@ -784,14 +838,13 @@ void TextWindow::ScreenMotionSet(int link, uint32_t v) {
         case 'n': SS.NewMotionSet(hg, /*copy=*/false); break;
         case 'c': SS.NewMotionSet(hg, /*copy=*/true); break;
         case 'x': SS.DeleteMotionSet(hg, i); break;
-        case 'o':
-            if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) {
-                SS.HideOtherMotionSets();
-            } else {
-                SS.ShowOtherMotionSets(hg);
+        case 't':
+            if(i < (int)g->motionSets.size()) {
+                Act::SetMotionSetTest(hg, i, !g->motionSets[i].leftOut);
             }
-            SS.ScheduleShowTW();
-            SS.ScheduleShowMW();
+            break;
+        case 'o':
+            Act::ShowOtherMotionSets(hg, g->pathsShown != Group::PATHS_EVERY_SET);
             break;
         case 'r':
             SS.TW.edit.meaning = Edit::MOTION_SET_NAME;
@@ -814,11 +867,9 @@ void TextWindow::ShowMotionSets(hGroup hg) {
                own, &ScreenMotionSet, own, &ScreenMotionSet);
         return;
     }
-    bool shown = SS.otherMotionSets.shown && SS.otherMotionSets.group == hg;
     Printf(false, "%Ft motion sets%E  %Fl%Ln%D%f[new]%E %Fl%Lc%D%f[copy]%E   "
-                  "%Fl%Lo%D%f%s%E show the others  %Fg(each in a colour of its own)%E",
-           own, &ScreenMotionSet, own, &ScreenMotionSet,
-           own, &ScreenMotionSet, shown ? CHECK_TRUE : CHECK_FALSE);
+                  "%Fg(a test's left out of the paths of every set, and the analysis)%E",
+           own, &ScreenMotionSet, own, &ScreenMotionSet);
     size_t width = 0;
     for(int i = 0; i < count; i++) width = std::max(width, g->MotionSetName(i).size());
     for(int i = 0; i < count; i++) {
@@ -832,17 +883,88 @@ void TextWindow::ShowMotionSets(hGroup hg) {
                     pad = std::string(width - name.size(), ' '),
                     poses = ssprintf("%d pose%s", n, (n == 1) ? "" : "s");
         uint32_t link = PoseLink(hg, i);
+        const char *test = g->motionSets[i].leftOut ? CHECK_TRUE : CHECK_FALSE;
         if(i == active) {
-            Printf(false, "%Bp  >%Fd%s%E%s  %Fg%s%E  %Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
+            Printf(false, "%Bp  >%Fd%s%E%s  %Fg%s%E  %Fl%Lt%D%f%s%E test  "
+                          "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
                    (i & 1) ? 'd' : 'a', name.c_str(), pad.c_str(), poses.c_str(),
+                   link, &ScreenMotionSet, test,
                    link, &ScreenMotionSet, link, &ScreenMotionSet);
         } else {
-            Printf(false, "%Bp   %Fl%Ls%D%f%s%E%s  %Fg%s%E  %Fl%Lr%D%f[rename]%E "
-                          "%Fl%Lx%D%f[delete]%E",
+            Printf(false, "%Bp   %Fl%Ls%D%f%s%E%s  %Fg%s%E  %Fl%Lt%D%f%s%E test  "
+                          "%Fl%Lr%D%f[rename]%E %Fl%Lx%D%f[delete]%E",
                    (i & 1) ? 'd' : 'a', link, &ScreenMotionSet, name.c_str(), pad.c_str(),
-                   poses.c_str(), link, &ScreenMotionSet, link, &ScreenMotionSet);
+                   poses.c_str(), link, &ScreenMotionSet, test,
+                   link, &ScreenMotionSet, link, &ScreenMotionSet);
         }
     }
+}
+
+// Which of the group's paths are drawn over the sketch, whether or not it's
+// the active group, kept with it; in its colour; and what's drawn, or why
+// not, or what it's drawn from: the groups before it with poses of their
+// own, each where it is, as it's built on them.
+void TextWindow::ShowGroupPaths(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    int paths = g->pathsShown;
+    bool sets = g->MotionSetCount() > 1;
+    if(!sets && paths == Group::PATHS_EVERY_SET) paths = Group::PATHS_OWN_SET;
+    auto radio = [&](int which) { return (paths == which) ? RADIO_TRUE : RADIO_FALSE; };
+    RgbaColor color = SolveSpaceUI::GroupPathColor(g->pathColor);
+    std::string line = "%Ft paths%E  %Fl%Ln%D%f%s%E none  %Fl%Lo%D%f%s%E the set it's in";
+    if(sets) line += "  %Fl%La%D%f%s%E every set but tests";
+    if(paths != Group::PATHS_NONE && g->pathColor > 0) line += "   %Bz  %Bd";
+    if(sets) {
+        Printf(false, line.c_str(),
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_NONE),
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET),
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_EVERY_SET), &color);
+    } else {
+        Printf(false, line.c_str(),
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_NONE),
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET), &color);
+    }
+    if(paths == Group::PATHS_NONE) return;
+
+    std::string why;
+    const auto &gp = SS.groupPaths;
+    if(!SS.GroupPathsDrawable(g, &why)) {
+        Printf(false, "   %Fg(not drawn: %s)%E", why.c_str());
+        return;
+    }
+    if(SS.GroupPathSets(g).empty()) {
+        Printf(false, "   %Fg(nothing drawn: turn on pose mode, with two poses or more%s)%E",
+               sets ? ", or teach another set that isn't a test" : "");
+        return;
+    }
+    if(gp.walking.v) {
+        Group *w = SK.group.FindByIdNoOops(gp.walking);
+        int at = gp.queued - (int)gp.queue.size() + 1;
+        Printf(false, "   %Fg(walking %s, %d of %d...)%E",
+               w ? w->DescriptionString().c_str() : "", at, gp.queued);
+    }
+    for(const SolveSpaceUI::GroupPath &ghost : gp.ghosts) {
+        if(ghost.group != hg) continue;
+        std::string set = sets ? " of " + g->MotionSetName(ghost.set) : "";
+        if(!ghost.walked) {
+            Printf(false, "   %Fx(the moves%s can't be walked)%E", set.c_str());
+        } else if(ghost.failedAt >= 0 && ghost.steps > 0) {
+            Printf(false, "   %Fx(the moves%s can't be solved from S %.2f; a red cross marks "
+                          "the last step that could be)%E",
+                   set.c_str(), (double)ghost.failedAt / ghost.steps);
+        }
+    }
+    // Drawn where the groups before it that it's built on, with poses, are now.
+    std::string from;
+    for(hGroup before : SS.GroupPathsDrawnFrom(g)) {
+        Group *b = SK.GetGroup(before);
+        from += (from.empty() ? "" : ", ") + b->DescriptionString();
+        if(b->MotionSetCount() > 1) {
+            from += " in " + b->MotionSetName(b->motionSets.empty() ? 0 : b->activeMotionSet);
+        }
+        from += ssprintf(" at S %.2f", b->poseS);
+    }
+    if(!from.empty()) Printf(false, "   %Fg(drawn with %s)%E", from.c_str());
 }
 
 // A group's drive sets, plus one, or the free set, as 0: s to make one drive;
@@ -1032,6 +1154,7 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
 
     Printf(false, "");
     ShowMotionSets(hg);
+    ShowGroupPaths(hg);
     Printf(false, "%Ft poses%E  %Fl%Lm%D%f%s%E  pose mode (the dimensions move with S)",
            hg.v, &ScreenPoseMode, mode);
     // In pose mode with too few poses to move between, why it doesn't move;

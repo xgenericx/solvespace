@@ -202,6 +202,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         drivers.cpp
         motiontabs.cpp
         motionsets.cpp
+        grouppaths.cpp
         analysis.cpp
         drivesets.cpp
         overlap.cpp

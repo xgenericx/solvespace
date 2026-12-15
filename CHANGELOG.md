@@ -187,6 +187,19 @@ Poses:
   is shown in red. Blending takes acceleration, more the shorter the
   overlap, which overlapping for longer lessens. Playing, scrubbing, the
   plots and the export go through the blends.
+* The paths of several groups can be drawn at once, whether or not each is
+  the active group: ticked in the path column of the list of groups, beside
+  the colour each group's drawn in, kept with it; or on the group's page,
+  none, those of the motion set it's in, or of every set but tests. The
+  active group's are the preview, as before; the groups before it are drawn
+  as ghosts, walked a group at a time, and again only when what each is built
+  on changes, where the groups it's built on are now. A ghost under the mouse
+  is lit, and named in a tip: the group, the set and the step. A group after
+  the active one isn't solved, so isn't drawn, which its page says. A motion
+  set can be marked as a test, on the group's page whichever group is active:
+  tests are left out of the paths of every set, the analysis, and the
+  clearance between every set's sweeps. Which paths are drawn, each group's
+  colour, and which sets are tests are saved, and undone.
 
 Misc:
 * Initialize the color picker to the current color instead of black.

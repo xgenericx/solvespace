@@ -640,6 +640,7 @@ public:
     static void ScreenSelectGroup(int link, uint32_t v);
     static void ScreenActivateGroup(int link, uint32_t v);
     static void ScreenToggleGroupShown(int link, uint32_t v);
+    static void ScreenGroupPaths(int link, uint32_t v);
     static void ScreenHowGroupSolved(int link, uint32_t v);
     static void ScreenShakeFreedoms(int link, uint32_t v);
     static void ScreenShowGroupsSpecial(int link, uint32_t v);
@@ -752,6 +753,7 @@ public:
     static void ScreenHideUnaliased(int link, uint32_t v);
     static void ScreenMotionSet(int link, uint32_t v);
     void ShowMotionSets(hGroup hg);
+    void ShowGroupPaths(hGroup hg);
     static void ScreenDriveSet(int link, uint32_t v);
     void ShowDriveSets(hGroup hg, bool onHome);
 
@@ -1085,6 +1087,13 @@ public:
     void ShowOverlay(const std::string &name, bool shown);
     void RemoveOverlay(const std::string &name);
     void DrawOverlays(Canvas *canvas, bool cached);
+    // The groups' paths drawn as ghosts, see grouppaths.cpp; and the name of
+    // the one under the mouse, as a tip, where the mouse is, in the window's
+    // pixels from its top left; kept for the toolbar to leave as it is.
+    void DrawGroupPaths(Canvas *canvas, bool cached);
+    void SetGroupPathHover(int ghost, int step, Point2d mp);
+    std::string groupPathTip;
+    double      groupPathTipX, groupPathTipY;
 
     // These parameters define the map from 2d screen coordinates to the
     // coordinates of the 3d sketch points. We will use an axonometric

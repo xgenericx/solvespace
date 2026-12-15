@@ -4,6 +4,7 @@
 // when asked to, by FEATURE_DOCS naming a directory.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 #include "harness.h"
 
@@ -658,12 +659,13 @@ TEST_CASE(docs_motion_sets) {
     CHECK_TRUE(SS.SwitchMotionSet(hg, 0));
     SS.MovePoseTo(hg, 1.5);
     Regenerate();
-    SS.ShowOtherMotionSets(hg);
+    Act::SetGroupPaths(hg, Group::PATHS_EVERY_SET);
+    SS.RefreshGroupPaths(/*all=*/true);
     View(0, 0, 12);
     ShootGraphics("motion_sets.png", 640, 560);
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
     ShootRows(&SS.TW, "motion_sets_list.png", "motion sets", "pose mode (the", 900);
-    SS.HideOtherMotionSets();
+    Act::SetGroupPaths(hg, Group::PATHS_NONE);
 }
 
 // The arm with two drive sets, its joints and where its tip is: the sets in

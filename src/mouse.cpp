@@ -4,6 +4,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -1040,10 +1041,13 @@ void GraphicsWindow::MouseRightUp(double x, double y) {
                 []() { Constraint::MenuConstrain(Command::KEEP_NOT_INSIDE); });
         }
         if(paths) {
-            // Of these, instead of any previewed already.
+            // Of these, instead of any previewed already; the group's paths
+            // drawn, if they weren't, as one step.
             menu->AddItem(_("Preview Paths"), [this]() {
-                if(SS.posePreview.group == activeGroup) SS.TogglePosePreview(activeGroup);
-                SS.TogglePosePreview(activeGroup);
+                GroupSelection();
+                std::vector<hEntity> of = gs.point;
+                of.insert(of.end(), gs.entity.begin(), gs.entity.end());
+                if(Act::PreviewPaths(activeGroup, /*on=*/true, of)) ClearSelection();
             });
         }
 
@@ -2533,6 +2537,7 @@ void GraphicsWindow::MouseLeave() {
     if(!context.active) {
         hover.Clear();
         toolbarHovered = Command::NONE;
+        SetGroupPathHover(-1, -1, Point2d::From(0, 0));
         Invalidate();
     }
     SS.extraLine.draw = false;

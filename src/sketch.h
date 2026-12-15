@@ -275,6 +275,13 @@ public:
     int         posesTaught;    // a bit for each pose taught, from bit 0 for A
     int         poseHideOthers; // in pose mode, hide all but what drives the move
     int         hideUnaliased;  // hide all but what has an alias
+    // Whose paths between the poses are drawn over the sketch, whether or not
+    // it's the active group: none, those of the motion set it's in, or of
+    // every set of it but those marked as tests. And the colour they're drawn
+    // in, of those of the palette, plus one; 0 till first drawn.
+    enum { PATHS_NONE = 0, PATHS_OWN_SET = 1, PATHS_EVERY_SET = 2 };
+    int         pathsShown;
+    int         pathColor;
     // 2 once a dimension that doesn't drive a move is held or free during it
     // as chosen for the move; 1 when as it's a reference or not; before, it
     // was free.

@@ -242,7 +242,7 @@ static void MakeMotionSetOwn(hGroup hg, int i) {
     SS.ForgetPoseWalkCache();
     SS.poseWalk.dirty = true;
     SS.MarkGroupDirty(hg);
-    if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) SS.ShowOtherMotionSets(hg);
+    SS.ScheduleGroupPaths();
     SS.ScheduleShowTW();
     SS.ScheduleShowMW();
     SS.GW.Invalidate();
@@ -325,7 +325,6 @@ bool SolveSpaceUI::RenameMotionSet(hGroup hg, int i, const std::string &typed) {
         KeepActiveMotionSet(g);
     }
     g->motionSets[i].name = name;
-    if(otherMotionSets.shown && otherMotionSets.group == hg) ShowOtherMotionSets(hg);
     ScheduleShowTW();
     ScheduleShowMW();
     return true;
@@ -348,7 +347,7 @@ bool SolveSpaceUI::DeleteMotionSet(hGroup hg, int i) {
     g->motionSets.erase(g->motionSets.begin() + i);
     if(i != active) {
         g->activeMotionSet = (active > i) ? active - 1 : active;
-        if(otherMotionSets.shown && otherMotionSets.group == hg) ShowOtherMotionSets(hg);
+        ScheduleGroupPaths();
         ScheduleShowTW();
         ScheduleShowMW();
         return true;
@@ -699,127 +698,6 @@ bool SolveSpaceUI::LoadMotionSetLine(const char *line, bool *unknown) {
     return true;
 }
 
-// A colour for each, besides the blue to red of a sweep.
-RgbaColor SolveSpaceUI::MotionSetColor(int i) {
-    static const RgbaColor colors[] = {
-        RgbaColor::FromFloat(1.0f, 0.55f, 0.1f), RgbaColor::FromFloat(0.9f, 0.3f, 0.9f),
-        RgbaColor::FromFloat(0.3f, 0.9f, 0.4f), RgbaColor::FromFloat(1.0f, 0.95f, 0.3f),
-        RgbaColor::FromFloat(0.5f, 0.6f, 1.0f), RgbaColor::FromFloat(1.0f, 0.4f, 0.4f),
-    };
-    return colors[i % (int)(sizeof(colors) / sizeof(colors[0]))];
-}
-
-// The others, each walked as it is and drawn over the sketch in its colour:
-// the paths of the points followed, its own and those of the group's own;
-// and faintly, the lines and curves of the group at every step, to see where
-// each reaches.
-void SolveSpaceUI::ShowOtherMotionSets(hGroup hg) {
-    for(const std::string &name : otherMotionSets.overlays) GW.RemoveOverlay(name);
-    otherMotionSets.overlays.clear();
-    otherMotionSets.shown = true;
-    otherMotionSets.group = hg;
-    Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || g->motionSets.size() < 2) {
-        GW.Invalidate();
-        return;
-    }
-    std::vector<hEntity> followed = FollowedPoints(hg);
-    std::vector<hEntity> curves;
-    for(const Entity &e : SK.entity) {
-        if(e.group != hg || e.construction) continue;
-        if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) continue;
-        curves.push_back(e.h);
-    }
-    int count = (int)g->motionSets.size(), active = g->activeMotionSet;
-    for(int i = 0; i < count; i++) {
-        if(i == active) continue;
-        g = SK.GetGroup(hg);
-        const Group::MotionSet &ms = g->motionSets[i];
-        int steps = g->PoseSteps(), n = 0;
-        while(n < Group::MAX_POSES && (ms.posesTaught & (1 << n))) n++;
-        if(n < 2) continue;
-        sweepCollect.on = true;
-        sweepCollect.curves = curves;
-        sweepCollect.at.assign((n - 1) * steps + 1, {});
-        PoseWalkResult r;
-        bool walked = WalkMotionSet(hg, i, {}, &r);
-        auto at = std::move(sweepCollect.at);
-        sweepCollect.on = false;
-        sweepCollect.curves.clear();
-        sweepCollect.at.clear();
-        if(!walked) continue;
-        RgbaColor color = MotionSetColor(i);
-        std::vector<GraphicsWindow::OverlayLine> lines;
-        for(const auto &step : at) {
-            for(const auto &pieces : step) {
-                GraphicsWindow::OverlayLine line = { {}, color.WithAlpha(70), 1 };
-                for(const auto &p : pieces) {
-                    if(!line.points.empty() && line.points.back().Equals(p.first)) {
-                        line.points.push_back(p.second);
-                        continue;
-                    }
-                    if(line.points.size() > 1) lines.push_back(line);
-                    line.points = { p.first, p.second };
-                }
-                if(line.points.size() > 1) lines.push_back(line);
-            }
-        }
-        std::vector<hEntity> points = followed;
-        for(hEntity he : r.timedPoints) {
-            if(std::find(points.begin(), points.end(), he) == points.end()) points.push_back(he);
-        }
-        for(hEntity he : points) {
-            const std::vector<Vector> *path = r.PathOf(he);
-            if(!path) continue;
-            GraphicsWindow::OverlayLine line = { {}, color, 2.5 };
-            for(const Vector &v : *path) {
-                if(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) {
-                    line.points.push_back(v);
-                    continue;
-                }
-                if(line.points.size() > 1) lines.push_back(line);
-                line.points.clear();
-            }
-            if(line.points.size() > 1) lines.push_back(line);
-        }
-        std::string name = "motion set " + SK.GetGroup(hg)->MotionSetName(i);
-        GW.SetOverlay(name, std::move(lines));
-        otherMotionSets.overlays.push_back(name);
-    }
-    GW.Invalidate();
-}
-
-void SolveSpaceUI::HideOtherMotionSets() {
-    for(const std::string &name : otherMotionSets.overlays) GW.RemoveOverlay(name);
-    otherMotionSets.overlays.clear();
-    otherMotionSets.shown = false;
-    GW.Invalidate();
-}
-
-// Once the group's own has been walked again, as after anything has changed,
-// the others too, which the same change may have changed; but not while
-// dragging, and only once things have settled.
-void SolveSpaceUI::ScheduleOtherMotionSets() {
-    if(!otherMotionSets.shown) return;
-    if(!otherMotionSets.timer) {
-        otherMotionSets.timer = Platform::CreateTimer();
-        otherMotionSets.timer->onTimeout = [this] {
-            if(!otherMotionSets.shown) return;
-            if(otherMotionSets.group != GW.activeGroup) {
-                HideOtherMotionSets();
-                ScheduleShowTW();
-                return;
-            }
-            if(GW.pending.operation != GraphicsWindow::Pending::NONE || poseWalk.dirty) {
-                otherMotionSets.timer->RunAfter(300);
-                return;
-            }
-            ShowOtherMotionSets(otherMotionSets.group);
-        };
-    }
-    otherMotionSets.timer->RunAfter(300);
-}
-
 // As Motion > New Motion Set, or Copy Motion Set, and the links by the motion
 // sets: each made, or chosen, the group's own.
 bool Act::NewMotionSet(hGroup hg, bool copy) {
@@ -838,20 +716,12 @@ bool Act::DeleteMotionSet(hGroup hg, int i) {
     return SS.DeleteMotionSet(hg, i);
 }
 
-// The others drawn over the sketch, each in its colour, or not.
+// The others drawn over the sketch too, each in a shade of the group's
+// colour, or only the one it's in: as the group's paths are set, every set
+// but the tests, or the one it's in.
 bool Act::ShowOtherMotionSets(hGroup hg, bool shown) {
     if(!SK.group.FindByIdNoOops(hg)) return false;
-    // Not walked again, if they're shown already.
-    if(shown) {
-        if(!SS.otherMotionSets.shown || SS.otherMotionSets.group != hg) {
-            SS.ShowOtherMotionSets(hg);
-        }
-    } else if(SS.otherMotionSets.shown && SS.otherMotionSets.group == hg) {
-        SS.HideOtherMotionSets();
-    }
-    SS.ScheduleShowTW();
-    SS.ScheduleShowMW();
-    return true;
+    return Act::SetGroupPaths(hg, shown ? Group::PATHS_EVERY_SET : Group::PATHS_OWN_SET);
 }
 
 } // namespace SolveSpace

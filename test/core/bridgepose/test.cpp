@@ -222,13 +222,14 @@ TEST_CASE(loop_and_envelope_shown) {
     CHECK_TRUE(Has(answer, "\"kind\": \"play\", \"playing\": false, \"group\": null, "
                            "\"loop\": true"));
     SameEitherWay(helper, { { "act play-loop on" }, { "pose-loop:2" }, "play-loop off" }, 0);
-    // Shown with the preview, which it's of.
-    SameEitherWay(helper, { {}, { "pose-envelope:2" }, "envelope g:2 on" }, 0, {}, &answer);
+    // Shown with the preview, which it's of: the group's paths drawn, which
+    // is kept with it, and saved, so a step to undo.
+    SameEitherWay(helper, { {}, { "pose-envelope:2" }, "envelope g:2 on" }, 1, {}, &answer);
     CHECK_TRUE(Has(answer, "{\"kind\": \"envelope\", \"group\": \"g:2\", \"shown\": true, "
                            "\"perBody\": false, \"preview\": true}"));
     SameEitherWay(helper, { { "act envelope g:2 on" }, { "pose-envelope:2" }, "envelope g:2 off" },
                   0);
-    SameEitherWay(helper, { {}, { "pose-envelope.b:2" }, "envelope-per-body g:2 on" }, 0);
+    SameEitherWay(helper, { {}, { "pose-envelope.b:2" }, "envelope-per-body g:2 on" }, 1);
     SameEitherWay(helper, { { "act envelope-per-body g:2 on" }, { "pose-envelope.b:2" },
                             "envelope-per-body g:2 off" }, 0);
 

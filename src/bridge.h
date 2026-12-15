@@ -66,6 +66,8 @@ std::string Item(Entity *e);
 std::string Item(Constraint *c);
 std::string Item(Request *r);
 std::string Item(const GraphicsWindow::Selection &s);
+// The group's path drawn as a ghost that's under the mouse, or null.
+std::string GhostHovered();
 std::string Workplane(hEntity wrkpl);
 std::string Describe(Entity *e);
 std::string Describe(Constraint *c);

@@ -98,6 +98,10 @@ bool SwitchMotionSet(hGroup hg, int i);
 bool RenameMotionSet(hGroup hg, int i, const std::string &name);
 bool DeleteMotionSet(hGroup hg, int i);
 bool ShowOtherMotionSets(hGroup hg, bool shown);
+// A group's paths drawn over the sketch, and the sets marked as tests, in
+// grouppaths.cpp.
+bool SetGroupPaths(hGroup hg, int paths);
+bool SetMotionSetTest(hGroup hg, int set, bool test);
 bool NewDriveSet(hGroup hg, const std::vector<hConstraint> &dims);
 bool SwitchDriveSet(hGroup hg, int to);
 bool RenameDriveSet(hGroup hg, int i, const std::string &name);

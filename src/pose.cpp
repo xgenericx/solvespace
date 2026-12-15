@@ -1675,16 +1675,14 @@ void SolveSpaceUI::TogglePosePreview(hGroup hg) {
 }
 
 // The preview, as above, of the points given, and of the ends of the lines
-// and arcs, and the middles of the circles, given; or none.
+// and arcs, and the middles of the circles, given; or none. Kept with the
+// group, and saved, as its paths drawn, in the motion set it's in, if they
+// weren't drawn already; and the preview begun if it's the active group's,
+// or else drawn as a ghost, as the groups before the active one are.
 bool Act::PreviewPaths(hGroup hg, bool on, const std::vector<hEntity> &of) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g) return false;
-    auto &preview = SS.posePreview;
-    if(!on) {
-        if(preview.group == hg) SS.ClearPosePreview();
-        SS.GW.Invalidate();
-        return true;
-    }
+    if(!on) return Act::SetGroupPaths(hg, Group::PATHS_NONE);
     if(!g->PoseModeActive()) {
         if(!g->poseMode) Error(_("Turn on pose mode to preview the paths between the poses."));
         return false;
@@ -1703,13 +1701,21 @@ bool Act::PreviewPaths(hGroup hg, bool on, const std::vector<hEntity> &of) {
             default: if(e->IsPoint()) add(he); break;
         }
     }
-    SS.ClearPosePreview();
-    preview.group = hg;
-    preview.points = points;
-    SS.poseWalk.dirty = true;
-    SS.UpdatePoseWalk();
+    if(g->pathsShown == Group::PATHS_NONE) SS.SetGroupPathsShown(hg, Group::PATHS_OWN_SET);
+    if(hg == SS.GW.activeGroup) SS.StartPosePreview(hg, points);
+    SS.ScheduleGroupPaths();
+    SS.ScheduleShowTW();
     SS.GW.Invalidate();
     return true;
+}
+
+void SolveSpaceUI::StartPosePreview(hGroup hg, const std::vector<hEntity> &points) {
+    ClearPosePreview();
+    posePreview.group = hg;
+    posePreview.points = points;
+    poseWalk.dirty = true;
+    UpdatePoseWalk();
+    GW.Invalidate();
 }
 
 bool SolveSpaceUI::Dragging() {
@@ -1867,8 +1873,9 @@ void SolveSpaceUI::UpdatePoseWalk(int64_t budget) {
             poseWalk.hold = held;
         }
     }
-    // And the group's other motion sets, if shown.
-    if(!poseWalk.inProgress) ScheduleOtherMotionSets();
+    // And the paths of the group's other motion sets, and of the groups
+    // before it, if drawn, which the same change may have changed.
+    if(!poseWalk.inProgress) ScheduleGroupPaths();
     if(poseWalk.dirty && budget > 0) {
         if(!poseWalk.slice) {
             poseWalk.slice = Platform::CreateTimer();

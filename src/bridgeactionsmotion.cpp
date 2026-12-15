@@ -467,6 +467,48 @@ bool OtherMotionSets(const Args &args, std::string *result, std::string *why) {
     return Answer(Act::ShowOtherMotionSets(g->h, on), g->h, result, why);
 }
 
+// Which of a group's paths are drawn over the sketch, whether or not it's the
+// active group: as the radios on its page, and the tick in the list of groups.
+bool SetGroupPaths(const Args &args, std::string *result, std::string *why) {
+    if(args.size() != 2) return Usage("set-group-paths", why);
+    Group *g = GroupArg(args[0], why);
+    if(!g) return false;
+    int paths;
+    if(args[1] == "none") {
+        paths = Group::PATHS_NONE;
+    } else if(args[1] == "set") {
+        paths = Group::PATHS_OWN_SET;
+    } else if(args[1] == "sets") {
+        paths = Group::PATHS_EVERY_SET;
+    } else {
+        *why = "'" + args[1] + "' isn't none, set (the one it's in) or sets (every set but "
+               "tests)";
+        return false;
+    }
+    if(g->h == Group::HGROUP_REFERENCES) {
+        *why = "the references have no poses, so no paths to draw";
+        return false;
+    }
+    return Answer(Act::SetGroupPaths(g->h, paths), g->h, result, why);
+}
+
+// A motion set marked as a test, or not, of any group, as its page has it.
+bool SetMotionSetTest(const Args &args, std::string *result, std::string *why) {
+    Group *g;
+    int i;
+    bool test;
+    if(args.size() != 3) return Usage("set-motion-set-test", why);
+    if(!GroupMotionSet("set-motion-set-test", args, 3, &g, &i, why) ||
+       !OnOff(args[2], &test, why)) {
+        return false;
+    }
+    if(g->motionSets.size() < 2) {
+        *why = "with only the one motion set, there's none to mark as a test";
+        return false;
+    }
+    return Answer(Act::SetMotionSetTest(g->h, i, test), g->h, result, why);
+}
+
 bool MirrorMotionSet(const Args &args, std::string *result, std::string *why) {
     if(args.size() != 2) return Usage("mirror-motion-set", why);
     Group *g = GroupArg(args[0], why);
@@ -991,8 +1033,17 @@ const Action list[] = {
       RenameMotionSet },
     { "delete-motion-set", "g:<group> <set>", "deletes the motion set", DeleteMotionSet },
     { "other-motion-sets", "g:<group> on|off",
-      "the group's other motion sets drawn over the sketch, each in its colour, or not",
+      "the paths of the group's other motion sets drawn too, but tests, each in a shade of "
+      "the group's colour, or only those of the set it's in; as set-group-paths sets or set",
       OtherMotionSets },
+    { "set-group-paths", "g:<group> none|set|sets",
+      "which of the group's paths between its poses are drawn over the sketch, whether or "
+      "not it's the active group: none, those of the motion set it's in, or of every set "
+      "but tests; kept with the group, and saved", SetGroupPaths },
+    { "set-motion-set-test", "g:<group> <set> on|off",
+      "the motion set, by its name or its number from 1, marked as a test, which leaves it "
+      "out of the analysis, of the paths of every set, and of the clearance between every "
+      "set's sweeps; or not", SetMotionSetTest },
     { "mirror-motion-set", "g:<group> e:<line>",
       "the poses of the group's motion set mirrored across the line", MirrorMotionSet },
     { "new-drive-set", "g:<group> c:<dimension> ...",
@@ -1045,7 +1096,7 @@ const Action list[] = {
       "page isn't opened", ExportAnalysis },
     { "leave-out-of-analysis", "g:<group> <set> on|off",
       "the motion set, by its name or its number from 1, left out of the analysis, or put "
-      "back in it", LeaveOutOfAnalysis },
+      "back in it: marked as a test, or not, as set-motion-set-test", LeaveOutOfAnalysis },
     { "analysis-video", "on|off",
       "whether the analysis has a video of each motion set's moves", AnalysisVideo },
     { "uncertainty-shown", "on|off",

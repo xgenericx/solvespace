@@ -611,7 +611,7 @@ class FakeBridge:
         return 4 if self.drawing else 1 if self.tool else 0
 
     def _mouse_answer(self, pos) -> dict:
-        return {"pos": pos, "hover": None, "pending": self._pending(),
+        return {"pos": pos, "hover": None, "ghost": None, "pending": self._pending(),
                 "selected": [self._item(h) for h in self.selection]}
 
     @staticmethod
@@ -871,6 +871,7 @@ class FakeBridge:
                   "headless": self.headless, "activeGroup": s["active"],
                   "pending": self._pending(), "dragging": self._dragging, "editing": None,
                   "dialog": False, "batching": self.batching, "sweeping": self.sweep_left > 0,
+                  "walkingPaths": None,
                   "groups": 2,
                   "entities": len(s["points"]), "constraints": len(s["dims"]),
                   "selected": len(self.selection), "undo": len(self.undo_stack),
@@ -879,6 +880,7 @@ class FakeBridge:
                 st["steps"] = self.steps
             else:
                 del st["sweeping"]
+                del st["walkingPaths"]
             if self.sweep_left > 0 and not self.headless:
                 self.sweep_left -= 1  # the live one walks it by itself
             return st, []
@@ -936,7 +938,8 @@ class FakeBridge:
                 self.config[name] = text
             return copy.deepcopy(self.config), []
         if verb == "selection":
-            return {"selected": [self._item(h) for h in self.selection], "hover": None}, []
+            return {"selected": [self._item(h) for h in self.selection], "hover": None,
+                    "ghost": None}, []
         if verb in ("select", "select-add", "unselect"):
             for h in args:
                 self._known(h)

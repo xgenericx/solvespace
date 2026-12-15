@@ -21,6 +21,8 @@ const Operation operations[] = {
     { "select-group",                 "",      "click", "shows the group's page" },
     { "activate-group",               "",      "activate", "" },
     { "toggle-group-shown",           "",      "act set-group-option", "visible on|off" },
+    { "group-paths",                  "t",     "act set-group-paths", "g:<group> set|none" },
+    { "group-paths",                  "noa",   "act set-group-paths", "g:<group> none|set|sets" },
     { "how-group-solved",             "",      "activate; click", "shown only as ERR: the group "
                                                                   "made active, and why it "
                                                                   "failed to solve shown" },
@@ -191,6 +193,7 @@ const Operation operations[] = {
     { "motion-set",                   "nc",    "act new-motion-set", "" },
     { "motion-set",                   "x",     "act delete-motion-set", "" },
     { "motion-set",                   "o",     "act other-motion-sets", "" },
+    { "motion-set",                   "t",     "act set-motion-set-test", "" },
     { "motion-set",                   "r",     "act rename-motion-set", "" },
     { "drive-set",                    "s",     "act switch-drive-set", "" },
     { "drive-set",                    "n",     "act new-drive-set", "" },
@@ -229,7 +232,7 @@ const Operation operations[] = {
     { "export",                       "",      "act export-trajectory", "" },
     { "export-as",                    "",      "act export-trajectory-as", "" },
     { "export-analysis",              "",      "act export-analysis", "" },
-    { "analysis-set",                 "",      "act leave-out-of-analysis", "" },
+    { "analysis-set",                 "",      "act set-motion-set-test", "" },
     { "analysis-video",               "",      "act analysis-video", "" },
     { "change-singular-below",        "",      "act near-singular-below", "" },
     { "paths-as-splines",             "",      "act paths-as-splines", "" },

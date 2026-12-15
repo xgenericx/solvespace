@@ -115,6 +115,7 @@ std::string MouseResult(const Vector *p) {
     if(p) o.Add("pos", Point(*p));
     return o
         .Add("hover", Item(SS.GW.hover))
+        .Add("ghost", GhostHovered())
         .Add("pending", Number((int)SS.GW.pending.operation))
         .Add("editing", SketchEditing())
         .Add("selected", Array(items))

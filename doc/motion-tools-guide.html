@@ -959,11 +959,15 @@ sketch so you can see every access at once.</p>
       <span class="menu">Motion &gt; Next Motion Set</span>. The mechanism moves
       into that set's motion at its S, its joints turning the way their values
       say, as turning pose mode on does. <kbd>Ctrl</kbd>+<kbd>Z</kbd> switches back.</li>
-  <li>Tick <b>show the others</b> (or <span class="menu">Motion &gt; Show / Hide
-      Other Motion Sets</span>). Each other set is walked as it would move, and
-      drawn over the sketch in a colour of its own: the paths of the points
-      followed, bold, and the mechanism at every step, faint. They're walked
-      again after anything changes.</li>
+  <li>On the <b>paths</b> row, choose <b>every set but tests</b> (or
+      <span class="menu">Motion &gt; Show / Hide Other Motion Sets</span>). Each
+      other set is walked as it would move, and drawn over the sketch in a shade
+      of the group's colour: the paths of the points followed, bold, and the
+      mechanism at every step, faint. They're walked again when anything they
+      depend on changes.</li>
+  <li>Tick <b>test</b> on a set that's only a trial. Tests are left out of the
+      paths of every set, the analysis, and the clearance between every set's
+      sweeps. The set the group is in is always drawn, test or not.</li>
   <li><span class="link">[rename]</span> names a set, such as <i>pick</i> or
       <i>reach under</i>; <span class="link">[delete]</span> removes one (but not
       the last). The motion window's top row says which set it's showing.</li>
@@ -980,11 +984,35 @@ switch.</figcaption></figure>
 sweeps (<a href="#sweepgap">section 10</a>) can each take in <b>every
 set</b>, with a checkbox that appears once there's more than one.</p>
 
+<h3 id="grouppaths">The paths of several groups at once</h3>
+<p>Each group with poses can have its paths drawn whether or not it's the
+active group, so that two mechanisms, or an arm and the carriage it rides on,
+can be seen moving together.</p>
+<ol>
+  <li>In the list of groups on the home screen, tick a group's <b>path</b>
+      column. The colour beside the tick is the colour its paths are drawn in;
+      each group keeps its own.</li>
+  <li>Or on the group's page, on the <b>paths</b> row: <b>none</b>, <b>the set
+      it's in</b>, or <b>every set but tests</b>.</li>
+  <li>The active group's paths are the live preview, as
+      <span class="menu">Preview Pose Paths</span> draws them. The groups before
+      it are drawn as ghosts, walked once and walked again only when what they're
+      built on changes; the group's page says while they're being walked.</li>
+  <li>Hover over a ghost to see which group, which set and which step it is.</li>
+</ol>
+<p class="note">Only the active group and the groups before it are solved, so a
+group after the active one has no paths to draw: its column shows a dash, and
+its page says to activate it or a later group. A ghost is drawn with the groups
+it's built on where they are now, at their own S, which its page lists. Where a
+move can't be solved, a red cross marks the last step that could be. Which paths
+are drawn, and each group's colour, are saved with the file and undone like any
+other change.</p>
+
 <p class="note">A dimension that moves in one set but is held in another (a
 link that telescopes in one motion only, say) is put at the other set's own
 value when you switch. Sets are saved with the file. A version from before
 motion sets opens such a file with a warning about unrecognized data, and keeps
-only each group's own set.</p>
+only each group's own set; the same for which paths are drawn.</p>
 
 <!-- ===================================================================== -->
 <h2 id="overlap">15. Overlap rules: inside, overlapping, apart, not inside</h2>

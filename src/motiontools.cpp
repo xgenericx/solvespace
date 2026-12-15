@@ -903,12 +903,15 @@ bool SolveSpaceUI::SweepOfEverySet(hGroup hg, std::vector<SweptPiece> *pieces, i
     *steps = 0;
     *moved = false;
     bool any = false;
+    // But those marked as tests; the one it's in, even so.
     int count = (int)g->motionSets.size();
     for(int i = 0; i < count; i++) {
+        if(g->motionSets[i].leftOut && i != g->activeMotionSet) continue;
         std::vector<SweptPiece> of;
         int st;
         bool mv;
         if(!SweepOfGroup(hg, &of, &st, &mv, i)) continue;
+        g = SK.GetGroup(hg);
         pieces->insert(pieces->end(), of.begin(), of.end());
         any = true;
         *steps = max(*steps, st);

@@ -127,6 +127,9 @@ bool GraphicsWindow::ToolbarMouseMoved(int x, int y) {
         }
 
         window->SetTooltip(tooltip, hitX, hitY, 32, 32);
+    } else if(!groupPathTip.empty()) {
+        // The name of the group's path under the mouse, as it was.
+        window->SetTooltip(groupPathTip, groupPathTipX, groupPathTipY, 16, 16);
     } else {
         window->SetTooltip("", 0, 0, 0, 0);
     }

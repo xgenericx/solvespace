@@ -940,8 +940,8 @@ void MotionWindow::ShowSweepGap(hGroup hg) {
                         "the gap under the mouse, hovering between the two sweeps shows the "
                         "shortest line from one to the other through the mouse");
     if(SK.GetGroup(hg)->MotionSetCount() > 1 || o->MotionSetCount() > 1) {
-        Printf(false, "   %Fl%Ll%f%s%E every motion set of each  %Fg(all of their moves, "
-                      "not just each group's own)%E",
+        Printf(false, "   %Fl%Ll%f%s%E every motion set of each but tests  %Fg(all of their "
+                      "moves, not just each group's own)%E",
                &ScreenSweepGapEverySet, gap.everySet ? CHECK_TRUE : CHECK_FALSE);
     }
     if(!o->PoseModeActive()) {
@@ -1119,16 +1119,18 @@ void MotionWindow::ShowOutput(hGroup hg) {
     AddTip(0, MAX_COLS, "each motion set's moves played through, as viewed, with the paths as "
                         "they're previewed, as a high quality H.264 video; it takes a while "
                         "with a large sketch");
-    // Of more than one motion set, which are in it, each ticked or not: those
-    // not, like throwaways, left out. Kept with the set, and saved.
+    // Of more than one motion set, which are tests, like throwaways, left out
+    // of it, as they are of the paths of every set. Kept with the set, and
+    // saved, as its page has it too.
     if(choose) {
         for(int i = 0; i < (int)g->motionSets.size(); i++) {
-            Printf(false, "%Bp   %Fl%Ll%D%f%s%E %s", (i & 1) ? 'd' : 'a', (uint32_t)i,
-                   &ScreenAnalysisSet, g->motionSets[i].leftOut ? CHECK_FALSE : CHECK_TRUE,
+            Printf(false, "%Bp   %Fl%Ll%D%f%s%E test  %s", (i & 1) ? 'd' : 'a', (uint32_t)i,
+                   &ScreenAnalysisSet, g->motionSets[i].leftOut ? CHECK_TRUE : CHECK_FALSE,
                    g->MotionSetName(i).c_str());
         }
-        AddTip(0, MAX_COLS, "which motion sets are in the analysis: untick those not worth "
-                            "showing, like throwaways; saved with each set");
+        AddTip(0, MAX_COLS, "which motion sets are tests, like throwaways: those ticked are "
+                            "left out of the analysis, of the paths of every set, and of the "
+                            "clearance between every set's sweeps; saved with each set");
     }
     Printf(true, "%Ft geometry%E   %Fl%Ll%D%f[paths as splines, in a sketch of their own]%E",
            hg.v, &ScreenPathsAsSplines);
@@ -1477,14 +1479,10 @@ void MotionWindow::MenuMotion(Command id) {
             Act::SwitchMotionSet(g->h, (g->activeMotionSet + 1) % g->MotionSetCount());
             break;
         case Command::MOTION_SET_OTHERS:
+            // The active group's paths, of every set but the tests, or back
+            // to those of the set it's in.
             if(!g) break;
-            if(SS.otherMotionSets.shown && SS.otherMotionSets.group == g->h) {
-                SS.HideOtherMotionSets();
-            } else {
-                SS.ShowOtherMotionSets(g->h);
-            }
-            SS.ScheduleShowTW();
-            SS.ScheduleShowMW();
+            Act::ShowOtherMotionSets(g->h, g->pathsShown != Group::PATHS_EVERY_SET);
             break;
         case Command::MOTION_DRIVE_SET_NEW:
             if(!g) break;

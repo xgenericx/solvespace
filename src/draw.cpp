@@ -732,6 +732,14 @@ void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
         }
     }
 
+    // And with still nothing there, the paths of a group drawn as a ghost:
+    // named in a tip, and lit, but nothing to select.
+    int ghostStep = -1, ghost = -1;
+    if(pending.operation == Pending::NONE && sel.IsEmpty()) {
+        ghost = SS.GroupPathAt(mp, canvas.selRadius, &ghostStep);
+    }
+    SetGroupPathHover(ghost, ghostStep, mp);
+
     if(pending.operation == Pending::NONE) {
         // Faces, from the triangle mesh; these are lowest priority
         if(sel.constraint.v == 0 && sel.entity.v == 0 && showShaded && showFaces) {
@@ -1082,9 +1090,16 @@ void GraphicsWindow::DrawPosePreview(Canvas *canvas, bool cached, PreviewPart pa
         strokeFrame.layer = Canvas::Layer::NORMAL;
         strokeFrame.zIndex = 3;
         strokeFrame.width = 1;
-        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(70);
+        // In the colour of its group, if it's been given one, as its paths
+        // are drawn when it's not the active group; the first, the Analyze
+        // style's.
+        Group *previewed = SK.group.FindByIdNoOops(SS.posePreview.group);
+        RgbaColor frameColor = (previewed && previewed->pathColor > 0)
+                                   ? SolveSpaceUI::GroupPathColor(previewed->pathColor)
+                                   : Style::Color(Style::ANALYZE);
+        strokeFrame.color = frameColor.WithAlpha(70);
         Canvas::hStroke hcsFrame = canvas->GetStroke(strokeFrame);
-        strokeFrame.color = Style::Color(Style::ANALYZE).WithAlpha(30);
+        strokeFrame.color = frameColor.WithAlpha(30);
         Canvas::hStroke hcsFrameBeyond = canvas->GetStroke(strokeFrame);
         // And while a pose is edited, the moves into and out of it, which that
         // changes, in magenta.
@@ -2040,6 +2055,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
 
     // And over that, what the motion tools found, and the pins; and the gap
     // between two sweeps at the mouse, with how much it is.
+    DrawGroupPaths(canvas, /*cached=*/false);
     DrawOverlays(canvas, /*cached=*/false);
     DrawPosePins(canvas);
     DrawUncertainty(canvas);

@@ -107,10 +107,10 @@ things in a copy saved by `snapshot`, and in a SolveSpace that has loaded it.
 |---|---|
 | `hello <token>` | `{"version", "pid", "headless", "file"}` |
 | `ping` | `"pong"` |
-| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, whether the design sweep is running (`sweeping`), how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
+| `state` | the file, whether it's unsaved, the active group and workplane, what the mouse is doing, whether a dialog is up, whether the design sweep is running (`sweeping`), which group's paths are being walked to be drawn as a ghost, if any (`walkingPaths`, a group's handle or null), how many groups, entities and constraints, undo and redo depth, `steps`, and the active group's solve result and degrees of freedom. `steps` counts every step remembered to undo, undone or redone since the sketch was opened or made, as `undo` stops counting once the history's full: the same twice, no step was remembered, undone or redone between, by the user or a tool, though what isn't remembered to undo may have changed, as a drag still going on, `config set`, playing the moves or scrubbing them; a batch's beginning isn't counted |
 | `session` | the poses ticked and the branch flips found, which aren't saved (see the poses' actions); `session set <state>`, headless only, gives them |
 | `config` | the settings that change what a request does, or how values are typed and shown, by names that stay the same: `units` (`mm`, `m`, `in`, `ft-in`), `digits-mm`, `digits-inch`, `digits-degree`, `si-prefixes`, `edit-new-dimensions`, `automatic-line-constraints`, `arc-dimension-diameter`, `check-closed-contour`, `snap-grid`, `grid-spacing`, `snap-to-image`, `fit-image-rotates`, `chord-tolerance` (%), `max-segments`, `redundant-timeout` (ms), `obstacle-clearance`, `nudge-angle` (°), `nudge-length`, `perspective`, `perspective-factor`, `explode`, `explode-distance`, `camera-navigation`, `turntable-navigation`, `toolbar`, `show-full-file-path`, `back-faces`, `show-contour-areas`, `export-shaded-triangles`, `export-pwl-curves`, `fix-export-colors`, `export-background-color`, `canvas-size-auto`, `animation-speed` (ms), `near-singular-below` (0 for never), `export-every` (s); lengths in mm, on and off as `true` and `false`. `turntable-navigation` turned on turns the view so that Z is up, at once |
-| `selection` | `{"selected": [item...], "hover": item or null}` |
+| `selection` | `{"selected": [item...], "hover": item or null, "ghost": ghost or null}`: `ghost`, with nothing else hovered, the group's paths drawn as a ghost under the mouse, `{"group", "set", "step", "s", "tip"}`, `tip` as the tip there names it |
 | `describe <h> [<h> ...]` | `[object ...]`, in full: an entity's points, their positions in mm, its parameters and their values; a constraint's entities, its value as shown and as held, whether it's a reference, its alias; a group's type, solve result and degrees of freedom; a text request's `font`, by its file's name, and whether it's kerned, `kerning` |
 | `groups` | `[item ...]`, every group, in order |
 | `list entities\|constraints\|requests [g:<h>] [limit <n>]` | `[item ...]`, of the group if one's given; at most 1000, or `<n>` |
@@ -445,6 +445,24 @@ obstacle's. What isn't saved answers what it changed, not the sketch: `{"kind": 
 "perBody", "preview"}`, and `{"kind": "branch-flips", "found", "everyPose",
 "group", "flips", "arrangement", "flipped"}`, `arrangement` counting from 1 as
 the page does. `select-moving` answers the selection, as `selection` does.
+
+A group's paths between its poses are drawn over the sketch whether or not
+it's the active group: `set-group-paths g:<group> none|set|sets`, none, those
+of the motion set it's in, or of every set but tests, kept with the group,
+saved, and undone, as the radios on its page and the tick in the list of
+groups; `preview-paths` and `other-motion-sets` set it too, `set` and `sets`.
+The active group's, of the set it's in, is the preview; the rest are walked
+once each, on a timer, a group a time (`state`'s `walkingPaths`; headless,
+`settle` runs them on), and again only when what they're of changes, and drawn
+as ghosts. A group after the active one isn't solved, so isn't drawn, which
+its page says. `describe g:<group>` answers `"paths"` (`none`, `set` or
+`sets`), `"pathColor"` (`#rrggbb`, once it's been drawn), `"motionSets"`
+(`[{"name", "own", "test"}]`, with more than one), and `"pathsDrawn"`
+(`[{"set", "walked", "steps", "lines", "failedAt"}]`, `failedAt` the S where
+it couldn't be solved, or null). `set-motion-set-test g:<group> <set> on|off`
+marks a set as a test, of any group, as its tick on the group's page does: a
+test is left out of the analysis, of the paths of every set, and of the
+clearance between every set's sweeps; `leave-out-of-analysis` is the same.
 Ticks, the loop, the envelope and every-pose aren't remembered to undo;
 showing only what drives, or only what has an alias, is saved with the group,
 and is. The poses ticked and the branch flips found, with every-pose, aren't
@@ -455,8 +473,8 @@ only, makes a SolveSpace's those of another with the same sketch, as a
 sandbox is given the live one's when it's made (see below).
 
 `act export-analysis g:<group> <path> [overwrite]` writes the analysis as its
-link does, a page there and beside it a folder for each motion set not left
-out, as `1 main`, but doesn't open it; and answers `{"path", "group"}`. The
+link does, a page there and beside it a folder for each motion set not
+marked as a test, as `1 main`, but doesn't open it; and answers `{"path", "group"}`. The
 page is held to what `snapshot` would write; each set's folder as when the
 export's dialog takes a tool's file: written into, if it has anything in it,
 only with `overwrite`, and then not over the sketch, nor what it links or
@@ -466,8 +484,8 @@ obstacle by any of its lines or curves, and a body by its place under it,
 from 1, nearest first; overlays are by the name the motion window lists them
 under, "drawn over the sketch". Only what's shown (the video, the
 uncertainty, the gaps, the sweeps, the overlays, and where S is) isn't
-remembered to undo; leaving a set out of the analysis and watching a
-clearance are, each once.
+remembered to undo; marking a set as a test and watching a clearance are,
+each once.
 
 **Everything, by name.** `operations` answers how each thing the user does
 is done by a tool:

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <thread>
 #include "solvespace.h"
+#include "actions.h"
 #include <Eigen/QR>
 
 #include "harness.h"
@@ -65,6 +66,14 @@ static void SetValue(hConstraint hc, double value) {
 
 static Group *G() {
     return SK.GetGroup(SS.GW.activeGroup);
+}
+
+// A group's paths of a set, drawn as a ghost, if they are.
+static const SolveSpaceUI::GroupPath *Ghost(hGroup hg, int set) {
+    for(const SolveSpaceUI::GroupPath &ghost : SS.groupPaths.ghosts) {
+        if(ghost.group == hg && ghost.set == set) return &ghost;
+    }
+    return NULL;
 }
 
 static bool Solved() {
@@ -6745,15 +6754,17 @@ TEST_CASE(other_motion_sets_shown) {
     double s = G()->poseS;
 
     MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
-    CHECK_TRUE(SS.otherMotionSets.shown && SS.otherMotionSets.overlays.size() == 1);
-    GraphicsWindow::Overlay *o = SS.GW.FindOverlay("motion set set 2");
-    CHECK_TRUE(o != NULL && o->shown);
-    // The tip's path, bold, from A to B of that set; and the arm at every
-    // step, faint, each link a line of its own.
-    const GraphicsWindow::OverlayLine *path = NULL;
+    CHECK_TRUE(G()->pathsShown == Group::PATHS_EVERY_SET);
+    SS.RefreshGroupPaths(/*all=*/true);
+    CHECK_TRUE(SS.groupPaths.ghosts.size() == 1);
+    const SolveSpaceUI::GroupPath *o = Ghost(hg, 1);
+    CHECK_TRUE(o != NULL && o->walked && o->failedAt < 0);
+    // The tip's path, from A to B of that set; and the arm at every step,
+    // faint, each link a line of its own.
+    const SolveSpaceUI::GroupPathLine *path = NULL;
     int faint = 0;
     for(const auto &line : o->lines) {
-        if(line.width > 2) {
+        if(line.step < 0) {
             path = &line;
         } else {
             faint++;
@@ -6765,7 +6776,11 @@ TEST_CASE(other_motion_sets_shown) {
     CHECK_TRUE(Near(path->points.front(), Reach(-30, 60, 10, 12)));
     CHECK_TRUE(Near(path->points.back(), Reach(10, 20, 10, 12)));
     CHECK_TRUE(faint >= 2 * (steps + 1));
-    CHECK_TRUE(path->color.Equals(SolveSpaceUI::MotionSetColor(1)));
+    // In a shade of the group's colour, not the colour itself, which is the
+    // set it's in.
+    CHECK_TRUE(G()->pathColor > 0);
+    CHECK_FALSE(SS.GroupPathShade(G(), 1).Equals(SolveSpaceUI::GroupPathColor(G()->pathColor)));
+    CHECK_TRUE(SS.GroupPathShade(G(), 0).Equals(SolveSpaceUI::GroupPathColor(G()->pathColor)));
     // As everything was.
     size_t i = 0;
     for(const Param &p : SK.param) CHECK_TRUE(p.val == params[i++]);
@@ -6782,17 +6797,19 @@ TEST_CASE(other_motion_sets_shown) {
     }
     // Made the group's own, the other drawn instead.
     CHECK_TRUE(SS.SwitchMotionSet(hg, 1));
-    CHECK_TRUE(SS.GW.FindOverlay("motion set set 2") == NULL);
-    o = SS.GW.FindOverlay("motion set main");
+    SS.RefreshGroupPaths(/*all=*/true);
+    CHECK_TRUE(Ghost(hg, 1) == NULL);
+    o = Ghost(hg, 0);
     CHECK_TRUE(o != NULL);
     bool fromA = false;
     for(const auto &line : o->lines) {
-        if(line.width > 2) fromA = fromA || Near(line.points.front(), Reach(30, 45, 10, 8));
+        if(line.step < 0) fromA = fromA || Near(line.points.front(), Reach(30, 45, 10, 8));
     }
     CHECK_TRUE(fromA);
-    // And hidden.
+    // And only the set it's in again.
     MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
-    CHECK_TRUE(!SS.otherMotionSets.shown && SS.GW.FindOverlay("motion set main") == NULL);
+    SS.RefreshGroupPaths(/*all=*/true);
+    CHECK_TRUE(G()->pathsShown == Group::PATHS_OWN_SET && SS.groupPaths.ghosts.empty());
 
     // With the group's own a new one, with no poses, so with none of what
     // only moves are solved with, S and the joints' own: the others walked
@@ -6802,12 +6819,13 @@ TEST_CASE(other_motion_sets_shown) {
     CHECK_TRUE(SK.param.FindByIdNoOops(G()->PoseSParam()) == NULL);
     int paramCount = SK.param.n;
     MotionWindow::MenuMotion(Command::MOTION_SET_OTHERS);
-    CHECK_TRUE(SS.otherMotionSets.overlays.size() == 2);
-    o = SS.GW.FindOverlay("motion set main");
+    SS.RefreshGroupPaths(/*all=*/true);
+    CHECK_TRUE(SS.groupPaths.ghosts.size() == 2);
+    o = Ghost(hg, 0);
     CHECK_TRUE(o != NULL);
     fromA = false;
     for(const auto &line : o->lines) {
-        if(line.width > 2) fromA = fromA || Near(line.points.front(), Reach(30, 45, 10, 8));
+        if(line.step < 0) fromA = fromA || Near(line.points.front(), Reach(30, 45, 10, 8));
     }
     CHECK_TRUE(fromA);
     CHECK_TRUE(SK.param.n == paramCount && SK.param.FindByIdNoOops(G()->PoseSParam()) == NULL);
@@ -6818,7 +6836,6 @@ TEST_CASE(other_motion_sets_shown) {
     bool moved;
     CHECK_TRUE(SS.SweepOfEverySet(hg, &pieces, &sweptSteps, &moved));
     CHECK_TRUE(moved && SK.param.n == paramCount);
-    SS.HideOtherMotionSets();
 }
 
 // A design variable swept in every motion set: each value walked in each, its
@@ -7091,7 +7108,7 @@ TEST_CASE(motion_sets_listed) {
     CHECK_TRUE(G()->MotionSetCount() == 2 && G()->activeMotionSet == 1);
     tw->Show();
     r = FindRow(tw, " motion sets ");
-    CHECK_TRUE(r >= 0 && RowText(tw, r).find("show the others") != std::string::npos);
+    CHECK_TRUE(r >= 0 && RowText(tw, r).find("[copy]") != std::string::npos);
     CHECK_TRUE(RowText(tw, r + 1).find("main") != std::string::npos);
     CHECK_TRUE(RowText(tw, r + 2).find(">main copy") != std::string::npos);
     CHECK_TRUE(RowText(tw, r + 2).find("2 poses") != std::string::npos);
@@ -7101,10 +7118,11 @@ TEST_CASE(motion_sets_listed) {
     tw->Show();
     r = FindRow(tw, " motion sets ");
     CHECK_TRUE(RowText(tw, r + 1).find(">main") != std::string::npos);
-    // The others shown, from their checkbox.
-    CHECK_TRUE(ClickAt(tw, r, (int)RowText(tw, r).find("show the others") - 2));
-    CHECK_TRUE(SS.otherMotionSets.shown);
-    SS.HideOtherMotionSets();
+    // The others' paths drawn too, from their radio button.
+    r = FindRow(tw, "every set but tests");
+    CHECK_TRUE(r >= 0 && ClickAt(tw, r, (int)RowText(tw, r).find("every set but tests") - 2));
+    CHECK_TRUE(G()->pathsShown == Group::PATHS_EVERY_SET);
+    Act::SetGroupPaths(hg, Group::PATHS_NONE);
     // And in the motion window, which set it is.
     SS.MW.Show();
     CHECK_TRUE(RowText(&SS.MW, FindRow(&SS.MW, " motion of")).find("set main") !=
@@ -7749,11 +7767,8 @@ TEST_CASE(motion_sets_switched_while_walked_in_slices) {
                 case 0:
                 case 1: SS.SwitchMotionSet(hg, 1 - G()->activeMotionSet); break;
                 case 2:
-                    if(SS.otherMotionSets.shown) {
-                        SS.HideOtherMotionSets();
-                    } else {
-                        SS.ShowOtherMotionSets(hg);
-                    }
+                    Act::ShowOtherMotionSets(hg, G()->pathsShown != Group::PATHS_EVERY_SET);
+                    SS.RefreshGroupPaths(/*all=*/true);
                     break;
                 default: SS.UpdatePoseWalk(/*budget=*/1000000); break;
             }
@@ -7777,7 +7792,6 @@ TEST_CASE(motion_sets_switched_while_walked_in_slices) {
     }
     SS.poseWalk.sliceSteps = 0;
     SS.poseWalk.sliceMs = 0;
-    SS.HideOtherMotionSets();
 }
 
 // A canvas kept as a frame keeps it: just the lines drawn into it, with their
@@ -7862,11 +7876,8 @@ TEST_CASE(motion_sets_switched_as_drawn) {
             case 0:
             case 1: SS.SwitchMotionSet(hg, 1 - G()->activeMotionSet); break;
             case 2:
-                if(SS.otherMotionSets.shown) {
-                    SS.HideOtherMotionSets();
-                } else {
-                    SS.ShowOtherMotionSets(hg);
-                }
+                Act::ShowOtherMotionSets(hg, G()->pathsShown != Group::PATHS_EVERY_SET);
+                SS.RefreshGroupPaths(/*all=*/true);
                 break;
             case 3: SS.EditPose(hg, next(G()->PoseCount())); break;
             case 4: SS.StopPoseEdit(hg); break;
@@ -7893,7 +7904,6 @@ TEST_CASE(motion_sets_switched_as_drawn) {
     CHECK_TRUE(wrong == 0);
     SS.poseWalk.sliceSteps = 0;
     SS.poseWalk.sliceMs = 0;
-    SS.HideOtherMotionSets();
 }
 
 // A set that leaves a dimension free, held where it is, is walked from where

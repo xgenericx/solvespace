@@ -412,7 +412,8 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
         if(i >= (int)g->motionSets.size() || !g->motionSets[i].leftOut) chosen.push_back(i);
     }
     if(chosen.empty()) {
-        Error(_("Every motion set is left out of the analysis; tick at least one to export."));
+        Error(_("Every motion set is marked as a test, and tests are left out of the "
+                "analysis; untick test for at least one to export."));
         return false;
     }
     // Where a tool chose the page, each set's folder beside it written into
@@ -446,11 +447,13 @@ bool SolveSpaceUI::ExportAnalysis(hGroup hg, const Platform::Path &page) {
     GW.ClearSelection();
     GW.hover.Clear();
     bool previewed = (posePreview.group == hg);
-    if(!previewed) {
-        for(hEntity he : FollowedPoints(hg)) GW.MakeSelected(he);
-        TogglePosePreview(hg);
-        GW.ClearSelection();
-    }
+    if(!previewed) StartPosePreview(hg, FollowedPoints(hg));
+    // Nor the other groups' paths, nor its other sets', drawn as ghosts, as
+    // the analysis is of each set alone; till it's done, however it ends.
+    struct Held {
+        Held()  { SS.groupPaths.held++; SS.GW.Invalidate(); }
+        ~Held() { SS.groupPaths.held--; SS.ScheduleGroupPaths(); SS.GW.Invalidate(); }
+    } held;
     std::vector<std::string> captionWas = GW.caption;
 
     std::vector<SetExported> done;

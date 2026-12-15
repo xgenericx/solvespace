@@ -1343,27 +1343,16 @@ bool Act::ExportAnalysis(hGroup hg, const Platform::Path &page) {
     return SS.ExportAnalysis(hg, page);
 }
 
-// A motion set put in the analysis, or left out of it.
+// A motion set marked as a test, which leaves it out of the analysis, or not.
 void MotionWindow::ScreenAnalysisSet(int link, uint32_t v) {
     Group *g = SK.group.FindByIdNoOops(SS.GW.activeGroup);
     if(!g || v >= g->motionSets.size()) return;
-    Act::LeaveOutOfAnalysis(g->h, (int)v, !g->motionSets[v].leftOut);
+    Act::SetMotionSetTest(g->h, (int)v, !g->motionSets[v].leftOut);
 }
 
-// Kept with the set, and saved; so undone.
+// As a test, which is what leaves it out.
 bool Act::LeaveOutOfAnalysis(hGroup hg, int set, bool out) {
-    Group *g = SK.group.FindByIdNoOops(hg);
-    if(!g || set < 0 || set >= (int)g->motionSets.size()) {
-        Error(_("There's no such motion set to leave out of the analysis."));
-        return false;
-    }
-    // As it is already, nothing to remember.
-    if(g->motionSets[set].leftOut == out) return true;
-    SS.UndoRemember();
-    g = SK.GetGroup(hg);
-    g->motionSets[set].leftOut = out;
-    SS.ScheduleShowMW();
-    return true;
+    return Act::SetMotionSetTest(hg, set, out);
 }
 
 void MotionWindow::ScreenAnalysisVideo(int link, uint32_t v) {

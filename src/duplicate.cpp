@@ -158,6 +158,8 @@ hGroup SolveSpaceUI::DuplicateGroup(hGroup hg, const std::string &suffix) {
     ng.entitiesKept = false;
     ng.boxKnown = false;
     ng.poseBlendJoints.clear();
+    // Its paths, if drawn, in a colour of its own.
+    ng.pathColor = 0;
 
     // Just after it, the rest after that.
     ng.order = g->order + 1;

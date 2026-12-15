@@ -262,15 +262,12 @@ static bool Has(const std::vector<hEntity> &list, hEntity he) {
     return std::find(list.begin(), list.end(), he) != list.end();
 }
 
-// The moves walked as shown, the tip's path previewed; and whether the moves
+// The moves walked as shown, the tip's path previewed, without the group's
+// paths made drawn, which is kept with it, and undone; and whether the moves
 // break a rule, in any of them.
 static bool BrokenAlong(const Arm &arm, hConstraint rule) {
     hGroup hg = SS.GW.activeGroup;
-    if(SS.posePreview.group != hg) {
-        SS.GW.ClearSelection();
-        SS.GW.MakeSelected(arm.tip);
-        SS.TogglePosePreview(hg);
-    }
+    if(SS.posePreview.group != hg) SS.StartPosePreview(hg, { arm.tip });
     SS.poseWalk.dirty = true;
     SS.UpdatePoseWalk();
     for(const std::vector<hConstraint> &past : SS.poseWalk.pastLimits) {

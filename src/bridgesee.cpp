@@ -29,6 +29,8 @@ bool VerbState(const Args &, std::string *result, std::string *) {
      .Add("dialog", Boolean(Platform::dialogsUp > 0))
      .Add("batching", Boolean(SS.bridge.batching))
      .Add("sweeping", Boolean(SS.designSweep.running))
+     .Add("walkingPaths", SS.groupPaths.walking.v ? Handle(SS.groupPaths.walking)
+                                                  : std::string("null"))
      .Add("groups", Number(SK.group.n))
      .Add("entities", Number(SK.entity.n))
      .Add("constraints", Number(SK.constraint.n))
@@ -55,6 +57,7 @@ bool VerbSelection(const Args &, std::string *result, std::string *) {
     *result = Object()
         .Add("selected", Array(items))
         .Add("hover", Item(SS.GW.hover))
+        .Add("ghost", GhostHovered())
         .Done();
     return true;
 }

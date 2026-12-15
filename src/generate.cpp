@@ -515,6 +515,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         UpdatePoseWalkAfterDrawing();
         // And the uncertainty of what's tracked, once nothing's moving.
         ScheduleUncertainty();
+        // And the groups' paths, drawn as ghosts, which this may have changed.
+        ScheduleGroupPaths();
         stream.Changed();
     }
 

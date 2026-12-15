@@ -621,6 +621,8 @@ void SolveSpaceUI::AfterNewFile() {
     // and any pose being played, or path previewed
     StopPosePlay();
     ClearPosePreview();
+    // and the groups' paths walked, which were of the sketch before
+    ClearGroupPaths();
     // and the branch flips found, which were of the sketch before; but
     // whether one's made in every pose is the user's still, as it isn't saved
     bool everyPose = branchFlips.everyPose;
@@ -643,8 +645,6 @@ void SolveSpaceUI::AfterNewFile() {
     sweepGap.other = {};
     sweepGap.underMouse = false;
     ClearDesignSweep();
-    // and the other motion sets of a group, drawn over the sketch
-    HideOtherMotionSets();
     designSweep.var = {};
     designSweep.count = 0;
 
