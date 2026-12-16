@@ -26,14 +26,18 @@ alike, as their tests have it.
      "file": "C:\\Users\\me\\part.slvs", "exe": "C:\\...\\solvespace.exe",
      "cli": "C:\\...\\solvespace-cli.exe", "version": "3.2.eric11~1d827371"}
 
-`file` is what it had open when it started listening, or null (it may have
-opened another since; `hello` and `state` say). The file is written whole, by a
+`file` is what it has open, or null; the file is written again when another
+is opened or saved as (`hello` and `state` say it too). The file is written whole, by a
 rename, and removed when it stops listening. One left behind by a SolveSpace
 that has crashed names a pid that's no longer running; tools ignore and may
 delete it.
 
 In the GUI, the setting is kept with the others (`BridgeEnabled`,
-`BridgePort`, 5556 by default). Headless:
+`BridgePort`, 5556 by default). Every SolveSpace opened has the same settings,
+so the port is only the one preferred: where it's in use, as by another
+SolveSpace, any other is listened on, and written in the file above, where
+tools find it; *Configuration* says so. With several listening, a tool picks
+one by its pid. Headless:
 
     solvespace-cli serve [--port <port>] [--idle-exit <minutes>] [--size <w>x<h>]
                          [--protect <path> ...] <file.slvs>

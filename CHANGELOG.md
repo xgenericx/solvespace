@@ -213,6 +213,10 @@ Misc:
   moves, scrubbing the plots, and dragging are several times faster: the
   sketch's own lines are no longer slotted in among the drawing's at every
   frame, nor the drawing gone through to put them away again.
+* Every SolveSpace open can be reached by the bridge for other tools, not
+  just the first: where its port's taken, as by another SolveSpace, it
+  listens on another, found by tools as before, and what each has open is
+  kept up to date for a tool choosing among them.
 * Initialize the color picker to the current color instead of black.
 * Fix some file dialog issues.
 * small fixes in the web version

@@ -686,6 +686,9 @@ public:
     bool        headless  = false;
     // The port listened on, as given, or as found when 0 is; 0 if none.
     int         listening = 0;
+    // The port given, if it was in use and another was found instead, as it
+    // is with a window; or 0.
+    int         fellBackFrom = 0;
     // Why it couldn't listen, if it couldn't.
     std::string error;
     // Between a tool's batch-begin and batch-end: what's done is undone in
@@ -785,6 +788,9 @@ private:
     std::vector<Tool>     tools;
     std::string           token;
     Platform::Path        infoFile;
+    // The file open as it was written, so that it's written again when
+    // another is.
+    std::string           infoFor;
     Platform::TimerRef    tick;
     bool                  answering = false;
     // Answering a tool's request, which may wait; not one from a test. And

@@ -276,6 +276,54 @@ TEST_CASE(only_a_tool_with_the_token_is_answered) {
 }
 
 
+// With a window, where the port's in use, as by another SolveSpace with the
+// same settings, another; which is written for tools to find, as is what's
+// open, when another file is. Headless, as serve is given a port, not.
+TEST_CASE(another_port_where_its_in_use) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+#if defined(WIN32)
+    // As it's started by the first to listen, which may not have yet.
+    WSADATA wsa;
+    CHECK_TRUE(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
+    Socket other = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in at = {};
+    at.sin_family      = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK_TRUE(bind(other, (sockaddr *)&at, sizeof(at)) == 0 && listen(other, 1) == 0);
+    socklen_t size = sizeof(at);
+    getsockname(other, (sockaddr *)&at, &size);
+    int taken = ntohs(at.sin_port);
+
+    SS.bridge.port = taken;
+    SS.bridge.Start();
+    CHECK_EQ_STR(SS.bridge.error, "");
+    CHECK_TRUE(SS.bridge.listening > 0 && SS.bridge.listening != taken);
+    CHECK_TRUE(SS.bridge.fellBackFrom == taken && SS.bridge.port == taken);
+    std::string info;
+    CHECK_TRUE(Platform::ReadFile(InfoFile(), &info));
+    CHECK_TRUE(Has(info, ssprintf("\"port\": %d,", SS.bridge.listening)));
+
+    Platform::Path was = SS.saveFile;
+    SS.saveFile = was.Parent().Join("elsewhere.slvs");
+    SS.bridge.Poll();
+    CHECK_TRUE(Platform::ReadFile(InfoFile(), &info));
+    CHECK_TRUE(Has(info, "elsewhere.slvs"));
+    SS.saveFile = was;
+    SS.bridge.Stop();
+
+    SS.bridge.headless = true;
+    SS.bridge.Start();
+    CHECK_TRUE(SS.bridge.listening == 0 && SS.bridge.fellBackFrom == 0 &&
+               SS.bridge.error == ssprintf("port %d is in use", taken));
+    SS.bridge.Stop();
+    SS.bridge.headless = false;
+    SS.bridge.port = Bridge::DEFAULT_PORT;
+    CloseClient(other);
+}
+
+
 // With no tool connected for a while, polled less often; as soon as one
 // connects, as often as before.
 TEST_CASE(polled_less_often_with_no_tool) {

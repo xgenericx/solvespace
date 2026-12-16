@@ -98,6 +98,7 @@ void Bridge::WriteInfo() {
     Platform::Path cli = exe.Parent().Join("solvespace-cli");
 #endif
     infoFile = dir.Join(ssprintf("bridge-%d.json", ProcessId()));
+    infoFor  = SS.saveFile.raw;
     std::string info = Object()
         .Add("pid", Number(ProcessId()))
         .Add("port", Number(listening))
@@ -135,6 +136,18 @@ void Bridge::Start() {
     error = "not in a browser";
 #else
     intptr_t s = LocalSocket::Listen(port, &listening, &error);
+    // With a window, the port's only the one preferred: every SolveSpace
+    // opened has the same settings, and the first has it. So any other, as a
+    // tool finds the port where it's written, by WriteInfo; as the port given
+    // to serve isn't.
+    fellBackFrom = 0;
+    if(s == -1 && !headless && port != 0) {
+        s = LocalSocket::Listen(0, &listening, &error);
+        if(s != -1) {
+            error        = "";
+            fellBackFrom = port;
+        }
+    }
     if(s == -1) return;
     listener = s;
     std::random_device random;
@@ -413,6 +426,9 @@ void Bridge::Poll() {
     if(batchLeft && !Dragging() && !BeingDrawn()) EndBatch();
 #if !defined(__EMSCRIPTEN__)
     if(listener == -1) return;
+    // Another file open, written, so that a tool choosing among several
+    // SolveSpaces is told what each has open now.
+    if(!infoFile.IsEmpty() && SS.saveFile.raw != infoFor) WriteInfo();
     int64_t now = GetMilliseconds();
     // Those refused, once what they've sent is read, or they've gone, or
     // after a while; so that what they were told isn't lost, as it is on

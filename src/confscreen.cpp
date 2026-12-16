@@ -500,6 +500,11 @@ void TextWindow::ShowConfiguration() {
             int n = SS.bridge.Tools();
             Printf(false, "   %Fslistening on %d; %d %s connected%E", SS.bridge.listening, n,
                    (n == 1) ? "tool" : "tools");
+            if(SS.bridge.fellBackFrom) {
+                Printf(false, "   %Fs(%d's in use, as by another SolveSpace; tools find%E",
+                       SS.bridge.fellBackFrom);
+                Printf(false, "   %Fsthis one by its pid or what it has open)%E");
+            }
         }
     }
 
