@@ -111,12 +111,27 @@ TEST_CASE(random_against_map) {
             if(!ref.count(v)) continue;
             list.RemoveById(hItem{ v });
             ref.erase(v);
-        } else if(what == 8) {
+        } else if(what == 8 && rng() % 2) {
             // Take away about one in five.
             list.ClearTags();
             for(Item &it : list) it.tag = (rng() % 5 == 0);
             for(Item &it : list) if(it.tag) ref.erase(it.h.v);
             list.RemoveTagged();
+        } else if(what == 8) {
+            // Or all but those in a few ranges, which may overlap.
+            std::vector<std::pair<uint32_t, uint32_t>> keep;
+            for(int k = (int)(rng() % 4); k > 0; k--) {
+                uint32_t lo = rng() % 500 + 1;
+                keep.push_back({ lo, lo + rng() % 200 });
+            }
+            for(auto r = ref.begin(); r != ref.end();) {
+                bool kept = false;
+                for(const auto &range : keep) {
+                    kept = kept || (r->first >= range.first && r->first < range.second);
+                }
+                r = kept ? std::next(r) : ref.erase(r);
+            }
+            list.RemoveAllBut(keep);
         } else {
             Item *it = list.FindByIdNoOops(hItem{ v });
             CHECK_TRUE((it != nullptr) == (ref.count(v) != 0));
@@ -129,6 +144,46 @@ TEST_CASE(random_against_map) {
             CHECK_TRUE(r != ref.end() && it.h.v == r->first && it.value == r->second);
             ++r;
         }
+    }
+    list.Clear();
+}
+
+// As the entities of a sketch's requests are, at each frame, before the many
+// of a large linked drawing, kept from before: added before a block of many,
+// then all but that block taken away, again and again; the order, what's
+// found, and what's cleared as it was each time.
+TEST_CASE(adds_before_many_kept) {
+    ItemList list = {};
+    const uint32_t first = 0x80030000, many = 20000;
+    for(uint32_t i = 0; i < many; i++) AddItem(&list, first + i, (int)i);
+    std::mt19937 rng(77);
+    for(int frame = 0; frame < 6; frame++) {
+        std::vector<uint32_t> low;
+        for(uint32_t v = 1; v <= 300; v++) low.push_back(v << 4);
+        std::shuffle(low.begin(), low.end(), rng);
+        for(uint32_t v : low) AddItem(&list, v, -(int)v);
+        CHECK_TRUE(list.n == (int)(many + low.size()));
+        uint32_t last = 0;
+        bool ordered = true;
+        for(Item &it : list) {
+            ordered = ordered && it.h.v > last;
+            last = it.h.v;
+        }
+        CHECK_TRUE(ordered);
+        CHECK_TRUE(list.FindById(hItem{ 16 })->value == -16);
+        CHECK_TRUE(list.FindById(hItem{ first + many - 1 })->value == (int)many - 1);
+        CHECK_TRUE(list.FindByIdNoOops(hItem{ 17 }) == nullptr);
+        // And one taken away from near the front, and put back.
+        list.RemoveById(hItem{ 32 });
+        CHECK_TRUE(list.FindByIdNoOops(hItem{ 32 }) == nullptr);
+        AddItem(&list, 32, -32);
+        Item *was = list.FindById(hItem{ 48 });
+        list.RemoveAllBut({ { first, first + 0x10000 } });
+        CHECK_TRUE(was->cleared);
+        CHECK_TRUE(list.n == (int)many);
+        CHECK_TRUE(list.FindByIdNoOops(hItem{ 16 }) == nullptr);
+        CHECK_TRUE(list[0].h.v == first && list[many - 1].h.v == first + many - 1);
+        CHECK_TRUE(!list.FindById(hItem{ first })->cleared);
     }
     list.Clear();
 }

@@ -1363,7 +1363,8 @@ void Sketch::AddGroupAndAssignId(Group *g) {
 }
 
 BBox Sketch::CalculateEntityBBox(bool includingInvisible,
-                                 const std::function<bool(const Entity &)> &skip, bool *found) {
+                                 const std::function<bool(const Entity &)> &skip, bool *found,
+                                 std::vector<std::pair<uint32_t, uint32_t>> passOver) {
     BBox box = {};
     bool first = true;
 
@@ -1377,22 +1378,22 @@ BBox Sketch::CalculateEntityBBox(bool includingInvisible,
         }
     };
 
-    for(const Entity &e : entity) {
-        if(e.construction) continue;
-        if(!(includingInvisible || e.IsVisible())) continue;
-        if(skip && skip(e)) continue;
+    auto include = [&](const Entity &e) {
+        if(e.construction) return;
+        if(!(includingInvisible || e.IsVisible())) return;
+        if(skip && skip(e)) return;
 
         // arc center point shouldn't be included in bounding box calculation
         if(e.IsPoint() && e.h.isFromRequest()) {
             Request *r = SK.GetRequest(e.h.request());
             if(r->type == Request::Type::ARC_OF_CIRCLE && e.h == r->h.entity(1)) {
-                continue;
+                return;
             }
         }
 
         if(e.IsPoint()) {
             includePoint(e.PointGetNum());
-            continue;
+            return;
         }
 
         switch(e.type) {
@@ -1410,12 +1411,25 @@ BBox Sketch::CalculateEntityBBox(bool includingInvisible,
                     }
                 }
                 sbl.Clear();
-                continue;
+                return;
             }
 
             default:
-                continue;
+                return;
         }
+    };
+
+    // Between the ranges passed over, found by handle.
+    std::sort(passOver.begin(), passOver.end());
+    uint32_t from = 0;
+    for(const auto &range : passOver) {
+        if(range.first > from) entity.ForEachIn(from, range.first, include);
+        from = std::max(from, range.second);
+    }
+    if(from == 0) {
+        for(const Entity &e : entity) include(e);
+    } else {
+        entity.ForEachIn(from, UINT32_MAX, include);
     }
 
     if(found) *found = !first;

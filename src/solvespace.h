@@ -520,6 +520,17 @@ public:
         }
         return false;
     }
+    // The handles of those groups' entities, each from lo up to but not
+    // including hi, as they're listed, together, after any request's.
+    std::vector<std::pair<uint32_t, uint32_t>> KeptEntityHandles() {
+        std::vector<std::pair<uint32_t, uint32_t>> kept;
+        for(hGroup hg : keptGroups) {
+            const Group *g = group.FindByIdNoOops(hg);
+            uint32_t first = hg.entity(0).v;
+            kept.push_back({ first, first + 0x10000 * (uint32_t)(g ? g->EntityBlocks() : 1) });
+        }
+        return kept;
+    }
 
     inline CONSTRAINT *GetConstraint(hConstraint h)
         { return constraint.FindById(h); }
@@ -534,10 +545,13 @@ public:
 
     void Clear();
 
-    // Of all the entities, or all but those skipped; and whether there were any.
+    // Of all the entities, or all but those skipped, and those whose handles
+    // are in the ranges passed over, each from lo up to but not including hi,
+    // which aren't looked at; and whether there were any.
     BBox CalculateEntityBBox(bool includingInvisible,
                              const std::function<bool(const Entity &)> &skip = nullptr,
-                             bool *found = NULL);
+                             bool *found = NULL,
+                             std::vector<std::pair<uint32_t, uint32_t>> passOver = {});
     Group *GetRunningMeshGroupFor(hGroup h);
 
     // Each of a group's entities, in order, as going through all of them and

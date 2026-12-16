@@ -202,6 +202,10 @@ Poses:
   colour, and which sets are tests are saved, and undone.
 
 Misc:
+* With a large drawing linked in, as a STEP model of a cell, playing the
+  moves, scrubbing the plots, and dragging are several times faster: the
+  sketch's own lines are no longer slotted in among the drawing's at every
+  frame, nor the drawing gone through to put them away again.
 * Initialize the color picker to the current color instead of black.
 * Fix some file dialog issues.
 * small fixes in the web version

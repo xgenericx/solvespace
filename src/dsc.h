@@ -354,6 +354,61 @@ public:
 
 template<class T, class H> class IdList;
 
+// The order of an IdList's elements, as indices into where they're stored: a
+// vector with room kept before its first as well as after its last, so that
+// one added before most of the rest moves only those before it. As the
+// entities of the requests are added, at each frame, before the many of a
+// large linked drawing, kept from before (see Group::entitiesKept).
+class IdIndex {
+    std::vector<int> raw;
+    size_t front = 0;
+public:
+    int *begin() { return raw.data() + front; }
+    int *end() { return raw.data() + raw.size(); }
+    const int *begin() const { return raw.data() + front; }
+    const int *end() const { return raw.data() + raw.size(); }
+    size_t size() const { return raw.size() - front; }
+    int &operator[](size_t i) { return raw[front + i]; }
+    int &back() { return raw.back(); }
+    void push_back(int v) { raw.push_back(v); }
+    void reserve(size_t n) { raw.reserve(front + n); }
+    void resize(size_t n) { raw.resize(front + n); }
+    void clear() {
+        raw.clear();
+        front = 0;
+    }
+
+    // Before pos, which is one of these or end(), moving whichever side of
+    // it is shorter. Room before, when there's none, as much as there are
+    // already, so that it's made again only as often as they double.
+    int *insert(int *pos, int v) {
+        size_t at = (size_t)(pos - begin()), n = size();
+        if(at >= n / 2) {
+            raw.insert(raw.begin() + (ptrdiff_t)(front + at), v);
+        } else {
+            if(front == 0) {
+                size_t room = std::max<size_t>(16, n);
+                raw.insert(raw.begin(), room, 0);
+                front = room;
+            }
+            std::move(begin(), begin() + at, begin() - 1);
+            front--;
+            raw[front + at] = v;
+        }
+        return begin() + at;
+    }
+    int *erase(int *pos) {
+        size_t at = (size_t)(pos - begin());
+        if(at < size() / 2) {
+            std::move_backward(begin(), begin() + at, begin() + at + 1);
+            front++;
+        } else {
+            raw.erase(raw.begin() + (ptrdiff_t)(front + at));
+        }
+        return begin() + at;
+    }
+};
+
 // Comparison functor used by IdList and related classes
 template <class T, class H>
 struct CompareId {
@@ -382,7 +437,7 @@ private:
 template <class T, class H>
 class IdList {
     std::vector<T> elemstore;
-    std::vector<int> elemidx;
+    IdIndex elemidx;
     std::vector<int> freelist;
 public:
     int n = 0;  // PAR@@@@@ make this private to see all interesting and suspicious places in SoveSpace ;-)
@@ -561,6 +616,36 @@ public:
         }
         n = dest;
         elemidx.resize(n);  // Clear left over elements at the end.
+    }
+    // Remove all but those whose handles are in the ranges given, each from
+    // lo up to but not including hi; without looking at those kept, found by
+    // handle, which may be many, as a large linked drawing's entities.
+    void RemoveAllBut(std::vector<std::pair<uint32_t, uint32_t>> keep) {
+        std::sort(keep.begin(), keep.end());
+        size_t src = 0, dest = 0;
+        auto removeUpTo = [&](size_t to) {
+            for(; src < to; src++) {
+                elemstore[elemidx[src]].Clear();
+                freelist.push_back(elemidx[src]);
+            }
+        };
+        auto at = [&](uint32_t v) {
+            H h;
+            h.v = v;
+            return (size_t)(std::lower_bound(elemidx.begin(), elemidx.end(), h, Compare(this)) -
+                            elemidx.begin());
+        };
+        for(const auto &range : keep) {
+            size_t lo = std::max(src, at(range.first)), hi = at(range.second);
+            if(hi <= lo) continue;
+            removeUpTo(lo);
+            if(dest != src) std::move(elemidx.begin() + src, elemidx.begin() + hi, elemidx.begin() + dest);
+            dest += hi - src;
+            src = hi;
+        }
+        removeUpTo(elemidx.size());
+        n = (int)dest;
+        elemidx.resize(n);
     }
     // Remove the one element with that handle, which must exist. The others
     // stay as they were, in order, and with their tags.

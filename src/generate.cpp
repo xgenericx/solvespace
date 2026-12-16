@@ -239,8 +239,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     if(!SS.exportMode && !genForBBox) {
         GenerateAll(type, andFindFree, /*genForBBox=*/true);
         bool found;
-        BBox box = SK.CalculateEntityBBox(/*includeInvisibles=*/true,
-            [](const Entity &e) { return SK.IsKept(e.group); }, &found);
+        BBox box = SK.CalculateEntityBBox(/*includeInvisibles=*/true, nullptr, &found,
+                                          SK.KeptEntityHandles());
         for(hGroup hg : SK.groupOrder) {
             Group *g = SK.GetGroup(hg);
             if(!g->entitiesKept) continue;
@@ -292,10 +292,8 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     SK.param.MoveSelfInto(&prev);
     SK.param.ReserveMore(prev.n);
     if(!SK.keptGroups.empty()) {
-        for(Entity &e : SK.entity) {
-            e.tag = e.h.isFromRequest() || !SK.IsKept(e.group);
-        }
-        SK.entity.RemoveTagged();
+        // Found by handle, as their groups', not each looked at.
+        SK.entity.RemoveAllBut(SK.KeptEntityHandles());
     } else {
         int oldEntityCount = SK.entity.n;
         SK.entity.Clear();
