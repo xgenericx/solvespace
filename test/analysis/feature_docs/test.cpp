@@ -333,7 +333,7 @@ TEST_CASE(docs_aliases) {
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
     ShootRows(&SS.TW, "aliases_list.png", "dimensions", "");
     Select({ arm.shoulderAngle }, {});
-    ShootRows(&SS.TW, "alias_page.png", "", "", 560);
+    ShootRows(&SS.TW, "alias_page.png", "", "", 680);
     SS.GW.ClearSelection();
 
     // Past its limit, where nothing can hold it: the upper link's length,
@@ -354,7 +354,7 @@ TEST_CASE(docs_aliases) {
     SS.SetConstraintLimit(arm.shoulderAngle, Constraint::LIMIT_MIN, "-10");
     SS.SetConstraintLimit(arm.shoulderAngle, Constraint::LIMIT_MAX, "120");
     Select({ arm.shoulderAngle }, {});
-    ShootRows(&SS.TW, "limits_page.png", "DIMENSION", "IN WORKPLANE", 560);
+    ShootRows(&SS.TW, "limits_page.png", "DIMENSION", "IN WORKPLANE", 680);
     SS.GW.ClearSelection();
 }
 
@@ -616,7 +616,7 @@ TEST_CASE(docs_motion_tools) {
     SS.MW.tab = MotionWindow::TAB_TIMING;
     // A dimension's page, where it's watched, or made a design variable.
     Select({ arm.upperLength }, {});
-    ShootRows(&SS.TW, "guide_dimension_page.png", "", "", 620);
+    ShootRows(&SS.TW, "guide_dimension_page.png", "", "", 680);
     SS.GW.ClearSelection();
 
     // The tip's path, as splines, in a sketch of their own.
