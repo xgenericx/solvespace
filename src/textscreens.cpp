@@ -170,6 +170,8 @@ void TextWindow::ShowListOfGroups() {
     bool backgroundParity = false;
     for(hGroup hg : SK.groupOrder) {
         Group *g = SK.GetGroup(hg);
+        // After the active group, hidden, unless it isn't built on it.
+        bool hidden = afterActive && !SS.LaterGroupShown(hg);
 
         std::string s = g->DescriptionString();
         bool active = (g->h == SS.GW.activeGroup);
@@ -209,7 +211,7 @@ void TextWindow::ShowListOfGroups() {
             }
             posed = (n >= 2);
         }
-        bool pathable = !ref && !afterActive && posed;
+        bool pathable = !ref && !hidden && posed;
         bool pathsOn = pathable && g->pathsShown != Group::PATHS_NONE;
         bool pathsDrawn = pathsOn && !SS.GroupPathSets(g).empty();
         char bg = backgroundParity ? 'd' : 'a';
@@ -229,9 +231,9 @@ void TextWindow::ShowListOfGroups() {
                g->h.v, (&TextWindow::ScreenActivateGroup),
                ref ? "" : (active ? radioTrue : radioFalse),
                // Link that hides or shows the group
-               afterActive ? " - " : "",
+               hidden ? " - " : "",
                g->h.v, (&TextWindow::ScreenToggleGroupShown),
-               afterActive ? "" : (shown ? checkTrue : checkFalse),
+               hidden ? "" : (shown ? checkTrue : checkFalse),
                // Link to the errors, if a problem occurred while solving
                ok ? (warn ? 'm' : (dof > 0 ? 'i' : 's')) : 'x',
                g->h.v, (&TextWindow::ScreenHowGroupSolved),
@@ -239,7 +241,7 @@ void TextWindow::ShowListOfGroups() {
                ok ? "" : "ERR",
                // Link that draws its paths, or not, and their colour
                (pathsOn && !pathsDrawn) ? 'g' : 'l',
-               afterActive ? " - " : (pathable ? "" : "   "),
+               hidden ? " - " : (pathable ? "" : "   "),
                g->h.v, (&TextWindow::ScreenGroupPaths),
                pathable ? (pathsOn ? checkTrue : checkFalse) : "",
                &swatch, bg,
@@ -2190,6 +2192,18 @@ void TextWindow::ShowGroupInfo() {
             g->h.v, &TextWindow::ScreenChangeGroupName,
             g->h.v, &TextWindow::ScreenDuplicateGroup,
             g->h.v, &TextWindow::ScreenDeleteGroup);
+    }
+
+    // After the active group: shown as it is, as it isn't built on it, or why
+    // it's hidden.
+    if(Group *active = SK.group.FindByIdNoOops(SS.GW.activeGroup)) {
+        if(g->order > active->order && SS.LaterGroupShown(g->h)) {
+            Printf(false, "   %Fg(shown while %s is active, as it isn't built on it; not to "
+                          "be picked)%E", active->DescriptionString().c_str());
+        } else if(g->order > active->order) {
+            Printf(false, "   %Fg(hidden while %s is active, as %s)%E",
+                   active->DescriptionString().c_str(), SS.WhyLaterGroupHidden(g->h).c_str());
+        }
     }
 
     if(g->type == Group::Type::LATHE) {

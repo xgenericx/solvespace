@@ -201,6 +201,13 @@ Poses:
   clearance between every set's sweeps. Which paths are drawn, each group's
   colour, and which sets are tests are saved, and undone.
 
+* The groups after the active one that aren't built on it stay shown, as
+  they are, with their paths, rather than hidden as the rest after it are: two
+  arms each tied only to the reference planes or to a drawing linked in, say,
+  whichever comes later. Solved again only when what each is built on
+  changes, not to be picked, and their pages say why the others are hidden.
+  View -> Show Independent Later Groups turns it off.
+
 Misc:
 * With a large drawing linked in, as a STEP model of a cell, playing the
   moves, scrubbing the plots, and dragging are several times faster: the

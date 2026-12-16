@@ -208,6 +208,37 @@ bool ShowGroups(const Args &args, std::string *result, std::string *why) {
     return true;
 }
 
+// And which of those after the active group are shown, as they aren't built
+// on it, and why the rest aren't.
+bool ShowIndependentGroups(const Args &args, std::string *result, std::string *why) {
+    bool on;
+    if(args.size() != 1 || !OnOff(args[0], &on, why)) {
+        return Usage("show-independent-groups", why);
+    }
+    if(!Act::ShowIndependentGroups(on)) return false;
+    SS.GenerateAll();
+    Group *active = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    std::vector<std::string> shown, hidden;
+    for(hGroup hg : SK.groupOrder) {
+        if(!active || SK.GetGroup(hg)->order <= active->order) continue;
+        if(SS.LaterGroupShown(hg)) {
+            shown.push_back(Handle(hg));
+        } else {
+            hidden.push_back(Object()
+                .Add("group", Handle(hg))
+                .Add("why", Quote(SS.WhyLaterGroupHidden(hg)))
+                .Done());
+        }
+    }
+    *result = Object()
+        .Add("kind", Quote("later-groups"))
+        .Add("on", Boolean(SS.showIndependentGroups))
+        .Add("shown", Array(shown))
+        .Add("hidden", Array(hidden))
+        .Done();
+    return true;
+}
+
 bool DeleteGroup(const Args &args, std::string *result, std::string *why) {
     if(args.size() != 1) return Usage("delete-group", why);
     Group *g = GroupArg(args[0], why);
@@ -581,6 +612,10 @@ const Action sketchList[] = {
       "which settle runs", ShakeFreedoms },
     { "show-groups",           "all|unconstrained|none",
       "every group shown, only those with freedoms left, or none", ShowGroups },
+    { "show-independent-groups", "on|off",
+      "the groups after the active one that aren't built on it shown, and solved, while it's "
+      "active, or hidden as the rest after it are; and which are, and why not; a setting, not "
+      "saved", ShowIndependentGroups },
     { "delete-group",          "g:<group>",
       "a group deleted, with all that's in it", DeleteGroup },
     { "set-helix-pitch-fixed", "g:<group> on|off",

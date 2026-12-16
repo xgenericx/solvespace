@@ -77,7 +77,9 @@ uint64_t Group::LinkedStamp() {
 bool Group::IsVisible() {
     if(!visible) return false;
     Group *active = SK.GetGroup(SS.GW.activeGroup);
-    if(order > active->order) return false;
+    // After the active group, unless it isn't built on it (see
+    // latergroups.cpp).
+    if(order > active->order && !SS.LaterGroupShown(h)) return false;
     return true;
 }
 

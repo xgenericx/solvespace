@@ -135,6 +135,10 @@ bool ShakeFreedoms(hGroup hg, int driveSet = -1);
 // Every group shown, only those with freedoms left, or none.
 enum class GroupsShown { ALL, UNCONSTRAINED, NONE };
 bool ShowGroups(GroupsShown which);
+// The groups after the active one that aren't built on it shown, and solved,
+// while it's active, or hidden, as all after it were; a setting, not saved
+// with the sketch. In latergroups.cpp.
+bool ShowIndependentGroups(bool on);
 bool DeleteGroup(hGroup hg);
 // A helix's pitch fixed, at what it is now, or not.
 bool SetHelixPitchFixed(hGroup hg, bool fixed);

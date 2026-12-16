@@ -100,6 +100,8 @@ void SolveSpaceUI::Init() {
     automaticLineConstraints = settings->ThawBool("AutomaticLineConstraints", true);
     // Draw closed polygons areas
     showContourAreas = settings->ThawBool("ShowContourAreas", false);
+    // Show the groups after the active one that aren't built on it
+    showIndependentGroups = settings->ThawBool("ShowIndependentGroups", true);
     // Export shaded triangles in a 2d view
     exportShadedTriangles = settings->ThawBool("ExportShadedTriangles", true);
     // Export pwl curves (instead of exact) always
@@ -326,6 +328,8 @@ void SolveSpaceUI::Exit() {
     settings->FreezeBool("DrawBackFaces", drawBackFaces);
     // Draw closed polygons areas
     settings->FreezeBool("ShowContourAreas", showContourAreas);
+    // Show the groups after the active one that aren't built on it
+    settings->FreezeBool("ShowIndependentGroups", showIndependentGroups);
     // Check that contours are closed and not self-intersecting
     settings->FreezeBool("CheckClosedContour", checkClosedContour);
     // Use camera mouse navigation
@@ -1327,6 +1331,7 @@ void SolveSpaceUI::Clear() {
     GW.showGridMenuItem = NULL;
     GW.snapToImageMenuItem = NULL;
     GW.dimSolidModelMenuItem = NULL;
+    GW.showIndependentGroupsMenuItem = NULL;
     GW.perspectiveProjMenuItem = NULL;
     GW.explodeMenuItem = NULL;
     GW.showToolbarMenuItem = NULL;

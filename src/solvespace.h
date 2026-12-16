@@ -2175,6 +2175,33 @@ public:
     // The preview begun, of the points given, without changing what the
     // group says is drawn.
     void StartPosePreview(hGroup hg, const std::vector<hEntity> &points);
+    // What a group's solved from, but where its own lines and points are: so
+    // as to solve it again, after the active group, only when that changes.
+    uint64_t GroupInputsKey(hGroup hg);
+
+    // The groups after the active one that aren't built on it, shown and
+    // solved as they are while it's active, as the View menu says; see
+    // latergroups.cpp. Each found again as the sketch is generated, and as
+    // another group's activated.
+    struct GroupBuiltOnIt {
+        hGroup      group;
+        std::string why;    // as "its constraint c012-distance is on it"
+    };
+    struct {
+        bool                valid;
+        hGroup              active;
+        bool                on;
+        std::vector<hGroup> shown;
+    } laterGroups;
+    bool showIndependentGroups = true;
+    // What a group's built on in the groups before it, directly, and how.
+    std::vector<GroupBuiltOnIt> GroupBuiltOn(const Group *g);
+    void FindLaterGroups();
+    // Whether a group after the active one is shown and solved while it's
+    // active; not one before it, nor the active group.
+    bool LaterGroupShown(hGroup hg);
+    // Why a group after the active one isn't, or "" if it is.
+    std::string WhyLaterGroupHidden(hGroup hg);
 
     // A group's degrees of freedom shown one after another, each by wiggling
     // what it moves a little either way about where it is, without solving,

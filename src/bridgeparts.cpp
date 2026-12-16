@@ -415,6 +415,13 @@ std::string Describe(Group *g) {
      .Add("suppress", Boolean(g->suppress))
      .Add("solve", Quote(SolveName(g->solved.how)))
      .Add("dof", Number(g->solved.dof));
+    // After the active group, shown as it isn't built on it, or why not.
+    Group *active = SK.group.FindByIdNoOops(SS.GW.activeGroup);
+    if(active && g->order > active->order) {
+        bool later = SS.LaterGroupShown(g->h);
+        o.Add("afterActive", Quote(later ? "shown" : "hidden"));
+        if(!later) o.Add("hiddenBecause", Quote(SS.WhyLaterGroupHidden(g->h)));
+    }
     // Which of its paths are drawn, in what colour; its sets, which are tests;
     // and what's drawn as a ghost, of each set, walked as it is.
     static const char *const paths[] = { "none", "set", "sets" };

@@ -387,3 +387,148 @@ TEST_CASE(ghosts_held_while_held) {
     SS.RefreshGroupPaths(/*all=*/true);
     CHECK_TRUE(SS.groupPaths.ghosts.size() == 1);
 }
+
+//-----------------------------------------------------------------------------
+// The groups after the active one that aren't built on it
+//-----------------------------------------------------------------------------
+
+// The arms, the copy not built on the arm: without the arm's obstacle, which
+// keeps every group with poses after it clear of it, the copy's built on
+// nothing of the arm's. The arm active, so that the copy's after it, as is
+// the wall, which is drawn in the arm's workplane.
+class ApartArms : public TwoArms {
+public:
+    ApartArms() {
+        for(Request &r : SK.request) r.obstacle = 0;
+        SS.bridge.Answer("0 activate g:2");
+        SS.GenerateAll();
+    }
+    std::string Copy() const { return ssprintf("g:%x", copy.v); }
+};
+
+// The first point of a group's lines, where it's drawn.
+static Vector FirstPoint(hGroup hg) {
+    for(const Entity &e : SK.entity) {
+        if(e.group == hg && e.IsPoint() && !e.construction && e.h.isFromRequest()) {
+            return e.PointGetNum();
+        }
+    }
+    return Vector::From(VERY_POSITIVE, 0, 0);
+}
+
+// Shown and solved while the arm's active, and its paths drawn, as a ghost;
+// the wall not, and why said; on each one's page, and as a tool sees it.
+TEST_CASE(later_group_not_built_on_active_shown) {
+    CHECK_LOAD("analysis_demo.slvs");
+    ApartArms arms;
+    CHECK_TRUE(SS.LaterGroupShown(arms.copy));
+    CHECK_TRUE(G(arms.copy.v)->IsVisible());
+    CHECK_TRUE(G(arms.copy.v)->IsSolvedOkay());
+    CHECK_TRUE(G(arms.copy.v)->laterSolvedFrom != 0);
+    CHECK_FALSE(SS.LaterGroupShown(hGroup{ 3 }));
+    CHECK_FALSE(G(3)->IsVisible());
+    CHECK_TRUE(Has(SS.WhyLaterGroupHidden(hGroup{ 3 }), "a workplane it's drawn in"));
+    // Nor the active group, nor one before it.
+    CHECK_FALSE(SS.LaterGroupShown(hGroup{ 2 }));
+    CHECK_FALSE(SS.LaterGroupShown(hGroup{ 1 }));
+    // Its paths, drawn as a ghost.
+    CHECK_TRUE(Ok(Do("set-group-paths " + arms.Copy() + " set")));
+    SS.RefreshGroupPaths(/*all=*/true);
+    const SolveSpaceUI::GroupPath *ghost = Ghost(arms.copy, 0);
+    CHECK_TRUE(ghost != NULL && ghost->walked && ghost->failedAt < 0);
+    // Said on each one's page.
+    SS.bridge.Answer("0 click property id:select-group:" + ssprintf("%x", arms.copy.v));
+    CHECK_TRUE(Has(Text(), "shown while g002"));
+    SS.bridge.Answer("0 home");
+    SS.bridge.Answer("0 click property id:select-group:3");
+    CHECK_TRUE(Has(Text(), "hidden while g002"));
+    CHECK_TRUE(Has(Text(), "a workplane it's drawn in"));
+    // And as a tool sees them.
+    CHECK_TRUE(Has(SS.bridge.Answer("3 describe " + arms.Copy()), "\"afterActive\": \"shown\""));
+    std::string wall = SS.bridge.Answer("3 describe g:3");
+    CHECK_TRUE(Has(wall, "\"afterActive\": \"hidden\""));
+    CHECK_TRUE(Has(wall, "\"hiddenBecause\": "));
+    CHECK_FALSE(Has(SS.bridge.Answer("3 describe g:2"), "afterActive"));
+}
+
+// Built on the active group, as the copy is, by the rule that keeps it clear
+// of the arm's obstacle, hidden, and why said, as are its paths.
+TEST_CASE(later_group_built_on_active_hidden) {
+    CHECK_LOAD("analysis_demo.slvs");
+    TwoArms arms;
+    SS.bridge.Answer("0 activate g:2");
+    CHECK_FALSE(SS.LaterGroupShown(arms.copy));
+    CHECK_FALSE(G(arms.copy.v)->IsVisible());
+    std::string why = SS.WhyLaterGroupHidden(arms.copy);
+    CHECK_TRUE(Has(why, "built on the active group"));
+    CHECK_TRUE(Has(why, "obstacle"));
+    std::string paths;
+    CHECK_FALSE(SS.GroupPathsDrawable(G(arms.copy.v), &paths));
+    CHECK_TRUE(Has(paths, why));
+}
+
+// Solved again only when what it's solved from changes: not as the active
+// group's changed, which it isn't built on; but as its own dimension is.
+TEST_CASE(later_group_solved_only_when_its_inputs_change) {
+    CHECK_LOAD("analysis_demo.slvs");
+    ApartArms arms;
+    Vector was = FirstPoint(arms.copy);
+    // Marked, so as to see if it's solved again.
+    G(arms.copy.v)->solved.dof = -999;
+    Constraint *c = SK.GetConstraint(hConstraint{ 5 });
+    CHECK_EQ_EPS(c->valA, 10);
+    c->valA = 11;
+    SS.MarkGroupDirty(hGroup{ 2 });
+    SS.GenerateAll();
+    CHECK_TRUE(G(arms.copy.v)->solved.dof == -999);
+    CHECK_TRUE(FirstPoint(arms.copy).Equals(was));
+    // Its own link's length, which it is solved from.
+    Constraint *own = NULL;
+    for(Constraint &oc : SK.constraint) {
+        if(oc.group == arms.copy && oc.type == Constraint::Type::PT_PT_DISTANCE) own = &oc;
+    }
+    CHECK_TRUE(own != NULL);
+    own->valA += 1;
+    SS.MarkGroupDirty(hGroup{ 2 });
+    SS.GenerateAll();
+    CHECK_TRUE(G(arms.copy.v)->solved.dof != -999);
+    CHECK_TRUE(G(arms.copy.v)->IsSolvedOkay());
+}
+
+// Not to be picked, as the active group may be constrained to what's picked,
+// and can't be to what comes after it; once activated, it is.
+TEST_CASE(later_group_shown_not_picked) {
+    CHECK_LOAD("analysis_demo.slvs");
+    ApartArms arms;
+    // The arm out of the way, so that only the copy's there.
+    G(2)->visible = false;
+    SS.GW.ZoomToFit(SS.GW.GetCamera());
+    Point2d at = SS.GW.ProjectPoint(FirstPoint(arms.copy));
+    SS.GW.HitTestMakeSelection(at);
+    CHECK_TRUE(SS.GW.hover.IsEmpty() ||
+               SK.GetEntity(SS.GW.hover.entity)->group != arms.copy);
+    SS.bridge.Answer("0 activate " + arms.Copy());
+    SS.GenerateAll();
+    SS.GW.HitTestMakeSelection(at);
+    CHECK_TRUE(SS.GW.hover.entity.v != 0 &&
+               SK.GetEntity(SS.GW.hover.entity)->group == arms.copy);
+}
+
+// Hidden, as before, with the View menu's toggle off, and why said; by the
+// menu, and from a tool, which says which are shown, and why the rest aren't.
+TEST_CASE(later_groups_shown_toggled) {
+    CHECK_LOAD("analysis_demo.slvs");
+    ApartArms arms;
+    std::string answer = Do("show-independent-groups off");
+    CHECK_TRUE(Ok(answer));
+    CHECK_TRUE(Has(answer, "\"on\": false"));
+    CHECK_TRUE(Has(answer, "View > Show Independent Later Groups is off"));
+    CHECK_FALSE(SS.LaterGroupShown(arms.copy));
+    CHECK_FALSE(G(arms.copy.v)->IsVisible());
+    SS.bridge.Answer("0 command show-independent-later-groups");
+    CHECK_TRUE(SS.showIndependentGroups);
+    CHECK_TRUE(SS.LaterGroupShown(arms.copy));
+    answer = Do("show-independent-groups on");
+    CHECK_TRUE(Has(answer, "\"shown\": [\"" + arms.Copy() + "\"]"));
+    CHECK_TRUE(Has(answer, "\"group\": \"g:3\""));
+}

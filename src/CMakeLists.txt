@@ -203,6 +203,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motiontabs.cpp
         motionsets.cpp
         grouppaths.cpp
+        latergroups.cpp
         analysis.cpp
         drivesets.cpp
         overlap.cpp

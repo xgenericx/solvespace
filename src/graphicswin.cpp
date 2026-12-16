@@ -5,6 +5,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
+#include "actions.h"
 
 namespace SolveSpace {
 
@@ -96,6 +97,7 @@ const MenuEntry Menu[] = {
 { 1,  NULL,                             Command::NONE,             0,       KN, NULL   },
 { 1, N_("Show Snap &Grid"),             Command::SHOW_GRID,        '>',     KC, mView  },
 { 1, N_("Darken Inactive Solids"),      Command::DIM_SOLID_MODEL,  0,       KC, mView  },
+{ 1, N_("Show &Independent Later Groups"), Command::SHOW_INDEPENDENT_GROUPS, 0, KC, mView },
 { 1, N_("Use &Perspective Projection"), Command::PERSPECTIVE_PROJ, '`',     KC, mView  },
 { 1, N_("Show E&xploded View"),         Command::EXPLODE_SKETCH,   '\\',    KC, mView  },
 { 1, N_("Dimension &Units"),            Command::NONE,             0,       KN, NULL  },
@@ -395,6 +397,8 @@ void GraphicsWindow::PopulateMainMenu() {
                 snapToImageMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::DIM_SOLID_MODEL) {
                 dimSolidModelMenuItem = menuItem;
+            } else if(Menu[i].cmd == Command::SHOW_INDEPENDENT_GROUPS) {
+                showIndependentGroupsMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::PERSPECTIVE_PROJ) {
                 perspectiveProjMenuItem = menuItem;
             } else if(Menu[i].cmd == Command::EXPLODE_SKETCH) {
@@ -885,6 +889,10 @@ void GraphicsWindow::MenuView(Command id) {
             SS.GW.Invalidate(/*clearPersistent=*/true);
             break;
 
+        case Command::SHOW_INDEPENDENT_GROUPS:
+            Act::ShowIndependentGroups(!SS.showIndependentGroups);
+            break;
+
         case Command::PERSPECTIVE_PROJ:
             SS.usePerspectiveProj = !SS.usePerspectiveProj;
             SS.GW.EnsureValidActives();
@@ -1124,6 +1132,9 @@ void GraphicsWindow::EnsureValidActives() {
     showGridMenuItem->SetActive(SS.GW.showSnapGrid);
     if(snapToImageMenuItem) snapToImageMenuItem->SetActive(SS.snapToImage);
     dimSolidModelMenuItem->SetActive(SS.GW.dimSolidModel);
+    if(showIndependentGroupsMenuItem) {
+        showIndependentGroupsMenuItem->SetActive(SS.showIndependentGroups);
+    }
     perspectiveProjMenuItem->SetActive(SS.usePerspectiveProj);
     explodeMenuItem->SetActive(SS.explode);
     showToolbarMenuItem->SetActive(SS.showToolbar);

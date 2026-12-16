@@ -455,7 +455,16 @@ The active group's, of the set it's in, is the preview; the rest are walked
 once each, on a timer, a group a time (`state`'s `walkingPaths`; headless,
 `settle` runs them on), and again only when what they're of changes, and drawn
 as ghosts. A group after the active one isn't solved, so isn't drawn, which
-its page says. `describe g:<group>` answers `"paths"` (`none`, `set` or
+its page says; unless it isn't built on the active group, by nothing of its
+constraints, workplanes or joint angles followed, directly or through a group
+between them that is (anything but a sketch is built on everything before
+it), when it's shown as it is, solved again only when what it's solved from
+changes, not to be picked, and its paths drawn as a ghost:
+`show-independent-groups on|off`, a setting, not saved, as the View menu's
+Show Independent Later Groups, answers `{"kind": "later-groups", "on",
+"shown": ["g:<group>", ...], "hidden": [{"group", "why"}]}`; and `describe`
+of a group after the active one, `"afterActive"` (`shown` or `hidden`), with
+`"hiddenBecause"` if hidden. `describe g:<group>` answers `"paths"` (`none`, `set` or
 `sets`), `"pathColor"` (`#rrggbb`, once it's been drawn), `"motionSets"`
 (`[{"name", "own", "test"}]`, with more than one), and `"pathsDrawn"`
 (`[{"set", "walked", "steps", "lines", "failedAt"}]`, `failedAt` the S where

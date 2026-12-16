@@ -10,7 +10,9 @@
 // own, as a carriage that an arm rides on, drawn where it is at its S. Each
 // group in a colour of its own, kept with it, and each of its sets in a shade
 // of that, the one it's in the strongest. The groups after the active one
-// aren't solved, so they've nothing to draw.
+// aren't solved, so they've nothing to draw; but those that aren't built on
+// it, which are, and drawn as ghosts as the groups before it are (see
+// latergroups.cpp).
 //-----------------------------------------------------------------------------
 #include "solvespace.h"
 #include "actions.h"
@@ -79,9 +81,14 @@ bool SolveSpaceUI::GroupPathsDrawable(const Group *g, std::string *why) {
         if(why) *why = "the references have no poses";
         return false;
     }
+    // After the active group, as it's not built on it; else not solved.
     Group *active = SK.group.FindByIdNoOops(GW.activeGroup);
-    if(active && g->order > active->order) {
-        if(why) *why = "activate it, or a later group, to draw its paths";
+    if(active && g->order > active->order && !LaterGroupShown(g->h)) {
+        if(why) {
+            *why = "it's hidden while " + active->DescriptionString() + " is active, as " +
+                   WhyLaterGroupHidden(g->h) + "; activate it, or a later group, to draw " +
+                   "its paths";
+        }
         return false;
     }
     return true;
@@ -238,21 +245,19 @@ static uint64_t MixEntity(uint64_t key, const Entity &e) {
     return key;
 }
 
-// Where it is, unless it's the active group, which moves as S does, which
-// doesn't change its moves; where what it's built on is, before it; its
+// Where it is, if asked; where what it's built on is, before it; its
 // dimensions; and the set's poses, moves and points followed, and where it
 // left the group, which it starts from.
-static uint64_t GroupPathKey(hGroup hg, int set) {
+static uint64_t PathKey(hGroup hg, int set, bool where) {
     Group *g = SK.GetGroup(hg);
     int own = g->motionSets.empty() ? 0 : g->activeMotionSet;
-    bool active = (hg == SS.GW.activeGroup);
     uint64_t key = Mix(Mix(Mix((uint64_t)hg.v, set), g->PoseSteps()), g->poseMode);
     bool all;
     std::vector<hEntity> on = BuiltOn(g, &all);
-    for(const Entity &e : SK.entity) {
-        if(e.group == hg) {
-            if(!active) key = MixEntity(key, e);
-        } else if(all) {
+    if(where) SK.ForEachEntityOf(hg, [&](const Entity &e) { key = MixEntity(key, e); });
+    if(all) {
+        for(const Entity &e : SK.entity) {
+            if(e.group == hg) continue;
             Group *eg = SK.group.FindByIdNoOops(e.group);
             if(eg && eg->order < g->order) key = MixEntity(key, e);
         }
@@ -300,6 +305,35 @@ static uint64_t GroupPathKey(hGroup hg, int set) {
     return key;
 }
 
+// Where it is, unless it's the active group, which moves as S does, which
+// doesn't change its moves.
+static uint64_t GroupPathKey(hGroup hg, int set) {
+    return PathKey(hg, set, /*where=*/hg != SS.GW.activeGroup);
+}
+
+// As its paths are, of the set it's in, and its S; and its lines, and the
+// options it's solved with, and the joint angles its dimensions follow.
+uint64_t SolveSpaceUI::GroupInputsKey(hGroup hg) {
+    Group *g = SK.GetGroup(hg);
+    int own = g->motionSets.empty() ? 0 : g->activeMotionSet;
+    uint64_t key = Mix(PathKey(hg, own, /*where=*/false), g->poseS);
+    key = Mix(Mix(Mix(key, (int)g->relaxConstraints), (int)g->allowRedundant),
+              (int)g->allDimsReference);
+    for(const Request &r : SK.request) {
+        if(r.group != hg) continue;
+        key = Mix(Mix(Mix(Mix(key, (int)r.h.v), (int)r.type), (int)r.construction),
+                  (int)r.workplane.v);
+    }
+    for(const Constraint &c : SK.constraint) {
+        if(c.group != hg || !c.jointLeader.v) continue;
+        if(Constraint *leader = SK.constraint.FindByIdNoOops(c.jointLeader)) {
+            key = Mix(Mix(Mix(Mix(key, leader->valA), c.jointRatio), c.jointOffset),
+                      c.jointPaused);
+        }
+    }
+    return key;
+}
+
 //-----------------------------------------------------------------------------
 // Walking them
 //-----------------------------------------------------------------------------
@@ -320,11 +354,11 @@ static void WalkGroupPath(hGroup hg, int set, uint64_t key) {
     // Not what's only there to construct the rest, nor obstacles, which
     // aren't of the mechanism.
     std::vector<hEntity> curves;
-    for(const Entity &e : SK.entity) {
-        if(e.group != hg || e.construction || e.obstacle) continue;
-        if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) continue;
+    SK.ForEachEntityOf(hg, [&](const Entity &e) {
+        if(e.construction || e.obstacle) return;
+        if(e.IsPoint() || e.IsNormal() || e.IsWorkplane() || e.IsFace()) return;
         curves.push_back(e.h);
-    }
+    });
     int poses = PosesOfSet(g, set), st = g->PoseSteps(), lastK = (poses - 1) * st;
     ghost.steps = st;
     SolveSpaceUI::PoseWalkResult r;

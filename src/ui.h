@@ -109,6 +109,7 @@ enum class Command : uint32_t {
     ZOOM_TO_FIT,
     SHOW_GRID,
     DIM_SOLID_MODEL,
+    SHOW_INDEPENDENT_GROUPS,
     PERSPECTIVE_PROJ,
     EXPLODE_SKETCH,
     ONTO_WORKPLANE,
@@ -1011,6 +1012,7 @@ public:
     Platform::MenuItemRef showGridMenuItem;
     Platform::MenuItemRef snapToImageMenuItem;
     Platform::MenuItemRef dimSolidModelMenuItem;
+    Platform::MenuItemRef showIndependentGroupsMenuItem;
     Platform::MenuItemRef perspectiveProjMenuItem;
     Platform::MenuItemRef explodeMenuItem;
     Platform::MenuItemRef showToolbarMenuItem;

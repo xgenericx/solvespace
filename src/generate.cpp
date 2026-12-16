@@ -182,6 +182,9 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
         [](const hGroup &ha, const hGroup &hb) {
             return SK.GetGroup(ha)->order < SK.GetGroup(hb)->order;
         });
+    // Which of the groups after the active one aren't built on it, to be
+    // solved too; once, as both passes below solve the same.
+    if(!genForBBox) FindLaterGroups();
 
     switch(type) {
         case Generate::DIRTY: {
@@ -358,6 +361,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
             g->clean = true;
         } else {
             // this i is an index in groupOrder
+            uint64_t from = 0;
             if(i >= first && i <= last) {
                 // The group falls inside the range, so really solve it,
                 // and then regenerate the mesh based on the solved stuff.
@@ -365,10 +369,21 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
                 if(genForBBox) {
                     SolveGroupAndReport(hg, andFindFree);
                     g->GenerateLoops();
+                    g->laterSolvedFrom = 0;
                 } else {
                     g->GenerateShellAndMesh();
                     g->clean = true;
                 }
+            } else if(genForBBox && LaterGroupShown(hg) &&
+                      (from = GroupInputsKey(hg)) != SK.GetGroup(hg)->laterSolvedFrom) {
+                // After the active group, but not built on it, so shown: solved
+                // when what it's solved from has changed, but left as it was
+                // for when it's activated, and its solid not made, as only the
+                // active group's is drawn.
+                SolveGroup(hg, /*andFindFree=*/false);
+                Group *g = SK.GetGroup(hg);
+                g->GenerateLoops();
+                g->laterSolvedFrom = from;
             } else {
                 // The group falls outside the range, so just assume that
                 // it's good wherever we left it. The mesh is unchanged,

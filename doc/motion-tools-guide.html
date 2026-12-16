@@ -1000,9 +1000,17 @@ can be seen moving together.</p>
       built on changes; the group's page says while they're being walked.</li>
   <li>Hover over a ghost to see which group, which set and which step it is.</li>
 </ol>
-<p class="note">Only the active group and the groups before it are solved, so a
-group after the active one has no paths to draw: its column shows a dash, and
-its page says to activate it or a later group. A ghost is drawn with the groups
+<p class="note">A group after the active one is hidden, as it may be built on
+what you're changing, unless it isn't: two arms each sketched on the reference
+planes, or each tied only to a drawing linked in, aren't built on each other,
+so whichever comes later stays shown, with its paths, while you work on the
+other. It's solved again only when what it's built on changes, and it can't be
+picked, since nothing in the active group can be constrained to a later group.
+A later group that is built on the active one (by a constraint, a workplane,
+an obstacle's rule, or through another group that is) shows a dash in the list
+and its page says why; so does any group after an extrude or other solid,
+which is built on everything before it. Turn this off with
+<span class="menu">View &rarr; Show Independent Later Groups</span>. A ghost is drawn with the groups
 it's built on where they are now, at their own S, which its page lists. Where a
 move can't be solved, a red cross marks the last step that could be. Which paths
 are drawn, and each group's colour, are saved with the file and undone like any

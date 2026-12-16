@@ -537,6 +537,10 @@ public:
     int MoveDriveSet(int to) const;
 
     bool        clean;
+    // As it's after the active group, but not built on it, what it was last
+    // solved from there (see SolveSpaceUI::GroupInputsKey); or 0, as it's
+    // been solved since as usual, to be solved again.
+    uint64_t    laterSolvedFrom;
     bool        dofCheckOk;
     hEntity     activeWorkplane;
     double      valA;
