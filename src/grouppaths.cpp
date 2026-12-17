@@ -272,9 +272,20 @@ static uint64_t PathKey(hGroup hg, int set, bool where) {
         if(e->normal.v) key = MixEntity(key, *SK.GetEntity(e->normal));
         if(e->distance.v) key = MixEntity(key, *SK.GetEntity(e->distance));
     }
+    // Of its dimensions' values, only those it's solved from: not those that
+    // only measure, nor those found from the poses at S or from what they
+    // follow, which the set and S already say. Each solve finds those again,
+    // a digit off in the last place, so that each solve would change the key,
+    // and solve it, and walk it, again.
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
-        key = Mix(Mix(Mix(Mix(key, (int)c.h.v), (int)c.type), c.valA), (int)c.reference);
+        key = Mix(Mix(Mix(key, (int)c.h.v), (int)c.type), (int)c.reference);
+        double blended;
+        if(c.ActsAsReferenceApartFromDrag() || c.IsPoseDriver() || c.JointLeader() ||
+           c.IsReferenceHeldAtPose() || c.limitHeld || c.BlendDriven(&blended)) {
+            continue;
+        }
+        key = Mix(key, c.valA);
     }
     Group::MotionSet kept;
     const Group::MotionSet *ms = &kept;

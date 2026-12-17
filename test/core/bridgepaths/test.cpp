@@ -495,6 +495,36 @@ TEST_CASE(later_group_solved_only_when_its_inputs_change) {
     CHECK_TRUE(G(arms.copy.v)->IsSolvedOkay());
 }
 
+// Nor when what it only measures comes out a digit off in the last place, as
+// each solve finds it again: else each solve would change what it's solved
+// from, and solve it, and walk its paths, again, at every frame the arm plays.
+TEST_CASE(later_group_not_solved_again_for_what_it_measures) {
+    CHECK_LOAD("analysis_demo.slvs");
+    ApartArms arms;
+    Constraint *own = NULL;
+    for(Constraint &oc : SK.constraint) {
+        if(oc.group == arms.copy && oc.type == Constraint::Type::PT_PT_DISTANCE) own = &oc;
+    }
+    CHECK_TRUE(own != NULL);
+    hConstraint measured = own->h;
+    own->reference = true;
+    CHECK_TRUE(Ok(Do("set-group-paths " + arms.Copy() + " set")));
+    SS.MarkGroupDirty(hGroup{ 2 });
+    SS.GenerateAll();
+    SS.RefreshGroupPaths(/*all=*/true);
+    CHECK_TRUE(SS.groupPaths.ghosts.size() == 1);
+    uint64_t walked = SS.groupPaths.ghosts[0].key;
+    G(arms.copy.v)->solved.dof = -999;
+    Constraint *c = SK.GetConstraint(measured);
+    c->valA = nextafter(c->valA, c->valA + 1);
+    SS.MarkGroupDirty(hGroup{ 2 });
+    SS.GenerateAll();
+    CHECK_TRUE(G(arms.copy.v)->solved.dof == -999);
+    SS.RefreshGroupPaths(/*all=*/true);
+    CHECK_TRUE(SS.groupPaths.queue.empty());
+    CHECK_TRUE(SS.groupPaths.ghosts.size() == 1 && SS.groupPaths.ghosts[0].key == walked);
+}
+
 // Not to be picked, as the active group may be constrained to what's picked,
 // and can't be to what comes after it; once activated, it is.
 TEST_CASE(later_group_shown_not_picked) {

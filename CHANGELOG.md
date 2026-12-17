@@ -206,7 +206,10 @@ Poses:
   arms each tied only to the reference planes or to a drawing linked in, say,
   whichever comes later. Solved again only when what each is built on
   changes, not to be picked, and their pages say why the others are hidden.
-  View -> Show Independent Later Groups turns it off.
+  View -> Show Independent Later Groups turns it off. Such a group, its
+  paths shown, is no longer solved again and its paths walked again at
+  every frame of the moves played, from what it only measures coming out a
+  digit off in the last place each time it's solved.
 
 Misc:
 * With a large drawing linked in, as a STEP model of a cell, playing the
