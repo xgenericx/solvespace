@@ -688,13 +688,16 @@ TEST_CASE(pins_and_locks_in_the_list_of_poses) {
     CHECK_TRUE(Click(tw, a, "lock"));
     CHECK_TRUE(G()->PoseLockChosen(0) < 0 && G()->PoseLocked(0));
 
-    // A push that's stopped, said so.
+    // A push that's stopped, said so: along the foot of the sketch, as
+    // SayProdResult() has it, not in the list, where it would move the rows
+    // below.
     double mid[2] = { 45, 37.5 }, links[2] = { 10, 8 };
     hRequest post = Post(Reach(mid, links, 2).Plus(Vector::From(0.3, 0, 0)), 1);
     Prod(arm.tip, post.entity(0), 0.5);
     CHECK_FALSE(SS.PushProdsClear(hg));
     SS.TW.Show();
-    CHECK_TRUE(FindRow(tw, "stopped: held by ") >= 0);
+    CHECK_TRUE(SS.prodBlocked.group == hg && SS.prodBlocked.said.find("held by ") == 0);
+    CHECK_TRUE(FindRow(tw, "stopped:") < 0);
     CHECK_TRUE(Click(tw, FindRow(tw, "pinned "), "[unpin]"));
     CHECK_TRUE(G()->posePins.empty());
     CHECK_TRUE(FindRow(tw, "pinned ") < 0);

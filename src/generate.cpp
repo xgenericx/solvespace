@@ -522,6 +522,7 @@ void SolveSpaceUI::GenerateAll(Generate type, bool andFindFree, bool genForBBox)
     // its poses, if they may have changed; forgetting first what was found
     // last time, if any of what it was found for has since been deleted.
     if(!genForBBox) {
+        SayHowSolved();
         // Each overlap rule as it is now, broken or not, to be shown.
         UpdateOverlapRules();
         ForgetStalePoseTiming();
@@ -1140,6 +1141,25 @@ SolveResult SolveSpaceUI::TestRankForGroup(hGroup hg, int *rank) {
     SolveResult result = sys.SolveRank(g, rank);
     Platform::FreeAllTemporary();
     return result;
+}
+
+// The first group up to the active one that failed to solve, said along the
+// foot of the sketch; or nothing, as they all solve.
+void SolveSpaceUI::SayHowSolved() {
+    std::string said;
+    for(hGroup hg : SK.groupOrder) {
+        Group *g = SK.GetGroup(hg);
+        if(!g->IsSolvedOkay()) {
+            const char *how = "unsolvable constraints";
+            if(g->solved.how == SolveResult::REDUNDANT_OKAY) how = "redundant constraints";
+            if(g->solved.how == SolveResult::TOO_MANY_UNKNOWNS) how = "too many unknowns";
+            said = ssprintf("SOLVE FAILED in %s: %s (see ERR in the list of groups)",
+                            g->DescriptionString().c_str(), how);
+            break;
+        }
+        if(hg == GW.activeGroup) break;
+    }
+    SetStatus("solve", said);
 }
 
 bool SolveSpaceUI::ActiveGroupsOkay() {

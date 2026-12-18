@@ -119,10 +119,13 @@ void TextWindow::ScreenActivateGroup(int link, uint32_t v) {
     SK.GetGroup(SS.GW.activeGroup)->Activate();
     SS.GW.ClearSuper();
 }
+// Failed to solve: whatever's pending in the sketch, as a drag, stopped; but
+// what's selected, and the page shown, as they were, since that may be where
+// a value's being typed or stepped. That it failed is said along the foot of
+// the sketch, and by its dimensions' step row, which links to the page of
+// what failed, as ERR in the list of groups does.
 void TextWindow::ReportHowGroupSolved(hGroup hg) {
-    SS.GW.ClearSuper();
-    SS.TW.GoToScreen(Screen::GROUP_SOLVE_INFO);
-    SS.TW.shown.group = hg;
+    if(SS.GW.pending.operation != GraphicsWindow::Pending::NONE) SS.GW.ClearPending();
     SS.ScheduleShowTW();
 }
 void TextWindow::ScreenHowGroupSolved(int link, uint32_t v) {
@@ -913,48 +916,53 @@ void TextWindow::ShowGroupPaths(hGroup hg) {
     if(!sets && paths == Group::PATHS_EVERY_SET) paths = Group::PATHS_OWN_SET;
     auto radio = [&](int which) { return (paths == which) ? RADIO_TRUE : RADIO_FALSE; };
     RgbaColor color = SolveSpaceUI::GroupPathColor(g->pathColor);
+    // What walking them found wrong, as they're walked, after the colour on
+    // the same line, so that nothing below moves as it's found: of the one
+    // set, or how many.
+    std::string why, failed;
+    const auto &gp = SS.groupPaths;
+    bool drawable = paths != Group::PATHS_NONE && SS.GroupPathsDrawable(g, &why),
+         drawn = drawable && !SS.GroupPathSets(g).empty();
+    int failures = 0;
+    for(const SolveSpaceUI::GroupPath &ghost : gp.ghosts) {
+        if(!drawn || ghost.group != hg) continue;
+        std::string set = sets ? " of " + g->MotionSetName(ghost.set) : "";
+        if(!ghost.walked) {
+            failed = ssprintf("the moves%s can't be walked", set.c_str());
+        } else if(ghost.failedAt >= 0 && ghost.steps > 0) {
+            failed = ssprintf("the moves%s can't be solved from S %.2f, past the red cross",
+                              set.c_str(), (double)ghost.failedAt / ghost.steps);
+        } else {
+            continue;
+        }
+        failures++;
+    }
+    if(failures > 1) failed = ssprintf("the moves of %d sets can't be walked all along", failures);
     std::string line = "%Ft paths%E  %Fl%Ln%D%f%s%E none  %Fl%Lo%D%f%s%E the set it's in";
     if(sets) line += "  %Fl%La%D%f%s%E every set but tests";
-    if(paths != Group::PATHS_NONE && g->pathColor > 0) line += "   %Bz  %Bd";
+    // The swatch, or none, its colour taken either way, for what's after.
+    line += (paths != Group::PATHS_NONE && g->pathColor > 0) ? "   %Bz  %Bd" : "%Bz%Bd";
+    line += "  %Fx%s%E";
     if(sets) {
         Printf(false, line.c_str(),
                hg.v, &ScreenGroupPaths, radio(Group::PATHS_NONE),
                hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET),
-               hg.v, &ScreenGroupPaths, radio(Group::PATHS_EVERY_SET), &color);
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_EVERY_SET), &color, failed.c_str());
     } else {
         Printf(false, line.c_str(),
                hg.v, &ScreenGroupPaths, radio(Group::PATHS_NONE),
-               hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET), &color);
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET), &color, failed.c_str());
     }
     if(paths == Group::PATHS_NONE) return;
 
-    std::string why;
-    const auto &gp = SS.groupPaths;
-    if(!SS.GroupPathsDrawable(g, &why)) {
+    if(!drawable) {
         Printf(false, "   %Fg(not drawn: %s)%E", why.c_str());
         return;
     }
-    if(SS.GroupPathSets(g).empty()) {
+    if(!drawn) {
         Printf(false, "   %Fg(nothing drawn: turn on pose mode, with two poses or more%s)%E",
                sets ? ", or teach another set that isn't a test" : "");
         return;
-    }
-    if(gp.walking.v) {
-        Group *w = SK.group.FindByIdNoOops(gp.walking);
-        int at = gp.queued - (int)gp.queue.size() + 1;
-        Printf(false, "   %Fg(walking %s, %d of %d...)%E",
-               w ? w->DescriptionString().c_str() : "", at, gp.queued);
-    }
-    for(const SolveSpaceUI::GroupPath &ghost : gp.ghosts) {
-        if(ghost.group != hg) continue;
-        std::string set = sets ? " of " + g->MotionSetName(ghost.set) : "";
-        if(!ghost.walked) {
-            Printf(false, "   %Fx(the moves%s can't be walked)%E", set.c_str());
-        } else if(ghost.failedAt >= 0 && ghost.steps > 0) {
-            Printf(false, "   %Fx(the moves%s can't be solved from S %.2f; a red cross marks "
-                          "the last step that could be)%E",
-                   set.c_str(), (double)ghost.failedAt / ghost.steps);
-        }
     }
     // Drawn where the groups before it that it's built on, with poses, are now.
     std::string from;
@@ -1184,16 +1192,25 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
         Printf(false, "   %Fdthe free set: drag it into each pose; the moves taught are driven "
                       "by the drive set %s%E",
                g->DriveSetName(g->DriveSetForMoves() - 1).c_str());
-    } else if((g->poseMode || n >= 1) && g->IsSolvedOkay() && g->solved.dof > 0 &&
-       SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D && hg == SS.GW.activeGroup) {
-        Printf(false, "   %Fd%d %s left: drag it into each pose; what moves gets dimensions "
-                      "to drive the moves%E",
-               g->solved.dof, g->solved.dof == 1 ? "freedom" : "freedoms");
-        if(n >= 2) {
-            Printf(false, "   %Fd as the next pose is taught, or it's done%E  "
-                          "%Fl%Ld%D%f[add them now]%E", hg.v, &ScreenPoseAddDrivers);
+    } else if((g->poseMode || n >= 1) && SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D &&
+              hg == SS.GW.activeGroup) {
+        // Two lines either way, as what's solved changes, so that what's
+        // below stays where it is.
+        if(g->IsSolvedOkay() && g->solved.dof > 0) {
+            Printf(false, "   %Fd%d %s left: drag it into each pose; what moves gets "
+                          "dimensions to drive the moves%E",
+                   g->solved.dof, g->solved.dof == 1 ? "freedom" : "freedoms");
+            if(n >= 2) {
+                Printf(false, "   %Fd as the next pose is taught, or it's done%E  "
+                              "%Fl%Ld%D%f[add them now]%E", hg.v, &ScreenPoseAddDrivers);
+            } else {
+                Printf(false, "   %Fd as the next pose is taught, or it's done%E");
+            }
         } else {
-            Printf(false, "   %Fd as the next pose is taught, or it's done%E");
+            Printf(false, "   %Fg(%s)%E", g->IsSolvedOkay() ? "no freedom left to drag it by"
+                                                         : "it doesn't solve, so its freedoms "
+                                                           "aren't known");
+            Printf(false, "");
         }
     }
     if(editing < 0 && on) {
@@ -1210,7 +1227,8 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                &ScreenPoseUntickAll);
         Printf(false, "%Bd   %Fg(a dimension typed, as a value or += or -= so much, or stepped, "
                       "is changed at each; a pin made, made at each)%E");
-        // And the pose that the group is at copied to them.
+        // And the pose that the group is at copied to them; greyed, not
+        // gone, as S passes the poses, so that nothing below moves.
         int from = g->PoseHere();
         bool others = false;
         for(int i : ticked) others = others || (from >= 0 && g->PoseRoot(i) != g->PoseRoot(from));
@@ -1219,9 +1237,12 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                           "%Fl%Lw%D%f[where the selected is]%E",
                    g->PoseTitle(from).c_str(), hg.v, &ScreenPoseCopyTicked, hg.v,
                    &ScreenPoseCopyTicked);
-            Printf(false, "%Bd   %Fg(select a point, as a tool's tip; and a line too, for the "
-                          "way it points)%E");
+        } else {
+            Printf(false, "%Bd   %Fgcopy the pose it's at to them: [every value] "
+                          "[where the selected is], at a pose not ticked%E");
         }
+        Printf(false, "%Bd   %Fg(select a point, as a tool's tip; and a line too, for the "
+                      "way it points)%E");
     }
 
     // What walking along the moves found, if it's for this group; and how the
@@ -1404,11 +1425,10 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // is in, and at a pose, the move to it, which the pose has the drivers of.
     Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");
     Printf(false, "   %Fg driving count, and choose drives, held or free below)%E");
-    // What a pose's lock is for; and what last stopped a push, if anything.
+    // What a pose's lock is for. What last stopped a push is said along the
+    // foot of the sketch, as SayProdResult() has it; and if pins stopped it,
+    // by them, red, above.
     Printf(false, "   %Fg(locked, a prod changes nothing there; grey as by default, the ends)%E");
-    if(SS.prodBlocked.group == hg && !SS.prodBlocked.said.empty()) {
-        Printf(false, "   %Fxstopped:%E %s", SS.prodBlocked.said.c_str());
-    }
     if(editing >= 0) {
         Printf(false, "   %Fg(done, or moving S, stops editing, and the dimensions move with%E");
         Printf(false, "   %Fg S again)%E");
@@ -1564,6 +1584,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
             } else {
                 Printf(false, "   %Fsthe move is fully driven%E");
             }
+        } else {
+            // Till the moves are walked, a line all the same, so that the
+            // dimensions below don't move when they are.
+            Printf(false, "   %Fg(whether that drives it fully is found as the moves are "
+                          "walked)%E");
         }
     } else if(g) {
         Printf(true, "%Ft dimensions in %s group%E   %Fl%La%D%f%s%E show only with aliases",
@@ -1571,10 +1596,14 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     } else {
         Printf(true, "%Ft dimensions in %s group", here);
     }
-    // How far the spinners step them.
-    Printf(false, "   %Fgstep by%E %Fl%La%f%s%E%Fg,%E %Fl%Ll%f%s%E",
+    // How far the spinners step them; and after, if the group failed to solve,
+    // as a step may make it, a link to why, here, where it's stepped, rather
+    // than going there.
+    bool failed = g && !g->IsSolvedOkay();
+    Printf(false, "   %Fgstep by%E %Fl%La%f%s%E%Fg,%E %Fl%Ll%f%s%E   %Fx%Ll%D%f%s%E",
            &ScreenChangeNudge, (SS.DegreeToString(SS.nudgeAngle) + "°").c_str(),
-           &ScreenChangeNudge, SS.MmToString(SS.nudgeLength, true).c_str());
+           &ScreenChangeNudge, SS.MmToString(SS.nudgeLength, true).c_str(),
+           hg.v, &ScreenHowGroupSolved, failed ? "SOLVE FAILED: why?" : "");
     // What's locked, while a pose is shaped: and if a drag can then turn
     // nothing, that it can't shape it.
     if(lockable && g->PoseShaping()) {
@@ -1603,6 +1632,10 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                          PadToColumns("del", DEL_COLS) + "constraint";
     Printf(false, "%Ft%s", header.c_str());
 
+    // While the moves play, what drives any of them, so that the list stays
+    // as it is as S passes from one move to the next.
+    bool playing = posing && SS.posePlay.playing && SS.posePlay.group == hg;
+    int moves = posing ? g->PoseCount() - 1 : 0;
     int a = 0, hidden = 0;
     for(const Constraint &c : SK.constraint) {
         if(c.group != hg) continue;
@@ -1610,8 +1643,11 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
         if(c.IsObstacleRule()) continue;
         // In pose mode, showing only what drives the move, just those; and
         // showing only what has an alias, just those.
-        bool driving = posing && c.DrivesChosenMove();
-        if((posing && g->poseHideOthers && !driving) ||
+        bool driving = posing && c.DrivesChosenMove(), drivesAny = driving;
+        for(int k = 1; playing && k <= moves && !drivesAny; k++) {
+            drivesAny = c.CanChoosePoseDriver() && c.PoseStateIn(k) == Constraint::POSE_DRIVES;
+        }
+        if((posing && g->poseHideOthers && !drivesAny) ||
            (g && g->hideUnaliased && c.alias.empty())) {
             hidden++;
             continue;
@@ -2400,12 +2436,19 @@ void TextWindow::ShowGroupInfo() {
         }
     }
 
-    if(!g->IsForcedToMeshBySource() && !g->IsTriangleMeshAssembly()) {
-        Printf(false, " %f%Lf%Fd%s  force NURBS surfaces to triangle mesh",
-            &TextWindow::ScreenChangeGroupOption,
-            g->forceToMesh ? CHECK_TRUE : CHECK_FALSE);
-    } else {
-        Printf(false, " (model already forced to triangle mesh)");
+    // Whether the Boolean failed, which may change as it's made again, at the
+    // end of its line, so that nothing moves as it does. (In a block of its
+    // own, as the references' page jumps past it.)
+    {
+        const char *failed = g->booleanFailed ? "the Boolean operation failed" : "";
+        if(!g->IsForcedToMeshBySource() && !g->IsTriangleMeshAssembly()) {
+            Printf(false, " %f%Lf%Fd%s  force NURBS surfaces to triangle mesh%E  %Fx%s%s%E",
+                &TextWindow::ScreenChangeGroupOption,
+                g->forceToMesh ? CHECK_TRUE : CHECK_FALSE, failed,
+                (g->booleanFailed && !g->forceToMesh) ? ": this may fix it" : "");
+        } else {
+            Printf(false, " (model already forced to triangle mesh)  %Fx%s%E", failed);
+        }
     }
 
     Printf(true, " %f%Lr%Fd%s  relax constraints and dimensions",
@@ -2423,13 +2466,6 @@ void TextWindow::ShowGroupInfo() {
     Printf(false, " %f%Ld%Fd%s  treat all dimensions as reference",
         &TextWindow::ScreenChangeGroupOption,
         g->allDimsReference ? CHECK_TRUE : CHECK_FALSE);
-
-    if(g->booleanFailed) {
-        Printf(false, "");
-        Printf(false, "The Boolean operation failed. It may be ");
-        Printf(false, "possible to fix the problem by choosing ");
-        Printf(false, "'force NURBS surfaces to triangle mesh'.");
-    }
 
     // Its poses, its drive sets, and its dimensions, from which they're
     // taught and of which the sets are.
@@ -2647,9 +2683,9 @@ bool Act::StepDimension(hConstraint hc, double finish, int steps) {
                 SS.TW.stepDim.timer->RunAfter((unsigned)(time - SS.TW.stepDim.time - STEP_MILLIS));
             }
             SS.TW.stepDim.time = time;
-        } else if(SS.TW.shown.screen == TextWindow::Screen::STEP_DIMENSION) {
-            // Done, from its page, which goes home.
-            SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
+        } else {
+            // Done; its page, if that's shown, left as it is, with where it
+            // is now to start from again.
             SS.ScheduleShowTW();
         }
         SS.GW.Invalidate();

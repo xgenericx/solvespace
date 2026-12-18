@@ -193,6 +193,7 @@ bool SolveSpaceUI::TogglePosePin(hEntity he, hEntity onLine) {
     g = SK.GetGroup(GW.activeGroup);
     g->EnsurePoseIds();
     prodBlocked = {};
+    SayProdResult();
     bool everywhere = true;
     for(int i : poses) everywhere = everywhere && g->PosePinOf(he, i) >= 0;
     for(Group::PosePin &pin : made) {
@@ -216,6 +217,7 @@ void SolveSpaceUI::RemovePosePin(hGroup hg, int i) {
     g = SK.GetGroup(hg);
     g->posePins.erase(g->posePins.begin() + i);
     prodBlocked = {};
+    SayProdResult();
     GW.Invalidate();
     ScheduleShowTW();
 }

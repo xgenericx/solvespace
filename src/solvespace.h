@@ -2189,6 +2189,7 @@ public:
     // Walk one ghost that's out of date, or all of them; true if there's
     // more left to walk.
     bool RefreshGroupPaths(bool all);
+    void SayGroupPathsWalking();
     void ClearGroupPaths();
     // The active group's preview, begun if it's to be drawn, and ended if
     // it's not, or of another group.
@@ -2527,6 +2528,9 @@ public:
         std::string                 said;
     } prodBlocked;
     void ProdBlockedBy(const PoseReshape &pr);
+    // That, or else what the last push changed, said along the foot of the
+    // sketch, as either changes.
+    void SayProdResult();
     // Pins: see pins.cpp. One at the pose the group is at, or being edited,
     // of a point or a line of the active group, where it is; or if there's
     // one, none. Or with poses ticked, at each of those. With a line, the
@@ -2804,6 +2808,7 @@ public:
     void UpdateCenterOfMass();
 
     bool ActiveGroupsOkay();
+    void SayHowSolved();
 
     // The system to be solved.
     System     *pSys;

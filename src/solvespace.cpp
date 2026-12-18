@@ -679,10 +679,12 @@ void SolveSpaceUI::AfterNewFile() {
     // and what last stopped a push, or was pushed, which was of the sketch before
     prodBlocked = {};
     prodPushed.clear();
+    SayProdResult();
     // and what a copy of a pose last said, of it too
     poseCopySaid.clear();
     // and how near what moves came to the obstacles, which were of it too
     clearances.pushed.clear();
+    SetStatus("push", "");
     clearances.expanded.clear();
     clearances.key = 0;
     clearances.obstacles.clear();

@@ -542,10 +542,25 @@ bool SolveSpaceUI::RefreshGroupPaths(bool all) {
     if(gp.queue.empty()) {
         gp.walking = {};
         gp.queued = 0;
+        SayGroupPathsWalking();
         return false;
     }
     gp.walking = gp.queue.front().first;
+    SayGroupPathsWalking();
     return true;
+}
+
+// Which is walked next, of how many, while more than one is: along the foot of
+// the sketch, as it goes on between them.
+void SolveSpaceUI::SayGroupPathsWalking() {
+    const auto &gp = groupPaths;
+    Group *w = gp.walking.v ? SK.group.FindByIdNoOops(gp.walking) : NULL;
+    std::string said;
+    if(w) {
+        said = ssprintf("walking the paths of %s, %d of %d...", w->DescriptionString().c_str(),
+                        gp.queued - (int)gp.queue.size() + 1, gp.queued);
+    }
+    SetStatus("paths", said);
 }
 
 void SolveSpaceUI::ClearGroupPaths() {
@@ -553,6 +568,7 @@ void SolveSpaceUI::ClearGroupPaths() {
     groupPaths.queue.clear();
     groupPaths.queued = 0;
     groupPaths.walking = {};
+    SetStatus("paths", "");
     groupPaths.hovered = -1;
     groupPaths.armed = false;
     GW.groupPathTip.clear();
