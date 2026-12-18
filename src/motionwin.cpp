@@ -121,6 +121,7 @@ void MotionWindow::Init() {
                     return true;
                 } else if(event.type == MouseEvent::Type::RELEASE) {
                     scrubbing = false;
+                    user.at = GetMilliseconds();
                     return true;
                 } else if(event.type == MouseEvent::Type::LEAVE) {
                     MouseLeave();
@@ -139,7 +140,10 @@ void MotionWindow::Init() {
             };
             window->onKeyboardEvent = SS.GW.window->onKeyboardEvent;
             window->onRender = std::bind(&MotionWindow::Paint, this);
-            window->onEditingDone = std::bind(&MotionWindow::EditControlDone, this, _1);
+            window->onEditingDone = [this](std::string s) {
+                UserActed();
+                EditControlDone(s);
+            };
             window->onScrollbarAdjusted = std::bind(&MotionWindow::ScrollbarEvent, this, _1);
             window->SetMinContentSize(370, 370);
         }
@@ -214,6 +218,7 @@ void MotionWindow::Show() {
     ShowOverlays();
 
     Printf(false, "");
+    KeepEditWithRow();
     // Drawn again only if that's changed what's shown; as at each step of a
     // drag that the walk, which it's found from, isn't done with, it hasn't.
     // Drawing it takes long, with as many lines as the plots have.
@@ -222,6 +227,54 @@ void MotionWindow::Show() {
         shownPrint = print;
         Resize();
     }
+    if(window) {
+        PlaceEditor();
+        FindHovered();
+    }
+    user.shownSince = true;
+    user.heldBack = false;
+}
+
+// As the Property Browser's: held back, while the user's at work here, if it
+// would move or change the links where the user is.
+bool MotionWindow::ShowUnlessHeld() {
+    if(!HoldsRedraw() || !window->IsVisible()) {
+        Show();
+        return true;
+    }
+    if(!TryHeld()) return false;
+    HeldRows held;
+    SaveRows(&held);
+    uint64_t layout = LayoutPrint(), print = shownPrint;
+    std::vector<Tip> wasTips;
+    std::vector<PlotRow> wasPlots;
+    std::vector<double> wasCurveTime, wasPoseTimes;
+    std::swap(wasTips, tips);
+    std::swap(wasPlots, plots);
+    std::swap(wasCurveTime, curveTime);
+    std::swap(wasPoseTimes, poseTimes);
+    hGroup wasGroup = group;
+    int wasPlotHeaderRow = plotHeaderRow;
+    double wasTotalTime = totalTime, wasNowTime = nowTime;
+    user.trying = true;
+    Show();
+    user.trying = false;
+    if(LayoutPrint() == layout) return true;
+    RestoreRows(held);
+    std::swap(wasTips, tips);
+    std::swap(wasPlots, plots);
+    std::swap(wasCurveTime, curveTime);
+    std::swap(wasPoseTimes, poseTimes);
+    group = wasGroup;
+    plotHeaderRow = wasPlotHeaderRow;
+    totalTime = wasTotalTime;
+    nowTime = wasNowTime;
+    if(shownPrint != print) {
+        shownPrint = print;
+        Resize();
+    }
+    HoldBack();
+    return false;
 }
 
 uint64_t MotionWindow::ShownPrint() const {
@@ -1051,6 +1104,11 @@ void MotionWindow::Paint() {
 void MotionWindow::MouseEvent(bool isClick, bool leftDown, double x, double y) {
     using Platform::Window;
 
+    UserAt(x, y);
+    // What was held back shown before a click, which then must be on what
+    // was under the mouse before, to be taken.
+    if(isClick && user.heldBack) Show();
+
     if(window && window->IsEditorVisible()) {
         if(isClick) HideEditControl();
         return;
@@ -1091,18 +1149,24 @@ void MotionWindow::MouseEvent(bool isClick, bool leftDown, double x, double y) {
         hoveredCol = c;
         const auto &item = meta[r][c];
         if(isClick) {
-            if(item.link && item.f) {
+            if(item.link && item.f && ClickMeant(r, c)) {
+                user.inEvent = true;
                 (item.f)(item.link, item.data);
+                user.inEvent = false;
+                UserActed();
                 Show();
                 SS.GW.Invalidate();
             }
         } else {
+            UserHovered(r, c);
             if(window) {
                 window->SetCursor(item.link ? Window::Cursor::HAND : Window::Cursor::POINTER);
             }
             if(item.h) (item.h)(item.link, item.data);
             if(const Tip *at = TipAt(r, c)) tip = at->text;
         }
+    } else if(!isClick) {
+        UserHovered(-1, -1);
     }
     if(!isClick && PlotTimeAt(width, x, y, &column, &t)) {
         if(window) window->SetCursor(Window::Cursor::HAND);
@@ -1137,6 +1201,8 @@ void MotionWindow::MouseLeave() {
     hoveredCol = 0;
     scrubbing = false;
     shownTip.clear();
+    UserHovered(-1, -1);
+    UserLeft();
     if(window) {
         window->SetTooltip("", 0, 0, 0, 0);
         window->Invalidate();

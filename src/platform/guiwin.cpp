@@ -595,6 +595,8 @@ public:
     HWND hEditor  = NULL;
     HFONT hEditorFont = NULL;
     WNDPROC editorWndProc = NULL;
+    // Where the editor was last put, as ShowEditor was told.
+    double editorX = 0, editorY = 0;
 
 #if HAVE_OPENGL == 1
     HGLRC hGlRc = NULL;
@@ -1532,6 +1534,8 @@ public:
 
         sscheck(MoveWindow(hEditor, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
                            /*bRepaint=*/true));
+        editorX = x;
+        editorY = y;
         ShowWindow(hEditor, SW_SHOW);
         // Even when it's to start empty, so as not to start with what was last
         // typed in it; and ready to type in, either way.
@@ -1546,6 +1550,20 @@ public:
         if(!IsEditorVisible()) return;
 
         ShowWindow(hEditor, SW_HIDE);
+    }
+
+    void MoveEditor(double x, double y) override {
+        if(!IsEditorVisible() || (x == editorX && y == editorY)) return;
+        double pixelRatio = GetDevicePixelRatio();
+        RECT rc;
+        sscheck(GetWindowRect(hEditor, &rc));
+        MapWindowPoints(NULL, hWindow, (POINT *)&rc, 2);
+        sscheck(SetWindowPos(hEditor, NULL,
+                             rc.left + (LONG)((x - editorX) * pixelRatio),
+                             rc.top + (LONG)((y - editorY) * pixelRatio), 0, 0,
+                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+        editorX = x;
+        editorY = y;
     }
 
     void SetScrollbarVisible(bool visible) override {

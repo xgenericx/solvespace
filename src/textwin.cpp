@@ -334,6 +334,7 @@ void TextWindow::Init() {
                     return true;
                 } else if(event.type == MouseEvent::Type::RELEASE) {
                     nudgeHeld.down = false;
+                    user.at = GetMilliseconds();
                     return false;
                 } else if(event.type == MouseEvent::Type::LEAVE) {
                     MouseLeave();
@@ -342,7 +343,9 @@ void TextWindow::Init() {
                     if (event.scrollDelta == 0) {
                         return true;
                     }
-                    if(NudgeByWheel(event.scrollDelta, event.shiftDown)) return true;
+                    if(NudgeByWheel(event.x, event.y, event.scrollDelta, event.shiftDown)) {
+                        return true;
+                    }
                     if (abs(event.scrollDelta) < 0.2) {
                         if (event.scrollDelta > 0) {
                             event.scrollDelta = 0.2;
@@ -355,9 +358,20 @@ void TextWindow::Init() {
                 }
                 return false;
             };
+            // A key pressed is the user's doing, wherever the mouse is; what
+            // it changes is shown at once, in these windows too.
+            auto keys = SS.GW.window->onKeyboardEvent;
+            SS.GW.window->onKeyboardEvent = [keys](Platform::KeyboardEvent event) {
+                SS.TW.UserActed();
+                SS.MW.UserActed();
+                return keys ? keys(event) : false;
+            };
             window->onKeyboardEvent = SS.GW.window->onKeyboardEvent;
             window->onRender = std::bind(&TextWindow::Paint, this);
-            window->onEditingDone = std::bind(&TextWindow::EditControlDone, this, _1);
+            window->onEditingDone = [this](std::string s) {
+                UserActed();
+                EditControlDone(s);
+            };
             window->onScrollbarAdjusted = std::bind(&TextWindow::ScrollbarEvent, this, _1);
             window->SetMinContentSize(370, 370);
         }
@@ -370,6 +384,9 @@ void TextWindow::ClearSuper() {
     // Ugly hack, but not so ugly as the next line
     Platform::WindowRef oldWindow = std::move(window);
     std::shared_ptr<ViewportCanvas> oldCanvas = std::move(canvas);
+    // And the user, where the mouse is, which is the same.
+    auto oldUser = user;
+    Platform::TimerRef oldHoldTimer = std::move(holdTimer);
 
     // Cannot use *this = {} here because TextWindow instances
     // are 2.4MB long; this causes stack overflows in prologue
@@ -380,6 +397,9 @@ void TextWindow::ClearSuper() {
     // Return old canvas
     window = std::move(oldWindow);
     canvas = std::move(oldCanvas);
+    user = oldUser;
+    user.editing = false;
+    holdTimer = std::move(oldHoldTimer);
 
     HideEditControl();
 
@@ -391,12 +411,17 @@ void TextWindow::ClearSuper() {
 }
 
 void TextGridWindow::HideEditControl() {
+    bool wasShown = editControl.shown;
     editControl.shown = false;
     editControl.colorPicker.show = false;
+    editControl.anchor.set = false;
     if(window) {
         window->HideEditor();
         window->Invalidate();
     }
+    // What was held back for it, shown, if nothing else holds it.
+    user.editing = false;
+    if(wasShown && user.heldBack && !user.trying) SS.ScheduleRefresh();
 }
 
 void TextGridWindow::ShowEditControl(int col, const std::string &str, int halfRow) {
@@ -405,6 +430,25 @@ void TextGridWindow::ShowEditControl(int col, const std::string &str, int halfRo
     editControl.col = col;
     editControl.shown = true;
     editControl.value = str;
+    user.editing = user.inEvent;
+    // Kept with the link it's opened from, as the mouse is over it; or else
+    // with the first on its row; or, if there's none, where it is.
+    auto &anchor = editControl.anchor;
+    anchor = {};
+    int r = hoveredRow;
+    anchor.link = LinkAt(r, hoveredCol);
+    if(!anchor.link.link) {
+        for(r = 0; r < rows && top[r] < halfRow; r++) {}
+        for(int c = 0; r < rows && c < MAX_COLS && !anchor.link.link; c++) {
+            anchor.link = LinkAt(r, c);
+        }
+    }
+    if(anchor.link.link) {
+        anchor.set = true;
+        anchor.fresh = true;
+        anchor.top = top[r];
+        anchor.below = halfRow - top[r];
+    }
     // Without a window, as when testing, there's nothing to edit it in.
     if(!window) return;
     // One already open, maybe for something else, is shown again afresh.
@@ -664,7 +708,8 @@ void TextWindow::Show() {
     {
         // What's edited on the page for what's selected stays open, though
         // the page is shown again; but an alias, only while the constraint
-        // that it's for is what's selected.
+        // that it's for is what's selected. That's for an edit box not kept
+        // with its link, which any other is.
         bool aliasOfSelected = (edit.meaning == Edit::CONSTRAINT_ALIAS ||
                                 edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
                                 edit.meaning == Edit::CONSTRAINT_LIMIT_MAX ||
@@ -672,17 +717,18 @@ void TextWindow::Show() {
                                 edit.meaning == Edit::CONSTRAINT_UNC_FIXED) &&
                                gs.n == 0 && gs.constraints == 1 &&
                                gs.constraint[0] == edit.constraint;
-        if(edit.meaning != Edit::TTF_TEXT && !aliasOfSelected) {
+        if(edit.meaning != Edit::TTF_TEXT && !aliasOfSelected &&
+           !editControl.anchor.set) {
             HideEditControl();
         }
         ShowHeader(false);
         DescribeSelection();
     } else {
-        if(edit.meaning == Edit::TTF_TEXT || edit.meaning == Edit::CONSTRAINT_ALIAS ||
-           edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
-           edit.meaning == Edit::CONSTRAINT_LIMIT_MAX ||
-           edit.meaning == Edit::CONSTRAINT_UNC_REPEAT ||
-           edit.meaning == Edit::CONSTRAINT_UNC_FIXED) {
+        if((edit.meaning == Edit::TTF_TEXT || edit.meaning == Edit::CONSTRAINT_ALIAS ||
+            edit.meaning == Edit::CONSTRAINT_LIMIT_MIN ||
+            edit.meaning == Edit::CONSTRAINT_LIMIT_MAX ||
+            edit.meaning == Edit::CONSTRAINT_UNC_REPEAT ||
+            edit.meaning == Edit::CONSTRAINT_UNC_FIXED) && !editControl.anchor.set) {
             HideEditControl();
         }
         ShowHeader(true);
@@ -705,6 +751,7 @@ void TextWindow::Show() {
         }
     }
     Printf(false, "");
+    KeepEditWithRow();
 
     // Make sure there's room for the color picker
     if(editControl.colorPicker.show) {
@@ -720,15 +767,47 @@ void TextWindow::Show() {
     // drag, of a sketch whose group list, or whatever's shown, it doesn't.
     if(window) {
         Resize(/*redraw=*/false);
+        PlaceEditor();
+        FindHovered();
         uint64_t print = ShownPrint();
         if(print != shownPrint) {
             shownPrint = print;
             window->Invalidate();
         }
     }
+    user.shownSince = true;
+    user.heldBack = false;
 
-    // Whatever changed what's shown here may change the motion, too.
-    SS.ScheduleShowMW();
+    // Whatever changed what's shown here may change the motion, too; once
+    // it's kept.
+    if(!user.trying) SS.ScheduleShowMW();
+}
+
+// Shown again, as asked for, but not, while the user's at work in the window,
+// if that would move or change the links where the user is: what's shown
+// then is left as it was, till the user's done, unless it's only the text
+// that's changed.
+bool TextWindow::ShowUnlessHeld() {
+    if(!HoldsRedraw()) {
+        Show();
+        return true;
+    }
+    if(!TryHeld()) return false;
+    HeldRows held;
+    SaveRows(&held);
+    uint64_t layout = LayoutPrint(), print = shownPrint;
+    user.trying = true;
+    Show();
+    user.trying = false;
+    if(LayoutPrint() == layout) {
+        SS.ScheduleShowMW();
+        return true;
+    }
+    RestoreRows(held);
+    shownPrint = ShownPrint();
+    if(shownPrint != print) window->Invalidate();
+    HoldBack();
+    return false;
 }
 
 void TextGridWindow::Resize(bool redraw)
@@ -768,6 +847,205 @@ void TextGridWindow::PrintRows(ShownPrinter *p, bool onlyDrawn) const {
             p->Word((uint64_t)(uintptr_t)m.h);
         }
     }
+}
+
+TextGridWindow::CellLink TextGridWindow::LinkAt(int r, int c) const {
+    if(r < 0 || r >= rows || c < 0 || c >= MAX_COLS || !meta[r][c].link) return {};
+    const Cell &m = meta[r][c];
+    return { m.link, m.data, m.f };
+}
+
+bool TextGridWindow::SameLink(const CellLink &a, const CellLink &b) {
+    return a.link == b.link && a.data == b.data && a.f == b.f;
+}
+
+// The mouse in the window, there, now.
+void TextGridWindow::UserAt(double x, double y) {
+    user.inside = true;
+    user.x = x;
+    user.y = y;
+    user.at = GetMilliseconds();
+}
+
+// What the mouse is over, as the user sees it, which a click is meant for.
+void TextGridWindow::UserHovered(int r, int c) {
+    user.hovered = LinkAt(r, c);
+    user.shownSince = false;
+}
+
+// Whether a click there is on what the user saw under the mouse: not, if the
+// window's been shown again since the mouse last moved, and the link there now
+// is another, when the click is taken as aiming afresh.
+bool TextGridWindow::ClickMeant(int r, int c) {
+    if(!user.shownSince || SameLink(LinkAt(r, c), user.hovered)) return true;
+    UserHovered(r, c);
+    return false;
+}
+
+void TextGridWindow::UserLeft() {
+    user.inside = false;
+    if(user.heldBack) SS.ScheduleRefresh();
+}
+
+// The user's done something, whose showing isn't held back.
+void TextGridWindow::UserActed() {
+    user.acted = true;
+    SS.ScheduleRefresh();
+}
+
+// Whether what's shown again now, not by the user's doing, is held back: while
+// an edit box the user opened is, and while the mouse is in the window, if
+// it's done anything there lately; or, in case its leaving isn't heard, not
+// for longer than that, the mouse still.
+bool TextGridWindow::HoldsRedraw() {
+    if(!window || user.acted || SS.bridge.Answering()) return false;
+    if(user.editing && editControl.shown && window->IsEditorVisible()) return true;
+    return user.inside && GetMilliseconds() - user.at < HOLD_MS;
+}
+
+// Where the links are, as shown, in the rows drawn: not what they say.
+uint64_t TextGridWindow::LayoutPrint() const {
+    ShownPrinter p;
+    for(int r = 0; r < rows; r++) {
+        if(top[r] < (scrollPos-1)) continue;
+        if(top[r] > scrollPos+halfRows) break;
+        p.Word((uint64_t)(int64_t)(top[r] - scrollPos));
+        for(int c = 0; c < MAX_COLS; c++) {
+            const Cell &m = meta[r][c];
+            if(!m.link) continue;
+            p.Word((uint64_t)c);
+            p.Word((uint64_t)(uint32_t)m.link << 32 | m.data);
+            p.Word((uint64_t)(uintptr_t)m.f);
+        }
+    }
+    p.Word(editControl.shown);
+    if(editControl.shown) {
+        p.Word((uint64_t)(int64_t)(editControl.halfRow - scrollPos));
+        p.Word(editControl.anchor.lost);
+    }
+    return p.h;
+}
+
+void TextGridWindow::SaveRows(HeldRows *held) const {
+    held->rows       = rows;
+    held->scrollPos  = scrollPos;
+    held->hoveredRow = hoveredRow;
+    held->hoveredCol = hoveredCol;
+    held->halfRow    = editControl.halfRow;
+    held->shownSince = user.shownSince;
+    int n = max(0, min(rows, (int)MAX_ROWS));
+    held->top.assign(top, top + n);
+    held->text.assign(&text[0][0], &text[0][0] + n * MAX_COLS);
+    held->meta.assign(&meta[0][0], &meta[0][0] + n * MAX_COLS);
+}
+
+void TextGridWindow::RestoreRows(const HeldRows &held) {
+    rows       = held.rows;
+    scrollPos  = held.scrollPos;
+    hoveredRow = held.hoveredRow;
+    hoveredCol = held.hoveredCol;
+    std::copy(held.top.begin(), held.top.end(), top);
+    std::copy(held.text.begin(), held.text.end(), &text[0][0]);
+    std::copy(held.meta.begin(), held.meta.end(), &meta[0][0]);
+    user.shownSince = held.shownSince;
+    // The edit box where it was, kept with the link it was.
+    if(editControl.shown) {
+        editControl.halfRow    = held.halfRow;
+        editControl.anchor.top = held.halfRow - editControl.anchor.below;
+        editControl.anchor.lost = false;
+    }
+    if(window) {
+        Resize(/*redraw=*/false);
+        PlaceEditor();
+    }
+}
+
+// Held back, it's tried again, to see if it's only the text that's changed,
+// not more often than this: as trying may itself ask for it to be again.
+bool TextGridWindow::TryHeld() {
+    int64_t now = GetMilliseconds();
+    if(user.heldBack && now - user.triedAt < HOLD_RETRY_MS) {
+        HoldBack();
+        return false;
+    }
+    user.triedAt = now;
+    return true;
+}
+
+// Held back, and looked at again in a while, in case nothing else says when
+// it's let go of: as Esc closing an edit box doesn't.
+void TextGridWindow::HoldBack() {
+    user.heldBack = true;
+    if(!holdTimer) {
+        holdTimer = Platform::CreateTimer();
+        holdTimer->onTimeout = []() { SS.ScheduleRefresh(); };
+    }
+    holdTimer->RunAfter(HOLD_CHECK_MS);
+}
+
+// The link under the mouse underlined, as shown again, only if it's still the
+// one the user saw there.
+void TextGridWindow::FindHovered() {
+    if(!user.inside) return;
+    int r, c;
+    if(RowColAt(user.x, user.y, &r, &c) && SameLink(LinkAt(r, c), user.hovered)) {
+        hoveredRow = r;
+        hoveredCol = c;
+    } else {
+        hoveredRow = 0;
+        hoveredCol = 0;
+    }
+}
+
+// The edit box kept with the link it was opened from, as the rows move; or,
+// if that's gone, closed, as by Esc.
+void TextGridWindow::KeepEditWithRow() {
+    auto &anchor = editControl.anchor;
+    anchor.lost = false;
+    if(!editControl.shown || !anchor.set) return;
+    int best = -1;
+    for(int r = 0; r < rows; r++) {
+        bool same = false;
+        for(int c = 0; c < MAX_COLS && !same; c++) same = SameLink(LinkAt(r, c), anchor.link);
+        if(same && (best < 0 || abs(top[r] - anchor.top) < abs(top[best] - anchor.top))) {
+            best = r;
+        }
+    }
+    bool fresh = anchor.fresh;
+    anchor.fresh = false;
+    if(best < 0 && fresh) {
+        // Not shown as it was when it was clicked: then whatever's first on
+        // its row now, if anything is.
+        int r;
+        for(r = 0; r < rows && top[r] < anchor.top; r++) {}
+        anchor.set = false;
+        for(int c = 0; r < rows && c < MAX_COLS && !anchor.set; c++) {
+            anchor.link = LinkAt(r, c);
+            anchor.set = (anchor.link.link != 0);
+        }
+        if(anchor.set) {
+            anchor.below = editControl.halfRow - top[r];
+            anchor.top = top[r];
+        }
+        return;
+    }
+    if(best < 0) {
+        if(user.trying) {
+            anchor.lost = true;
+        } else {
+            HideEditControl();
+        }
+        return;
+    }
+    anchor.top = top[best];
+    editControl.halfRow = anchor.top + anchor.below;
+}
+
+void TextGridWindow::PlaceEditor() {
+    if(!editControl.shown || !window) return;
+    int x = LEFT_MARGIN + CHAR_WIDTH_*editControl.col;
+    int y = (editControl.halfRow - scrollPos)*(LINE_HEIGHT/2);
+    window->MoveEditor(x, y + LINE_HEIGHT - 2);
 }
 
 uint64_t TextWindow::ShownPrint() {
@@ -1359,6 +1637,11 @@ int TextGridWindow::UnderlinedAt(int r, int c) const {
 void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
     using Platform::Window;
 
+    UserAt(x, y);
+    // What was held back shown before a click, which then must be on what
+    // was under the mouse before, to be taken.
+    if(leftClick && user.heldBack) Show();
+
     if(SS.TW.window->IsEditorVisible() || SS.GW.window->IsEditorVisible()) {
         if(DrawOrHitTestColorPicker(NULL, leftClick ? CLICK : HOVER, leftDown, x, y)) {
             return;
@@ -1393,12 +1676,16 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
 
         const auto &item = meta[r][c];
         if(leftClick) {
-            if(item.link && item.f) {
+            if(item.link && item.f && ClickMeant(r, c)) {
+                user.inEvent = true;
                 (item.f)(item.link, item.data);
+                user.inEvent = false;
+                UserActed();
                 Show();
                 SS.GW.Invalidate();
             }
         } else {
+            UserHovered(r, c);
             if(item.link) {
                 window->SetCursor(Window::Cursor::HAND);
                 if(item.h) {
@@ -1408,6 +1695,8 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
                 window->SetCursor(Window::Cursor::POINTER);
             }
         }
+    } else if(!leftClick) {
+        UserHovered(-1, -1);
     }
 
     // The sketch drawn again only if what's hovered in it has changed, and
@@ -1421,10 +1710,10 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
     }
 }
 
-// The spinner of a dimension that the mouse is over, if it is.
+// The spinner of a dimension that the mouse is over, if it is: as it was when
+// the mouse was last moved, which is what the user aims at.
 bool TextWindow::HoveredSpinner(hConstraint *hc, int *link) {
-    if(hoveredRow <= 0 && hoveredCol <= 0) return false;
-    const auto &item = meta[hoveredRow][hoveredCol];
+    const CellLink &item = user.hovered;
     if(item.f != &TextWindow::ScreenNudgeConstraint) return false;
     if(item.link != '+' && item.link != '-') return false;
     *hc = hConstraint{ item.data };
@@ -1433,8 +1722,10 @@ bool TextWindow::HoveredSpinner(hConstraint *hc, int *link) {
 }
 
 // Stepped again after a moment, held down, then again and again quickly,
-// each once the last has been solved.
+// each once the last has been solved: held by the mouse, not by a tool's
+// click, which nothing lets go of.
 void TextWindow::HoldNudge(hConstraint hc, int link) {
+    if(!user.inEvent) return;
     if(!nudgeHeld.timer) {
         nudgeHeld.timer = Platform::CreateTimer();
         nudgeHeld.timer->onTimeout = [this]() { RepeatNudge(); };
@@ -1445,11 +1736,14 @@ void TextWindow::HoldNudge(hConstraint hc, int link) {
     nudgeHeld.timer->RunAfter(400);
 }
 
+// Only while that spinner is still what's under the mouse, as the rows are now.
 void TextWindow::RepeatNudge() {
-    hConstraint hc;
-    int link;
-    if(!nudgeHeld.down || !HoveredSpinner(&hc, &link) || hc.v != nudgeHeld.constraint.v ||
-       link != nudgeHeld.link) {
+    hConstraint hc = nudgeHeld.constraint;
+    int link = nudgeHeld.link;
+    CellLink held = { link, hc.v, &TextWindow::ScreenNudgeConstraint };
+    int r, col;
+    if(!nudgeHeld.down || !user.inside || !RowColAt(user.x, user.y, &r, &col) ||
+       !SameLink(LinkAt(r, col), held)) {
         nudgeHeld.down = false;
         return;
     }
@@ -1458,6 +1752,8 @@ void TextWindow::RepeatNudge() {
         nudgeHeld.down = false;
         return;
     }
+    user.at = GetMilliseconds();
+    UserActed();
     SS.GenerateAll();
     Show();
     SS.GW.Invalidate();
@@ -1469,14 +1765,19 @@ void TextWindow::RepeatNudge() {
 }
 
 // The wheel over a spinner steps its dimension, up for up; a tenth as far
-// with Shift.
-bool TextWindow::NudgeByWheel(double delta, bool fine) {
+// with Shift. Only if what's under the mouse now is the spinner the user saw
+// there; if the rows have moved since, nothing, till the mouse moves.
+bool TextWindow::NudgeByWheel(double x, double y, double delta, bool fine) {
     hConstraint hc;
     int link;
     if(window->IsEditorVisible() || !HoveredSpinner(&hc, &link)) return false;
+    UserAt(x, y);
+    int r, col;
+    if(!RowColAt(x, y, &r, &col) || !SameLink(LinkAt(r, col), user.hovered)) return true;
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c) return false;
     double by = (delta > 0) ? 1 : -1;
+    UserActed();
     if(c->Nudge(fine ? by / 10 : by)) SS.GenerateAll();
     Show();
     SS.GW.Invalidate();
@@ -1488,6 +1789,8 @@ void TextWindow::MouseLeave() {
     hoveredButton = NULL;
     hoveredRow = 0;
     hoveredCol = 0;
+    UserHovered(-1, -1);
+    UserLeft();
     window->Invalidate();
 }
 

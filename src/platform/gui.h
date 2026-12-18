@@ -293,6 +293,9 @@ public:
     virtual void ShowEditor(double x, double y, double fontHeight, double minWidth,
                             bool isMonospace, const std::string &text) = 0;
     virtual void HideEditor() = 0;
+    // The editor shown moved, as to where ShowEditor would put it, with what's
+    // typed in it kept. Where it can't be, it's left where it is.
+    virtual void MoveEditor(double x, double y) {}
 
     virtual void SetScrollbarVisible(bool visible) = 0;
     virtual void ConfigureScrollbar(double min, double max, double pageSize) = 0;
