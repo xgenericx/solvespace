@@ -1414,6 +1414,10 @@ public:
     // kept while the mouse is over the grip; and whether it is. The value is
     // taken as typed, so that what's held stays held, as when it's stepped.
     hConstraint gripOf;
+    // The dimension the wheel last stepped, and when: the rest of that turn of
+    // the wheel steps it too, wherever its label has gone, not zooms.
+    hConstraint wheelOf;
+    int64_t wheelAt = 0;
     bool hoveredGrip = false;
     struct {
         double  start;      // its value as typed, as the drag began

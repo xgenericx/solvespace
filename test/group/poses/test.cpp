@@ -1733,6 +1733,10 @@ TEST_CASE(held_or_free) {
         CHECK_TRUE(SS.MovePoseTo(hg, s));
         CHECK_EQ_EPS(Get(arm.upperLength)->valA, 11);
     }
+    // Which the wheel leaves alone, as a new value would be one everywhere; one
+    // that drives a move isn't.
+    CHECK_TRUE(Get(arm.upperLength)->HeldInEveryPose());
+    CHECK_FALSE(Get(arm.shoulderAngle)->HeldInEveryPose());
 }
 
 // Files from before, in which a dimension with the same value in every pose,

@@ -1292,18 +1292,26 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
                 SizePushBrush(event.shiftDown ? event.scrollDelta / 10 : event.scrollDelta);
                 break;
             }
-            // Over the label of a dimension that's selected, in pose mode, it
-            // steps it, as its spinners do; a tenth as far with Shift.
-            if(!event.controlDown && hover.constraint.v && event.scrollDelta != 0) {
-                Constraint *c = SK.constraint.FindByIdNoOops(hover.constraint);
-                Group *g = c ? SK.group.FindByIdNoOops(c->group) : NULL;
+            // Over the label of a dimension that's selected, it steps it, as
+            // its spinners do; a tenth as far with Shift. Not one that's held
+            // in every move, whose value is the same in every pose, which
+            // scrolling past would change in all of them. The rest of a turn
+            // of the wheel steps the same one, though stepping it has taken
+            // its label from under the mouse, and doesn't zoom.
+            if(!event.controlDown && event.scrollDelta != 0) {
+                int64_t now = GetMilliseconds();
+                hConstraint which = hover.constraint;
+                if(!which.v && wheelOf.v && now - wheelAt < 400) which = wheelOf;
+                Constraint *c = SK.constraint.FindByIdNoOops(which);
                 bool selected = false;
                 for(Selection *s = selection.First(); s; s = selection.NextAfter(s)) {
-                    selected = selected || s->constraint.v == hover.constraint.v;
+                    selected = selected || (c && s->constraint.v == c->h.v);
                 }
-                if(selected && g && c->CanNudge()) {
+                if(selected && c->CanNudge() && !c->HeldInEveryPose()) {
                     double by = (event.scrollDelta > 0) ? 1 : -1;
+                    wheelOf = c->h;
                     if(c->Nudge(event.shiftDown ? by / 10 : by)) SS.GenerateAll();
+                    wheelAt = GetMilliseconds();
                     SS.ScheduleShowTW();
                     Invalidate();
                     break;
@@ -1937,6 +1945,16 @@ void Constraint::SetValueFromExpr(Expr *e) {
 
 // In pose mode, one that's held in every move has the one value, in every
 // pose, so that's where a new one goes.
+bool Constraint::HeldInEveryPose() const {
+    if(!CanChoosePoseDriver()) return false;
+    int n = SK.GetGroup(group)->PoseCount();
+    if(n < 2) return false;
+    for(int to = 1; to < n; to++) {
+        if(PoseStateIn(to) != Constraint::POSE_HELD) return false;
+    }
+    return true;
+}
+
 static void HoldInEveryPose(hConstraint hc) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
     if(!c || !c->CanChoosePoseDriver()) return;

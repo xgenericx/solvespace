@@ -267,3 +267,44 @@ TEST_CASE(dimension_dragged_past_what_solves) {
     CHECK_TRUE(SS.undo.cnt == undoable + 1);
     SS.GW.ClearSelection();
 }
+
+// The wheel over a selected dimension's label steps it and doesn't zoom, nor
+// the rest of a turn of it, once the label's gone from under the mouse.
+TEST_CASE(wheel_over_a_label_steps_and_doesnt_zoom) {
+    CHECK_LOAD("../../analysis/dxf_import/workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    hRequest a = AddLine(Vector::From(0, 0, 0), Vector::From(4, 0, 0));
+    Constraint::Constrain(Constraint::Type::WHERE_DRAGGED, a.entity(1),
+                          Entity::NO_ENTITY, Entity::NO_ENTITY, Entity::NO_ENTITY);
+    Constraint::Constrain(Constraint::Type::HORIZONTAL, Entity::NO_ENTITY, Entity::NO_ENTITY,
+                          a.entity(0), Entity::NO_ENTITY);
+    hConstraint len = AddConstraint(Constraint::Type::PT_PT_DISTANCE,
+                                    a.entity(1), a.entity(2), 4);
+    SK.GetConstraint(len)->disp.offset = Vector::From(0, -12, 0);
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    SS.GW.scale = 5;
+    MouseOver mouse;
+    SS.GW.ClearSelection();
+    SS.GW.MakeSelected(len);
+    Point2d label = SS.GW.ProjectPoint(SK.GetConstraint(len)->GetLabelPos(SS.GW.GetCamera()));
+    Point2d over = label.Plus(Point2d::From(10, -4));
+    mouse.Move(over, false);
+    CHECK_TRUE(SS.GW.hover.constraint.v == len.v);
+    double scale = SS.GW.scale;
+    Platform::MouseEvent event = {};
+    event.type = Platform::MouseEvent::Type::SCROLL_VERT;
+    event.x = over.x + 400;
+    event.y = 300 - over.y;
+    event.scrollDelta = 1;
+    for(int i = 0; i < 6; i++) {
+        SS.GW.MouseEvent(event);
+        // The label gone from under the mouse, as stepping it takes it.
+        SS.GW.hover.Clear();
+    }
+    CHECK_TRUE(SS.GW.scale == scale);
+    CHECK_TRUE(fabs(SK.GetConstraint(len)->valA - 10) < 1e-6);
+    SS.GW.ClearSelection();
+}

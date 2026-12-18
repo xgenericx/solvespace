@@ -1627,6 +1627,9 @@ public:
     std::string TypedTextFor(double value) const;
     std::string NudgedText(double direction) const;
     bool CanNudge() const;
+    // Whether it's held in every move between the poses, with the one value
+    // in every pose, so that a new one is a new one everywhere.
+    bool HeldInEveryPose() const;
     bool Nudge(double direction);
     bool JogsDrivers() const;
     double MeasuredValue() const;
