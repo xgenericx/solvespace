@@ -643,7 +643,7 @@ TEST_CASE(docs_motion_sets) {
     SS.MovePoseTo(hg, 1.5);
     Regenerate();
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
-    ShootRows(&SS.TW, "motion_set_one.png", "motion set", "pose mode (the", 900);
+    ShootRows(&SS.TW, "motion_set_one.png", "motion set", " pose mode", 900);
 
     CHECK_TRUE(SS.NewMotionSet(hg, /*copy=*/false));
     CHECK_TRUE(SS.RenameMotionSet(hg, 1, "reach under"));
@@ -664,7 +664,7 @@ TEST_CASE(docs_motion_sets) {
     View(0, 0, 12);
     ShootGraphics("motion_sets.png", 640, 560);
     SS.TW.GoToScreen(TextWindow::Screen::LIST_OF_GROUPS);
-    ShootRows(&SS.TW, "motion_sets_list.png", "motion sets", "pose mode (the", 900);
+    ShootRows(&SS.TW, "motion_sets_list.png", "motion sets", " pose mode", 900);
     Act::SetGroupPaths(hg, Group::PATHS_NONE);
 }
 
