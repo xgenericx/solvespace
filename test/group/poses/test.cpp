@@ -5050,7 +5050,7 @@ TEST_CASE(toolbox_watched_and_overlays) {
     tb->tab = MotionWindow::TAB_CHECKS;
     tb->Show();
     CHECK_TRUE(FindRow(tb, "[timing] [design]") >= 0);
-    CHECK_TRUE(FindRow(tb, "(none: select dimensions") >= 0);
+    CHECK_TRUE(FindRow(tb, "   (none)") >= 0);
     std::string handle = ssprintf("   c%03x-", reach.v);
     CHECK_TRUE(FindRow(tb, handle) < 0);
 
@@ -5487,8 +5487,8 @@ TEST_CASE(trajectory_formats) {
 
 // The motion window's tabs: each shown by its link, or from the Motion menu,
 // which also opens the window there; before there are moves, each says how
-// to begin. The design tab's sweep row, before there's anything to sweep,
-// says how; and the guide, from any.
+// to begin. The design tab, before there's anything to sweep, has no sweep
+// row; and the guide, from any.
 TEST_CASE(motion_window_tabs) {
     CHECK_LOAD("workplane.slvs");
     WindowsShown shownWindows;
@@ -5497,7 +5497,7 @@ TEST_CASE(motion_window_tabs) {
                   MotionWindow::TAB_OUTPUT }) {
         mw->tab = t;
         mw->Show();
-        CHECK_TRUE(FindRow(mw, "to begin, in the group of the mechanism") >= 0);
+        CHECK_TRUE(FindRow(mw, "needs two poses or more, in pose mode") >= 0);
         CHECK_TRUE(FindRow(mw, "Motion > Teach New Pose") >= 0);
     }
     WalkedArm();
@@ -5508,7 +5508,7 @@ TEST_CASE(motion_window_tabs) {
     int r = FindRow(mw, "[design]");
     CHECK_TRUE(Click(mw, r, "[design]"));
     CHECK_TRUE(mw->tab == MotionWindow::TAB_DESIGN);
-    CHECK_TRUE(FindRow(mw, "mark a design variable above") >= 0);
+    CHECK_TRUE(FindRow(mw, "   (none)") >= 0 && FindRow(mw, " sweep ") < 0);
     CHECK_TRUE(FindRow(mw, " plots") < 0);
     CHECK_TRUE(Click(mw, FindRow(mw, "[checks]"), "[checks]"));
     CHECK_TRUE(FindRow(mw, "near singular below") >= 0 && FindRow(mw, " watched") >= 0);

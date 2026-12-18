@@ -218,7 +218,10 @@ TEST_CASE(the_motion_scrubbed_and_its_tips) {
     Windows windows;
     std::string answer = SS.bridge.Answer("1 tips motion");
     CHECK_TRUE(Has(answer, "{\"row\": "));
-    CHECK_TRUE(Has(answer, "\"text\": \"timing: each move's time"));
+    CHECK_TRUE(Has(answer, "\"text\": \"timing: moves and plots"));
+    // What the colours mean, and the plots, are in tips, not rows.
+    CHECK_TRUE(Has(answer, "blue: click to change;  white: worked out"));
+    CHECK_TRUE(Has(answer, "click or drag on them to move S to that time"));
     CHECK_TRUE(SS.MW.totalTime > 1);
     double half = floor(SS.MW.totalTime / 2);
     int undo = SS.undo.cnt;
