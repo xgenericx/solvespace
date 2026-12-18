@@ -3557,12 +3557,15 @@ TEST_CASE(blend_within_limits) {
     WindowsShown shown;
     TextGridWindow *mw = &SS.MW;
     SS.MW.Show();
-    // On a row of its own, after the move to B, in which it's blended.
+    // On a row of its own, in the notes below everything that can be clicked,
+    // and not between the moves; the move into it with the blend in red.
     int toB = FindRow(mw, "A to B");
     CHECK_TRUE(toB >= 0);
     CHECK_TRUE(RowText(mw, toB).find("over its") == std::string::npos);
-    int atB = FindRow(mw, "blending at B", toB);
-    CHECK_TRUE(atB > toB && atB < FindRow(mw, "B to C", toB));
+    int toC = FindRow(mw, "B to C", toB);
+    CHECK_TRUE(toC == toB + 1);
+    int atB = FindRow(mw, "blending at B", toC);
+    CHECK_TRUE(atB > toC);
     CHECK_TRUE(RowText(mw, atB).find("over its") != std::string::npos);
 
     // Longer, gentler: twice the shorter of the ramps.
@@ -3888,7 +3891,16 @@ TEST_CASE(blend_unsolved_said_so) {
     std::string toB = G()->PoseMoveName(0) + ": blending at " + G()->PoseTitle(1);
     CHECK_TRUE(said(toB + ": not solved through yet, so how fast anything goes in it isn't "
                           "counted"));
-    CHECK_TRUE(shown("(blending at " + G()->PoseTitle(1) + ": not solved through yet"));
+    // Not in a row, which would move the moves' links as a drag goes on: the
+    // blend's cell is grey, and the moves stay on the rows after each other.
+    CHECK_FALSE(shown("not solved through yet"));
+    {
+        WindowsShown windows;
+        SS.MW.Show();
+        int a = FindRow(&SS.MW, G()->PoseMoveName(0));
+        CHECK_TRUE(a >= 0);
+        CHECK_TRUE(FindRow(&SS.MW, G()->PoseMoveName(1), a) == a + 1);
+    }
     SS.GW.pending.operation = GraphicsWindow::Pending::NONE;
     walk();
     CHECK_TRUE(SS.PoseBlendUnsolved(1) == 0 && SS.PoseBlendUnsolved(2) == 0);

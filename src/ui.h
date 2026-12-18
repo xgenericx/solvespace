@@ -1007,6 +1007,10 @@ public:
     static void ScreenUncUntrack(int link, uint32_t v);
     static void ScreenUncHide(int link, uint32_t v);
     void ShowOverlays();
+    // What came of the last push to goals, said in the status strip while the
+    // checks tab shows that group's obstacles, and not in a row of the tab.
+    hGroup pushedGroup;
+    void SyncPushStatus();
     bool EditTabDone(const std::string &s);
     static void ShowTab(int tab);
     static void MenuMotion(Command id);

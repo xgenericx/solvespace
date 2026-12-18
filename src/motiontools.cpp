@@ -87,6 +87,7 @@ bool SolveSpaceUI::StartDesignSweep(hConstraint var, double from, double to, int
     designSweep.count = count;
     designSweep.points = points;
     designSweep.running = true;
+    SetStatus("motion.sweep", ssprintf("design sweep: walking 1 of %d", count));
     if(!designSweep.timer) {
         designSweep.timer = Platform::CreateTimer();
         designSweep.timer->onTimeout = [this] {
@@ -110,7 +111,7 @@ bool SolveSpaceUI::StepDesignSweep() {
     }
     size_t i = sw.runs.size();
     if(i >= (size_t)sw.count) {
-        sw.running = false;
+        StopDesignSweep();
         return false;
     }
     DesignSweepRun run = {};
@@ -143,12 +144,18 @@ bool SolveSpaceUI::StepDesignSweep() {
     }
     sw.runs.push_back(std::move(run));
     DrawDesignSweep();
-    if(sw.runs.size() >= (size_t)sw.count) sw.running = false;
+    if(sw.runs.size() >= (size_t)sw.count) {
+        StopDesignSweep();
+    } else {
+        SetStatus("motion.sweep", ssprintf("design sweep: walking %d of %d",
+                                           (int)sw.runs.size() + 1, sw.count));
+    }
     return sw.running;
 }
 
 void SolveSpaceUI::StopDesignSweep() {
     designSweep.running = false;
+    SetStatus("motion.sweep", "");
 }
 
 void SolveSpaceUI::ClearDesignSweep() {
