@@ -275,16 +275,24 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
     Request *r = SK.request.FindByIdNoOops(of.request());
     if(!r || !r->obstacle) return;
     bool area = (r->obstacle == Request::WORK_AREA);
-    Printf(true, "%Ft%s%E  %s", area ? "WORK AREA" : "OBSTACLE",
-           area ? "everything that moves kept inside it" : "everything that moves kept out of it");
+    Printf(true, "%Ft%s%E", area ? "WORK AREA" : "OBSTACLE");
+    AddTip(0, MAX_COLS, area ? "everything that moves kept inside it" :
+                                "everything that moves kept out of it");
     std::string goal = (r->obstacleGoal > 0) ? SS.MmToString(r->obstacleGoal, true)
                                              : std::string("none");
+    std::string clearance = SS.MmToString(r->obstacleClearance, true);
     Printf(false, "   %Ftclearance%E %s %Fl%Ll%D%f[change]%E   %Ftgoal%E %s %Fl%Ll%D%f[change]%E",
-           SS.MmToString(r->obstacleClearance, true).c_str(),
+           clearance.c_str(),
            he.v, &ScreenChangeObstacleClearance, goal.c_str(), he.v, &ScreenChangeObstacleGoal);
+    int goalCol = 3 + 10 + (int)clearance.size() + 1 + 8 + 3;
+    AddTip(3, goalCol - 3, "the least gap kept; dragged, or its place or clearance typed, it "
+                           "pushes the active group's poses, in pose mode, by their soft values");
+    AddTip(goalCol, MAX_COLS, "the gap that push to its goal takes the poses to, past its "
+                              "clearance; none: no goal");
     std::vector<hConstraint> rules = SS.ObstacleRulesOf(he);
     if(rules.empty()) {
-        Printf(false, "   %Fgno group in pose mode is drawn in or after its group, to keep it%E");
+        Printf(false, "   %Fgno group in pose mode keeps it%E");
+        AddTip(0, MAX_COLS, "none is in pose mode, drawn in or after its group");
     }
     for(hConstraint hc : rules) {
         Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -335,6 +343,9 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
         if(oc.obstacle != shape[0] || !oc.counts) continue;
         Printf(true, "   %Ftnearest along the moves%E   %Fl%Ll%D%f[push to its goal]%E",
                oc.obstacle.v, &MotionWindow::ScreenPushToGoals);
+        AddTip(0, MAX_COLS, "click a body's name to select it; least is how near it comes along "
+                            "the moves, go to see it there; push to its goal changes the "
+                            "poses' soft values, the least, to keep it that clear");
         for(size_t j = 0; j < oc.bodies.size(); j++) {
             const SolveSpaceUI::BodyClearance &b = oc.bodies[j];
             std::string body = SS.ClearanceBodyName(b),
@@ -351,8 +362,6 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
         // What a push to its goal did is said along the foot of the sketch,
         // as PushToGoals() has it, not here, above the links below.
     }
-    Printf(false, "   %Fgdragged, or its place or clearance typed, it pushes the active group's%E");
-    Printf(false, "   %Fgposes, in pose mode, by their soft values%E");
     if(area) {
         Printf(false, "   %Fl%Lo%D%f[make it an obstacle]%E  %Fl%Ln%D%f[not a work area]%E",
                he.v, &ScreenObstacleKind, he.v, &ScreenObstacleKind);
@@ -1083,8 +1092,8 @@ void TextWindow::DescribeSelection() {
                     if(!sets.empty()) sets += ", ";
                     sets += g->DriveSetName(i);
                 }
-                Printf(false, "  %Fgin the drive sets %s: it drives while one of them does%E",
-                       sets.c_str());
+                Printf(false, "  %Fgin the drive sets %s%E", sets.c_str());
+                AddTip(0, MAX_COLS, "it drives while one of them does");
             }
             if(c->type == Constraint::Type::DIAMETER) {
                 Printf(false, "  %Fd%f%D%Ll%s  use radius",
@@ -1110,6 +1119,8 @@ void TextWindow::DescribeSelection() {
                        c->alias.c_str(), gs.constraint[0].v, &ScreenChangeConstraintAlias,
                        gs.constraint[0].v, &ScreenChangeConstraintAlias);
             }
+            AddTip(0, MAX_COLS, "a name for it, in the motion window and the dimension stream; "
+                                "each names one dimension, whatever the case");
         }
         // The least and the most it may be.
         if(c->CanBeLimited()) {
@@ -1128,6 +1139,10 @@ void TextWindow::DescribeSelection() {
                     Printf(least, "  %Ft%s%E   (none) %Fl%Lp%D%f[set]%E",
                            name, set, v, &ScreenChangeConstraintLimit);
                 }
+                AddTip(0, MAX_COLS, least ? "the least it may be; the moves are checked "
+                                            "against it, and shown where they go past it" :
+                                            "the most it may be; the moves are checked "
+                                            "against it, and shown where they go past it");
             }
         }
         // And how far the real one may be from its value, for the uncertainty
@@ -1148,25 +1163,31 @@ void TextWindow::DescribeSelection() {
                     Printf(!fixed, "  %Ft%s%E  (none) %Fl%Lp%D%f[set]%E", name,
                            set, v, &ScreenChangeConstraintUnc);
                 }
+                AddTip(0, MAX_COLS, fixed ? "how far the real one may be from its value, the "
+                                            "same on every move" :
+                                            "how far the real one may be from its value, "
+                                            "anew on every move");
             }
-            Printf(false, "  %Fd%f%D%Lu%s  spread evenly within the ±, not as three "
-                          "standard deviations",
+            Printf(false, "  %Fd%f%D%Lu%s  spread evenly%E",
                    &ScreenChangeConstraintUnc, v, c->uncUniform ? CHECK_TRUE : CHECK_FALSE);
-            Printf(false, "  %Fd%f%D%La%s  an axis the robot drives, which holds the pose "
-                          "as the robot makes it",
+            AddTip(0, MAX_COLS, "evenly within the ±, not as three standard deviations");
+            Printf(false, "  %Fd%f%D%La%s  an axis the robot drives%E",
                    &ScreenChangeConstraintUnc, v, c->IsActuated() ? CHECK_TRUE : CHECK_FALSE);
+            AddTip(0, MAX_COLS, "holds the pose as the robot makes it");
         }
         // And whether it's watched through the moves between poses.
         if(c->CanBeWatched()) {
-            Printf(true, "  %Fd%f%D%Ll%s  watch through the moves, in the motion window",
+            Printf(true, "  %Fd%f%D%Ll%s  watch through the moves%E",
                    &ScreenConstraintToggleWatched, gs.constraint[0].v,
                    c->watched ? CHECK_TRUE : CHECK_FALSE);
+            AddTip(0, MAX_COLS, "measured at every step of the moves, in the motion window");
         }
         // And whether the motion tools may vary it, as a design variable.
         if(c->CanBeDesignVariable() || c->designVar) {
-            Printf(false, "  %Fd%f%D%Ll%s  a design variable, for the motion tools to vary",
+            Printf(false, "  %Fd%f%D%Ll%s  a design variable%E",
                    &ScreenConstraintToggleDesignVar, gs.constraint[0].v,
                    c->designVar ? CHECK_TRUE : CHECK_FALSE);
+            AddTip(0, MAX_COLS, "for the motion tools to vary");
         }
         // An overlap rule: what each of its two is, the first and the second,
         // and whether just that curve; whether it holds now, or how much
@@ -1176,47 +1197,52 @@ void TextWindow::DescribeSelection() {
             for(int second = 0; second < 2; second++) {
                 Printf(second == 0, "  %Ft%s%E  %s", second ? "second" : "first",
                        SS.OverlapSideName(*c, second != 0).c_str());
-                Printf(false, "    %Fd%f%D%Lp%s  just this curve, not what it's part of",
+                Printf(false, "    %Fd%f%D%Lp%s  just this curve%E",
                        &ScreenOverlapSide, v, second ? 'b' : 'a',
                        (second ? c->other2 : c->other) ? CHECK_TRUE : CHECK_FALSE);
+                AddTip(0, MAX_COLS, "not what it's part of");
                 // Or all that moves with it, along the moves; as what it's
-                // part of where that isn't known, saying why.
-                Printf(false, "    %Fd%f%D%Lp%s  the whole body it moves with, along the moves",
-                       &ScreenOverlapSide, v, second ? 'd' : 'c',
-                       (second ? c->wholeBody2 : c->wholeBody) ? CHECK_TRUE : CHECK_FALSE);
+                // part of where that isn't known, which is marked, the why a
+                // tip, so the row's there either way.
                 std::string why = SS.OverlapBodyFallback(*c, second != 0);
-                if(!why.empty()) Printf(false, "      %Fd(%s)%E", why.c_str());
+                Printf(false, "    %Fd%f%D%Lp%s  the whole body it moves with%E%s",
+                       &ScreenOverlapSide, v, second ? 'd' : 'c',
+                       (second ? c->wholeBody2 : c->wholeBody) ? CHECK_TRUE : CHECK_FALSE,
+                       why.empty() ? "" : "  (counted as what it's part of)");
+                AddTip(0, MAX_COLS, why.empty() ? "along the moves" :
+                                                  (why + "; along the moves, the whole body"));
             }
             if(c->overlapBroken) {
                 Printf(true, "  %Fxbroken%E, by %s", SS.MmToStringSI(c->overlapBy).c_str());
             } else {
                 Printf(true, "  %Fsholds%E");
             }
-            Printf(false, "  %Fd%s%E",
-                   c->reference ? "only checked, as a reference: not held"
-                                : "held, as a stop, while solving and dragging; checked "
-                                  "along the moves");
-            Printf(false, "  %Fd%f%D%Ll%s  a prod: dragged, it reshapes the poses, by "
-                          "their soft values,",
+            Printf(false, "  %Fd%s%E", c->reference ? "only checked" : "held");
+            AddTip(0, MAX_COLS, c->reference ? "as a reference: checked along the moves, not held" :
+                                               "as a stop, while solving and dragging; checked "
+                                               "along the moves");
+            Printf(false, "  %Fd%f%D%Ll%s  a prod%E",
                    &ScreenOverlapReshapes, v, c->reshapesPoses ? CHECK_TRUE : CHECK_FALSE);
-            Printf(false, "       %Fdto keep it all along the moves%E");
+            AddTip(0, MAX_COLS, "dragged, it reshapes the poses, by their soft values, to keep "
+                                "it all along the moves");
             // What it last pushed, or what stopped it, is said along the
             // foot of the sketch, as SayProdResult() has it.
             if(c->reshapesPoses) {
-                Printf(false, "       %Fl%Ll%D%f[push clear]%E %Fdthe poses, now%E",
-                       v, &ScreenOverlapPushClear);
+                Printf(false, "       %Fl%Ll%D%f[push clear]%E", v, &ScreenOverlapPushClear);
+                AddTip(0, MAX_COLS, "the poses, now, by their soft values");
             }
         }
         // And whether it's shown and typed with its sign, as a position along
         // a rail; or, for how far apart two points are, made that.
         if(c->IsSignedDistance()) {
-            Printf(false, "  %Fd%f%D%Ls%s  signed: shown and typed with its sign, through zero",
+            Printf(false, "  %Fd%f%D%Ls%s  signed%E",
                    &ScreenConstraintSigned, gs.constraint[0].v,
                    c->signedValue ? CHECK_TRUE : CHECK_FALSE);
+            AddTip(0, MAX_COLS, "shown and typed with its sign, through zero");
         } else if(SS.RailOfDistance(c->h).v) {
-            Printf(false, "  %Fl%f%D%Lm[make it signed, along its line]%E  "
-                          "%Fd(so it can be zero, or past, as a position along a rail)%E",
+            Printf(false, "  %Fl%f%D%Lm[make it signed, along its line]%E",
                    &ScreenConstraintSigned, gs.constraint[0].v);
+            AddTip(0, MAX_COLS, "so it can be zero, or past, as a position along a rail");
         }
         // A joint angle: which way it's positive, and that turned the other
         // way round, the sketch staying where it is.
@@ -1227,8 +1253,9 @@ void TextWindow::DescribeSelection() {
                 : (in3d ? "left-handed, about its axis" : "clockwise");
             Printf(true, "  %Ftpositive%E  %s  %Fl%Lf%D%f[flip direction]%E", way,
                    gs.constraint[0].v, &ScreenConstraintFlipJoint);
-            Printf(false, "  %Fd(the sketch stays where it is; its values, at every pose of "
-                          "every motion set, and its limits, are negated)%E");
+            int flipCol = 2 + 8 + 2 + (int)strlen(way) + 2;
+            AddTip(flipCol, MAX_COLS, "the sketch stays where it is; its values, at every pose "
+                                      "of every motion set, and its limits, are negated");
         }
 
         if(c->IsProjectible()) {
@@ -1294,6 +1321,9 @@ void TextWindow::DescribeSelection() {
         }
         Printf(false, "%FtBODY%E  that %s moves with, along the moves",
                SK.GetEntity(he)->DescriptionString().c_str());
+        AddTip(0, MAX_COLS, "select something else too, then Constrain > Keep Apart, Keep "
+                            "Inside, Keep Overlapping or Keep Not Inside, for a rule against "
+                            "all of it, as the whole body it moves with");
         Printf(true, "%Ft%d LINE%s AND CURVE%s:%E", (int)curves.size(),
                curves.size() == 1 ? "" : "S", curves.size() == 1 ? "" : "S");
         int a = 0;
@@ -1327,15 +1357,13 @@ void TextWindow::DescribeSelection() {
                 listed++;
             }
         }
-        Printf(true, "%Fd  Select something else too, then Constrain > Keep Apart, Keep%E");
-        Printf(false, "%Fd  Inside, Keep Overlapping or Keep Not Inside, for a rule against%E");
-        Printf(false, "%Fd  all of it, as the whole body it moves with.%E");
     } else {
         int n = SS.GW.selection.n;
         Printf(false, "%FtSELECTED:%E %d item%s", n, n == 1 ? "" : "s");
         if(gs.bodies > 0) {
-            Printf(false, "%Fd  %d of them a body picked from the envelope, for an overlap rule%E",
-                   gs.bodies);
+            Printf(false, "%Fd  %d of them a body picked from the envelope%E", gs.bodies);
+            AddTip(0, MAX_COLS, "bodies are for an overlap rule: Constrain > Keep Apart, Keep "
+                                "Inside, Keep Overlapping or Keep Not Inside");
         }
     }
 
@@ -1397,11 +1425,14 @@ void TextWindow::DescribeSelection() {
             // Placed or not is known only once the moves are timed, so the
             // line's there either way, greyed when it's placed.
             if(pt->group == active->h && placed) {
-                Printf(true, "%Fg(its dimensions place it, as the motion window shows them)%E");
+                Printf(true, "%Fg(its dimensions place it)%E");
+                AddTip(0, MAX_COLS, "as the motion window shows them");
             } else if(pt->group == active->h) {
                 Printf(true, "%Fl%D%f%Ll%s%E", pt->h.v, &TextWindow::ScreenFollowPoint,
                        (pm && pm->follow) ? "(stop following its motion)"
-                                          : "(follow its motion, in the motion window)");
+                                          : "(follow its motion)");
+                AddTip(0, MAX_COLS, "in the motion window, to see how fast it goes itself, "
+                                    "and to limit that");
             }
         }
         // And where it is, a point, a line, or both, copied to the poses
@@ -1423,8 +1454,12 @@ void TextWindow::DescribeSelection() {
                 Printf(true, "%Fl%Lw%D%f(copy where it is at %s to the poses ticked)%E",
                        active->h.v, &TextWindow::ScreenPoseCopyTicked,
                        active->PoseTitle(from).c_str());
+                AddTip(0, MAX_COLS, "a point, a line, or both, copied as the poses' page does "
+                                    "it; the point, or the line's start, of what moves");
             } else {
-                Printf(true, "%Fg(copy where it is to the poses ticked, at a pose not ticked)%E");
+                Printf(true, "%Fg(copy where it is to the poses ticked)%E");
+                AddTip(0, MAX_COLS, "greyed: no pose is ticked but the one it's at, or it isn't "
+                                    "at a pose");
             }
         }
     }
@@ -1519,11 +1554,13 @@ void TextWindow::DescribeSelection() {
                 Group *g = SK.group.FindByIdNoOops(bf.group);
                 if(g && g->PoseModeActive()) {
                     if(g->PosesMove()) {
-                        Printf(false, "          in every pose, moving between them");
+                        Printf(false, "          in every pose");
+                        AddTip(0, MAX_COLS, "moving between them");
                     } else {
-                        Printf(false, "          %Fl%Le%f%s%E in every pose, not just this one",
+                        Printf(false, "          %Fl%Le%f%s%E in every pose",
                                &TextWindow::ScreenBranchFlips,
                                bf.everyPose ? CHECK_TRUE : CHECK_FALSE);
+                        AddTip(0, MAX_COLS, "not just this one");
                     }
                 }
                 const size_t MOST_LISTED = 12;

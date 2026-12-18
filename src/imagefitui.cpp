@@ -792,12 +792,9 @@ void TextWindow::ShowImageFit() {
 
     if(!r.ok) {
         Printf(true, "%FxCouldn't fit the image: %s.%E", r.why.c_str());
-        if(fit.byPoints) {
-            Printf(false, "It's placed by the points picked.");
-        } else {
-            Printf(false, "Place it roughly over the sketch first,");
-            Printf(false, "or place it by two pairs of points.");
-        }
+        AddTip(0, MAX_COLS, fit.byPoints ? "it's placed by the points picked" :
+                                           "place it roughly over the sketch first, or place "
+                                           "it by two pairs of points");
     } else {
         int total = 0;
         for(const ImageFitFeatureResult &f : r.features) {
@@ -817,14 +814,16 @@ void TextWindow::ShowImageFit() {
                ssprintf("%.2f", (fabs(turned) < 0.005) ? 0.0 : turned).c_str(),
                fit.keptTurn ? "  (as it was)" : "");
         if(r.unsure) {
-            Printf(true, "%FxNot sure of %s:%E", r.unsureOf.c_str());
-            Printf(false, "%Fxthe features matched don't spread far%E");
-            Printf(false, "%Fxenough, or in enough directions.%E");
+            Printf(true, "%FxNot sure of %s%E", r.unsureOf.c_str());
+            AddTip(0, MAX_COLS, "the features matched don't spread far enough, or in enough "
+                                "directions");
         }
     }
     if(fit.freed > 0) {
-        Printf(true, "Took %d constraint%s off the image, to move it.",
+        Printf(true, "Took %d constraint%s off the image.",
                fit.freed, (fit.freed == 1) ? "" : "s");
+        AddTip(0, MAX_COLS, "whatever else held it where it was would pull it back; a lock "
+                            "where dragged stays");
     }
 
     // The features that aren't where the fit puts them, which are what to
@@ -874,11 +873,12 @@ void TextWindow::ShowImageFit() {
     } else {
         Printf(false, "%Fl%Ll%f[lock the image where it is]%E", &ScreenImageFit);
     }
-    Printf(false, "%Fl%Lr%f%s%E rotate the image to match  %Fg(else only moved and scaled)%E",
+    Printf(false, "%Fl%Lr%f%s%E rotate the image to match",
            &ScreenImageFit, SS.fitImageRotates ? CHECK_TRUE : CHECK_FALSE);
+    AddTip(0, MAX_COLS, "else it's only moved and scaled");
     Printf(false, "%Fl%La%f[fit again]%E  %Fl%Lt%f[place by two points]%E",
            &ScreenImageFit, &ScreenImageFit);
-    Printf(false, "Edit -> Undo puts the image back.");
+    AddTip(0, MAX_COLS, "edit > undo puts the image back");
     Printf(true, "(or %Fl%Ll%fback to home screen%E)", &ScreenHome);
 }
 

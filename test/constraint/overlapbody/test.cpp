@@ -348,7 +348,9 @@ TEST_CASE(whole_body_saved_and_out_of_pose_mode) {
     SS.GW.MakeSelected(hc);
     SS.TW.Show();
     CHECK_TRUE(FindRow(&SS.TW, "the whole body it moves with") >= 0);
-    CHECK_TRUE(FindRow(&SS.TW, "(out of pose mode, so counted as what it's part of)") >= 0);
+    // Said on its row, the why, "out of pose mode", being its tip (asserted above
+    // as OverlapBodyFallback's: to be read from the tip once the bridge has them).
+    CHECK_TRUE(FindRow(&SS.TW, "(counted as what it's part of)") >= 0);
     // Back in pose mode, the whole body again, and not said otherwise.
     SS.SetPoseMode(arm.group, true);
     Regenerate();
@@ -356,7 +358,7 @@ TEST_CASE(whole_body_saved_and_out_of_pose_mode) {
     SS.GW.ClearSelection();
     SS.GW.MakeSelected(hc);
     SS.TW.Show();
-    CHECK_TRUE(FindRow(&SS.TW, "out of pose mode") < 0);
+    CHECK_TRUE(FindRow(&SS.TW, "(counted as what it's part of)") < 0);
     SS.GW.ClearSelection();
     SS.TW.canvas = nullptr;
 }
