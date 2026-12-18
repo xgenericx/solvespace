@@ -415,6 +415,9 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
 
         case Pending::DRAGGING_DIM_VALUE:
             DragDimValue(mp, shiftDown);
+            // Always repainted, even when it went nowhere: else havePainted
+            // stays false, and no mouse move after is ever taken.
+            Invalidate();
             return;
 
         case Pending::DRAGGING_PIN:
