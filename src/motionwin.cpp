@@ -169,7 +169,14 @@ const MotionWindow::Tip *MotionWindow::TipAt(int row, int col) {
     return NULL;
 }
 
+void MotionWindow::SyncPushStatus() {
+    bool there = SS.GW.showMotionWindow && tab == TAB_CHECKS && pushedGroup.v &&
+                 pushedGroup == SS.GW.activeGroup;
+    SS.SetStatus("motion.push", there ? SS.clearances.pushed : std::string());
+}
+
 void MotionWindow::Show() {
+    SyncPushStatus();
     // Hidden, it's shown when it's next shown.
     if(window && !window->IsVisible()) return;
 
@@ -310,6 +317,24 @@ void MotionWindow::ShowMotion() {
     const auto &walk = SS.poseWalk;
     bool walked = walk.group == hg && (int)walk.segmentDof.size() == n - 1 &&
                   (int)walk.segmentSolved.size() == n - 1;
+    // What the walks and blends find wrong with a move comes and goes as they
+    // finish, so it isn't printed between the moves, whose links it would
+    // move; but below everything that can be clicked, as the last rows.
+    struct MoveNote {
+        bool here;
+        char color;
+        std::string text, tip;
+    };
+    std::vector<MoveNote> notes;
+    auto showNotes = [&]() {
+        if(notes.empty()) return;
+        Printf(true, "%Ft notes%E");
+        for(const MoveNote &note : notes) {
+            Printf(false, "%Bp   %Fp%s%E", note.here ? 'i' : 'd', note.color,
+                   note.text.c_str());
+            AddTip(0, MAX_COLS, note.tip);
+        }
+    };
     for(int k = 0; k + 1 < n; k++) {
         const SolveSpaceUI::PoseMoveTiming &m = tm.moves[k];
         int to = k + 1;
@@ -438,7 +463,7 @@ void MotionWindow::ShowMotion() {
                (typed && !lawful) ? 'l' : 'd', (typed && !lawful) ? (int)'r' : (int)NOT_A_LINK,
                link, &ScreenChangeRamp, ramp.c_str(), Pad(ramp, RAMP_COLS).c_str(),
                link, &ScreenChangeJerk, smooth.c_str(), Pad(smooth, SHAPE_COLS).c_str(),
-               overLimit ? 'x' : 'l', hasNext ? (int)'b' : (int)NOT_A_LINK, link,
+               overLimit ? 'x' : (unsolved == 2 ? 'g' : 'l'), hasNext ? (int)'b' : (int)NOT_A_LINK, link,
                &ScreenChangeBlend, how.c_str(), overlapText.c_str(),
                Pad(blend, BLEND_COLS).c_str(),
                why.c_str(), Pad(why, WHY_COLS).c_str(),
@@ -477,6 +502,10 @@ void MotionWindow::ShowMotion() {
                 "half of either move, which needs less acceleration to blend; and, in "
                 "brackets, how long they overlap, the same both ways: click to change it";
             if(!miss.empty()) tip += "; " + miss;
+            if(unsolved == 2) {
+                tip += "; grey, as not solved through yet, so how fast anything goes in it "
+                       "isn't counted: put off while dragging, and solved once the drag's done";
+            }
             AddTip(col, col + BLEND_COLS, tip);
         } else {
             AddTip(col, col + BLEND_COLS, "the last move, which no other follows");
@@ -489,17 +518,16 @@ void MotionWindow::ShowMotion() {
         AddTip(col, MAX_COLS, "from walking the move: whether what drives it is enough to "
                               "make it");
 
-        // And what it takes past its limits, on a row of its own; which is
-        // only shown, the move being made as it was taught.
+        // And what it takes past its limits; which is only shown, the move
+        // being made as it was taught.
         if(walked && k < (int)walk.pastLimits.size() && !walk.pastLimits[k].empty()) {
             std::string names;
             for(hConstraint hc : walk.pastLimits[k]) {
                 names += (names.empty() ? "" : ", ") + Constraint::NameOf(hc);
             }
-            Printf(false, "%Bp     %Fxpast the limits of %s%E",
-                   here ? 'i' : ((k & 1) ? 'd' : 'a'), names.c_str());
-            AddTip(0, MAX_COLS, "found walking the move; the move goes as it was taught, "
-                                "and only drags are held to the limits");
+            notes.push_back({ here, 'x', move + ": past the limits of " + names,
+                              "found walking the move; the move goes as it was taught, and "
+                              "only drags are held to the limits" });
         }
         // And where it comes near a singular position, as an arm reaching out
         // straight, where its joints turn far for a little of its tip's way.
@@ -510,39 +538,36 @@ void MotionWindow::ShowMotion() {
             if(fabs(t) < 1e-9) t = 0;
             std::string when = std::isfinite(t) ? ssprintf(", at %.3g s", t) : std::string();
             std::string against = ssprintf("%.2g", walk.leastCondition[k]);
-            Printf(false, "%Bp     %Fmnear singular%s, %s of usual%E",
-                   here ? 'i' : ((k & 1) ? 'd' : 'a'), when.c_str(), against.c_str());
-            AddTip(0, MAX_COLS, "found walking the move: how near the solve comes to losing "
-                                "rank, against how it usually is through the moves; the "
-                                "paths are orange there; see the motion tools");
+            notes.push_back({ here, 'm',
+                              move + ": near singular" + when + ", " + against + " of usual",
+                              "found walking the move: how near the solve comes to losing "
+                              "rank, against how it usually is through the moves; the "
+                              "paths are orange there; see the motion tools" });
         }
 
         // And likewise, in red, what the blend at the pose it goes to can't do:
-        // with nothing to blend in, or going furthest past its limit in it.
+        // with nothing to blend in, or going furthest past its limit in it. Put
+        // off while dragging, it's only the blend's own cell that's grey.
         if(overLimit && unsolved == 1) {
-            Printf(false, "%Bp     %Fxblending at %s: can't be solved through, so how fast "
-                          "anything goes in it isn't counted%E",
-                   here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str());
-            AddTip(0, MAX_COLS, "solving through the blend failed, so the peaks of the moves "
-                                "either side of it, and in any, leave it out");
+            notes.push_back({ here, 'x',
+                              "blending at " + g->PoseTitle(to) + ": can't be solved through, "
+                              "so how fast anything goes in it isn't counted",
+                              "solving through the blend failed, so the peaks of the moves "
+                              "either side of it, and in any, leave it out" });
         } else if(overLimit) {
             std::string what = past.empty() ? miss : past;
-            Printf(false, "%Bp     %Fxblending at %s: %s%E",
-                   here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str(), what.c_str());
-            AddTip(0, MAX_COLS, past.empty() ?
-                   "a blend is made by the joints, and nothing drives any move by them" :
-                   "the most past its limit of anything in the blend, as found by solving "
-                   "through it: overlap the moves for longer, blending more gently, or slow "
-                   "them down");
-        } else if(unsolved == 2) {
-            Printf(false, "%Bp     %Fg(blending at %s: not solved through yet, so how fast "
-                          "anything goes in it isn't counted)%E",
-                   here ? 'i' : ((k & 1) ? 'd' : 'a'), g->PoseTitle(to).c_str());
-            AddTip(0, MAX_COLS, "put off while dragging, and solved once the drag's done");
+            notes.push_back({ here, 'x', "blending at " + g->PoseTitle(to) + ": " + what,
+                              past.empty() ?
+                              "a blend is made by the joints, and nothing drives any move by "
+                              "them" :
+                              "the most past its limit of anything in the blend, as found by "
+                              "solving through it: overlap the moves for longer, blending "
+                              "more gently, or slow them down" });
         }
     }
     if(tm.dims.empty()) {
         Printf(true, "   %Fg(nothing drives any move)%E");
+        showNotes();
         return;
     }
 
@@ -771,7 +796,10 @@ void MotionWindow::ShowMotion() {
     }
     SolveSpaceUI::PoseTrajectory tr = SS.PoseCurves(hg, times),
                                  now = SS.PoseCurves(hg, { nowTime });
-    if(!tr.solved || !now.solved) return;
+    if(!tr.solved || !now.solved) {
+        showNotes();
+        return;
+    }
     curveTime = tr.time;
 
     Printf(true, "%Ft plots%E  %Fg(click or drag on them to move S to that time)%E");
@@ -867,6 +895,7 @@ void MotionWindow::ShowMotion() {
                    "acceleration " + InUnits(p.unit, now.pointAccel[i][0], 2) });
         plots.push_back(p);
     }
+    showNotes();
 }
 
 // Where each of the plots is: to the right of the names, in three columns

@@ -279,8 +279,10 @@ void MotionWindow::ShowDesign(hGroup hg) {
         AddTip(0, MAX_COLS, "how the moves went at this value, and how long they'd take in "
                             "all; apply gives the design variable this value");
     }
-    if(ofThis && sw.running) {
-        Printf(false, "   %Fg(walking %d of %d)%E", (int)sw.runs.size() + 1, sw.count);
+    // The rows of the runs still to come kept, blank, so that what's below
+    // them stays put as they're walked; how far it's got is in the status.
+    for(size_t i = sw.runs.size(); ofThis && sw.running && i < (size_t)sw.count; i++) {
+        Printf(false, "");
     }
 }
 
@@ -578,22 +580,22 @@ void MotionWindow::ShowNearSingular(hGroup hg) {
                         "out straight, against how it usually is; the paths are orange there; "
                         "click to change how near counts, or never");
     int n = g->PoseCount();
-    if(walk.group != hg || (int)walk.leastCondition.size() != n - 1 ||
-       !(walk.usualCondition > 0)) {
-        Printf(false, "   %Fg(not walked yet)%E");
-        return;
-    }
+    // The moves are listed, with nothing found for them, as walked or not, so
+    // that the rows below stay put.
+    bool walked = !(walk.group != hg || (int)walk.leastCondition.size() != n - 1 ||
+                    !(walk.usualCondition > 0));
     std::string header = "   " + PadToColumns("move", 14) + PadToColumns("least", 12) + "at";
+    if(!walked) header += "      (not walked yet)";
     Printf(false, "%Fg%s%E", header.c_str());
     for(int m = 0; m + 1 < n; m++) {
-        double least = walk.leastCondition[m];
-        int at = walk.leastConditionAt[m];
+        double least = walked ? walk.leastCondition[m] : NAN;
+        int at = walked ? walk.leastConditionAt[m] : -1;
         std::string move = g->PoseMoveName(m),
                     value = std::isfinite(least) ? ssprintf("%.3g", least) : std::string("-"),
                     when = (at >= 0 && SS.poseTiming.steps > 0)
                         ? Seconds(SS.PoseTimeAtS(hg, (double)at / SS.poseTiming.steps))
                         : std::string();
-        bool near = SS.PoseNearSingularIn(m);
+        bool near = walked && SS.PoseNearSingularIn(m);
         Printf(false, "%Bp   %s%s%Fp%s%E%s%s%Fp%s%E", (m & 1) ? 'd' : 'a',
                move.c_str(), Pad(move, 14).c_str(), near ? (int)'m' : (int)'s', value.c_str(),
                Pad(value, 12).c_str(), when.c_str(), (int)'m', near ? "   near singular" : "");
@@ -651,12 +653,10 @@ void MotionWindow::ShowClearances(hGroup hg) {
                       "Motion > Toggle Obstacle)%E");
         return;
     }
-    if(!cl.pushed.empty()) {
-        Printf(false, "   %Fm%s%E", cl.pushed.c_str());
-    }
     std::string header = "     " + PadToColumns("obstacle", 30) + PadToColumns("least", 16) +
                          PadToColumns("when", 22) + PadToColumns("now", 14) +
                          PadToColumns("clearance", 12) + "goal";
+    if(SS.poseWalk.group != hg) header += "  (not walked yet)";
     Printf(false, "%Fg%s%E", header.c_str());
     int steps = g->PoseSteps();
     auto when = [&](int k) {
@@ -727,9 +727,6 @@ void MotionWindow::ShowClearances(hGroup hg) {
                    bl, &ScreenClearanceGo, &ScreenHoverClearanceBody, w.c_str(),
                    Pad(w, 22).c_str(), ClearanceColor(oc, b.now, b.nowBound), n.c_str());
         }
-    }
-    if(SS.poseWalk.group != hg) {
-        Printf(false, "   %Fg(the moves aren't walked yet: least is known once they are)%E");
     }
 }
 
@@ -853,6 +850,9 @@ void MotionWindow::ScreenPushToGoals(int link, uint32_t v) {
 // goal, by the poses' soft values; what came of it said under the heading.
 bool Act::PushToGoals(hGroup hg, hEntity only) {
     bool pushed = SS.PushToGoals(hg, only);
+    // What came of it is in the status, not in a row above the obstacles'.
+    SS.MW.pushedGroup = hg;
+    SS.MW.SyncPushStatus();
     SS.GW.Invalidate();
     return pushed;
 }
@@ -968,14 +968,12 @@ void MotionWindow::ShowSweepGap(hGroup hg) {
     };
     std::string least = SS.MmToString(gap.least, /*editable=*/true) + " " + SS.UnitName();
     bool crossing = gap.least < 1e3 * LENGTH_EPS;
-    Printf(false, "   least gap %Fp%s%E%s", crossing ? (int)'x' : (int)'s', least.c_str(),
-           crossing ? "  (the sweeps cross)" : "");
+    Printf(false, "   least gap %Fp%s%E%s%s", crossing ? (int)'x' : (int)'s', least.c_str(),
+           crossing ? "  (the sweeps cross)" : "",
+           gap.stale ? "   (the moves have changed since: find it again)" : "");
     std::string mine = when(hg, gap.atStep, gap.mySteps, gap.myMoved, gap.atSet),
                 theirs = when(o->h, gap.toStep, gap.theirSteps, gap.theirMoved, gap.toSet);
     Printf(false, "     this group %s; %s %s", mine.c_str(), name.c_str(), theirs.c_str());
-    if(gap.stale) {
-        Printf(false, "   %Fm(the moves have changed since: find it again)%E");
-    }
 }
 
 void MotionWindow::ScreenSweepGapOther(int link, uint32_t v) {
@@ -1614,16 +1612,19 @@ void MotionWindow::ShowUncertainty(hGroup hg) {
     }
 
     // And what only measures, with how far it may be off.
-    if(current && ofThis && !u.dims.empty()) {
-        Printf(true, "   %Ftmeasured%E  (± as three standard deviations)");
+    // Of the pose it was last found at, in grey, while it's not found again;
+    // so that the rows below stay put as the pose moves.
+    if(ofThis && !u.dims.empty()) {
+        Printf(true, "   %Ftmeasured%E  (± as three standard deviations%s)",
+               current ? "" : "; at the pose it was last found at");
         for(size_t i = 0; i < u.dims.size(); i++) {
             const auto &d = u.dims[i];
             Constraint *c = SK.constraint.FindByIdNoOops(d.dim);
             if(!c) continue;
             std::string name = UncName(*c);
-            Printf(false, "%Bp     %Fl%Ll%D%f%h%s%E%s  %s ± %s  %Fg%s%E", (i & 1) ? 'd' : 'a',
+            Printf(false, "%Bp     %Fl%Ll%D%f%h%s%E%s  %Fp%s ± %s  %Fg%s%E", (i & 1) ? 'd' : 'a',
                    c->h.v, &TextWindow::ScreenSelectConstraint, &TextWindow::ScreenHoverConstraint,
-                   name.c_str(), Pad(name, 24).c_str(),
+                   name.c_str(), Pad(name, 24).c_str(), current ? 'd' : 'g',
                    SS.UncertaintyValueString(*c, d.value).c_str(),
                    SS.UncertaintyValueString(*c, 3 * d.sigma).c_str(), UncShares(d.shares).c_str());
         }

@@ -2022,7 +2022,9 @@ TEST_CASE(clearances_clicked_through) {
     SS.MW.Show();
     rowNear = MWFindRow(nearName);
     CHECK_TRUE(MWAct(rowNear, "[push]", /*click=*/true));
-    CHECK_TRUE(MWFindRow("pushed to the goals: B:") >= 0);
+    // Said in the status strip, not in a row of the tab, above the obstacles'.
+    CHECK_TRUE(SS.clearances.pushed.find("pushed to the goals: B:") == 0);
+    CHECK_TRUE(MWFindRow("pushed to the goals") < 0);
     SS.GenerateAll(SolveSpaceUI::Generate::ALL);
     SS.UpdatePoseWalk();
     CHECK_TRUE(SS.ObstacleClearanceOf(near.entity(0))->least >= 2 - 1e-6);
