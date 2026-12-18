@@ -775,6 +775,9 @@ void TextWindow::Show() {
     if(!user.trying) SS.ScheduleShowMW();
 }
 
+void TextWindow::AddTip(int col0, int col1, const std::string &text) {
+}
+
 // Shown again, as asked for, but not, while the user's at work in the window,
 // if that would move or change the links where the user is: what's shown
 // then is left as it was, till the user's done, unless it's only the text

@@ -494,6 +494,9 @@ public:
     void Show();
     // Shown again, as asked for, unless that's held back; whether it was.
     bool ShowUnlessHeld();
+    // What the row just printed is for, from one column to another of it,
+    // said when hovered over; as the motion window's are.
+    void AddTip(int col0, int col1, const std::string &text);
 
     // State for the screen that we are showing in the text window.
     enum class Screen : uint32_t {

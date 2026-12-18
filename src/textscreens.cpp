@@ -1429,10 +1429,6 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // foot of the sketch, as SayProdResult() has it; and if pins stopped it,
     // by them, red, above.
     Printf(false, "   %Fg(locked, a prod changes nothing there; grey as by default, the ends)%E");
-    if(editing >= 0) {
-        Printf(false, "   %Fg(done, or moving S, stops editing, and the dimensions move with%E");
-        Printf(false, "   %Fg S again)%E");
-    }
 }
 
 //-----------------------------------------------------------------------------
@@ -1604,21 +1600,20 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
            &ScreenChangeNudge, (SS.DegreeToString(SS.nudgeAngle) + "°").c_str(),
            &ScreenChangeNudge, SS.MmToString(SS.nudgeLength, true).c_str(),
            hg.v, &ScreenHowGroupSolved, failed ? "SOLVE FAILED: why?" : "");
-    // What's locked, while a pose is shaped: and if a drag can then turn
-    // nothing, that it can't shape it.
-    if(lockable && g->PoseShaping()) {
+    // While a pose is shaped, if all that a drag could turn is locked, that
+    // it can't shape it: in the status, not a row here, as a dimension stepped
+    // at a pose begins shaping it, and a row added then would move the
+    // dimensions from under the mouse.
+    if(hg == SS.GW.activeGroup) {
         int locked = 0, editable = 0;
         for(const Constraint &c : SK.constraint) {
             if(c.group != hg || !c.CanBeLockedWhileShaping()) continue;
             if(c.poseLocked) locked++;
             if(c.IsPoseEditable() && !c.poseLocked) editable++;
         }
-        if(locked > 0 && editable == 0) {
-            Printf(false, "   %Fxeverything a drag would change is locked, so a drag can't "
-                          "shape the pose%E");
-        } else if(locked > 0) {
-            Printf(false, "   %Fga drag that shapes the pose keeps what's locked as it is%E");
-        }
+        bool stuck = lockable && g->PoseShaping() && locked > 0 && editable == 0;
+        SS.SetStatus("lock", stuck ? "everything a drag would change is locked, so a drag "
+                                     "can't shape the pose" : "");
     }
     std::string header = "   " + PadToColumns("value", VALUE_COLS) +
                          PadToColumns("step", NUDGE_COLS) +
