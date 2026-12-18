@@ -173,14 +173,7 @@ const MotionWindow::Tip *MotionWindow::TipAt(int row, int col) {
     return NULL;
 }
 
-void MotionWindow::SyncPushStatus() {
-    bool there = SS.GW.showMotionWindow && tab == TAB_CHECKS && pushedGroup.v &&
-                 pushedGroup == SS.GW.activeGroup;
-    SS.SetStatus("motion.push", there ? SS.clearances.pushed : std::string());
-}
-
 void MotionWindow::Show() {
-    SyncPushStatus();
     // Hidden, it's shown when it's next shown.
     if(window && !window->IsVisible()) return;
 

@@ -1054,8 +1054,7 @@ uint64_t TextWindow::ShownPrint() {
     // it's drawn.
     SS.GW.GroupSelection();
     const auto &gs = SS.GW.gs;
-    p.Word(!SS.GW.pending.description && gs.n == 0 && gs.constraints == 0 &&
-           shown.screen == Screen::LIST_OF_GROUPS);
+    p.Word(gs.n == 0 && gs.constraints == 0 && shown.screen == Screen::LIST_OF_GROUPS);
     // The icons, each as it shows, and which the mouse is over.
     for(Button *button : buttons) p.Word(button->State());
     p.Word((uint64_t)(uintptr_t)hoveredButton);
@@ -1502,8 +1501,7 @@ void TextWindow::Paint() {
     SS.GW.GroupSelection();
     auto const &gs = SS.GW.gs;
     // Make sure this test agrees with test to determine which screen is drawn
-    if(!SS.GW.pending.description && gs.n == 0 && gs.constraints == 0 &&
-        shown.screen == Screen::LIST_OF_GROUPS)
+    if(gs.n == 0 && gs.constraints == 0 && shown.screen == Screen::LIST_OF_GROUPS)
     {
         int x = 29, y = 70 + LINE_HEIGHT;
         y -= scrollPos*(LINE_HEIGHT/2);

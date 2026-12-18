@@ -850,9 +850,6 @@ void MotionWindow::ScreenPushToGoals(int link, uint32_t v) {
 // goal, by the poses' soft values; what came of it said under the heading.
 bool Act::PushToGoals(hGroup hg, hEntity only) {
     bool pushed = SS.PushToGoals(hg, only);
-    // What came of it is in the status, not in a row above the obstacles'.
-    SS.MW.pushedGroup = hg;
-    SS.MW.SyncPushStatus();
     SS.GW.Invalidate();
     return pushed;
 }
