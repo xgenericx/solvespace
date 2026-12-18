@@ -1002,6 +1002,12 @@ public:
     // The platform-dependent code calls this before entering the msg loop
     void Init();
     void Exit();
+    // For reloading the program in place: the settings kept as Exit() keeps
+    // them; all that's held let go, so that the DLL can be unloaded; and
+    // whether it can be now, with nothing under way that it would cut short.
+    void FreezeSettings();
+    void Teardown();
+    bool ReadyToReload();
 
     // File load/save routines, including the additional files that get
     // loaded when we have link groups.

@@ -1832,5 +1832,11 @@ void ExitGui() {
 
 void ClearGui() {}
 
+void RequestReload() {}
+
+bool ReloadRequested() {
+    return false;
+}
+
 }
 }

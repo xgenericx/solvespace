@@ -382,6 +382,14 @@ void SolveSpaceUI::Exit() {
     Platform::ExitGui();
 }
 
+void SolveSpaceUI::FreezeSettings() {
+}
+
+void SolveSpaceUI::Teardown() {
+    Clear();
+    SK.Clear();
+}
+
 void SolveSpaceUI::Refresh() {
     refreshScheduled = false;
     // generateAll must happen bfore updating displays

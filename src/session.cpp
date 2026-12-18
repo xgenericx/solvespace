@@ -320,4 +320,8 @@ bool SolveSpaceUI::RestoreSession(const Platform::Path &dir) {
     return true;
 }
 
+bool SolveSpaceUI::ReadyToReload() {
+    return true;
+}
+
 } // namespace SolveSpace
