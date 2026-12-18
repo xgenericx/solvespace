@@ -1271,7 +1271,10 @@ TEST_CASE(obstacle_page) {
     SS.GW.ClearSelection();
     SS.GW.MakeSelected(far.entity(0));
     SS.TW.Show();
-    CHECK_TRUE(FindRow("OBSTACLE  everything that moves kept out of it") >= 0);
+    // What it keeps out is the heading's tip, "everything that moves kept out of
+    // it": to be read from it, with the tips, once they're in the bridge's rows.
+    CHECK_TRUE(FindRow("OBSTACLE") >= 0);
+    CHECK_TRUE(SK.GetRequest(far)->obstacle == Request::OBSTACLE);
     CHECK_TRUE(FindRow("clearance 0.25") >= 0);
     CHECK_TRUE(FindRow("kept, all along the moves") >= 0);
     // What it keeps by itself isn't listed as one of its constraints.
@@ -1285,7 +1288,7 @@ TEST_CASE(obstacle_page) {
     // Made a work area, from there, and then not one.
     CHECK_TRUE(Click("[make it a work area]"));
     CHECK_TRUE(SK.GetRequest(on)->obstacle == Request::WORK_AREA);
-    CHECK_TRUE(FindRow("WORK AREA  everything that moves kept inside it") >= 0);
+    CHECK_TRUE(FindRow("WORK AREA") >= 0);
     CHECK_TRUE(Click("[not a work area]"));
     CHECK_TRUE(SK.GetRequest(on)->obstacle == 0);
     CHECK_TRUE(FindRow("OBSTACLE") < 0);

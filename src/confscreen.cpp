@@ -486,11 +486,13 @@ void TextWindow::ShowConfiguration() {
     }
     Printf(false, "");
     Printf(false, "%Ft bridge for other tools, as Claude Code%E");
-    Printf(false, "  %Fd%f%Ll%s  let tools on this computer see and change%E",
+    Printf(false, "  %Fd%f%Ll%s  let tools on this computer in%E",
         &ScreenChangeBridge, SS.bridge.enabled ? CHECK_TRUE : CHECK_FALSE);
-    Printf(false, "      %Fdwhat's open and selected, as you would%E");
-    Printf(false, "  %Fd%f%Ll%s  and change these settings, as units%E",
+    AddTip(0, MAX_COLS, "to see and change what's open and selected, as you would");
+    Printf(false, "  %Fd%f%Ll%s  and change these settings%E",
         &ScreenChangeBridgeConfig, ForTool::ToolsMaySetConfig() ? CHECK_TRUE : CHECK_FALSE);
+    AddTip(0, MAX_COLS, "your own settings, as units, which you choose here; off, they're "
+                        "left to you");
     Printf(false, "%Ba   port %d %Fl%Ll%f[change]%E",
         SS.bridge.port, &ScreenChangeBridgePort);
     if(SS.bridge.enabled) {
@@ -498,12 +500,13 @@ void TextWindow::ShowConfiguration() {
             Printf(false, "   %FxNot listening: %s.%E", SS.bridge.error.c_str());
         } else {
             int n = SS.bridge.Tools();
-            Printf(false, "   %Fslistening on %d; %d %s connected%E", SS.bridge.listening, n,
-                   (n == 1) ? "tool" : "tools");
+            std::string inUse = SS.bridge.fellBackFrom ?
+                ssprintf(" (%d in use)", SS.bridge.fellBackFrom) : std::string();
+            Printf(false, "   %Fslistening on %d%s; %d %s connected%E", SS.bridge.listening,
+                   inUse.c_str(), n, (n == 1) ? "tool" : "tools");
             if(SS.bridge.fellBackFrom) {
-                Printf(false, "   %Fs(%d's in use, as by another SolveSpace; tools find%E",
-                       SS.bridge.fellBackFrom);
-                Printf(false, "   %Fsthis one by its pid or what it has open)%E");
+                AddTip(0, MAX_COLS, "the port asked for is in use, as by another SolveSpace; "
+                                    "tools find this one by its pid or what it has open");
             }
         }
     }
