@@ -320,7 +320,7 @@ before the view's changed ends where it's given after.
 | verb | does |
 |---|---|
 | `scrub <seconds>` | as the user pressing on the motion window's timing plots where they start, at the first pose, and dragging along them to that time (past the end, the end), through the moves: it stops the poses playing, and is undone in one step; answers the motion window, as `textwindow motion` does. Only while the plots are shown: on the timing tab, for the active group in pose mode, its moves timed |
-| `tips <window>` | what's said when the mouse is over things: `[{"row", "col0", "col1", "text"}, ...]`, from column `col0` to before `col1`; the Property Browser's links say nothing, so its are `[]` |
+| `tips <window>` | what's said when the mouse is over things: `[{"row", "col0", "col1", "text"}, ...]`, from column `col0` to before `col1`, of the row `row` as `textwindow` counts them; for either window, as shown now, so what a screen says in a tip, not in a row, is read here. The Property Browser's are `[]` where its screen says none |
 | `hover <window> <text> [<n>]`, `hover <window> @<row>:<col>` | the mouse over that link, without a click, as the user's would be: what it shows in the sketch is hovered. Answers `{"hovered": {"text", "n", "row", "col"}, "hover": item or null, "tip": what's said there, or null, "textwindow": ...}`. Refused while an edit box is open, as the mouse then does nothing over the window |
 | `icons` | the Property Browser's icons along its top, in order: `[{"name", "on", "tip"}, ...]`, with `"state"` too for those that go three ways |
 | `click-icon <name>` | as if it were clicked; answers `{"clicked": <name>, "icons": [...]}` |

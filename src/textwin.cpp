@@ -354,6 +354,8 @@ void TextWindow::Init() {
                         }
                     }
                     double offset = LINE_HEIGHT / 2 * event.scrollDelta;
+                    // Its cells move; said again when the mouse does.
+                    HideTip();
                     ScrollbarEvent(window->GetScrollbarPosition() - offset);
                 }
                 return false;
@@ -685,6 +687,7 @@ done:
 }
 
 void TextWindow::Show() {
+    tips.clear();
     if(SS.GW.pending.operation == GraphicsWindow::Pending::NONE) {
         SS.GW.ClearPending(/*scheduleShowTW=*/false);
     }
@@ -776,6 +779,41 @@ void TextWindow::Show() {
 }
 
 void TextWindow::AddTip(int col0, int col1, const std::string &text) {
+    if(rows < 1) return;
+    tips.push_back({ rows - 1, col0, col1, text });
+}
+
+const TextWindow::Tip *TextWindow::TipAt(int row, int col) {
+    for(const Tip &tip : tips) {
+        if(tip.row == row && col >= tip.col0 && col < tip.col1) return &tip;
+    }
+    return NULL;
+}
+
+void TextWindow::HideTip() {
+    if(shownRow < 0) return;
+    shownRow = shownCol0 = -1;
+    shownTip.clear();
+    if(window) window->SetTooltip("", 0, 0, 0, 0);
+}
+
+// Said over the cells it's for, but not over an icon, which says its own; and
+// not again while it's still the same, as that would flicker.
+void TextWindow::ShowTipAt(int r, int c) {
+    const Tip *at = TipAt(r, c);
+    if(!at || at->text.empty() || hoveredButton) {
+        HideTip();
+        return;
+    }
+    if(at->row == shownRow && at->col0 == shownCol0 && at->text == shownTip) return;
+    shownRow  = at->row;
+    shownCol0 = at->col0;
+    shownTip  = at->text;
+    if(window) {
+        window->SetTooltip(at->text, LEFT_MARGIN + at->col0 * CHAR_WIDTH_,
+                           (top[at->row] - scrollPos) * (LINE_HEIGHT / 2),
+                           (at->col1 - at->col0) * CHAR_WIDTH_, LINE_HEIGHT);
+    }
 }
 
 // Shown again, as asked for, but not, while the user's at work in the window,
@@ -790,6 +828,7 @@ bool TextWindow::ShowUnlessHeld() {
     if(!TryHeld()) return false;
     HeldRows held;
     SaveRows(&held);
+    std::vector<Tip> wasTips = tips;
     uint64_t layout = LayoutPrint(), print = shownPrint;
     user.trying = true;
     Show();
@@ -799,6 +838,7 @@ bool TextWindow::ShowUnlessHeld() {
         return true;
     }
     RestoreRows(held);
+    std::swap(wasTips, tips);
     shownPrint = ShownPrint();
     if(shownPrint != print) window->Invalidate();
     HoldBack();
@@ -1636,6 +1676,7 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
     if(leftClick && user.heldBack) Show();
 
     if(SS.TW.window->IsEditorVisible() || SS.GW.window->IsEditorVisible()) {
+        HideTip();
         if(DrawOrHitTestColorPicker(NULL, leftClick ? CLICK : HOVER, leftDown, x, y)) {
             return;
         }
@@ -1690,6 +1731,12 @@ void TextWindow::MouseEvent(bool leftClick, bool leftDown, double x, double y) {
         }
     } else if(!leftClick) {
         UserHovered(-1, -1);
+    }
+    // Said only for a mouse that's only moved; no button down.
+    if(!leftClick && !leftDown && RowColAt(x, y, &r, &c)) {
+        ShowTipAt(r, c);
+    } else {
+        HideTip();
     }
 
     // The sketch drawn again only if what's hovered in it has changed, and
@@ -1782,6 +1829,7 @@ void TextWindow::MouseLeave() {
     hoveredButton = NULL;
     hoveredRow = 0;
     hoveredCol = 0;
+    HideTip();
     UserHovered(-1, -1);
     UserLeft();
     window->Invalidate();

@@ -505,3 +505,90 @@ TEST_CASE(ids_of_any_link) {
     // One the table doesn't have, as none's left out, but for a tool's sake.
     CHECK_EQ_STR(LinkId('l', 0x1f, &NotNamed), "link.l:1f");
 }
+
+// What a row of the Property Browser says when it's hovered over, said by no
+// screen yet: so put on the blank row that's last, as a screen would put it on
+// the row it's just printed.
+static NullWindow *TipsOf(TextWindow *tw) {
+    return static_cast<NullWindow *>(tw->window.get());
+}
+
+TEST_CASE(a_browser_tip_is_read_by_tools_and_said_when_hovered) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    TextWindow *tw = &SS.TW;
+    tw->Show();
+    CHECK_TRUE(Has(SS.bridge.Answer("1 tips property"), "\"result\": []"));
+    int last = tw->rows - 1;
+    tw->AddTip(4, 9, "the tip");
+    CHECK_TRUE(Has(SS.bridge.Answer("2 tips property"),
+                   ssprintf("{\"row\": %d, \"col0\": 4, \"col1\": 9, \"text\": \"the tip\"}",
+                            last)));
+    CHECK_TRUE(Has(SS.bridge.Answer("3 tips motion"), "\"result\": ["));
+    // Over its cells, it's said, over the cells it's for.
+    double x = XOf(5), y = YOf(tw, last);
+    int r, c;
+    CHECK_TRUE(tw->RowColAt(x, y, &r, &c));
+    CHECK_TRUE(r == last && c == 5);
+    tw->MouseEvent(false, false, x, y);
+    NullWindow *w = TipsOf(tw);
+    CHECK_EQ_STR(w->tooltip, "the tip");
+    CHECK_EQ_EPS(w->tipX, TextGridWindow::LEFT_MARGIN + 4 * TextGridWindow::CHAR_WIDTH_);
+    CHECK_EQ_EPS(w->tipY, (tw->top[last] - tw->scrollPos) * (TextGridWindow::LINE_HEIGHT / 2));
+    CHECK_EQ_EPS(w->tipW, 5 * TextGridWindow::CHAR_WIDTH_);
+    // Still over it, nothing's said again.
+    w->tooltip = "marker";
+    tw->MouseEvent(false, false, x + 1, y);
+    CHECK_EQ_STR(w->tooltip, "marker");
+    // Beside its cells, or with a button down, or the mouse gone, it's hidden.
+    tw->MouseEvent(false, false, XOf(12), y);
+    CHECK_EQ_STR(w->tooltip, "");
+    w->tooltip = "marker";
+    tw->MouseEvent(false, false, x, y);
+    CHECK_EQ_STR(w->tooltip, "the tip");
+    tw->MouseEvent(false, true, x + 1, y);
+    CHECK_EQ_STR(w->tooltip, "");
+    tw->MouseEvent(false, false, x, y);
+    CHECK_EQ_STR(w->tooltip, "the tip");
+    tw->MouseLeave();
+    CHECK_EQ_STR(w->tooltip, "");
+    CHECK_TRUE(tw->shownTip.empty());
+    // An edit box opened, it's hidden, and not said while it's open.
+    tw->MouseEvent(false, false, x, y);
+    CHECK_EQ_STR(w->tooltip, "the tip");
+    w->editorShown = true;
+    tw->MouseEvent(false, false, x, y);
+    CHECK_EQ_STR(w->tooltip, "");
+    w->editorShown = false;
+    tw->MouseLeave();
+    // Shown again, the screen says none, so none are left.
+    tw->Show();
+    CHECK_TRUE(tw->tips.empty());
+}
+
+TEST_CASE(browser_tips_kept_with_the_rows_held_back) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenNudgeConstraint, '+', 1, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->AddTip(0, TextGridWindow::MAX_COLS, "kept");
+    tw->MouseEvent(false, false, x, y);
+    // Another page, held back: the rows as they were, and the tip with them.
+    tw->shown.screen = TextWindow::Screen::CONFIGURATION;
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_TRUE(tw->user.heldBack);
+    CHECK_TRUE(tw->tips.size() == 1);
+    CHECK_TRUE(tw->tips[0].text == "kept" && tw->tips[0].row == tw->rows - 1);
+    // And replaced by the page's own, once it's shown.
+    tw->MouseLeave();
+    SS.Refresh();
+    CHECK_FALSE(tw->user.heldBack);
+    CHECK_TRUE(tw->tips.empty());
+    tw->shown.screen = TextWindow::Screen::LIST_OF_GROUPS;
+    tw->Show();
+}
