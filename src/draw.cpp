@@ -2275,6 +2275,29 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     }
 }
 
+// A line of status as wide as will go in the pixels, with an ellipsis for what
+// doesn't; and how wide that is.
+static int StatusFit(BitmapFont *font, std::string *line, int avail) {
+    int used = 0, usedAtDots = 0;
+    size_t atDots = 0;
+    ReadUTF8 chars(*line);
+    for(utf8_iterator it = chars.begin(); it != chars.end(); ++it) {
+        size_t at = (size_t)(it.ptr() - line->c_str());
+        if(used + 3 * 8 <= avail) {
+            atDots = at;
+            usedAtDots = used;
+        }
+        used += (int)font->GetWidth(*it) * 8;
+        if(used > avail) {
+            // Cut where the last of it that left room for the dots began.
+            line->resize(atDots);
+            *line += "...";
+            return usedAtDots + 3 * 8;
+        }
+    }
+    return used;
+}
+
 void GraphicsWindow::Paint() {
     ssassert(window != NULL && canvas != NULL,
              "Cannot paint without window and canvas");
@@ -2361,6 +2384,32 @@ void GraphicsWindow::Paint() {
         size_t fits = (size_t)std::max(4, (barR - barL) / 8);
         if(text.size() > fits) text = text.substr(0, fits - 3) + "...";
         uiCanvas.DrawBitmapText(text, barL, barT + 8, /*color=*/{ 240, 240, 240, 255 }, 12);
+    }
+
+    // What the program's up to, at the lower left, clear of the toolbar. It's drawn only here, so it's in
+    // no export, nor in the images made of the sketch.
+    std::vector<std::string> lines = SS.StatusShown();
+    if(!lines.empty()) {
+        BitmapFont *font = canvas->GetBitmapFont();
+        int left = SS.showToolbar ? 70 : 8, right = (int)camera.width - 8;
+        int avail = right - left - 12;
+        if(avail >= 8 * 8) {
+            int widest = 0;
+            for(std::string &line : lines) {
+                int used = StatusFit(font, &line, avail);
+                widest = std::max(widest, used);
+            }
+            int n = (int)lines.size();
+            // Over the progress box, when that's up, and not beside it.
+            int bottom = SS.progress.shown ? 80 : 4, top = bottom + 8 + 16 * n;
+            uiCanvas.DrawRect(left, left + widest + 12, top, bottom,
+                              /*fillColor=*/{ 30, 30, 30, 235 },
+                              /*outlineColor=*/{ 110, 110, 110, 255 }, 10);
+            for(int k = 0; k < n; k++) {
+                uiCanvas.DrawBitmapText(lines[k], left + 6, bottom + 4 + 16 * (n - 1 - k),
+                                        /*color=*/{ 240, 240, 240, 255 }, 12);
+            }
+        }
     }
 
     canvas->FlushFrame();

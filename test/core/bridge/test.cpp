@@ -49,6 +49,48 @@ TEST_CASE(seen_as_it_is) {
     CHECK_TRUE(Has(SS.bridge.Answer("4 groups"), "\"name\": \"sketch-in-plane\""));
 }
 
+TEST_CASE(status_lines_set_replaced_and_cleared) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    SS.status.clear();
+    CHECK_TRUE(Has(SS.bridge.Answer("1 state"), "\"status\": []"));
+
+    // In the order the keys were first set; a replaced line keeps its place.
+    SS.SetStatus("walk", "walking 1 of 3");
+    SS.SetStatus("tool", "click the next point");
+    SS.SetStatus("walk", "walking 2 of 3");
+    CHECK_TRUE(Has(SS.bridge.Answer("2 state"),
+        "\"status\": [{\"key\": \"walk\", \"text\": \"walking 2 of 3\"}, "
+        "{\"key\": \"tool\", \"text\": \"click the next point\"}]"));
+
+    // The same said again changes nothing, nor does clearing what isn't set.
+    uint64_t stamp = SS.statusStamp;
+    SS.SetStatus("walk", "walking 2 of 3");
+    SS.SetStatus("nothing", "");
+    CHECK_TRUE(SS.statusStamp == stamp);
+    CHECK_TRUE(SS.status.size() == 2);
+
+    // Of three, the strip has room for the two changed last, in key order; the
+    // bridge has all.
+    SS.SetStatus("solve", "solving");
+    std::vector<std::string> shown = SS.StatusShown();
+    CHECK_TRUE(shown.size() == 2);
+    CHECK_TRUE(shown[0] == "walking 2 of 3");
+    CHECK_TRUE(shown[1] == "solving");
+    CHECK_TRUE(Has(SS.bridge.Answer("3 state"), "\"key\": \"walk\""));
+
+    // Said to be nothing, a line is gone; and text with quotes is quoted.
+    SS.SetStatus("walk", "");
+    SS.SetStatus("tool", "pick \"A\"");
+    std::string answer = SS.bridge.Answer("4 state");
+    CHECK_TRUE(!Has(answer, "\"key\": \"walk\""));
+    CHECK_TRUE(Has(answer, "\"text\": \"pick \\\"A\\\"\""));
+    SS.SetStatus("tool", "");
+    SS.SetStatus("solve", "");
+    CHECK_TRUE(Has(SS.bridge.Answer("5 state"), "\"status\": []"));
+    CHECK_TRUE(SS.StatusShown().empty());
+}
+
 TEST_CASE(what_cant_be_answered_says_why) {
     CHECK_LOAD("two_points.slvs");
     InEnglish();

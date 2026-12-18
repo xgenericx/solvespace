@@ -44,6 +44,12 @@ bool VerbState(const Args &, std::string *result, std::string *) {
         o.Add("solve", Quote(SolveName(g->solved.how)))
          .Add("dof", Number(g->solved.dof));
     }
+    // All that's set, not only what the strip has room for.
+    std::vector<std::string> status;
+    for(const SolveSpaceUI::StatusLine &line : SS.status) {
+        status.push_back(Object().Add("key", Quote(line.key)).Add("text", Quote(line.text)).Done());
+    }
+    o.Add("status", Array(status));
     *result = o.Done();
     return true;
 }

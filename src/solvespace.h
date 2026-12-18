@@ -1017,6 +1017,18 @@ public:
     // A line of status by this name, shown along the graphics window's lower
     // edge till it's set again; and no longer, set to nothing. See status.cpp.
     void SetStatus(const std::string &key, const std::string &text);
+    // What's set, in the order the keys were first set; and `stamp`, which
+    // of the lines was set to something new last. The strip shows at most
+    // STATUS_SHOWN of them, the latest changed.
+    struct StatusLine {
+        std::string key;
+        std::string text;
+        uint64_t    stamp;
+    };
+    enum { STATUS_SHOWN = 2 };
+    std::vector<StatusLine> status;
+    uint64_t                statusStamp = 0;
+    std::vector<std::string> StatusShown() const;
 
     // File load/save routines, including the additional files that get
     // loaded when we have link groups.

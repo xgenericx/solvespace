@@ -422,6 +422,8 @@ void SolveSpaceUI::Teardown() {
     TW.stepDim.timer      = NULL;
     TW.nudgeHeld.timer    = NULL;
 
+    status.clear();
+
     SK.Clear();
     Platform::FreeAllTemporary();
 }
