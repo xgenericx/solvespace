@@ -1817,13 +1817,42 @@ std::vector<std::string> InitGui(int argc, char **argv) {
     return args;
 }
 
+// Written by any thread, read by the one running RunGui(); the thread message that wakes it is
+// only that, and may be lost to a modal loop, so the flag is what's asked.
+static volatile LONG reloadFlag = 0;
+static volatile LONG guiThreadId = 0;
+static bool returnedForReload = false;
+
+// While a reload is wanted but RunGui() has no message to go on, a timer of this thread's wakes
+// it, so that it neither spins nor waits for input that may not come.
+static const UINT RELOAD_RECHECK_MS = 250;
+
 void RunGui() {
     MSG msg;
+    // Makes sure this thread has a message queue to be posted to.
+    PeekMessage(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+    InterlockedExchange(&guiThreadId, (LONG)GetCurrentThreadId());
+    returnedForReload = false;
+
+    UINT_PTR recheck = 0;
+    if(InterlockedCompareExchange(&reloadFlag, 0, 0) != 0) {
+        recheck = SetTimer(NULL, 0, RELOAD_RECHECK_MS, NULL);
+    }
+
     // The return value of the following functions doesn't indicate success or failure.
     while(GetMessage(&msg, NULL, 0, 0)) {
         TranslateMessage(&msg);
         DispatchMessage(&msg);
+
+        // Here, and not before, nothing modal is on the stack.
+        if(InterlockedCompareExchange(&reloadFlag, 0, 0) == 0) continue;
+        if(dialogsUp == 0 && !handlingFatalError) {
+            returnedForReload = true;
+            break;
+        }
+        if(recheck == 0) recheck = SetTimer(NULL, 0, RELOAD_RECHECK_MS, NULL);
     }
+    if(recheck != 0) KillTimer(NULL, recheck);
 }
 
 void ExitGui() {
@@ -1832,10 +1861,19 @@ void ExitGui() {
 
 void ClearGui() {}
 
-void RequestReload() {}
+void RequestReload() {
+    InterlockedExchange(&reloadFlag, 1);
+    LONG thread = InterlockedCompareExchange(&guiThreadId, 0, 0);
+    if(thread != 0) PostThreadMessageW((DWORD)thread, WM_NULL, 0, 0);
+}
 
 bool ReloadRequested() {
-    return false;
+    return returnedForReload;
+}
+
+// Not in gui.h: for what calls RunGui() again after a request it has decided not to honour.
+void CancelReload() {
+    InterlockedExchange(&reloadFlag, 0);
 }
 
 }

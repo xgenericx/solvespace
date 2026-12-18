@@ -320,7 +320,31 @@ bool SolveSpaceUI::RestoreSession(const Platform::Path &dir) {
     return true;
 }
 
+// Whether a reload now would cut short something of the user's, or of a tool's, that isn't in the
+// session. What's only shown, and found again when asked, as a pose being played, a sweep of a
+// design variable, the paths walked, or a dimension stepped, is let go of rather than waited for.
 bool SolveSpaceUI::ReadyToReload() {
+    if(Platform::dialogsUp > 0 || Platform::dialogsForTool.active) return false;
+
+    // The mouse held down, or a drawing or a drag begun by it: a tool picked and not yet used
+    // isn't, and is left to be picked again.
+    if(GW.orig.mouseDown || GW.orig.middleOrRightDown || MW.scrubbing || TW.nudgeHeld.down) {
+        return false;
+    }
+    if(GW.pending.operation != GraphicsWindow::Pending::NONE &&
+       GW.pending.operation != GraphicsWindow::Pending::COMMAND) {
+        return false;
+    }
+
+    // Something typed, and not yet entered.
+    if(GW.window && GW.window->IsEditorVisible()) return false;
+    if(TW.window && TW.window->IsEditorVisible()) return false;
+    if(MW.window && MW.window->IsEditorVisible()) return false;
+
+    // A tool's request being answered, or what it's begun and not ended.
+    if(bridge.Answering() || bridge.batching || bridge.batchLeft) return false;
+
+    if(autosaving) return false;
     return true;
 }
 
