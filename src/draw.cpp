@@ -598,8 +598,10 @@ bool GraphicsWindow::GripHit(const Constraint *c, Point2d mp) {
 }
 
 void GraphicsWindow::DrawDimGrip(Canvas *canvas) {
+    // Only over a window's mouse; not in what's drawn to a file or a picture.
+    if(!window || !gripOf.v) return;
     Constraint *c = SK.constraint.FindByIdNoOops(gripOf);
-    if(!gripOf.v || !GripShown(c)) return;
+    if(!GripShown(c)) return;
     Camera camera = GetCamera();
     bool bright = hoveredGrip || pending.operation == Pending::DRAGGING_DIM_VALUE;
     Canvas::Stroke stroke = {};

@@ -94,6 +94,9 @@ public:
     }
     ~MouseOver() {
         SS.GW.ClearPending();
+        SS.GW.gripOf = {};
+        SS.GW.hoveredGrip = false;
+        SS.GW.wheelOf = {};
         SS.GW.window = nullptr;
         for(Platform::MenuItemRef *item : stoodIn) *item = nullptr;
     }
