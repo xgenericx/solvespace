@@ -183,6 +183,12 @@ void Bridge::Stop() {
     }
 }
 
+void Bridge::Close() {
+    Stop();
+    batchLeft = false;
+    tick = NULL;
+}
+
 void Bridge::LetGo(intptr_t s, int64_t now) {
 #if !defined(__EMSCRIPTEN__)
     LocalSocket::ShutdownSending(s);

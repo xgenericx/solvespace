@@ -91,6 +91,12 @@ void DimensionStream::Stop() {
     listening = 0;
 }
 
+void DimensionStream::Close() {
+    Stop();
+    tick = NULL;
+    soon = NULL;
+}
+
 void DimensionStream::Changed() {
     if(readers.empty()) return;
     changed = true;

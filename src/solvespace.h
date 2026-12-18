@@ -608,6 +608,8 @@ public:
     void Init();
     void Start();
     void Stop();
+    // Stopped, and its timers let go of, as the windows they'd go off in are.
+    void Close();
     // After anything's solved: what changed is sent once that's done.
     void Changed();
     // Takes any tool that has connected, drops any that's gone; and sends
@@ -734,6 +736,9 @@ public:
     void Init();
     void Start();
     void Stop();
+    // Stopped, and its timer let go of, as the windows it'd go off in are;
+    // a batch left, to be ended once the user's done, isn't.
+    void Close();
     // Takes any tool that has connected, drops any that's gone, and answers
     // what's been asked.
     void Poll();

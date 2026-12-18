@@ -253,6 +253,12 @@ bool SolveSpaceUI::Load(const Platform::Path &given) {
 }
 
 void SolveSpaceUI::Exit() {
+    FreezeSettings();
+    bridge.Stop();
+    Platform::ExitGui();
+}
+
+void SolveSpaceUI::FreezeSettings() {
     Platform::SettingsRef settings = Platform::GetSettings();
 
     GW.window->FreezePosition(settings, "GraphicsWindow");
@@ -374,20 +380,50 @@ void SolveSpaceUI::Exit() {
     // What's open, seen and changed by other tools
     settings->FreezeBool("BridgeEnabled", bridge.enabled);
     settings->FreezeInt("BridgePort", bridge.port);
-    bridge.Stop();
 
     // And the default styles, colors and line widths and such.
     Style::FreezeDefaultStyles(settings);
-
-    Platform::ExitGui();
-}
-
-void SolveSpaceUI::FreezeSettings() {
 }
 
 void SolveSpaceUI::Teardown() {
+    bridge.Close();
+    stream.Close();
+
+    // The windows, and with them their GL contexts, which free what was made
+    // in them. Nothing's drawn into the canvases after, and they make no GL
+    // calls as they go, so they're let go of after the windows; as are the
+    // timers, which nothing goes off in without the events being handled, in
+    // case a window going schedules something.
     Clear();
+    for(GraphicsWindow::Overlay &o : GW.overlays) o.batch = NULL;
+    for(GroupPath &gp : groupPaths.ghosts) gp.batch = NULL;
+    GW.persistentCanvas    = NULL;
+    GW.steadyCanvas        = NULL;
+    GW.previewCanvas       = NULL;
+    GW.previewEditedCanvas = NULL;
+    GW.canvas              = NULL;
+    TW.canvas              = NULL;
+    MW.canvas              = NULL;
+
+    // A timer's stopped as it's let go of.
+    refreshTimer          = NULL;
+    autosaveTimer         = NULL;
+    posePlay.playing      = false;
+    posePlay.timer        = NULL;
+    poseWalk.timer        = NULL;
+    poseWalk.slice        = NULL;
+    designSweep.running   = false;
+    designSweep.timer     = NULL;
+    uncertainty.timer     = NULL;
+    groupPaths.timer      = NULL;
+    freedomShake.shaking  = false;
+    freedomShake.timer    = NULL;
+    GW.animateTimer       = NULL;
+    TW.stepDim.timer      = NULL;
+    TW.nudgeHeld.timer    = NULL;
+
     SK.Clear();
+    Platform::FreeAllTemporary();
 }
 
 void SolveSpaceUI::Refresh() {

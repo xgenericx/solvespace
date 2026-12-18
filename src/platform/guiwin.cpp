@@ -270,38 +270,91 @@ SettingsRef GetSettings() {
 // Timers
 //-----------------------------------------------------------------------------
 
+class TimerImplWin32;
+
+// The timers alive, so that a WM_TIMER for one that's gone, already taken
+// from the queue as it was killed, is let be; and so that ClearGui can stop
+// all of them. A list through the timers themselves, and the window, not
+// objects with destructors: a timer may be let go of as the DLL's statics go,
+// in whatever order they do.
+static TimerImplWin32 *firstTimer = NULL;
+static UINT_PTR        lastTimerId = 0;
+static HWND            hTimerWnd = NULL;
+// Once ClearGui has run, until InitGui does again: no window is made for a
+// timer then, as that may be while the DLL's unloaded, under the loader lock.
+static bool            timersClosed = false;
+
 class TimerImplWin32 final : public Timer {
 public:
+    TimerImplWin32 *next = NULL;
+    TimerImplWin32 *prev = NULL;
+    UINT_PTR        id;
+
+    TimerImplWin32() {
+        id = ++lastTimerId;
+        next = firstTimer;
+        if(next) next->prev = this;
+        firstTimer = this;
+    }
+
     static HWND WindowHandle() {
-        static HWND hTimerWnd;
-        if(hTimerWnd == NULL) {
+        if(hTimerWnd == NULL && !timersClosed) {
             sscheck(hTimerWnd = CreateWindowExW(0, L"Message", NULL, 0, 0, 0, 0, 0,
                                                 HWND_MESSAGE, NULL, NULL, NULL));
         }
         return hTimerWnd;
     }
 
-    static void CALLBACK TimerFunc(HWND hwnd, UINT msg, UINT_PTR event, DWORD time) {
-        sscheck(KillTimer(WindowHandle(), event));
+    static TimerImplWin32 *Find(UINT_PTR id) {
+        for(TimerImplWin32 *t = firstTimer; t; t = t->next) {
+            if(t->id == id) return t;
+        }
+        return NULL;
+    }
 
-        TimerImplWin32 *timer = (TimerImplWin32*)event;
-        if(timer->onTimeout) {
+    static void CALLBACK TimerFunc(HWND hwnd, UINT msg, UINT_PTR event, DWORD time) {
+        KillTimer(hwnd, event);
+
+        TimerImplWin32 *timer = Find(event);
+        if(timer && timer->onTimeout) {
             timer->onTimeout();
         }
     }
 
     void RunAfter(unsigned milliseconds) override {
+        HWND hWnd = WindowHandle();
+        if(hWnd == NULL) return;
         // FIXME(platform/gui): use SetCoalescableTimer when it's available (8+)
-        sscheck(SetTimer(WindowHandle(), (UINT_PTR)this,
-                         milliseconds, &TimerImplWin32::TimerFunc));
+        sscheck(SetTimer(hWnd, id, milliseconds, &TimerImplWin32::TimerFunc));
+    }
+
+    void Kill() {
+        if(hTimerWnd != NULL) KillTimer(hTimerWnd, id);
     }
 
     ~TimerImplWin32() {
-        // FIXME(platform/gui): there's a race condition here--WM_TIMER messages already
-        // posted to the queue are not removed, so this destructor is at most "best effort".
-        KillTimer(WindowHandle(), (UINT_PTR)this);
+        Kill();
+        if(prev) prev->next = next; else firstTimer = next;
+        if(next) next->prev = prev;
     }
 };
+
+// Each timer killed, and what it would do let go of; then the window, with
+// any WM_TIMER already waiting for it.
+static void CloseTimers() {
+    for(TimerImplWin32 *t = firstTimer; t; t = t->next) {
+        dbp("ClearGui: timer %u still alive", (unsigned)t->id);
+        t->Kill();
+        t->onTimeout = nullptr;
+    }
+    if(hTimerWnd != NULL) {
+        MSG msg;
+        while(PeekMessageW(&msg, hTimerWnd, WM_TIMER, WM_TIMER, PM_REMOVE)) {}
+        sscheck(DestroyWindow(hTimerWnd));
+        hTimerWnd = NULL;
+    }
+    timersClosed = true;
+}
 
 TimerRef CreateTimer() {
     return std::make_shared<TimerImplWin32>();
@@ -454,6 +507,11 @@ public:
             sscheck(RemoveMenu(hMenu, n, MF_BYPOSITION));
         }
         menuItems.clear();
+        // Each item holds its menu, so a submenu with any is let go of only
+        // once they are.
+        for(auto &subMenu : subMenus) {
+            subMenu->Clear();
+        }
         subMenus.clear();
     }
 
@@ -500,6 +558,9 @@ public:
         for(int n = GetMenuItemCount(hMenuBar) - 1; n >= 0; n--) {
             sscheck(RemoveMenu(hMenuBar, n, MF_BYPOSITION));
         }
+        for(auto &subMenu : subMenus) {
+            subMenu->Clear();
+        }
         subMenus.clear();
     }
 
@@ -520,11 +581,19 @@ MenuBarRef GetOrCreateMainMenu(bool *unique) {
 
 #define SCROLLBAR_UNIT 65536
 
+// The window class lives as long as the process does, not the DLL, if this
+// is one; so it's unregistered by ClearGui, for it to be registered again.
+static bool  windowClassRegistered = false;
+static HICON hWindowIcon   = NULL;
+static HICON hWindowIconSm = NULL;
+static int   windowsAlive  = 0;
+
 class WindowImplWin32 final : public Window {
 public:
     HWND hWindow  = NULL;
     HWND hTooltip = NULL;
     HWND hEditor  = NULL;
+    HFONT hEditorFont = NULL;
     WNDPROC editorWndProc = NULL;
 
 #if HAVE_OPENGL == 1
@@ -555,22 +624,41 @@ public:
     bool scrollbarVisible = false;
 
     static void RegisterWindowClass() {
-        static bool registered;
-        if(registered) return;
+        if(windowClassRegistered) return;
+
+        if(hWindowIcon == NULL) {
+            hWindowIcon   = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(4000),
+                                             IMAGE_ICON, 32, 32, 0);
+            hWindowIconSm = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(4000),
+                                             IMAGE_ICON, 16, 16, 0);
+        }
 
         WNDCLASSEXW wc = {};
         wc.cbSize        = sizeof(wc);
         wc.style         = CS_BYTEALIGNCLIENT|CS_BYTEALIGNWINDOW|CS_OWNDC|CS_DBLCLKS;
         wc.lpfnWndProc   = WndProc;
         wc.cbWndExtra    = sizeof(WindowImplWin32 *);
-        wc.hIcon         = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(4000),
-                                            IMAGE_ICON, 32, 32, 0);
-        wc.hIconSm       = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(4000),
-                                            IMAGE_ICON, 16, 16, 0);
+        wc.hIcon         = hWindowIcon;
+        wc.hIconSm       = hWindowIconSm;
         wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
         wc.lpszClassName = L"SolveSpace";
-        sscheck(RegisterClassExW(&wc));
-        registered = true;
+        ATOM atom = RegisterClassExW(&wc);
+        if(atom == 0 && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            // Left by a DLL unloaded without ClearGui, whose WndProc went with it.
+            dbp("Window class left registered; registering it again");
+            UnregisterWindowClass();
+            atom = RegisterClassExW(&wc);
+        }
+        if(atom == 0) {
+            CheckLastError(__FILE__, __LINE__, __func__, "RegisterClassExW(&wc)");
+        }
+        windowClassRegistered = true;
+    }
+
+    static bool UnregisterWindowClass() {
+        // Registered with no instance given, which is taken as the executable's.
+        return UnregisterClassW(L"SolveSpace", GetModuleHandleW(NULL)) ||
+               UnregisterClassW(L"SolveSpace", NULL);
     }
 
     WindowImplWin32(Window::Kind kind, std::shared_ptr<WindowImplWin32> parentWindow) {
@@ -598,6 +686,7 @@ public:
                                           CW_USEDEFAULT, CW_USEDEFAULT,
                                           NULL, NULL, NULL, NULL));
         sscheck(SetWindowLongPtr(hWindow, 0, (LONG_PTR)this));
+        windowsAlive++;
 
         sscheck(hTooltip = CreateWindowExW(0, TOOLTIPS_CLASS, NULL,
                                            WS_POPUP|TTS_NOPREFIX|TTS_ALWAYSTIP,
@@ -705,7 +794,29 @@ public:
         // own destructors may fail.
         menuBar.reset();
 
+        // Nothing's drawn once what it's drawn with is gone.
+        onRender = NULL;
+#if HAVE_OPENGL == 1
+        if(wglGetCurrentContext() == hGlRc) {
+            wglMakeCurrent(NULL, NULL);
+        }
+        wglDeleteContext(hGlRc);
+#elif HAVE_OPENGL == 3
+        // Unless ClearGui has gone first, and with the display, everything in it.
+        if(eglDisplay != EGL_NO_DISPLAY) {
+            if(eglGetCurrentContext() == eglContext) {
+                eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            }
+            eglDestroyContext(eglDisplay, eglContext);
+            eglDestroySurface(eglDisplay, eglSurface);
+        }
+#endif
+
         sscheck(DestroyWindow(hWindow));
+        if(hEditorFont != NULL) {
+            DeleteObject(hEditorFont);
+        }
+        windowsAlive--;
 #if defined(HAVE_SPACEWARE)
         if(hSpaceWare != SI_NO_HANDLE) {
             SiClose(hSpaceWare);
@@ -1386,10 +1497,16 @@ public:
         HFONT hFont = CreateFontW(-(int)(fontHeight * GetDevicePixelRatio()), 0, 0, 0,
             FW_REGULAR, FALSE, FALSE, FALSE, ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             DEFAULT_QUALITY, FF_DONTCARE, isMonospace ? L"Lucida Console" : L"Arial");
+        HFONT hFontCreated = hFont;
         if(hFont == NULL) {
             sscheck(hFont = (HFONT)GetStockObject(SYSTEM_FONT));
         }
         sscheck(SendMessageW(hEditor, WM_SETFONT, (WPARAM)hFont, FALSE));
+        // The editor doesn't own its font; the last one's let go of once it's replaced.
+        if(hEditorFont != NULL) {
+            DeleteObject(hEditorFont);
+        }
+        hEditorFont = hFontCreated;
         sscheck(SendMessageW(hEditor, EM_SETMARGINS, EC_LEFTMARGIN|EC_RIGHTMARGIN, 0));
 
         std::wstring textW = Widen(text);
@@ -1794,6 +1911,9 @@ std::vector<Platform::Path> GetFontFiles() {
         fonts.push_back(fontsDir.Join(Narrow(wfd.cFileName)));
         if(!FindNextFileW(h, &wfd)) break;
     }
+    if(h != INVALID_HANDLE_VALUE) {
+        FindClose(h);
+    }
 
     return fonts;
 }
@@ -1804,6 +1924,7 @@ void OpenInBrowser(const std::string &url) {
 
 std::vector<std::string> InitGui(int argc, char **argv) {
     std::vector<std::string> args = InitCli(argc, argv);
+    timersClosed = false;
 
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
@@ -1830,7 +1951,39 @@ void ExitGui() {
     PostQuitMessage(0);
 }
 
-void ClearGui() {}
+// Everything InitGui and what's made after it left as before it, so that it can
+// all be made again; as it is when this is a DLL, loaded again, as the window
+// class outlives it. Anything still alive here would be let go of only as the
+// DLL's unloaded, under the loader lock.
+void ClearGui() {
+    if(windowsAlive != 0) {
+        dbp("ClearGui: %d windows still alive", windowsAlive);
+    }
+    CloseTimers();
+#if HAVE_OPENGL == 3
+    EGLDisplay &eglDisplay = WindowImplWin32::eglDisplay;
+    if(eglDisplay != EGL_NO_DISPLAY) {
+        eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglTerminate(eglDisplay);
+        eglReleaseThread();
+        eglDisplay = EGL_NO_DISPLAY;
+    }
+#endif
+    if(windowClassRegistered) {
+        if(WindowImplWin32::UnregisterWindowClass()) {
+            windowClassRegistered = false;
+        } else {
+            dbp("ClearGui: window class not unregistered (error %u)",
+                (unsigned)GetLastError());
+        }
+    }
+    if(!windowClassRegistered && hWindowIcon != NULL) {
+        DestroyIcon(hWindowIcon);
+        DestroyIcon(hWindowIconSm);
+        hWindowIcon   = NULL;
+        hWindowIconSm = NULL;
+    }
+}
 
 void RequestReload() {}
 

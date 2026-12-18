@@ -27,8 +27,7 @@ int main(int argc, char** argv) {
     Platform::RunGui();
 
     Platform::Close3DConnexion();
-    SS.Clear();
-    SK.Clear();
+    SS.Teardown();
     Platform::ClearGui();
 
     return 0;
