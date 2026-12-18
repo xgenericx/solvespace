@@ -476,8 +476,10 @@ void ClearGui();
 
 // For reloading the program in place, on Windows only: asked from any thread,
 // RunGui() returns at its next safe point; and whether that's why it returned.
+// Cancelled by what calls RunGui() again after a request it won't honour.
 void RequestReload();
 bool ReloadRequested();
+void CancelReload();
 
 }
 } // namespace SolveSpace

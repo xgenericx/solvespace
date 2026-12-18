@@ -208,7 +208,8 @@ bool SolveSpaceUI::RestoreSession(const Platform::Path &dir) {
     AfterNewFile();
 
     long n;
-    unsaved = SessionInt(kv, "unsaved", &n, 0, 1) && n == 1;
+    // Put back last: activating the group and its workplane, below, marks the sketch changed.
+    bool wasUnsaved = SessionInt(kv, "unsaved", &n, 0, 1) && n == 1;
 
     for(const SessionSwitch &s : SessionSwitches()) {
         if(SessionInt(kv, s.key, &n, 0, 1)) *s.flag = (n == 1);
@@ -313,6 +314,7 @@ bool SolveSpaceUI::RestoreSession(const Platform::Path &dir) {
         MW.tab = (int)n;
     }
 
+    unsaved = wasUnsaved;
     UpdateWindowTitles();
     GW.Invalidate(/*clearPersistent=*/true);
     ScheduleShowTW();

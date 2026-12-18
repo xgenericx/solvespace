@@ -2024,7 +2024,6 @@ bool ReloadRequested() {
     return returnedForReload;
 }
 
-// Not in gui.h: for what calls RunGui() again after a request it has decided not to honour.
 void CancelReload() {
     InterlockedExchange(&reloadFlag, 0);
 }

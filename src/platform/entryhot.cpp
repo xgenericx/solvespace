@@ -4,13 +4,6 @@
 #include "solvespace.h"
 #include <windows.h>
 
-namespace SolveSpace {
-namespace Platform {
-// In guiwin.cpp, not in gui.h.
-void CancelReload();
-}
-}
-
 using namespace SolveSpace;
 
 // Returns when the program is to end, or is to be reloaded and has been saved to do so.
