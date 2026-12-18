@@ -160,6 +160,7 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
 
     if(!leftDown && (pending.operation == Pending::DRAGGING_POINTS ||
                      pending.operation == Pending::DRAGGING_ALONG_PATH ||
+                     pending.operation == Pending::DRAGGING_DIM_VALUE ||
                      pending.operation == Pending::DRAGGING_MARQUEE))
     {
         ClearPending();
@@ -256,6 +257,23 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
                     return;
                 }
             }
+            // The grip beside a dimension's label, dragged: its value changed
+            // with the mouse, as stepping it does, with nothing else held let
+            // go. Remembered for undo as it begins, and only then.
+            if(hoveredGrip) {
+                Constraint *c = SK.constraint.FindByIdNoOops(gripOf);
+                if(c && GripShown(c)) {
+                    SS.UndoRemember();
+                    pending.operation = Pending::DRAGGING_DIM_VALUE;
+                    pending.constraint = gripOf;
+                    dimDrag.start = c->TypedValueNow(NULL);
+                    dimDrag.taken = 0;
+                    hover.Clear();
+                    SS.SetStatus("dim", "");
+                    Invalidate();
+                    return;
+                }
+            }
             Entity *e = NULL;
             hEntity dragEntity = ChooseFromHoverToDrag().entity;
             if(dragEntity.v) e = SK.GetEntity(dragEntity);
@@ -341,6 +359,23 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
                     Invalidate();
                 }
                 if(hoveredPin > 0) hover.Clear();
+                // And a dimension's grip: shown for the one hovered, and kept
+                // while the mouse is over the grip, which is beside it.
+                Constraint *held = SK.constraint.FindByIdNoOops(gripOf);
+                bool over = hoveredPin == 0 && held && GripHit(held, mp);
+                if(!over) {
+                    Constraint *under = SK.constraint.FindByIdNoOops(hover.constraint);
+                    hConstraint want = (under && GripShown(under)) ? under->h : hConstraint{};
+                    if(want.v != gripOf.v) {
+                        gripOf = want;
+                        Invalidate();
+                    }
+                }
+                if(over != hoveredGrip) {
+                    hoveredGrip = over;
+                    Invalidate();
+                }
+                if(over) hover.Clear();
             }
         }
         return;
@@ -377,6 +412,10 @@ void GraphicsWindow::MouseMoved(double x, double y, bool leftDown,
             Invalidate();
             return;
         }
+
+        case Pending::DRAGGING_DIM_VALUE:
+            DragDimValue(mp, shiftDown);
+            return;
 
         case Pending::DRAGGING_PIN:
             // The pin where the mouse takes it, and its pose after it.
@@ -1262,7 +1301,7 @@ bool GraphicsWindow::MouseEvent(Platform::MouseEvent event) {
                 for(Selection *s = selection.First(); s; s = selection.NextAfter(s)) {
                     selected = selected || s->constraint.v == hover.constraint.v;
                 }
-                if(selected && g && g->poseMode && c->CanNudge()) {
+                if(selected && g && c->CanNudge()) {
                     double by = (event.scrollDelta > 0) ? 1 : -1;
                     if(c->Nudge(event.shiftDown ? by / 10 : by)) SS.GenerateAll();
                     SS.ScheduleShowTW();
@@ -1701,6 +1740,14 @@ void GraphicsWindow::MouseLeftUp(double mx, double my, bool shiftDown, bool ctrl
             Invalidate();
             break;
 
+        case Pending::DRAGGING_DIM_VALUE:
+            // Where it was taken stays; the grip stays too, as hovered.
+            SS.lastNudge.h = {};
+            ClearPending();
+            SS.ScheduleShowTW();
+            Invalidate();
+            break;
+
         case Pending::DRAGGING_POINTS:
         case Pending::DRAGGING_CONSTRAINT:
         case Pending::DRAGGING_NORMAL:
@@ -2035,6 +2082,72 @@ bool Constraint::ValueTyped(Expr *e, double *value) const {
     c.SetValueFromExpr(e);
     *value = c.valA;
     return true;
+}
+
+// Its value dragged with the mouse, as the wheel steps it: as far as the mouse
+// has gone along the window, a pixel being a pixel of the sketch for a length,
+// half a degree for an angle, and so much for a ratio; a tenth as far with
+// Shift. As typed, to as many digits as are shown, so that what comes of it is
+// a value as typed. What would make it zero or less, or can't be solved with
+// what else is held, isn't taken: it stays where it last went, said along the
+// foot of the window, and goes on once the mouse is back where it can.
+void GraphicsWindow::DragDimValue(Point2d mp, bool fine) {
+    Constraint *c = SK.constraint.FindByIdNoOops(pending.constraint);
+    if(!c) {
+        ClearPending();
+        return;
+    }
+    double perPixel;
+    int digits;
+    if(c->type == Constraint::Type::ANGLE) {
+        perPixel = 0.5;
+        digits = SS.afterDecimalDegree;
+    } else if(!c->ValueIsDistance()) {
+        perPixel = 0.005;
+        digits = 3;
+    } else {
+        perPixel = 1 / (scale * SS.MmPerUnit());
+        digits = SS.UnitDigitsAfterDecimal();
+    }
+    if(fine) {
+        perPixel /= 10;
+        digits++;
+    }
+    dimDrag.taken += (mp.x - orig.mouse.x) * perPixel;
+    orig.mouse = mp;
+    double places = pow(10, digits);
+    double target = floor((dimDrag.start + dimDrag.taken) * places + 0.5) / places;
+    double step, now = c->TypedValueNow(&step);
+    if(fabs(target - now) < 0.5 / places) return;
+    double direction = (target - now) / step;
+    hConstraint hc = c->h;
+    if(c->NudgedText(direction).empty()) {
+        SS.SetStatus("dim", "what it measures can't be zero or negative");
+        return;
+    }
+    SS.SetStatus("dim", "");
+    // One step for undo, however long it takes: the drag's, as it began.
+    SS.lastNudge.h = hc;
+    SS.lastNudge.at = GetMilliseconds();
+    bool done = c->Nudge(direction);
+    SS.GenerateAll();
+    if(!done || !SS.ActiveGroupsOkay()) {
+        if(done) {
+            c = SK.constraint.FindByIdNoOops(hc);
+            SS.lastNudge.h = hc;
+            SS.lastNudge.at = GetMilliseconds();
+            if(c) c->Nudge(-direction);
+            SS.GenerateAll();
+            SS.SetStatus("dim", "it can't go further: what's held doesn't let it");
+        } else {
+            // Refused, and said already, by what refused it; or not said.
+            bool said = false;
+            for(const auto &st : SS.status) said = said || st.key == "dim";
+            if(!said) SS.SetStatus("dim", "it can't go further");
+        }
+    }
+    SS.ScheduleShowTW();
+    Invalidate();
 }
 
 // Step it up or down, as its spinners do, by the step for its kind, as if the

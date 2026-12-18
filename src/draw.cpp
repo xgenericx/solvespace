@@ -561,6 +561,68 @@ int GraphicsWindow::PosePinAt(Point2d mp, double reach) {
     return best;
 }
 
+// The grip on a dimension, for dragging its value, is its label's right: for a
+// dimension that can be stepped, as the wheel does, by what's hovered or
+// dragged. Sized on the screen, so never cached.
+static const double GRIP_GAP = 10, GRIP_HALF = 8;
+
+bool GraphicsWindow::GripShown(const Constraint *c) {
+    if(!c || pending.operation == Pending::COMMAND) return false;
+    if(pending.operation != Pending::NONE && pending.operation != Pending::DRAGGING_DIM_VALUE) {
+        return false;
+    }
+    return c->HasLabel() && c->type != Constraint::Type::COMMENT && c->IsVisible() &&
+           c->CanNudge();
+}
+
+// Where its centre is, in the sketch.
+static Vector GripCentre(const Constraint *c, const Camera &camera) {
+    Vector o = const_cast<Constraint *>(c)->GetLabelPos(camera);
+    double textHeight = Style::TextHeight(c->GetStyle()) / camera.scale;
+    double swidth  = VectorFont::Builtin()->GetWidth(textHeight, c->ShownLabel()),
+           sheight = VectorFont::Builtin()->GetCapHeight(textHeight);
+    return o.Plus(camera.projRight.WithMagnitude(swidth + (GRIP_GAP + GRIP_HALF) / camera.scale))
+            .Plus(camera.projUp.WithMagnitude(sheight / 2));
+}
+
+// And in the window's pixels.
+Point2d GraphicsWindow::GripAt(const Constraint *c) {
+    return ProjectPoint(GripCentre(c, GetCamera()));
+}
+
+// Whether the mouse is over the grip, a little beyond what's drawn.
+bool GraphicsWindow::GripHit(const Constraint *c, Point2d mp) {
+    if(!GripShown(c)) return false;
+    Point2d at = GripAt(c);
+    return fabs(mp.x - at.x) <= GRIP_HALF + 3 && fabs(mp.y - at.y) <= 9;
+}
+
+void GraphicsWindow::DrawDimGrip(Canvas *canvas) {
+    Constraint *c = SK.constraint.FindByIdNoOops(gripOf);
+    if(!gripOf.v || !GripShown(c)) return;
+    Camera camera = GetCamera();
+    bool bright = hoveredGrip || pending.operation == Pending::DRAGGING_DIM_VALUE;
+    Canvas::Stroke stroke = {};
+    stroke.layer = Canvas::Layer::FRONT;
+    stroke.zIndex = 5;
+    stroke.unit = Canvas::Unit::PX;
+    stroke.width = bright ? 3 : 2;
+    stroke.color = bright ? RgbaColor::FromFloat(1.0f, 1.0f, 0.35f)
+                          : RgbaColor::FromFloat(1.0f, 0.6f, 0.15f);
+    Canvas::hStroke hcs = canvas->GetStroke(stroke);
+    Vector centre = GripCentre(c, camera);
+    Vector right = camera.projRight.WithMagnitude(1 / camera.scale),
+           up    = camera.projUp.WithMagnitude(1 / camera.scale);
+    Vector a = centre.Minus(right.ScaledBy(GRIP_HALF)), b = centre.Plus(right.ScaledBy(GRIP_HALF));
+    canvas->DrawLine(a, b, hcs);
+    for(int sign : { -1, 1 }) {
+        Vector tip = (sign < 0) ? a : b;
+        Vector back = tip.Minus(right.ScaledBy(sign * 4));
+        canvas->DrawLine(tip, back.Plus(up.ScaledBy(3)), hcs);
+        canvas->DrawLine(tip, back.Minus(up.ScaledBy(3)), hcs);
+    }
+}
+
 void GraphicsWindow::HitTestMakeSelection(Point2d mp) {
     hoverList = {};
     Selection sel = {};
@@ -2058,6 +2120,7 @@ void GraphicsWindow::Draw(Canvas *canvas) {
     DrawGroupPaths(canvas, /*cached=*/false);
     DrawOverlays(canvas, /*cached=*/false);
     DrawPosePins(canvas);
+    DrawDimGrip(canvas);
     DrawUncertainty(canvas);
     // And the obstacles, as obstacles, and the push brush.
     DrawObstacles(canvas);

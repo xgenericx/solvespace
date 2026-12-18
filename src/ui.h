@@ -1287,6 +1287,7 @@ public:
         DRAGGING_MARQUEE            = 11,
         DRAGGING_ALONG_PATH         = 12,
         DRAGGING_PIN                = 13,
+        DRAGGING_DIM_VALUE          = 14,
     };
 
     struct {
@@ -1408,6 +1409,21 @@ public:
     // one, or 0 for none; the one whose head is within so many pixels of the
     // mouse, or -1; and where one dragged is taken, from where the mouse is.
     int hoveredPin;
+    // The grip beside a dimension's label, that its value is dragged by, as
+    // the label's drag only moves where it's drawn: of the dimension hovered,
+    // kept while the mouse is over the grip; and whether it is. The value is
+    // taken as typed, so that what's held stays held, as when it's stepped.
+    hConstraint gripOf;
+    bool hoveredGrip = false;
+    struct {
+        double  start;      // its value as typed, as the drag began
+        double  taken;      // how far the mouse has taken it, as typed
+    } dimDrag;
+    bool GripShown(const Constraint *c);
+    Point2d GripAt(const Constraint *c);
+    bool GripHit(const Constraint *c, Point2d mp);
+    void DrawDimGrip(Canvas *canvas);
+    void DragDimValue(Point2d mp, bool fine);
     int PosePinAt(Point2d mp, double reach);
     Vector PinDraggedTo(Point2d mp);
     void DrawPosePins(Canvas *canvas);
