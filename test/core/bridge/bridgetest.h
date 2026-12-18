@@ -55,8 +55,17 @@ public:
     void FreezePosition(Platform::SettingsRef settings, const std::string &key) override {}
     void ThawPosition(Platform::SettingsRef settings, const std::string &key) override {}
     void SetCursor(Cursor cursor) override {}
+    // What's said over the window, as the last was told, and where.
+    std::string tooltip;
+    double tipX = 0, tipY = 0, tipW = 0, tipH = 0;
     void SetTooltip(const std::string &text, double x, double y, double width,
-                    double height) override {}
+                    double height) override {
+        tooltip = text;
+        tipX = x;
+        tipY = y;
+        tipW = width;
+        tipH = height;
+    }
     // Shown and hidden as the real one is, as solvespace-cli serve's is.
     bool editorShown = false;
     bool IsEditorVisible() override { return editorShown; }

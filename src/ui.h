@@ -497,6 +497,17 @@ public:
     // What the row just printed is for, from one column to another of it,
     // said when hovered over; as the motion window's are.
     void AddTip(int col0, int col1, const std::string &text);
+    struct Tip {
+        int         row, col0, col1;
+        std::string text;
+    };
+    std::vector<Tip>    tips;
+    // What's said now, and for which cells, as rows alike say the same.
+    std::string         shownTip;
+    int                 shownRow = -1, shownCol0 = -1;
+    const Tip *TipAt(int row, int col);
+    void ShowTipAt(int r, int c);
+    void HideTip();
 
     // State for the screen that we are showing in the text window.
     enum class Screen : uint32_t {

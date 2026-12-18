@@ -443,6 +443,10 @@ bool VerbHover(const Args &args, std::string *result, std::string *why) {
         const MotionWindow::Tip *at = SS.MW.TipAt(hovered.row, hovered.col);
         SS.MW.shownTip = at ? at->text : "";
         if(at) tip = Quote(at->text);
+    } else {
+        SS.TW.ShowTipAt(hovered.row, hovered.col);
+        const TextWindow::Tip *at = SS.TW.TipAt(hovered.row, hovered.col);
+        if(at && !at->text.empty()) tip = Quote(at->text);
     }
     if(!was.Equals(&SS.GW.hover)) SS.GW.Invalidate();
     *result = Object()
@@ -464,10 +468,16 @@ bool VerbTips(const Args &args, std::string *result, std::string *why) {
         if(why->empty()) *why = "tips <window>";
         return false;
     }
-    // Only the motion window's cells say what they are.
     std::vector<std::string> tips;
     if(name == "motion") {
         for(const MotionWindow::Tip &t : SS.MW.tips) {
+            tips.push_back(Object()
+                .Add("row", Number(t.row)).Add("col0", Number(t.col0))
+                .Add("col1", Number(t.col1)).Add("text", Quote(t.text))
+                .Done());
+        }
+    } else {
+        for(const TextWindow::Tip &t : SS.TW.tips) {
             tips.push_back(Object()
                 .Add("row", Number(t.row)).Add("col0", Number(t.col0))
                 .Add("col1", Number(t.col1)).Add("text", Quote(t.text))
