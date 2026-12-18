@@ -9,6 +9,26 @@
 
 namespace SolveSpace {
 
+// The columns of a link of the row just printed, as found by its function and
+// letter; false, if it printed nothing there.
+static bool LinkCols(TextWindow *tw, TextWindow::LinkFunction *f, int link, int *c0, int *c1) {
+    int r = tw->rows - 1;
+    *c0 = *c1 = -1;
+    if(r < 0) return false;
+    for(int c = 0; c < TextWindow::MAX_COLS; c++) {
+        if(tw->meta[r][c].f != f || tw->meta[r][c].link != link) continue;
+        if(*c0 < 0) *c0 = c;
+        *c1 = c + 1;
+    }
+    return *c0 >= 0;
+}
+// A tip on a link of the row just printed, over the cells it was printed in.
+static void TipOnLink(TextWindow *tw, TextWindow::LinkFunction *f, int link,
+                      const std::string &tip) {
+    int c0, c1;
+    if(LinkCols(tw, f, link, &c0, &c1)) tw->AddTip(c0, c1, tip);
+}
+
 //-----------------------------------------------------------------------------
 // A navigation bar that always appears at the top of the window, with a
 // link to bring us back home.
@@ -495,11 +515,9 @@ void TextWindow::ShowPoseInfo() {
                link, &ScreenPoseLinking);
     }
     if(linked.size() > 1) {
-        Printf(false, "  %Fd(changing any of %s changes them all)%E", [&]() {
-            std::string s;
-            for(int j : linked) s += ssprintf("%s%c", s.empty() ? "" : ", ", Group::PoseName(j));
-            return s;
-        }().c_str());
+        std::string all;
+        for(int j : linked) all += ssprintf("%s%c", all.empty() ? "" : ", ", Group::PoseName(j));
+        AddTip(0, MAX_COLS, "changing any of " + all + " changes them all");
     }
 
     Printf(true, "  %Fl%Lg%D%f[go]%E %Fl%Le%D%f%s%E %Fl%Lt%D%f[teach]%E "
@@ -865,16 +883,23 @@ void TextWindow::ShowMotionSets(hGroup hg) {
     Group *g = SK.GetGroup(hg);
     int count = g->MotionSetCount(), active = g->motionSets.empty() ? 0 : g->activeMotionSet;
     uint32_t own = PoseLink(hg, active);
+    const char *newTip = "a new motion set: another motion of the same mechanism, with no "
+                         "poses yet",
+               *copyTip = "a new motion set, a copy of this one's poses",
+               *testTip = "a test: left out of the paths of every set, and the analysis";
     if(count < 2) {
         Printf(false, "%Ft motion set%E  %s %Fl%Lr%D%f[rename]%E  %Fl%Ln%D%f[new]%E "
-                      "%Fl%Lc%D%f[copy]%E  %Fg(another motion of the same mechanism)%E",
+                      "%Fl%Lc%D%f[copy]%E",
                g->MotionSetName(0).c_str(), own, &ScreenMotionSet,
                own, &ScreenMotionSet, own, &ScreenMotionSet);
+        TipOnLink(this, &ScreenMotionSet, 'n', newTip);
+        TipOnLink(this, &ScreenMotionSet, 'c', copyTip);
         return;
     }
-    Printf(false, "%Ft motion sets%E  %Fl%Ln%D%f[new]%E %Fl%Lc%D%f[copy]%E   "
-                  "%Fg(a test's left out of the paths of every set, and the analysis)%E",
+    Printf(false, "%Ft motion sets%E  %Fl%Ln%D%f[new]%E %Fl%Lc%D%f[copy]%E",
            own, &ScreenMotionSet, own, &ScreenMotionSet);
+    TipOnLink(this, &ScreenMotionSet, 'n', newTip);
+    TipOnLink(this, &ScreenMotionSet, 'c', copyTip);
     size_t width = 0;
     for(int i = 0; i < count; i++) width = std::max(width, g->MotionSetName(i).size());
     for(int i = 0; i < count; i++) {
@@ -902,13 +927,15 @@ void TextWindow::ShowMotionSets(hGroup hg) {
                    poses.c_str(), link, &ScreenMotionSet, test,
                    link, &ScreenMotionSet, link, &ScreenMotionSet);
         }
+        TipOnLink(this, &ScreenMotionSet, 't', testTip);
     }
 }
 
 // Which of the group's paths are drawn over the sketch, whether or not it's
 // the active group, kept with it; in its colour; and what's drawn, or why
 // not, or what it's drawn from: the groups before it with poses of their
-// own, each where it is, as it's built on them.
+// own, each where it is, as it's built on them. All on the one line, so that
+// nothing below moves as that changes.
 void TextWindow::ShowGroupPaths(hGroup hg) {
     Group *g = SK.GetGroup(hg);
     int paths = g->pathsShown;
@@ -938,43 +965,49 @@ void TextWindow::ShowGroupPaths(hGroup hg) {
         failures++;
     }
     if(failures > 1) failed = ssprintf("the moves of %d sets can't be walked all along", failures);
+    // Not drawn, and why, in a tip; or drawn where the groups before it that
+    // it's built on, with poses, are now.
+    std::string note, noteTip;
+    if(paths != Group::PATHS_NONE && !drawable) {
+        note = "not drawn";
+        noteTip = why;
+    } else if(paths != Group::PATHS_NONE && !drawn) {
+        note = "nothing drawn";
+        noteTip = std::string("turn on pose mode, with two poses or more") +
+                  (sets ? ", or teach another set that isn't a test" : "");
+    } else if(paths != Group::PATHS_NONE) {
+        for(hGroup before : SS.GroupPathsDrawnFrom(g)) {
+            Group *b = SK.GetGroup(before);
+            note += (note.empty() ? "drawn with " : ", ") + b->DescriptionString();
+            if(b->MotionSetCount() > 1) {
+                note += " in " + b->MotionSetName(b->motionSets.empty() ? 0 : b->activeMotionSet);
+            }
+            note += ssprintf(" at S %.2f", b->poseS);
+        }
+    }
     std::string line = "%Ft paths%E  %Fl%Ln%D%f%s%E none  %Fl%Lo%D%f%s%E the set it's in";
     if(sets) line += "  %Fl%La%D%f%s%E every set but tests";
     // The swatch, or none, its colour taken either way, for what's after.
     line += (paths != Group::PATHS_NONE && g->pathColor > 0) ? "   %Bz  %Bd" : "%Bz%Bd";
-    line += "  %Fx%s%E";
+    line += "  %Fx%s%E  %Fg%s%E";
     if(sets) {
         Printf(false, line.c_str(),
                hg.v, &ScreenGroupPaths, radio(Group::PATHS_NONE),
                hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET),
-               hg.v, &ScreenGroupPaths, radio(Group::PATHS_EVERY_SET), &color, failed.c_str());
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_EVERY_SET), &color, failed.c_str(),
+               note.c_str());
     } else {
         Printf(false, line.c_str(),
                hg.v, &ScreenGroupPaths, radio(Group::PATHS_NONE),
-               hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET), &color, failed.c_str());
+               hg.v, &ScreenGroupPaths, radio(Group::PATHS_OWN_SET), &color, failed.c_str(),
+               note.c_str());
     }
-    if(paths == Group::PATHS_NONE) return;
-
-    if(!drawable) {
-        Printf(false, "   %Fg(not drawn: %s)%E", why.c_str());
-        return;
+    // The note, plain text, the last on the line.
+    if(!noteTip.empty() && rows > 0) {
+        int end = MAX_COLS;
+        while(end > 0 && text[rows - 1][end - 1] == ' ') end--;
+        AddTip(std::max(0, end - (int)note.size()), end, noteTip);
     }
-    if(!drawn) {
-        Printf(false, "   %Fg(nothing drawn: turn on pose mode, with two poses or more%s)%E",
-               sets ? ", or teach another set that isn't a test" : "");
-        return;
-    }
-    // Drawn where the groups before it that it's built on, with poses, are now.
-    std::string from;
-    for(hGroup before : SS.GroupPathsDrawnFrom(g)) {
-        Group *b = SK.GetGroup(before);
-        from += (from.empty() ? "" : ", ") + b->DescriptionString();
-        if(b->MotionSetCount() > 1) {
-            from += " in " + b->MotionSetName(b->motionSets.empty() ? 0 : b->activeMotionSet);
-        }
-        from += ssprintf(" at S %.2f", b->poseS);
-    }
-    if(!from.empty()) Printf(false, "   %Fg(drawn with %s)%E", from.c_str());
 }
 
 // A group's drive sets, plus one, or the free set, as 0: s to make one drive;
@@ -1014,39 +1047,42 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg == Group::HGROUP_REFERENCES) return;
     int count = (int)g->driveSets.size();
+    const char *newTip = "a drive set of the dimensions selected: a way of driving it, "
+                         "complete, as its joints, say, or where its tip is";
     if(count == 0) {
         if(onHome) return;
-        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(ways of driving it, "
-                     "each complete: its joints, say, or where its tip is)%E",
+        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E",
                PoseLink(hg, 0), &ScreenDriveSet);
+        TipOnLink(this, &ScreenDriveSet, 'n', newTip);
         return;
     }
     // In pose mode, which drives the move whose drivers are chosen, and so
-    // the path it takes.
+    // the path it takes. Out of it, whether one drives at all. On the same
+    // line either way, so that the sets stay where they are as that changes.
     bool posing = g->PoseModeActive();
     int to = posing ? g->PoseDriversTo(g->poseS) : 0;
     int driving = posing ? g->MoveDriveSet(to) : g->DriveSetDriving();
     std::string move = posing ? g->PoseMoveName(to - 1) : std::string();
     if(posing) {
-        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(one drives each "
-                     "move, and so the path it takes)%E",
-               PoseLink(hg, 0), &ScreenDriveSet);
         if(driving > 0) {
-            Printf(false, "   %Fgthe move%E %Fi%s%E%Fg, by the one marked; choose another for "
-                          "another path%E", move.c_str());
+            Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E   "
+                         "%Fgthe move%E %Fi%s%E",
+                   PoseLink(hg, 0), &ScreenDriveSet, move.c_str());
         } else {
-            Printf(false, "   %Fxthe move %s is driven as none of the sets has it; choose "
-                          "one%E", move.c_str());
+            Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E   "
+                         "%Fxthe move %s is driven as none of the sets has it; choose one%E",
+                   PoseLink(hg, 0), &ScreenDriveSet, move.c_str());
         }
+        AddTip(0, 11, "one drives each move, and so the path it takes: the one marked; "
+                      "choose another for another path");
     } else {
-        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E  %Fg(one drives, and "
-                     "the rest only measure; a switch moves nothing)%E",
-               PoseLink(hg, 0), &ScreenDriveSet);
-        if(driving < 0) {
-            Printf(false, "   %Fxthe sets' dimensions drive as none of them has it; choose "
-                          "one%E");
-        }
+        Printf(true, "%Ft drive sets%E  %Fl%Ln%D%f[new from selected]%E   %Fx%s%E",
+               PoseLink(hg, 0), &ScreenDriveSet,
+               (driving < 0) ? "the sets' dimensions drive as none of them has it; choose one"
+                             : "");
+        AddTip(0, 11, "one drives, and the rest only measure; a switch moves nothing");
     }
+    TipOnLink(this, &ScreenDriveSet, 'n', newTip);
     const std::vector<SolveSpaceUI::DriveSetCheck> &checks = SS.DriveSetChecks(hg);
 
     // Each name marked if it drives; else a link to make it drive. But in
@@ -1055,16 +1091,17 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
     for(int i = 0; i < count; i++) width = std::max(width, g->DriveSetName(i).size());
     std::string moves = g->DriveSetName(g->DriveSetForMoves() - 1);
     std::string pad(width - strlen("free"), ' ');
-    std::string freeSays = "dragged freely, the sets' dimensions only measuring; a move "
-                           "taught now is driven by " + moves;
+    std::string freeSays = "moves taught now are driven by " + moves;
     if(posing) {
-        Printf(false, "%Ba   %Fgfree%E%s  %Fgdrives no move; for dragging, out of pose mode%E",
-               pad.c_str());
+        Printf(false, "%Ba   %Fgfree%E%s  %Fgdrives no move%E", pad.c_str());
+        AddTip(0, MAX_COLS, "the free set, for dragging, out of pose mode");
     } else if(driving == 0) {
         Printf(false, "%Ba  >%Fdfree%E%s  %Fg%s%E", pad.c_str(), freeSays.c_str());
+        AddTip(0, MAX_COLS, "dragged freely, the sets' dimensions only measuring");
     } else {
         Printf(false, "%Ba   %Fl%Ls%D%ffree%E%s  %Fg%s%E", PoseLink(hg, 0), &ScreenDriveSet,
                pad.c_str(), freeSays.c_str());
+        AddTip(0, MAX_COLS, "the free set: dragged freely, the sets' dimensions only measuring");
     }
     for(int i = 0; i < count; i++) {
         const Group::DriveSet &ds = g->driveSets[i];
@@ -1117,7 +1154,12 @@ void TextWindow::ShowDriveSets(hGroup hg, bool onHome) {
                    bg, link, &ScreenDriveSet, s.c_str(), namePad.c_str(), color, fitLink, link,
                    &ScreenDriveSet, fit.c_str(), fitPad.c_str(), link, &ScreenDriveSet, link,
                    &ScreenDriveSet, link, &ScreenDriveSet);
+            TipOnLink(this, &ScreenDriveSet, 's', posing ? "make it drive the move"
+                                                         : "make it drive");
         }
+        TipOnLink(this, &ScreenDriveSet, 'f', "click to shake each freedom left, one at a time, "
+                                              "to see what moves");
+        TipOnLink(this, &ScreenDriveSet, 'm', "its dimensions made those selected");
         // Its dimensions, by name.
         std::string dims;
         for(uint32_t v : ds.dims) {
@@ -1155,9 +1197,10 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     // On the home screen, for a group without poses, just how to begin.
     // But with motion sets, those too, to go back to one that has poses.
     if(onHome && n == 0 && !g->poseMode) {
-        Printf(true, "%Ft poses%E  %Fl%Ln%D%f[teach first pose]%E  "
-                     "%Fg(set the dimensions below for it first, or drag it there)%E",
+        Printf(true, "%Ft poses%E  %Fl%Ln%D%f[teach first pose]%E",
                PoseLink(hg, 0), &ScreenPoseTeach);
+        TipOnLink(this, &ScreenPoseTeach, 'n', "set the dimensions below for it first, or "
+                                               "drag it there");
         if(g->MotionSetCount() > 1) ShowMotionSets(hg);
         return;
     }
@@ -1165,84 +1208,93 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
     Printf(false, "");
     ShowMotionSets(hg);
     ShowGroupPaths(hg);
-    Printf(false, "%Ft poses%E  %Fl%Lm%D%f%s%E  pose mode (the dimensions move with S)",
-           hg.v, &ScreenPoseMode, mode);
-    // In pose mode with too few poses to move between, why it doesn't move;
-    // it's then for dragging the group into each pose, to teach it.
+    Printf(false, "%Ft poses%E  %Fl%Lm%D%f%s%E  pose mode", hg.v, &ScreenPoseMode, mode);
+    TipOnLink(this, &ScreenPoseMode, 'm', "the dimensions move with S, between the poses");
+    // In pose mode, one line, whatever it holds, so that nothing below moves
+    // as a pose is edited, as a dimension stepped at one begins to, or done:
+    // the pose being edited, or the next being shaped, not yet taught; or
+    // where S is; or with too few poses to move between, why it doesn't move,
+    // it being then for dragging the group into each pose, to teach it.
     int editing = g->PoseEditing();
-    if(g->poseMode && n < 2) {
-        Printf(false, "   %FxERR%E  %Fxteach at least two poses to move between them%E");
-        Printf(false, "   %Fg(till then, drags turn the joints, to shape each pose)%E");
-    }
+    const char *shapeTip = "drags and values change it";
     if(editing >= 0) {
-        Printf(false, "%Bd   %Fiediting %c%E  %Fl%Le%D%f[done]%E   "
-                      "%Fg(drags and values change it)%E",
+        Printf(false, "%Bd   %Fiediting %c%E  %Fl%Le%D%f[done]%E",
                Group::PoseName(editing), PoseLink(hg, editing), &ScreenPoseEdit);
+        AddTip(0, MAX_COLS, shapeTip);
     } else if(g->PoseNext()) {
-        // After a pose is taught, the next, not yet taught.
+        // After a pose is taught, the next, not yet taught; and where S is,
+        // as it's shaped from there.
+        std::string where = on ? ssprintf("   S  %s ", s.c_str()) : std::string();
         Printf(false, "%Bd   %Fishaping %c%E, not taught yet  %Fl%Lt%D%f[teach it]%E "
-                      "%Fl%Ld%D%f[done]%E  %Fg(drags and values change it)%E",
-               Group::PoseName(n), hg.v, &ScreenPoseNext, hg.v, &ScreenPoseNext);
+                      "%Fl%Ld%D%f[done]%E%s%Fl%Ls%D%f%s%E",
+               Group::PoseName(n), hg.v, &ScreenPoseNext, hg.v, &ScreenPoseNext,
+               where.c_str(), hg.v, &ScreenPoseChangeS, on ? "[change]" : "");
+        TipOnLink(this, &ScreenPoseNext, 't', shapeTip);
+        TipOnLink(this, &ScreenPoseNext, 'd', shapeTip);
+    } else if(on) {
+        Printf(false, "%Bd   S  %s %Fl%Ls%D%f[change]%E   %Fg%s%E",
+               s.c_str(), hg.v, &ScreenPoseChangeS, place.c_str());
+    } else if(g->poseMode) {
+        Printf(false, "   %FxERR%E  %Fxteach at least two poses to move between them%E");
+        AddTip(0, MAX_COLS, "till then, drags turn the joints, to shape each pose");
     }
     // With freedom left, posed by dragging: what the drags move gets the
     // dimensions that drive the moves, as the poses are taught. But free as
-    // the free set has it, they're driven by a drive set.
+    // the free set has it, they're driven by a drive set. One line either
+    // way, as what's solved changes, so that what's below stays where it is.
     bool freeSet = !g->driveSets.empty() && g->activeDriveSet == 0;
     if(freeSet && (g->poseMode || n >= 1) && !g->PoseModeActive()) {
-        Printf(false, "   %Fdthe free set: drag it into each pose; the moves taught are driven "
-                      "by the drive set %s%E",
+        Printf(false, "   %Fdthe free set: moves taught are driven by %s%E",
                g->DriveSetName(g->DriveSetForMoves() - 1).c_str());
+        AddTip(0, MAX_COLS, "drag it into each pose");
     } else if((g->poseMode || n >= 1) && SS.GW.ActiveWorkplane() != Entity::FREE_IN_3D &&
               hg == SS.GW.activeGroup) {
-        // Two lines either way, as what's solved changes, so that what's
-        // below stays where it is.
         if(g->IsSolvedOkay() && g->solved.dof > 0) {
-            Printf(false, "   %Fd%d %s left: drag it into each pose; what moves gets "
-                          "dimensions to drive the moves%E",
-                   g->solved.dof, g->solved.dof == 1 ? "freedom" : "freedoms");
-            if(n >= 2) {
-                Printf(false, "   %Fd as the next pose is taught, or it's done%E  "
-                              "%Fl%Ld%D%f[add them now]%E", hg.v, &ScreenPoseAddDrivers);
-            } else {
-                Printf(false, "   %Fd as the next pose is taught, or it's done%E");
-            }
+            std::string left = ssprintf("%d %s left", g->solved.dof,
+                                        g->solved.dof == 1 ? "freedom" : "freedoms");
+            Printf(false, "   %Fd%s%E  %Fl%Ld%D%f%s%E", left.c_str(),
+                   hg.v, &ScreenPoseAddDrivers, (n >= 2) ? "[add them now]" : "");
+            AddTip(3, 3 + (int)left.size(), "drag it into each pose; what moves gets dimensions "
+                                            "to drive the moves, as the next pose is taught, "
+                                            "or it's done");
+            TipOnLink(this, &ScreenPoseAddDrivers, 'd', "the dimensions that drive the moves, "
+                                                         "added for what's moved, now");
         } else {
-            Printf(false, "   %Fg(%s)%E", g->IsSolvedOkay() ? "no freedom left to drag it by"
-                                                         : "it doesn't solve, so its freedoms "
-                                                           "aren't known");
-            Printf(false, "");
+            Printf(false, "   %Fg%s%E", g->IsSolvedOkay() ? "no freedom left to drag it by"
+                                                       : "freedoms not known, as it doesn't "
+                                                         "solve");
         }
     }
-    if(editing < 0 && on) {
-        Printf(false, "%Bd   S  %s %Fl%Ls%D%f[change]%E   %Fg%s%E",
-               s.c_str(), hg.v, &ScreenPoseChangeS, place.c_str());
-    }
-    // With poses ticked, which they are, and that what's typed into a
-    // dimension, or stepped, is changed at each.
+    // With poses ticked, which they are, and the pose that the group is at
+    // copied to them; greyed, not gone, as S passes the poses, so that
+    // nothing below moves.
     std::vector<int> ticked = on ? g->TickedPoses() : std::vector<int>();
     if(!ticked.empty()) {
         std::string which;
         for(int i : ticked) which += (which.empty() ? "" : ", ") + g->PoseTitle(i);
         Printf(false, "%Bd   %Fiticked %s%E  %Fl%Lu%D%f[untick all]%E", which.c_str(), hg.v,
                &ScreenPoseUntickAll);
-        Printf(false, "%Bd   %Fg(a dimension typed, as a value or += or -= so much, or stepped, "
-                      "is changed at each; a pin made, made at each)%E");
-        // And the pose that the group is at copied to them; greyed, not
-        // gone, as S passes the poses, so that nothing below moves.
+        int c0, c1;
+        if(LinkCols(this, &ScreenPoseUntickAll, 'u', &c0, &c1)) {
+            AddTip(3, c0 - 2, "a dimension typed, as a value or += or -= so much, or stepped, "
+                              "is changed at each; a pin made, made at each");
+        }
         int from = g->PoseHere();
         bool others = false;
         for(int i : ticked) others = others || (from >= 0 && g->PoseRoot(i) != g->PoseRoot(from));
+        const char *whereTip = "select a point, as a tool's tip; and a line too, for the way "
+                               "it points";
         if(others) {
             Printf(false, "%Bd   copy %s to them: %Fl%La%D%f[every value]%E "
                           "%Fl%Lw%D%f[where the selected is]%E",
                    g->PoseTitle(from).c_str(), hg.v, &ScreenPoseCopyTicked, hg.v,
                    &ScreenPoseCopyTicked);
+            TipOnLink(this, &ScreenPoseCopyTicked, 'w', whereTip);
         } else {
             Printf(false, "%Bd   %Fgcopy the pose it's at to them: [every value] "
-                          "[where the selected is], at a pose not ticked%E");
+                          "[where the selected is]%E");
+            AddTip(0, MAX_COLS, std::string("at a pose not ticked; ") + whereTip);
         }
-        Printf(false, "%Bd   %Fg(select a point, as a tool's tip; and a line too, for the "
-                      "way it points)%E");
     }
 
     // What walking along the moves found, if it's for this group; and how the
@@ -1344,6 +1396,15 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                    lockColor, link, &ScreenPoseLock, lock,
                    chosen ? 'i' : 'l', link, &ScreenPoseGo, info.c_str(),
                    link, &ScreenPoseChangeTime, time.c_str(), how.c_str(), warn.c_str());
+            TipOnLink(this, &ScreenPoseTick, 'y', "ticked, what's typed into a dimension, or "
+                                                  "stepped, is changed here too");
+            TipOnLink(this, &ScreenPoseLock, 'k', "locked, a prod changes nothing there; grey "
+                                                  "as by default, the ends");
+            TipOnLink(this, &ScreenPoseGo, 'r', "go to it, to choose what drives the move to "
+                                                "it: drives, held or free, in the dimensions "
+                                                "below");
+            TipOnLink(this, &ScreenPoseChangeTime, 'w', "how long the move to it takes: click "
+                                                        "to type it, or auto");
             // And its pins, each to let go of; red, if it last stopped a push,
             // or with the group at its pose, it isn't where it's pinned.
             const auto &blocked = SS.prodBlocked;
@@ -1379,25 +1440,24 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
                    info.c_str());
         }
     }
+    // A new pose to teach, or as many as there can be; and, with two or more,
+    // how many dimensions change between them.
+    std::string moving = (n >= 2) ? ssprintf("%d moving", SS.PoseDimensionsThatDiffer(hg))
+                                  : std::string();
     if(n < Group::MAX_POSES) {
-        Printf(false, "   %Fl%Ln%D%f[teach new pose]%E  %Fg(Ctrl+Shift+J%s)%E",
-               PoseLink(hg, n), &ScreenPoseTeach,
-               g->poseMode ? "; then drag it into shape" : "");
+        Printf(false, "   %Fl%Ln%D%f[teach new pose]%E   %Fl%Ll%D%f%s%E",
+               PoseLink(hg, n), &ScreenPoseTeach, hg.v, &ScreenPoseSelectMoving, moving.c_str());
+        TipOnLink(this, &ScreenPoseTeach, 'n',
+                  std::string("Ctrl+Shift+J") +
+                  (g->poseMode ? "; then drag it into shape"
+                               : (n < 2) ? "; teach at least two, then turn on pose mode" : ""));
     } else {
-        Printf(false, "   %Fg(%d poses, the most there can be)%E", (int)Group::MAX_POSES);
+        Printf(false, "   %Fg(%d poses, the most there can be)%E   %Fl%Ll%D%f%s%E",
+               (int)Group::MAX_POSES, hg.v, &ScreenPoseSelectMoving, moving.c_str());
     }
-    if(n < 2) {
-        if(!g->poseMode) {
-            Printf(false, "   %Fg(teach at least two poses, then turn on pose mode)%E");
-        }
-        return;
-    }
-    Printf(false, "   %Fl%Ll%D%f%d moving%E  %Fg(dimensions that change between the poses)%E",
-           hg.v, &ScreenPoseSelectMoving, SS.PoseDimensionsThatDiffer(hg));
-    if(!on) {
-        Printf(false, "   %Fg(turn on pose mode to move between the poses)%E");
-        return;
-    }
+    TipOnLink(this, &ScreenPoseSelectMoving, 'l', "the dimensions that change between the "
+                                                  "poses: click to select them");
+    if(!on) return;
     double total = 0;
     if(timed) {
         total = SS.PoseTimelineLength(hg);
@@ -1415,20 +1475,18 @@ void TextWindow::ShowPoses(hGroup hg, bool onHome) {
            hg.v, &ScreenPoseLoop, SS.posePlay.loop ? CHECK_TRUE : CHECK_FALSE,
            speedText.c_str(), hg.v, &ScreenPoseChangeSpeed, totalText.c_str(),
            hg.v, &ScreenShowMotion);
+    TipOnLink(this, &ScreenPoseChangeSpeed, 's', "how much faster than real time the moves "
+                                                 "play");
+    TipOnLink(this, &ScreenShowMotion, 'j', "the motion window: how the moves go in time");
     Printf(false, "%Bd   steps %d %Fl%Ll%D%f[change]%E in each move   %Fl%Ll%D%f%s%E "
                   "path preview   %Fl%Ll%D%f%s%E envelope  %Fl%Lb%D%f%s%E per body",
            g->PoseSteps(), hg.v, &ScreenPoseChangeSteps,
            hg.v, &ScreenPosePreview, preview ? CHECK_TRUE : CHECK_FALSE,
            hg.v, &ScreenPoseEnvelope, SS.poseEnvelope.shown ? CHECK_TRUE : CHECK_FALSE,
            hg.v, &ScreenPoseEnvelope, SS.poseEnvelope.perBody ? CHECK_TRUE : CHECK_FALSE);
-    // Which move's drivers the reference checkboxes choose is the one that S
-    // is in, and at a pose, the move to it, which the pose has the drivers of.
-    Printf(false, "   %Fg(to choose what drives a move, go to the pose it goes to, by its%E");
-    Printf(false, "   %Fg driving count, and choose drives, held or free below)%E");
-    // What a pose's lock is for. What last stopped a push is said along the
-    // foot of the sketch, as SayProdResult() has it; and if pins stopped it,
-    // by them, red, above.
-    Printf(false, "   %Fg(locked, a prod changes nothing there; grey as by default, the ends)%E");
+    TipOnLink(this, &ScreenPoseEnvelope, 'l', "the outline of all that the preview sweeps "
+                                              "through");
+    TipOnLink(this, &ScreenPoseEnvelope, 'b', "an outline of each body");
 }
 
 //-----------------------------------------------------------------------------
@@ -1537,55 +1595,59 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
     Group *g = SK.group.FindByIdNoOops(hg);
     bool posing = g && g->PoseModeActive(), lockable = g && g->poseMode;
     const char *here = (hg == SS.GW.activeGroup) ? "active" : "this";
+    int to = posing ? g->PoseDriversTo(g->poseS) : 0, softAt = posing ? SoftShownAt(g) : -1;
     if(posing) {
-        int to = g->PoseDriversTo(g->poseS);
         Printf(true, "%Ft dimensions in %s group%E   %Fl%Lh%D%f%s%E show only what drives"
                      "   %Fl%La%D%f%s%E show only with aliases",
                here, hg.v, &ScreenPoseHideOthers, g->poseHideOthers ? CHECK_TRUE : CHECK_FALSE,
                hg.v, &ScreenHideUnaliased, g->hideUnaliased ? CHECK_TRUE : CHECK_FALSE);
-        Printf(false, "   %Fgin the move%E %Fi%c to %c%E%Fg, each dimension: drives, set by S, from%E",
-               Group::PoseName(to - 1), Group::PoseName(to));
-        Printf(false, "   %Fgits value in one pose to the next; is held at its own; or is free%E");
-        Printf(false, "   %Fgand whether its value at %c defines %c, which the move is checked to%E",
-               Group::PoseName(to), Group::PoseName(to));
-        Printf(false, "   %Fgarrive at (grey as by default: the joint angles, and what drives it)%E");
-        Printf(false, "   %Fgand whether a prod may change its value at %c, as soft (grey as by%E",
-               Group::PoseName(SoftShownAt(g)));
-        Printf(false, "   %Fgdefault: the joints, what changes from pose to pose, and what only%E");
-        Printf(false, "   %Fgmeasures, unless it defines it; but nothing at a locked pose, as%E");
-        Printf(false, "   %Fgthe first and last are by default, nor what's locked)%E");
-        // Too many driving or held, as from choosing one to drive before
+        // The move chosen, and the pose whose soft values are shown, if not
+        // the one it goes to; and whether what drives it is enough to make
+        // it. Too many driving or held, as from choosing one to drive before
         // letting another go: which of them could be let go instead. Or, from
         // what walking the move found, whether there are enough: with degrees
-        // of freedom left, what's free goes where it will.
+        // of freedom left, what's free goes where it will, and a link shakes
+        // them, one at a time, to see what moves. One line, whatever it says,
+        // so that the dimensions below don't move as it changes.
+        std::string move = ssprintf("move %c to %c", Group::PoseName(to - 1),
+                                    Group::PoseName(to));
+        if(softAt != to) move += ssprintf(", soft at %c", Group::PoseName(softAt));
         bool redundant = g->solved.how == SolveResult::REDUNDANT_OKAY ||
                          g->solved.how == SolveResult::REDUNDANT_DIDNT_CONVERGE;
         const auto &walk = SS.poseWalk;
+        std::string says, tip;
+        char color = 'g';
+        int shake = 0;
         if(redundant && !g->allowRedundant) {
             std::string which;
             for(hConstraint hc : g->solved.remove) {
                 Constraint *c = SK.constraint.FindByIdNoOops(hc);
                 if(c && c->HasLabel() && !c->ActsAsReference()) which += " " + c->Name();
             }
-            Printf(false, "   %Fxtoo many driving and held, to agree: make free one of%s%E",
-                   which.empty() ? " them" : which.c_str());
+            says = "too many driving and held, to agree: make free one of" +
+                   (which.empty() ? std::string(" them") : which);
+            color = 'x';
         } else if(walk.group == hg && (int)walk.segmentDof.size() == g->PoseCount() - 1) {
             int dof = walk.segmentDof[to - 1];
             if(!walk.segmentSolved[to - 1]) {
-                Printf(false, "   %Fxthe move can't be solved with these driving%E");
+                says = "can't be solved with these driving";
+                color = 'x';
             } else if(dof > 0) {
-                // A link that shakes them, one at a time, to see what moves.
-                Printf(false, "   %Fm%Ll%D%f%d degree%s of freedom left%E%Fg (click to shake "
-                              "each)%E", hg.v, &ScreenShakeFreedoms, dof, dof == 1 ? "" : "s");
+                says = ssprintf("%d degree%s of freedom left", dof, dof == 1 ? "" : "s");
+                tip = "click to shake each, one at a time, to see what moves";
+                color = 'm';
+                shake = 'l';
             } else {
-                Printf(false, "   %Fsthe move is fully driven%E");
+                says = "fully driven";
+                color = 's';
             }
         } else {
-            // Till the moves are walked, a line all the same, so that the
-            // dimensions below don't move when they are.
-            Printf(false, "   %Fg(whether that drives it fully is found as the moves are "
-                          "walked)%E");
+            says = "not walked yet";
+            tip = "whether what drives it is enough is found as the moves are walked";
         }
+        Printf(false, "   %Fi%s%E  %Fp%Lp%D%f%s%E", move.c_str(), color, shake, hg.v,
+               &ScreenShakeFreedoms, says.c_str());
+        if(!tip.empty()) AddTip(3 + (int)move.size() + 2, MAX_COLS, tip);
     } else if(g) {
         Printf(true, "%Ft dimensions in %s group%E   %Fl%La%D%f%s%E show only with aliases",
                here, hg.v, &ScreenHideUnaliased, g->hideUnaliased ? CHECK_TRUE : CHECK_FALSE);
@@ -1600,6 +1662,8 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
            &ScreenChangeNudge, (SS.DegreeToString(SS.nudgeAngle) + "°").c_str(),
            &ScreenChangeNudge, SS.MmToString(SS.nudgeLength, true).c_str(),
            hg.v, &ScreenHowGroupSolved, failed ? "SOLVE FAILED: why?" : "");
+    TipOnLink(this, &ScreenChangeNudge, 'a', "how far the spinners step angles");
+    TipOnLink(this, &ScreenChangeNudge, 'l', "how far the spinners step lengths");
     // While a pose is shaped, if all that a drag could turn is locked, that
     // it can't shape it: in the status, not a row here, as a dimension stepped
     // at a pose begins shaping it, and a row added then would move the
@@ -1626,6 +1690,44 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                          (lockable ? PadToColumns("lock", LOCK_COLS) : std::string()) +
                          PadToColumns("del", DEL_COLS) + "constraint";
     Printf(false, "%Ft%s", header.c_str());
+    // What each column is, on its heading; in pose mode, in the move chosen.
+    char poseFrom = posing ? Group::PoseName(to - 1) : ' ',
+         poseTo   = posing ? Group::PoseName(to) : ' ',
+         softPose = posing ? Group::PoseName(softAt) : ' ';
+    std::string drivesTip = ssprintf("drives: set by S, from its value in %c to its value in %c",
+                                     poseFrom, poseTo),
+                definesTip = ssprintf("whether its value at %c defines %c, which the move is "
+                                      "checked to arrive at; grey as by default: the joint "
+                                      "angles, and what drives it", poseTo, poseTo),
+                softTip = ssprintf("soft: whether a prod may change its value at %c; grey as by "
+                                   "default: the joints, what changes from pose to pose, and "
+                                   "what only measures, unless it defines it; but nothing at a "
+                                   "locked pose, as the first and last are by default, nor "
+                                   "what's locked", softPose);
+    const char *heldTip = "held at its own value, through the move",
+               *freeTip = "free: goes where it will, through the move",
+               *refTip  = "a reference, which only measures",
+               *lockTip = "locked against a drag that shapes a pose";
+    int col = 3;
+    auto tipColumn = [&](int cols, const std::string &tip) {
+        AddTip(col, col + cols, tip);
+        col += cols;
+    };
+    tipColumn(VALUE_COLS, "click to change it; grey, it only measures; red, past its limits");
+    tipColumn(NUDGE_COLS, "step it down or up, by so much as above; held, again and again; or "
+                          "by the wheel");
+    if(posing) {
+        tipColumn(DRIVES_COLS, drivesTip);
+        tipColumn(HELD_COLS, heldTip);
+        tipColumn(FREE_COLS, freeTip);
+        tipColumn(DEFINES_COLS, definesTip);
+        tipColumn(SOFT_COLS, softTip);
+    } else {
+        tipColumn(REF_COLS, refTip);
+    }
+    if(lockable) tipColumn(LOCK_COLS, lockTip);
+    tipColumn(DEL_COLS, "delete it");
+    tipColumn(MAX_COLS - col, "click to select it");
 
     // While the moves play, what drives any of them, so that the list stays
     // as it is as S passes from one move to the next.
@@ -1813,10 +1915,23 @@ void TextWindow::ShowGroupDimensions(hGroup hg) {
                (&TextWindow::ScreenHoverConstraint),
                follows.c_str(),
                posed.c_str());
+        // And its boxes, each as its column's heading says.
+        if(posing) {
+            TipOnLink(this, &ScreenPoseState, 'd', drivesTip);
+            TipOnLink(this, &ScreenPoseState, 'h', heldTip);
+            TipOnLink(this, &ScreenPoseState, 'f', freeTip);
+            TipOnLink(this, &ScreenPoseDefines, 'e', definesTip);
+            TipOnLink(this, &ScreenPoseSoft, 'o', softTip);
+        } else {
+            TipOnLink(this, &ScreenToggleConstraintReference, 'l', refTip);
+        }
+        if(lockable) TipOnLink(this, &ScreenTogglePoseLocked, 'l', lockTip);
         a++;
     }
-    if(hidden > 0) {
-        bool notDriving = posing && g->poseHideOthers, unaliased = g && g->hideUnaliased;
+    // How many are hidden, while any are to be, as chosen, even none, so that
+    // the line doesn't come and go as S passes from one move to another.
+    bool notDriving = posing && g->poseHideOthers, unaliased = g && g->hideUnaliased;
+    if(notDriving || unaliased) {
         const char *why = (notDriving && unaliased) ? "not driving the move or without an alias" :
                           notDriving ? "not driving the move" : "without an alias";
         Printf(false, "   %Fg(%d %s, hidden)%E", hidden, why);
@@ -2229,8 +2344,9 @@ void TextWindow::ShowGroupInfo() {
     // it's hidden.
     if(Group *active = SK.group.FindByIdNoOops(SS.GW.activeGroup)) {
         if(g->order > active->order && SS.LaterGroupShown(g->h)) {
-            Printf(false, "   %Fg(shown while %s is active, as it isn't built on it; not to "
-                          "be picked)%E", active->DescriptionString().c_str());
+            Printf(false, "   %Fg(shown while %s is active, as it isn't built on it)%E",
+                   active->DescriptionString().c_str());
+            AddTip(0, MAX_COLS, "not to be picked, till it's active");
         } else if(g->order > active->order) {
             Printf(false, "   %Fg(hidden while %s is active, as %s)%E",
                    active->DescriptionString().c_str(), SS.WhyLaterGroupHidden(g->h).c_str());
@@ -2437,10 +2553,13 @@ void TextWindow::ShowGroupInfo() {
     {
         const char *failed = g->booleanFailed ? "the Boolean operation failed" : "";
         if(!g->IsForcedToMeshBySource() && !g->IsTriangleMeshAssembly()) {
-            Printf(false, " %f%Lf%Fd%s  force NURBS surfaces to triangle mesh%E  %Fx%s%s%E",
+            Printf(false, " %f%Lf%Fd%s  force NURBS surfaces to triangle mesh%E  %Fx%s%E",
                 &TextWindow::ScreenChangeGroupOption,
-                g->forceToMesh ? CHECK_TRUE : CHECK_FALSE, failed,
-                (g->booleanFailed && !g->forceToMesh) ? ": this may fix it" : "");
+                g->forceToMesh ? CHECK_TRUE : CHECK_FALSE, failed);
+            if(g->booleanFailed && !g->forceToMesh) {
+                AddTip(0, MAX_COLS, "the Boolean operation failed: forcing a triangle mesh may "
+                                    "fix it");
+            }
         } else {
             Printf(false, " (model already forced to triangle mesh)  %Fx%s%E", failed);
         }
@@ -2454,9 +2573,10 @@ void TextWindow::ShowGroupInfo() {
         &TextWindow::ScreenChangeGroupOption,
         g->allowRedundant ? CHECK_TRUE : CHECK_FALSE);
 
-    Printf(false, " %f%LD%Fd%s  suppress dof calculation (improves solver performance)",
+    Printf(false, " %f%LD%Fd%s  suppress dof calculation",
         &TextWindow::ScreenChangeGroupOption,
         g->suppressDofCalculation ? CHECK_TRUE : CHECK_FALSE);
+    AddTip(0, MAX_COLS, "improves solver performance");
 
     Printf(false, " %f%Ld%Fd%s  treat all dimensions as reference",
         &TextWindow::ScreenChangeGroupOption,
@@ -2551,19 +2671,23 @@ void TextWindow::ShowGroupSolveInfo() {
     }
 
     Printf(true, "%FtGROUP   %E%s", g->DescriptionString().c_str());
+    const char *undoTip = "it may be possible to fix the problem by selecting Edit -> Undo";
     switch(g->solved.how) {
         case SolveResult::DIDNT_CONVERGE:
             Printf(true, "%FxSOLVE FAILED!%Fd unsolvable constraints");
+            AddTip(0, MAX_COLS, undoTip);
             Printf(true, "the following constraints are incompatible");
             break;
 
         case SolveResult::REDUNDANT_DIDNT_CONVERGE:
             Printf(true, "%FxSOLVE FAILED!%Fd unsolvable constraints");
+            AddTip(0, MAX_COLS, undoTip);
             Printf(true, "the following constraints are unsatisfied");
             break;
 
         case SolveResult::REDUNDANT_OKAY:
             Printf(true, "%FxSOLVE FAILED!%Fd redundant constraints");
+            AddTip(0, MAX_COLS, undoTip);
             Printf(true, "remove any one of these to fix it");
             break;
 
@@ -2587,18 +2711,13 @@ void TextWindow::ShowGroupSolveInfo() {
     }
 
     if(g->solved.timeout) {
-        Printf(true,  "%FxSome items in list have been omitted%Fd");
-        Printf(false,  "%Fxbecause the operation timed out.%Fd");
+        Printf(true, "%Fxsome omitted, as the operation timed out%E");
     }
 
-    Printf(true,  "It may be possible to fix the problem ");
-    Printf(false, "by selecting Edit -> Undo.");
-
     if(g->solved.how == SolveResult::REDUNDANT_OKAY) {
-        Printf(true,  "It is possible to suppress this error ");
-        Printf(false, "by %Fl%f%Llallowing redundant constraints%E in ",
-                      &TextWindow::ScreenAllowRedundant);
-        Printf(false, "this group.");
+        Printf(true, " %Fl%f%Llallow redundant constraints in this group%E",
+               &TextWindow::ScreenAllowRedundant);
+        AddTip(0, MAX_COLS, "which suppresses this error");
     }
 }
 
@@ -2732,6 +2851,8 @@ void TextWindow::ScreenChangeTangentArc(int link, uint32_t v) {
 }
 void TextWindow::ShowTangentArc() {
     Printf(true, "%FtTANGENT ARC PARAMETERS%E");
+    AddTip(0, MAX_COLS, "to create a tangent arc at a point, select that point and then "
+                        "choose Sketch -> Tangent Arc at Point");
 
     Printf(true,  "%Ft radius of created arc%E");
     if(SS.tangentArcManual) {
@@ -2750,10 +2871,6 @@ void TextWindow::ShowTangentArc() {
         &ScreenChangeTangentArc,
         SS.tangentArcModify ? CHECK_TRUE : CHECK_FALSE);
 
-    Printf(false, "");
-    Printf(false, "To create a tangent arc at a point,");
-    Printf(false, "select that point and then choose");
-    Printf(false, "Sketch -> Tangent Arc at Point.");
     Printf(true, "(or %Fl%Ll%fback to home screen%E)", &ScreenHome);
 }
 

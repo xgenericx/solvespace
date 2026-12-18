@@ -1108,37 +1108,41 @@ TEST_CASE(drive_sets_listed_in_pose_mode) {
     tw->shown.group = hg;
     tw->GoToScreen(TextWindow::Screen::GROUP_INFO);
     tw->Show();
+    // The move whose drivers are chosen, on the heading's line, so that the
+    // sets stay where they are as it changes.
     int r = FindRow(tw, " drive sets ");
     CHECK_TRUE(r >= 0);
-    CHECK_TRUE(RowText(tw, r).find("one drives each move") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 1).find("the move A to B") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 2).find("drives no move") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 3).find(">joints") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 3).find("complete") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 5).find("tip") != std::string::npos);
-    CHECK_TRUE(RowText(tw, r + 5).find("complete") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r).find("the move A to B") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 1).find("drives no move") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 2).find(">joints") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 2).find("complete") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 4).find("tip") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 4).find("complete") != std::string::npos);
     CHECK_TRUE(FindRow(tw, "2 driving (joints)") > 0);
 
     // The tip clicked, it drives the move.
-    CHECK_TRUE(Click(tw, r + 5, "tip"));
+    CHECK_TRUE(Click(tw, r + 4, "tip"));
     CHECK_TRUE(G()->MoveDriveSet(1) == 2 && G()->activeDriveSet == 1);
     r = FindRow(tw, " drive sets ");
-    CHECK_TRUE(RowText(tw, r + 5).find(">tip") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 4).find(">tip") != std::string::npos);
     CHECK_TRUE(FindRow(tw, "2 driving (tip)") > 0);
     // The free set isn't a link.
-    CHECK_FALSE(Click(tw, r + 2, "free"));
+    CHECK_FALSE(Click(tw, r + 1, "free"));
     CHECK_TRUE(G()->MoveDriveSet(1) == 2);
     // Nor is the one that drives it.
-    CHECK_FALSE(Click(tw, r + 5, "tip"));
+    CHECK_FALSE(Click(tw, r + 4, "tip"));
 
-    // Driven as none of them has it, it says so.
+    // Driven as none of them has it, it says so, on the same line.
+    int rows = tw->rows;
     SS.SetPoseState(arm.tipX, Constraint::POSE_FREE);
     SS.SetPoseState(arm.elbowAngle, Constraint::POSE_DRIVES);
     CHECK_TRUE(Solved() && G()->MoveDriveSet(1) == -1);
     tw->Show();
-    r = FindRow(tw, " drive sets ");
-    CHECK_TRUE(RowText(tw, r + 1).find("driven as none of the sets has it") != std::string::npos);
+    CHECK_TRUE(FindRow(tw, " drive sets ") == r);
+    CHECK_TRUE(RowText(tw, r).find("driven as none of the sets has it") != std::string::npos);
+    CHECK_TRUE(RowText(tw, r + 1).find("drives no move") != std::string::npos);
     CHECK_TRUE(FindRow(tw, "2 driving,") > 0);
+    CHECK_TRUE(tw->rows == rows);
 }
 
 // The group's freedoms, shaken one at a time: a line drawn by itself, held
