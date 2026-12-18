@@ -501,6 +501,46 @@ if(ENABLE_GUI)
                 "SHELL:-Xlinker /MANIFEST:NO")
         endif()
     endif()
+
+    # Hot reload: the whole app as a DLL, plus a small loader exe holding the resources
+    if(ENABLE_HOT_RELOAD)
+        add_library(solvespace-hot SHARED
+            ${solvespace_core_gl_SOURCES}
+            session.cpp
+            platform/entryhot.cpp
+            platform/guiwin.cpp
+            render/rendercairo.cpp)
+
+        target_link_libraries(solvespace-hot
+            PRIVATE
+            solvespace-core
+            ${OPENGL_LIBRARIES}
+            comctl32)
+
+        if(OPENGL STREQUAL 3)
+            target_sources(solvespace-hot PRIVATE
+                render/gl3shader.cpp
+                render/rendergl3.cpp)
+        else()
+            target_sources(solvespace-hot PRIVATE
+                render/rendergl1.cpp)
+        endif()
+
+        # Only what is marked dllexport is exported; no lib prefix, no import library.
+        set_target_properties(solvespace-hot PROPERTIES
+            PREFIX ""
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/platform/hotloader.cpp)
+            add_executable(solvespace-hotloader WIN32
+                platform/hotloader.cpp
+                $<TARGET_PROPERTY:resources,EXTRA_SOURCES>)
+
+            add_dependencies(solvespace-hotloader
+                resources
+                solvespace-hot)
+        endif()
+    endif()
 endif()
 
 if(ENABLE_CLI)

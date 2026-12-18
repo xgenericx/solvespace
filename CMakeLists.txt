@@ -79,6 +79,17 @@ set(ENABLE_LTO        OFF CACHE BOOL
 option(FORCE_VENDORED_Eigen3
     "Whether we should use our bundled Eigen even in the presence of a system copy"
     OFF)
+option(ENABLE_HOT_RELOAD
+    "Whether to build the dev-only hot reload loader and DLL (Windows, not Qt)"
+    OFF)
+
+if(ENABLE_HOT_RELOAD)
+    if(NOT WIN32 OR USE_QT_GUI)
+        message(FATAL_ERROR "ENABLE_HOT_RELOAD is only supported on Windows without Qt")
+    endif()
+    # OpenMP worker threads can't survive unloading the DLL.
+    set(ENABLE_OPENMP OFF)
+endif()
 
 set(OPENGL 3 CACHE STRING "OpenGL version to use (one of: 1 3)")
 

@@ -1065,6 +1065,10 @@ public:
     bool LoadAutosaveFor(const Platform::Path &filename);
     std::function<void(const Platform::Path &filename, bool is_saveAs, bool is_autosave)> OnSaveFinished;
     bool LoadFromFile(const Platform::Path &filename, bool canCancel = false);
+    // The whole session into a folder, and out of it into a fresh instance; for
+    // reloading the program in place. See session.cpp.
+    bool SaveSession(const Platform::Path &dir);
+    bool RestoreSession(const Platform::Path &dir);
     void UpgradeLegacyData();
     bool LoadEntitiesFromFile(const Platform::Path &filename, EntityList *le,
                               SMesh *m, SShell *sh, std::vector<Style> *styles = NULL);
