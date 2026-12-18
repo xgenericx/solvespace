@@ -208,7 +208,7 @@ TEST_CASE(a_link_hovered) {
     CHECK_TRUE(SS.GW.hover.constraint.v == 1);
     CHECK_TRUE(Has(answer, "\"tip\": null"));
     CHECK_TRUE(Has(SS.bridge.Answer("3 hover property nothing-like-this"), "there's no link"));
-    CHECK_TRUE(Has(SS.bridge.Answer("4 tips property"), "\"result\": []"));
+    CHECK_TRUE(Has(SS.bridge.Answer("4 tips property"), "how far the spinners step lengths"));
 }
 
 TEST_CASE(the_motion_scrubbed_and_its_tips) {

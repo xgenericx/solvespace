@@ -506,9 +506,15 @@ TEST_CASE(ids_of_any_link) {
     CHECK_EQ_STR(LinkId('l', 0x1f, &NotNamed), "link.l:1f");
 }
 
-// What a row of the Property Browser says when it's hovered over, said by no
-// screen yet: so put on the blank row that's last, as a screen would put it on
-// the row it's just printed.
+// What a row of the Property Browser says when it's hovered over: one put on
+// the blank row that's last, as a screen puts it on the row it's just printed.
+static bool HasTip(TextWindow *tw, const std::string &text) {
+    for(const TextWindow::Tip &tip : tw->tips) {
+        if(tip.text == text) return true;
+    }
+    return false;
+}
+
 static NullWindow *TipsOf(TextWindow *tw) {
     return static_cast<NullWindow *>(tw->window.get());
 }
@@ -519,6 +525,7 @@ TEST_CASE(a_browser_tip_is_read_by_tools_and_said_when_hovered) {
     Windows windows;
     TextWindow *tw = &SS.TW;
     tw->Show();
+    tw->tips.clear();
     CHECK_TRUE(Has(SS.bridge.Answer("1 tips property"), "\"result\": []"));
     int last = tw->rows - 1;
     tw->AddTip(4, 9, "the tip");
@@ -562,9 +569,9 @@ TEST_CASE(a_browser_tip_is_read_by_tools_and_said_when_hovered) {
     CHECK_EQ_STR(w->tooltip, "");
     w->editorShown = false;
     tw->MouseLeave();
-    // Shown again, the screen says none, so none are left.
+    // Shown again, only what the screen says is left.
     tw->Show();
-    CHECK_TRUE(tw->tips.empty());
+    CHECK_FALSE(HasTip(tw, "the tip"));
 }
 
 TEST_CASE(browser_tips_kept_with_the_rows_held_back) {
@@ -576,19 +583,20 @@ TEST_CASE(browser_tips_kept_with_the_rows_held_back) {
     CHECK_TRUE(CellOf(tw, &TextWindow::ScreenNudgeConstraint, '+', 1, &r, &c));
     double x = XOf(c), y = YOf(tw, r);
     tw->AddTip(0, TextGridWindow::MAX_COLS, "kept");
+    size_t n = tw->tips.size();
     tw->MouseEvent(false, false, x, y);
     // Another page, held back: the rows as they were, and the tip with them.
     tw->shown.screen = TextWindow::Screen::CONFIGURATION;
     SS.ScheduleShowTW();
     SS.Refresh();
     CHECK_TRUE(tw->user.heldBack);
-    CHECK_TRUE(tw->tips.size() == 1);
-    CHECK_TRUE(tw->tips[0].text == "kept" && tw->tips[0].row == tw->rows - 1);
+    CHECK_TRUE(tw->tips.size() == n);
+    CHECK_TRUE(tw->tips.back().text == "kept" && tw->tips.back().row == tw->rows - 1);
     // And replaced by the page's own, once it's shown.
     tw->MouseLeave();
     SS.Refresh();
     CHECK_FALSE(tw->user.heldBack);
-    CHECK_TRUE(tw->tips.empty());
+    CHECK_FALSE(HasTip(tw, "kept"));
     tw->shown.screen = TextWindow::Screen::LIST_OF_GROUPS;
     tw->Show();
 }
