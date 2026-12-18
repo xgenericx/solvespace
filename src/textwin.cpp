@@ -4,6 +4,7 @@
 // Copyright 2008-2013 Jonathan Westhues.
 //-----------------------------------------------------------------------------
 #include <new>
+#include <array>
 #include <cstdarg>
 #include "solvespace.h"
 #include "bridge.h"
@@ -102,7 +103,6 @@ public:
     }
 };
 
-#include <array>
 class TriStateButton : public Button {
 public:
     static const size_t tri = 3;
