@@ -240,11 +240,16 @@ bool SolveSpaceUI::SetObstacleGoal(hEntity he, double goal) {
 bool SolveSpaceUI::PushToGoals(hGroup hg, hEntity only) {
     auto &cl = clearances;
     cl.pushed.clear();
+    // What it did, or why not, said along the foot of the sketch.
+    auto told = [&](bool pushed) {
+        SetStatus("push", cl.pushed);
+        return pushed;
+    };
     Group *g = SK.group.FindByIdNoOops(hg);
     if(!g || hg != GW.activeGroup || !g->PosesMove() || g->PoseCount() < 2) {
         cl.pushed = "the poses are pushed in the active group, in pose mode, moving between "
                     "two poses or more, with none being edited";
-        return false;
+        return told(false);
     }
     std::vector<hEntity> shape = only.v ? ObstacleShapeOf(only) : std::vector<hEntity>();
     std::vector<hConstraint> focus;
@@ -262,7 +267,7 @@ bool SolveSpaceUI::PushToGoals(hGroup hg, hEntity only) {
     if(focus.empty()) {
         cl.pushed = only.v ? "it has no goal further than its clearance: give it one"
                            : "no obstacle has a goal further than its clearance: give them goals";
-        return false;
+        return told(false);
     }
     PoseReshape best, first;
     double bestPart = 0, lo = 0, hi = 1, part = 1;
@@ -294,7 +299,7 @@ bool SolveSpaceUI::PushToGoals(hGroup hg, hEntity only) {
     HideProgress();
     if(!started) {
         cl.pushed = "nothing at the poses is soft to push";
-        return false;
+        return told(false);
     }
     std::string blocked;
     if(bestPart < 1) {
@@ -303,7 +308,7 @@ bool SolveSpaceUI::PushToGoals(hGroup hg, hEntity only) {
     }
     if(!found) {
         cl.pushed = "the goals can't be reached, even part of the way: " + blocked;
-        return false;
+        return told(false);
     }
     std::string said = DescribePoseReshape(best);
     if(best.now != best.from) {
@@ -323,7 +328,7 @@ bool SolveSpaceUI::PushToGoals(hGroup hg, hEntity only) {
     GW.Invalidate();
     ScheduleShowTW();
     ScheduleShowMW();
-    return bestPart >= 1;
+    return told(bestPart >= 1);
 }
 
 } // namespace SolveSpace

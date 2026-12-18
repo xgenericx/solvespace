@@ -414,7 +414,9 @@ void SolveSpaceUI::PopOntoCurrentFrom(UndoStack *uk) {
     // What last stopped a push, or was pushed, of the sketch as it's no longer.
     SS.prodBlocked = {};
     SS.prodPushed.clear();
+    SS.SayProdResult();
     SS.clearances.pushed.clear();
+    SS.SetStatus("push", "");
     bool held = SS.poseWalk.hold, checksHeld = SS.driveSetChecks.hold;
     SS.poseWalk.hold = true;
     SS.driveSetChecks.hold = true;

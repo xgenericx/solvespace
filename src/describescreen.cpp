@@ -348,9 +348,8 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
                    least.c_str(), link, &MotionWindow::ScreenClearanceGo,
                    &MotionWindow::ScreenHoverClearanceBody, now.c_str());
         }
-        if(!SS.clearances.pushed.empty()) {
-            Printf(false, "   %Fm%s%E", SS.clearances.pushed.c_str());
-        }
+        // What a push to its goal did is said along the foot of the sketch,
+        // as PushToGoals() has it, not here, above the links below.
     }
     Printf(false, "   %Fgdragged, or its place or clearance typed, it pushes the active group's%E");
     Printf(false, "   %Fgposes, in pose mode, by their soft values%E");
@@ -1201,16 +1200,11 @@ void TextWindow::DescribeSelection() {
                           "their soft values,",
                    &ScreenOverlapReshapes, v, c->reshapesPoses ? CHECK_TRUE : CHECK_FALSE);
             Printf(false, "       %Fdto keep it all along the moves%E");
+            // What it last pushed, or what stopped it, is said along the
+            // foot of the sketch, as SayProdResult() has it.
             if(c->reshapesPoses) {
                 Printf(false, "       %Fl%Ll%D%f[push clear]%E %Fdthe poses, now%E",
                        v, &ScreenOverlapPushClear);
-                if(!SS.prodPushed.empty()) {
-                    Printf(false, "       %Fdlast pushed: %s%E", SS.prodPushed.c_str());
-                }
-                // And what stopped it last, if it was.
-                if(SS.prodBlocked.group == c->group && !SS.prodBlocked.said.empty()) {
-                    Printf(false, "       %Fxstopped:%E %s", SS.prodBlocked.said.c_str());
-                }
             }
         }
         // And whether it's shown and typed with its sign, as a position along
@@ -1400,7 +1394,11 @@ void TextWindow::DescribeSelection() {
             bool placed = at != tm.points.end() && i < tm.pointDims.size() &&
                           !tm.pointDims[i].empty();
             const Group::PointMotion *pm = active->PointMotionOf(pt->h);
-            if(pt->group == active->h && !placed) {
+            // Placed or not is known only once the moves are timed, so the
+            // line's there either way, greyed when it's placed.
+            if(pt->group == active->h && placed) {
+                Printf(true, "%Fg(its dimensions place it, as the motion window shows them)%E");
+            } else if(pt->group == active->h) {
                 Printf(true, "%Fl%D%f%Ll%s%E", pt->h.v, &TextWindow::ScreenFollowPoint,
                        (pm && pm->follow) ? "(stop following its motion)"
                                           : "(follow its motion, in the motion window)");
@@ -1409,19 +1407,25 @@ void TextWindow::DescribeSelection() {
         // And where it is, a point, a line, or both, copied to the poses
         // ticked, as the poses' page does it, which isn't shown while
         // anything's selected; the point, or the line's start, of what moves.
+        // Greyed, not gone, as S passes the poses.
         int from = active->PoseHere();
         bool others = false;
-        for(int i : active->TickedPoses()) {
+        std::vector<int> ticked = active->TickedPoses();
+        for(int i : ticked) {
             others = others || (from >= 0 && active->PoseRoot(i) != active->PoseRoot(from));
         }
-        if(others && gs.n > 0 && gs.n == gs.points + gs.lineSegments && gs.points <= 1 &&
-           gs.lineSegments <= 1 &&
+        if(!ticked.empty() && gs.n > 0 && gs.n == gs.points + gs.lineSegments &&
+           gs.points <= 1 && gs.lineSegments <= 1 &&
            SK.GetEntity((gs.points == 1) ? gs.point[0]
                                          : SK.GetEntity(gs.entity[0])->point[0])->group ==
                active->h) {
-            Printf(true, "%Fl%Lw%D%f(copy where it is at %s to the poses ticked)%E",
-                   active->h.v, &TextWindow::ScreenPoseCopyTicked,
-                   active->PoseTitle(from).c_str());
+            if(others) {
+                Printf(true, "%Fl%Lw%D%f(copy where it is at %s to the poses ticked)%E",
+                       active->h.v, &TextWindow::ScreenPoseCopyTicked,
+                       active->PoseTitle(from).c_str());
+            } else {
+                Printf(true, "%Fg(copy where it is to the poses ticked, at a pose not ticked)%E");
+            }
         }
     }
 

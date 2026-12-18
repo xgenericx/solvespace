@@ -692,19 +692,11 @@ void TextWindow::Show() {
     SS.GW.GroupSelection();
     auto const &gs = SS.GW.gs;
 
-    // Make sure these tests agree with test used to draw indicator line on
-    // main list of groups screen.
-    if(SS.GW.pending.description) {
-        // A pending operation (that must be completed with the mouse in
-        // the graphics window) will preempt our usual display.
-        HideEditControl();
-        ShowHeader(false);
-        Printf(false, "");
-        Printf(false, "%s", SS.GW.pending.description);
-        Printf(true, "%Fl%f%Ll(cancel operation)%E",
-            &TextWindow::ScreenUnselectAll);
-    } else if((gs.n > 0 || gs.constraints > 0) &&
-                                    shown.screen != Screen::PASTE_TRANSFORMED)
+    // What a pending operation wants next, to be done with the mouse in the
+    // graphics window, is said along its foot, and Esc cancels it; the page
+    // here stays as it was. Cleared at once with it, in ClearPending().
+    SS.SetStatus("tool", SS.GW.pending.description ? SS.GW.pending.description : "");
+    if((gs.n > 0 || gs.constraints > 0) && shown.screen != Screen::PASTE_TRANSFORMED)
     {
         // What's edited on the page for what's selected stays open, though
         // the page is shown again; but an alias, only while the constraint

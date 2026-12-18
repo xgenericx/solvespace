@@ -1058,6 +1058,7 @@ std::string SolveSpaceUI::DescribePoseReshape(const PoseReshape &pr) {
 bool SolveSpaceUI::PushProdsClear(hGroup hg, const std::vector<hConstraint> *focus) {
     prodBlocked = {};
     prodPushed.clear();
+    SayProdResult();
     PoseReshape pr;
     if(!StartPoseReshape(hg, &pr, focus)) return false;
     if(!StepPoseReshape(&pr)) {
@@ -1068,6 +1069,7 @@ bool SolveSpaceUI::PushProdsClear(hGroup hg, const std::vector<hConstraint> *foc
         UndoRemember();
         prodPushed = DescribePoseReshape(pr);
         ApplyPoseReshape(pr, /*teach=*/true);
+        SayProdResult();
     }
     return true;
 }
@@ -1136,6 +1138,7 @@ void SolveSpaceUI::StartProdDrag(const std::vector<hEntity> &dragged) {
     if(prods.empty()) return;
     prodBlocked = {};
     prodPushed.clear();
+    SayProdResult();
     if(!StartPoseReshape(g->h, &prodDrag.pr, &prods)) return;
     prodDrag.active = true;
     prodDrag.cleared = true;
@@ -1171,6 +1174,7 @@ void SolveSpaceUI::StepProdDrag() {
             for(const Param &p : SK.param) d.good.push_back(p.val);
             d.goodPr = d.pr;
             prodBlocked = {};
+            SayProdResult();
         }
     } else {
         ProdBlockedBy(trial);
@@ -1222,6 +1226,7 @@ void SolveSpaceUI::EndProdDrag() {
         prodPushed = DescribePoseReshape(pr);
         TeachFromStart(pr);
     }
+    SayProdResult();
     ScheduleShowTW();
 }
 
@@ -1235,6 +1240,7 @@ bool SolveSpaceUI::StartPinDrag(int pin) {
     if(g->PoseIndexOfId(g->posePins[pin].poseId) < 0) return false;
     prodBlocked = {};
     prodPushed.clear();
+    SayProdResult();
     std::vector<hConstraint> none;
     PoseReshape pr;
     if(!StartPoseReshape(g->h, &pr, &none)) return false;
@@ -1276,6 +1282,7 @@ void SolveSpaceUI::PinDragTo(Vector at) {
             d.held = at;
             d.good = d.pr;
             prodBlocked = {};
+            SayProdResult();
         }
     } else {
         ProdBlockedBy(trial);
@@ -1308,6 +1315,7 @@ void SolveSpaceUI::EndPinDrag() {
     d = {};
     if(pr.now != pr.from) prodPushed = DescribePoseReshape(pr);
     TeachFromStart(pr);
+    SayProdResult();
     ScheduleShowTW();
 }
 
@@ -1318,6 +1326,7 @@ void SolveSpaceUI::EndPinDrag() {
 void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
     prodBlocked = {};
     prodPushed.clear();
+    SayProdResult();
     Group *g = SK.group.FindByIdNoOops(pr.group);
     if(!g) return;
     prodBlocked.group = pr.group;
@@ -1384,6 +1393,17 @@ void SolveSpaceUI::ProdBlockedBy(const PoseReshape &pr) {
                          why.c_str());
     }
     prodBlocked.said = said.empty() ? std::string("what's soft can't keep it") : "held by " + said;
+    SayProdResult();
+}
+
+void SolveSpaceUI::SayProdResult() {
+    std::string said;
+    if(!prodBlocked.said.empty()) {
+        said = "push stopped: " + prodBlocked.said;
+    } else if(!prodPushed.empty()) {
+        said = "pushed: " + prodPushed;
+    }
+    SetStatus("prod", said);
 }
 
 } // namespace SolveSpace

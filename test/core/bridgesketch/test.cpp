@@ -360,7 +360,8 @@ TEST_CASE(a_dimension_stepped_as_clicked) {
     CHECK_TRUE(Ok(Click("step-dim-go:0")));
     CHECK_TRUE(Has(SS.bridge.Answer("5 settle"), "\"settled\": true"));
     CHECK_EQ_EPS(Apart(), 20);
-    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::LIST_OF_GROUPS);
+    // Left on its page, done, rather than taken home.
+    CHECK_TRUE(SS.TW.shown.screen == TextWindow::Screen::STEP_DIMENSION);
     std::string printed = Print();
 
     CHECK_LOAD("two_points.slvs");

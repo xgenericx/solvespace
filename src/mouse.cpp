@@ -586,6 +586,8 @@ void GraphicsWindow::ClearPending(bool scheduleShowTW) {
     // And the push brush, if it was pushing, gone, or left; and waiting to
     // push again.
     if(pushBrush.circle.v) EndBrushPush();
+    // What it said it wanted next gone with it; or the brush's, waiting again.
+    SS.SetStatus("tool", pending.description ? pending.description : "");
     if(scheduleShowTW) {
         SS.ScheduleShowTW();
     }
