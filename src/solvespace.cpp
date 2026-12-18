@@ -421,6 +421,8 @@ void SolveSpaceUI::Teardown() {
     GW.animateTimer       = NULL;
     TW.stepDim.timer      = NULL;
     TW.nudgeHeld.timer    = NULL;
+    TW.holdTimer          = NULL;
+    MW.holdTimer          = NULL;
 
     status.clear();
 
@@ -443,15 +445,19 @@ void SolveSpaceUI::Refresh() {
     // The motion window's tabs but its timing show what the property browser
     // does too, as the dimensions watched; its timing, with its plots, only
     // what's asked for it, as it takes longer.
+    // Either, while the user's at work in it, held back if it would move what
+    // the user's at; and asked for again, till it's shown.
     bool showMW = scheduledShowMW || (scheduledShowTW && MW.tab != MotionWindow::TAB_TIMING);
     if(scheduledShowTW) {
         scheduledShowTW = false;
-        TW.Show();
+        if(!TW.ShowUnlessHeld()) scheduledShowTW = true;
     }
     if(showMW) {
         scheduledShowMW = false;
-        MW.Show();
+        if(!MW.ShowUnlessHeld()) scheduledShowMW = true;
     }
+    TW.user.acted = false;
+    MW.user.acted = false;
 }
 
 // Refresh once events have been processed. Asked for again before then, it's

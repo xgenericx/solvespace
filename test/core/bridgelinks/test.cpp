@@ -175,6 +175,324 @@ TEST_CASE(every_link_function_named) {
     CHECK_TRUE(table.count("motion-change-obstacle-goal") == 1);
 }
 
+// The Property Browser shown again while the mouse is in it, or it's typed
+// in: the mouse moved, pressed and the wheel turned there as by the user, by
+// row and column.
+
+// Where a link is: the first cell of it.
+static bool CellOf(TextGridWindow *w, TextGridWindow::LinkFunction *f, int link,
+                   uint32_t data, int *r, int *c) {
+    for(*r = 0; *r < w->rows; (*r)++) {
+        for(*c = 0; *c < TextGridWindow::MAX_COLS; (*c)++) {
+            const auto &m = w->meta[*r][*c];
+            if(m.f == f && m.link == link && m.data == data) return true;
+        }
+    }
+    return false;
+}
+
+// The point in the window over a cell.
+static double XOf(int c) {
+    return TextGridWindow::LEFT_MARGIN + c * TextGridWindow::CHAR_WIDTH_ + 2;
+}
+static double YOf(TextGridWindow *w, int r) {
+    return (w->top[r] - w->scrollPos) * (TextGridWindow::LINE_HEIGHT / 2) + 10;
+}
+
+// What's at a point, as the mouse would find it.
+static TextGridWindow::CellLink LinkAtPoint(TextGridWindow *w, double x, double y) {
+    int r, c;
+    if(!w->RowColAt(x, y, &r, &c)) return {};
+    return w->LinkAt(r, c);
+}
+
+static bool Shows(TextGridWindow *w, const std::string &s) {
+    for(int r = 0; r < w->rows; r++) {
+        std::string row;
+        for(int c = 0; c < TextGridWindow::MAX_COLS; c++) {
+            uint32_t ch = w->text[r][c];
+            row += (ch < 128) ? (char)ch : '?';
+        }
+        if(row.find(s) != std::string::npos) return true;
+    }
+    return false;
+}
+
+static double ValueOf(uint32_t h) {
+    return SK.GetConstraint(hConstraint{ h })->valA;
+}
+
+// Two more dimensions, c:2 and c:3, of lines, listed after c:1.
+static void ThreeDimensions() {
+    bool immediately = SS.immediatelyEditDimension;
+    SS.immediatelyEditDimension = false;
+    for(const char *from : { "0 -10 0", "0 -30 0" }) {
+        std::string to = std::string("20 ") + (from[3] == '1' ? "-16 0" : "-36 0");
+        hRequest line = DrawLine(from, to.c_str());
+        SS.bridge.Answer(ssprintf("5 select e:%x", line.entity(0).v));
+        SS.bridge.Answer("6 command distance-diameter");
+        SS.bridge.Answer("7 clear-selection");
+    }
+    SS.immediatelyEditDimension = immediately;
+    SS.bridge.Answer("8 home");
+}
+
+// The first dimension deleted, as if not by the user in the browser, and
+// the browser shown again: those after it move up a row.
+static void Deleted(uint32_t h) {
+    SK.constraint.RemoveById(hConstraint{ h });
+    SS.MarkGroupDirty(SS.GW.activeGroup);
+    SS.GenerateAll();
+}
+static void FirstDeleted() {
+    Deleted(1);
+    SS.TW.Show();
+}
+
+TEST_CASE(the_wheel_steps_only_the_dimension_it_was_over) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    ThreeDimensions();
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenNudgeConstraint, '+', 2, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    double v2 = ValueOf(2), v3 = ValueOf(3);
+    CHECK_TRUE(tw->NudgeByWheel(x, y, 1, false));
+    CHECK_TRUE(ValueOf(2) > v2);
+    v2 = ValueOf(2);
+    // The rows moved up, the mouse still: c:3's spinner where c:2's was.
+    FirstDeleted();
+    TextGridWindow::CellLink under = LinkAtPoint(tw, x, y);
+    CHECK_TRUE(under.f == &TextWindow::ScreenNudgeConstraint && under.data == 3);
+    // Neither is stepped, till the mouse moves.
+    CHECK_TRUE(tw->NudgeByWheel(x, y, 1, false));
+    CHECK_EQ_EPS(ValueOf(2), v2);
+    CHECK_EQ_EPS(ValueOf(3), v3);
+    tw->MouseEvent(false, false, x, y);
+    CHECK_TRUE(tw->NudgeByWheel(x, y, 1, false));
+    CHECK_EQ_EPS(ValueOf(2), v2);
+    CHECK_TRUE(ValueOf(3) > v3);
+}
+
+TEST_CASE(a_spinner_held_stops_when_it_moves_from_under_the_mouse) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    ThreeDimensions();
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenNudgeConstraint, '+', 2, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    double v2 = ValueOf(2);
+    tw->MouseEvent(true, true, x, y);
+    CHECK_TRUE(ValueOf(2) > v2);
+    CHECK_TRUE(tw->nudgeHeld.down);
+    v2 = ValueOf(2);
+    tw->RepeatNudge();
+    CHECK_TRUE(ValueOf(2) > v2);
+    CHECK_TRUE(tw->nudgeHeld.down);
+    v2 = ValueOf(2);
+    double v3 = ValueOf(3);
+    FirstDeleted();
+    tw->RepeatNudge();
+    CHECK_FALSE(tw->nudgeHeld.down);
+    CHECK_EQ_EPS(ValueOf(2), v2);
+    CHECK_EQ_EPS(ValueOf(3), v3);
+    // A tool's click on a spinner steps it once, not held, as nothing lets go.
+    SS.bridge.Answer("1 click property id:nudge-constraint.+:3");
+    CHECK_FALSE(tw->nudgeHeld.down);
+}
+
+TEST_CASE(a_click_is_on_the_link_that_was_under_the_mouse) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    ThreeDimensions();
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenDeleteConstraint, 'l', 2, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    FirstDeleted();
+    TextGridWindow::CellLink under = LinkAtPoint(tw, x, y);
+    CHECK_TRUE(under.f == &TextWindow::ScreenDeleteConstraint && under.data == 3);
+    // Pressed without moving: c:3's del is under it now, but it's not what
+    // the user saw there, so nothing's deleted.
+    tw->MouseEvent(true, true, x, y);
+    CHECK_TRUE(SK.constraint.FindByIdNoOops(hConstraint{ 2 }) != NULL);
+    CHECK_TRUE(SK.constraint.FindByIdNoOops(hConstraint{ 3 }) != NULL);
+    // Pressed again, it's taken as aimed at what's there now.
+    tw->MouseEvent(true, true, x, y);
+    CHECK_TRUE(SK.constraint.FindByIdNoOops(hConstraint{ 2 }) != NULL);
+    CHECK_TRUE(SK.constraint.FindByIdNoOops(hConstraint{ 3 }) == NULL);
+}
+
+TEST_CASE(shown_again_held_back_while_the_mouse_is_in_it) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenNudgeConstraint, '+', 1, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    // Only the text changed: shown, the mouse in it or not.
+    Group *g = SK.GetGroup(SS.GW.activeGroup);
+    std::string name = g->name;
+    g->name = "sketch-in-plank";
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_TRUE(Shows(tw, "g002-sketch-in-plank"));
+    CHECK_FALSE(tw->user.heldBack);
+    // Another page, as a solve failing goes to: held back.
+    tw->shown.screen = TextWindow::Screen::CONFIGURATION;
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_FALSE(Shows(tw, "chord tolerance"));
+    CHECK_TRUE(tw->user.heldBack);
+    CHECK_TRUE(SS.scheduledShowTW);
+    CHECK_TRUE(LinkAtPoint(tw, x, y).f == &TextWindow::ScreenNudgeConstraint);
+    // And shown, once the mouse leaves.
+    tw->MouseLeave();
+    SS.Refresh();
+    CHECK_TRUE(Shows(tw, "chord tolerance"));
+    CHECK_FALSE(tw->user.heldBack);
+    CHECK_FALSE(SS.scheduledShowTW);
+    // Or the mouse still in it, once it's been still a while.
+    tw->MouseEvent(false, false, x, y);
+    tw->shown.screen = TextWindow::Screen::LIST_OF_GROUPS;
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_TRUE(tw->user.heldBack);
+    CHECK_TRUE(Shows(tw, "chord tolerance"));
+    tw->user.at -= TextGridWindow::HOLD_MS;
+    SS.Refresh();
+    CHECK_FALSE(Shows(tw, "chord tolerance"));
+    CHECK_FALSE(tw->user.heldBack);
+    // What the user does there is shown at once: a key pressed, as here.
+    tw->MouseEvent(false, false, x, y);
+    tw->shown.screen = TextWindow::Screen::CONFIGURATION;
+    SS.ScheduleShowTW();
+    tw->UserActed();
+    SS.Refresh();
+    CHECK_TRUE(Shows(tw, "chord tolerance"));
+    CHECK_FALSE(tw->user.heldBack);
+    // And a tool's request is answered with what's up to date.
+    tw->MouseEvent(false, false, x, y);
+    tw->shown.screen = TextWindow::Screen::LIST_OF_GROUPS;
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_TRUE(tw->user.heldBack);
+    CHECK_FALSE(Has(SS.bridge.Answer("1 textwindow"), "chord tolerance"));
+    CHECK_FALSE(tw->user.heldBack);
+    tw->MouseLeave();
+    g->name = name;
+}
+
+TEST_CASE(a_click_with_a_redraw_held_back_shows_it_first) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    ThreeDimensions();
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenDeleteConstraint, 'l', 2, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    // Deleted, and the rows to move up held back.
+    Deleted(1);
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_TRUE(tw->user.heldBack);
+    CHECK_TRUE(LinkAtPoint(tw, x, y).data == 2);
+    // The click shows them, and then isn't on c:3's del, which is there now.
+    tw->MouseEvent(true, true, x, y);
+    CHECK_FALSE(tw->user.heldBack);
+    CHECK_TRUE(LinkAtPoint(tw, x, y).data == 3);
+    CHECK_TRUE(SK.constraint.FindByIdNoOops(hConstraint{ 2 }) != NULL);
+    CHECK_TRUE(SK.constraint.FindByIdNoOops(hConstraint{ 3 }) != NULL);
+    tw->MouseLeave();
+}
+
+TEST_CASE(the_edit_box_kept_with_its_row) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    ThreeDimensions();
+    TextWindow *tw = &SS.TW;
+    int r, c;
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenEditConstraintValue, 'l', 2, &r, &c));
+    double x = XOf(c), y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    tw->MouseEvent(true, true, x, y);
+    CHECK_TRUE(tw->editControl.shown);
+    CHECK_TRUE(tw->edit.meaning == TextWindow::Edit::CONSTRAINT_VALUE);
+    CHECK_TRUE(tw->editControl.halfRow == tw->top[r]);
+    // The mouse gone, to type; and then the rows above it moved up: still on
+    // c:2's row.
+    tw->MouseLeave();
+    FirstDeleted();
+    CHECK_TRUE(tw->editControl.shown);
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenEditConstraintValue, 'l', 2, &r, &c));
+    CHECK_TRUE(tw->editControl.halfRow == tw->top[r]);
+    CHECK_TRUE(Has(SS.bridge.Answer("1 textwindow"),
+                   ssprintf("\"edit\": {\"row\": %d,", tw->top[r] / 2)));
+    // Shown again, not by the user, while it's typed in: held back, if that
+    // would move it, till it's closed.
+    tw->shown.screen = TextWindow::Screen::CONFIGURATION;
+    SS.ScheduleShowTW();
+    SS.Refresh();
+    CHECK_TRUE(tw->user.heldBack);
+    CHECK_TRUE(tw->editControl.shown);
+    tw->HideEditControl();
+    SS.Refresh();
+    CHECK_FALSE(tw->user.heldBack);
+    // Opened again, its row gone: closed, as by Esc.
+    tw->shown.screen = TextWindow::Screen::LIST_OF_GROUPS;
+    tw->Show();
+    CHECK_TRUE(CellOf(tw, &TextWindow::ScreenEditConstraintValue, 'l', 2, &r, &c));
+    x = XOf(c);
+    y = YOf(tw, r);
+    tw->MouseEvent(false, false, x, y);
+    tw->MouseEvent(true, true, x, y);
+    CHECK_TRUE(tw->editControl.shown);
+    tw->MouseLeave();
+    Deleted(2);
+    tw->Show();
+    CHECK_FALSE(tw->editControl.shown);
+}
+
+TEST_CASE(the_motion_window_held_back_too) {
+    CHECK_LOAD("two_points.slvs");
+    InEnglish();
+    Windows windows;
+    MotionWindow *mw = &SS.MW;
+    mw->window = std::make_shared<NullWindow>();
+    mw->Show();
+    int r, c;
+    CHECK_TRUE(CellOf(mw, &MotionWindow::ScreenTab, 't', 1, &r, &c));
+    double x = XOf(c), y = YOf(mw, r);
+    mw->MouseEvent(false, false, x, y);
+    uint64_t layout = mw->LayoutPrint();
+    mw->tab = MotionWindow::TAB_CHECKS;
+    SS.ScheduleShowMW();
+    SS.Refresh();
+    bool changed = (mw->tab != MotionWindow::TAB_TIMING);
+    CHECK_TRUE(changed);
+    CHECK_TRUE(mw->user.heldBack);
+    CHECK_TRUE(mw->LayoutPrint() == layout);
+    mw->MouseLeave();
+    SS.Refresh();
+    CHECK_FALSE(mw->user.heldBack);
+    CHECK_FALSE(mw->LayoutPrint() == layout);
+    mw->tab = MotionWindow::TAB_TIMING;
+    mw->window = nullptr;
+}
+
 static void NotNamed(int link, uint32_t v) {}
 
 TEST_CASE(ids_of_any_link) {

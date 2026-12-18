@@ -324,7 +324,7 @@ public:
     uint32_t text[MAX_ROWS][MAX_COLS];
     typedef void LinkFunction(int link, uint32_t v);
     enum { NOT_A_LINK = 0 };
-    struct {
+    struct Cell {
         char            fg;
         char            bg;
         RgbaColor       bgRgb;
@@ -334,6 +334,55 @@ public:
         LinkFunction   *h;
     }       meta[MAX_ROWS][MAX_COLS];
     int hoveredRow, hoveredCol;
+
+    // A link, as it's told from any other, wherever it's shown; or none.
+    struct CellLink {
+        int             link;
+        uint32_t        data;
+        LinkFunction   *f;
+    };
+    CellLink LinkAt(int r, int c) const;
+    static bool SameLink(const CellLink &a, const CellLink &b);
+
+    // The user at work in the window: the mouse in it, where, and when it last
+    // did anything there; the link under it then, and whether the window's
+    // been shown again since; whether a link the user clicked is being done,
+    // and an edit box it opened; and whether the user's just done something,
+    // whose showing isn't held. What's shown again meanwhile, if it would move
+    // or change the links, is held back, till the user's done; and how.
+    enum { HOLD_MS = 2000, HOLD_CHECK_MS = 500, HOLD_RETRY_MS = 100 };
+    struct {
+        bool        inside;
+        double      x, y;
+        int64_t     at, triedAt;
+        CellLink    hovered;
+        bool        shownSince;
+        bool        inEvent;
+        bool        editing;
+        bool        acted;
+        bool        trying;
+        bool        heldBack;
+    } user = {};
+    Platform::TimerRef holdTimer;
+    struct HeldRows {
+        int                     rows, scrollPos, hoveredRow, hoveredCol, halfRow;
+        bool                    shownSince;
+        std::vector<int>        top;
+        std::vector<uint32_t>   text;
+        std::vector<Cell>       meta;
+    };
+    void UserAt(double x, double y);
+    void UserHovered(int r, int c);
+    bool ClickMeant(int r, int c);
+    void UserLeft();
+    void UserActed();
+    bool HoldsRedraw();
+    uint64_t LayoutPrint() const;
+    void SaveRows(HeldRows *held) const;
+    void RestoreRows(const HeldRows &held);
+    bool TryHeld();
+    void HoldBack();
+    void FindHovered();
 
     int top[MAX_ROWS]; // in half-line units, or -1 for unused
     int rows;
@@ -378,10 +427,23 @@ public:
             bool      picker1dActive;
             bool      picker2dActive;
         }       colorPicker;
+
+        // The link it was opened from, which it's kept with: the half-row of
+        // that link's row, and how far below that it is; whether it's yet to
+        // be shown again since, and whether, being shown again, it's gone.
+        struct {
+            bool        set;
+            bool        fresh;
+            bool        lost;
+            CellLink    link;
+            int         top, below;
+        }       anchor;
     } editControl;
 
     void HideEditControl();
     void ShowEditControl(int col, const std::string &str, int halfRow = -1);
+    void KeepEditWithRow();
+    void PlaceEditor();
 };
 
 class TextWindow : public TextGridWindow {
@@ -417,7 +479,7 @@ public:
     bool HoveredSpinner(hConstraint *hc, int *link);
     void HoldNudge(hConstraint hc, int link);
     void RepeatNudge();
-    bool NudgeByWheel(double delta, bool fine);
+    bool NudgeByWheel(double x, double y, double delta, bool fine);
 
     Vector HsvToRgb(Vector hsv);
     Vector RgbToHsv(Vector rgb);
@@ -430,6 +492,8 @@ public:
     void Init();
 
     void Show();
+    // Shown again, as asked for, unless that's held back; whether it was.
+    bool ShowUnlessHeld();
 
     // State for the screen that we are showing in the text window.
     enum class Screen : uint32_t {
@@ -825,6 +889,8 @@ class MotionWindow : public TextGridWindow {
 public:
     void Init();
     void Show();
+    // Shown again, as asked for, unless that's held back; whether it was.
+    bool ShowUnlessHeld();
     void ShowMotion();
     void Paint();
     void MouseEvent(bool isClick, bool leftDown, double x, double y);
