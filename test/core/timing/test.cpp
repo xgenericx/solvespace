@@ -178,6 +178,63 @@ TEST_CASE(solve_long_chain) {
     }
 }
 
+// The page that a selection has, rebuilt as it is each time the sketch changes
+// while it's selected: of one line in a long chain with hundreds of
+// constraints on it, and of the links of a short stretch of it selected, for
+// whose shape's freedoms are found too.
+TEST_CASE(selection_page) {
+    CHECK_LOAD("../../analysis/dxf_import/workplane.slvs");
+    StubUndoMenus();
+    SK.request.RemoveById(hRequest{ 4 });
+    SK.request.RemoveById(hRequest{ 5 });
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    const int LINKS = 100;
+    Vector at = Vector::From(0, 0, 0);
+    double heading = 0;
+    hEntity last = {}, base = {};
+    std::vector<hRequest> links;
+    for(int i = 0; i < LINKS; i++) {
+        heading += ((i % 3) - 1) * 0.3 + 0.05;
+        Vector next = at.Plus(Vector::From(cos(heading), sin(heading), 0).ScaledBy(5 + i % 4));
+        hRequest hr = AddLine(at, next);
+        links.push_back(hr);
+        if(last.v) Constraint::ConstrainCoincident(last, hr.entity(1));
+        if(!base.v) base = hr.entity(1);
+        last = hr.entity(2);
+        at = next;
+    }
+    SS.GenerateAll(SolveSpaceUI::Generate::ALL);
+    CHECK_TRUE(SS.DimensionAsChain(base));
+    SS.TW.canvas = std::make_shared<CairoPixmapRenderer>();
+    int n = Repeats(5);
+    for(int shape : { 1, 10, 40, 98 }) {
+        SS.GW.ClearSelection();
+        std::vector<hEntity> chosen;
+        for(int i = 0; i < shape; i++) {
+            hEntity he = links[1 + i].entity(0);
+            SS.GW.MakeSelected(he);
+            chosen.push_back(he);
+        }
+        auto t = std::chrono::steady_clock::now();
+        for(int k = 0; k < n; k++) SS.TW.Show();
+        double show = MsSince(t) / n;
+        t = std::chrono::steady_clock::now();
+        int freedoms = 0;
+        for(int k = 0; k < n; k++) {
+            std::vector<hEntity> es = chosen;
+            freedoms = SS.ShapeFreedoms(es);
+        }
+        double shapeMs = MsSince(t) / n;
+        if(Timing()) {
+            fprintf(stderr, "selection_page: %d lines selected of %d, %zu constraints: page "
+                    "%.3f ms, of which its shape's freedoms (%d) %.3f ms\n", shape, LINKS,
+                    (size_t)SK.constraint.n, show, freedoms, shapeMs);
+        }
+    }
+    SS.GW.ClearSelection();
+    SS.TW.canvas = nullptr;
+}
+
 // A solid of many faces, and after it a sketch with a line in it, as drawn on
 // the solid; regenerated as a drag in the sketch does, from the sketch on.
 TEST_CASE(sketch_after_solid) {

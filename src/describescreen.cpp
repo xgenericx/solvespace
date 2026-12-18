@@ -83,6 +83,12 @@ void TextWindow::ScreenConstraintToggleReference(int link, uint32_t v) {
     Act::SetReference(hc, !c->reference);
 }
 
+// Where the goal starts on an obstacle's line, after its clearance and the
+// link to change that: for its tip, and for where it's edited.
+static int ObstacleGoalCol(const std::string &clearance) {
+    return 3 + 10 + (int)clearance.size() + 1 + 8 + 3;
+}
+
 // Watched through the moves, or not; which walks them again, to measure it.
 bool Act::SetWatched(hConstraint hc, bool on) {
     Constraint *c = SK.constraint.FindByIdNoOops(hc);
@@ -284,7 +290,7 @@ void TextWindow::ShowObstacleInfo(hEntity of) {
     Printf(false, "   %Ftclearance%E %s %Fl%Ll%D%f[change]%E   %Ftgoal%E %s %Fl%Ll%D%f[change]%E",
            clearance.c_str(),
            he.v, &ScreenChangeObstacleClearance, goal.c_str(), he.v, &ScreenChangeObstacleGoal);
-    int goalCol = 3 + 10 + (int)clearance.size() + 1 + 8 + 3;
+    int goalCol = ObstacleGoalCol(clearance);
     AddTip(3, goalCol - 3, "the least gap kept; dragged, or its place or clearance typed, it "
                            "pushes the active group's poses, in pose mode, by their soft values");
     AddTip(goalCol, MAX_COLS, "the gap that push to its goal takes the poses to, past its "
@@ -386,8 +392,8 @@ void TextWindow::ScreenChangeObstacleGoal(int link, uint32_t v) {
     if(!r || !r->obstacle) return;
     SS.TW.edit.meaning = Edit::OBSTACLE_GOAL;
     SS.TW.edit.request = r->h;
-    // After the clearance and its link, as the line has them.
-    int col = 3 + 10 + (int)SS.MmToString(r->obstacleClearance, true).size() + 1 + 8 + 3 + 5;
+    // After "goal ", as the line has it.
+    int col = ObstacleGoalCol(SS.MmToString(r->obstacleClearance, true)) + 5;
     SS.TW.ShowEditControl(col, (r->obstacleGoal > 0) ? SS.MmToString(r->obstacleGoal, true)
                                                     : std::string("none"));
 }

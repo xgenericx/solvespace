@@ -400,6 +400,14 @@ static void MessageBox(const char *fmt, va_list va, bool error,
         if(dragging || !SS.autosaveSaid.insert(fmt).second) return;
     }
 
+    // Of a dimension's value dragged, what refuses a value is said along the
+    // foot of the window, not in a box over the drag at every step.
+    if(error && SS.GW.pending.operation == GraphicsWindow::Pending::DRAGGING_DIM_VALUE &&
+       !SS.bridge.Answering()) {
+        SS.SetStatus("dim", text);
+        return;
+    }
+
     // Asked for by a tool, through the bridge: answered with it, instead.
     // By what it says before what's put into it, in English, as its code; or,
     // if that's nothing, as for "%s", by what it says.

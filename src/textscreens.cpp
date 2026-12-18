@@ -143,9 +143,14 @@ void TextWindow::ScreenActivateGroup(int link, uint32_t v) {
 // what's selected, and the page shown, as they were, since that may be where
 // a value's being typed or stepped. That it failed is said along the foot of
 // the sketch, and by its dimensions' step row, which links to the page of
-// what failed, as ERR in the list of groups does.
+// what failed, as ERR in the list of groups does. Except a dimension's value
+// dragged, which puts it back to where it last solved, and goes on.
 void TextWindow::ReportHowGroupSolved(hGroup hg) {
-    if(SS.GW.pending.operation != GraphicsWindow::Pending::NONE) SS.GW.ClearPending();
+    auto op = SS.GW.pending.operation;
+    if(op != GraphicsWindow::Pending::NONE &&
+       op != GraphicsWindow::Pending::DRAGGING_DIM_VALUE) {
+        SS.GW.ClearPending();
+    }
     SS.ScheduleShowTW();
 }
 void TextWindow::ScreenHowGroupSolved(int link, uint32_t v) {
