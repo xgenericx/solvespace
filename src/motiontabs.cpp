@@ -82,30 +82,21 @@ void MotionWindow::ShowTabs(Group *g) {
            &ScreenTab, TabName(TAB_OUTPUT),
            bg(TAB_UNCERTAINTY), color(TAB_UNCERTAINTY), link(TAB_UNCERTAINTY),
            (uint32_t)TAB_UNCERTAINTY, &ScreenTab, TabName(TAB_UNCERTAINTY), &ScreenGuide);
-    AddTip(0, MAX_COLS, "timing: each move's time and shape, and plots;  design: the design "
-                        "variables, and sweeping them;  checks: watched dimensions, near "
-                        "singular, clearance;  output: exports, and the paths as splines;  "
-                        "uncertainty: what the dimensions' ± make of the points and bodies "
-                        "tracked, and of what's measured");
+    AddTip(0, MAX_COLS, "timing: moves and plots;  design: design variables, and sweeping "
+                        "them;  checks: watched, near singular, clearance;  output: exports, "
+                        "paths as splines;  uncertainty: what the dimensions' ± make of the "
+                        "points, bodies and measurements");
 }
 
 // Before the group has two poses or more, in pose mode, there are no moves to
 // show; but how to make them.
 bool MotionWindow::ShowHowToBegin(Group *g) {
     if(g && g->PoseCount() >= 2 && g->PoseModeActive()) return false;
-    Printf(true, "   to begin, in the group of the mechanism:");
-    Printf(false, "   1. set its dimensions for the first pose, and teach it: "
-                  "%FlMotion > Teach New Pose%E");
-    Printf(false, "   2. set them for the next pose, and teach that; and so on, for two "
-                  "or more");
-    Printf(false, "   3. turn on pose mode: %FlMotion > Toggle Pose Mode%E");
-    Printf(false, "   4. select a point, and preview its path: "
-                  "%FlMotion > Preview Pose Paths%E");
-    if(g && g->PoseCount() >= 2 && !g->poseMode) {
-        Printf(true, "   %Fg(this group has %d poses: turn on pose mode)%E", g->PoseCount());
-    } else if(g) {
-        Printf(true, "   %Fg(this group has %d pose%s so far)%E", g->PoseCount(),
-               g->PoseCount() == 1 ? "" : "s");
+    Printf(true, "   needs two poses or more, in pose mode:  %FlMotion > Teach New Pose%E   "
+                 "%FlMotion > Toggle Pose Mode%E");
+    if(g) {
+        Printf(false, "   %Fg%d pose%s%s%E", g->PoseCount(), g->PoseCount() == 1 ? "" : "s",
+               g->poseMode ? "" : ", pose mode off");
     }
     return true;
 }
@@ -137,8 +128,7 @@ void MotionWindow::ScreenGuide(int link, uint32_t v) {
 void MotionWindow::ShowOverlays() {
     if(SS.GW.overlays.empty()) return;
     Printf(true, "%Ft drawn over the sketch%E");
-    AddTip(0, MAX_COLS, "what the tools have drawn over the sketch: click the box to hide or "
-                        "show it; it isn't saved");
+    AddTip(0, MAX_COLS, "click the box to hide or show it; not saved");
     for(size_t i = 0; i < SS.GW.overlays.size(); i++) {
         const GraphicsWindow::Overlay &o = SS.GW.overlays[i];
         Printf(false, "%Bp   %Fl%Ll%D%f%s%E %s   %Fl%Ll%D%f[remove]%E",
@@ -189,19 +179,14 @@ bool Act::RemoveOverlay(const std::string &name) {
 // the range it's varied over; and sweeping one of them.
 void MotionWindow::ShowDesign(hGroup hg) {
     Printf(true, "%Ft design variables%E   %Fl%Ll%f[mark selected]%E", &ScreenMarkSelected);
-    AddTip(0, MAX_COLS, "the dimensions of the mechanism, as its links' lengths, that the "
-                        "tools may vary: select them, then mark them; each is the same at "
-                        "every pose");
+    AddTip(0, MAX_COLS, "dimensions the tools may vary, the links' lengths: select, then mark; "
+                        "the same at every pose; a marked one can be swept");
     std::vector<hConstraint> vars;
     for(const Constraint &c : SK.constraint) {
         if(c.group == hg && c.designVar && c.CanBeDesignVariable()) vars.push_back(c.h);
     }
     if(vars.empty()) {
-        Printf(false, "   %Fg(none: select the dimensions of the mechanism, as its links' "
-                      "lengths, to vary)%E");
-        // And the sweep, once there is one.
-        Printf(true, "%Ft sweep%E  %Fg(mark a design variable above, to try it at several "
-                     "values and see the paths each makes)%E");
+        Printf(false, "   %Fg(none)%E");
         return;
     }
     std::string header = "   " + PadToColumns("dimension", NAME_COLS) +
@@ -221,8 +206,8 @@ void MotionWindow::ShowDesign(hGroup hg) {
                value.c_str(), c->h.v, &ScreenChangeDesignValue,
                Pad(value + " [change]", VALUE_COLS + 9).c_str(), range.c_str(),
                c->h.v, &ScreenUnmark);
-        AddTip(0, MAX_COLS, "change: its value everywhere, at every pose too;  the range is "
-                            "its limits, or a fifth either way, set on its page");
+        AddTip(0, MAX_COLS, "change: its value, at every pose;  range: its limits, else a "
+                            "fifth either way");
     }
 
     // The sweep, of the one chosen, or the first.
@@ -247,22 +232,19 @@ void MotionWindow::ShowDesign(hGroup hg) {
            &ScreenSweepTo, to.c_str(), &ScreenSweepCount, sw.count,
            &ScreenSweepRun, sw.running ? "stop" : "run",
            anyRuns ? &ScreenSweepClear : NULL, anyRuns ? "[clear]" : "");
-    AddTip(0, MAX_COLS, "the moves walked again with the design variable at each of so many "
-                        "values, from one to the other: other picks which; click a value to "
-                        "type it");
+    AddTip(0, MAX_COLS, "walks the moves with the variable at each of the values; other picks "
+                        "which; click a value to type it");
     Group *g = SK.GetGroup(hg);
     if(g->MotionSetCount() > 1) {
-        Printf(false, "   %Fl%Ll%f%s%E in every motion set  %Fg(a value works only if every "
-                      "set's moves do; the time is of them all)%E",
+        Printf(false, "   %Fl%Ll%f%s%E in every motion set",
                &ScreenSweepEverySet, sw.everySet ? CHECK_TRUE : CHECK_FALSE);
+        AddTip(0, MAX_COLS, "a value works only if every set's moves do; the time is of them "
+                            "all");
     }
-    if(points.empty()) {
-        Printf(false, "   %Fg(preview the paths of some points, to see how each value "
-                      "would move them)%E");
-    } else {
-        Printf(false, "   %Fg(the paths of %d point%s, drawn over the sketch, from blue to "
-                      "red)%E", (int)points.size(), points.size() == 1 ? "" : "s");
-    }
+    Printf(false, "   %Fg%d point%s followed%E", (int)points.size(),
+           points.size() == 1 ? "" : "s");
+    AddTip(0, MAX_COLS, "their paths are drawn over the sketch, from blue to red; preview the "
+                        "paths of points to see how each value moves them");
     bool ofThis = (sw.group == hg);
     for(size_t i = 0; ofThis && i < sw.runs.size(); i++) {
         const SolveSpaceUI::DesignSweepRun &run = sw.runs[i];
@@ -276,8 +258,7 @@ void MotionWindow::ShowDesign(hGroup hg) {
                (how == "solved") ? (int)'s' : (int)'x', how.c_str(),
                Pad(how, VALUE_COLS).c_str(), time.c_str(), Pad(time, 10).c_str(),
                (uint32_t)i, &ScreenSweepApply);
-        AddTip(0, MAX_COLS, "how the moves went at this value, and how long they'd take in "
-                            "all; apply gives the design variable this value");
+        AddTip(0, MAX_COLS, "apply gives the design variable this value");
     }
     // The rows of the runs still to come kept, blank, so that what's below
     // them stays put as they're walked; how far it's got is in the status.
@@ -435,9 +416,8 @@ void MotionWindow::ShowWatched(hGroup hg) {
     Printf(true, "%Ft watched%E   %Fl%Ll%f[watch selected]%E   "
                  "%Fl%Ll%f[measure clearance between the two selected]%E",
            &ScreenWatchSelected, &ScreenClearanceSelected);
-    AddTip(0, MAX_COLS, "dimensions measured at every step of the moves, and plotted on the "
-                        "timing tab: select dimensions to watch them, or two things to measure "
-                        "the clearance between them");
+    AddTip(0, MAX_COLS, "measured at every step, and plotted on the timing tab; select "
+                        "dimensions to watch, or two things to measure the clearance between");
     const auto &tm = SS.poseTiming;
     bool timed = (tm.group == hg && tm.steps > 0);
     int shown = 0;
@@ -445,8 +425,7 @@ void MotionWindow::ShowWatched(hGroup hg) {
         if(c.group == hg && c.watched && c.CanBeWatched()) shown++;
     }
     if(shown == 0) {
-        Printf(false, "   %Fg(none: select dimensions and watch them, or measure the "
-                      "clearance between two things)%E");
+        Printf(false, "   %Fg(none)%E");
         return;
     }
     std::string header = "   " + PadToColumns("dimension", NAME_COLS) +
@@ -489,8 +468,8 @@ void MotionWindow::ShowWatched(hGroup hg) {
                Pad(least.empty() ? "-" : least, VALUE_COLS + 10).c_str(),
                pastHi ? (int)'x' : (int)'s', most.empty() ? "-" : most.c_str(),
                c.h.v, &ScreenUnwatch);
-        AddTip(0, MAX_COLS, "what it is where S is now, and the least and most it is through "
-                            "all of the moves, and when; red past its limits, set on its page");
+        AddTip(0, MAX_COLS, "now: at S; least and most: through the moves, and when; red past "
+                            "its limits");
         shown++;
     }
 }
@@ -577,8 +556,7 @@ void MotionWindow::ShowNearSingular(hGroup hg) {
     Printf(true, "%Ft near singular%E below %Fl%Ll%f%s%E of usual",
            &ScreenChangeSingularBelow, walk.singularBelow > 0 ? below.c_str() : "never");
     AddTip(0, MAX_COLS, "how near each move comes to a singular position, as an arm reaching "
-                        "out straight, against how it usually is; the paths are orange there; "
-                        "click to change how near counts, or never");
+                        "out straight; paths are orange there; click to change, or never");
     int n = g->PoseCount();
     // The moves are listed, with nothing found for them, as walked or not, so
     // that the rows below stay put.
@@ -645,12 +623,11 @@ void MotionWindow::ShowClearances(hGroup hg) {
     Printf(true, "%Ft obstacles%E   %Fl%Ll%D%f[push to goals]%E   %Fl%Ll%f%s%E gaps in the sketch",
            0, &ScreenPushToGoals, &ScreenClearanceShown,
            cl.shown ? CHECK_TRUE : CHECK_FALSE);
-    AddTip(0, MAX_COLS, "how near everything that moves comes to each obstacle, nearest first; "
-                        "push to goals changes the poses' soft values, the least, so that each "
-                        "obstacle with a goal is kept that clear all along the moves");
+    AddTip(0, MAX_COLS, "nearest first; obstacles are lines or curves, selected then Motion > "
+                        "Toggle Obstacle; push to goals changes the poses' soft values so each "
+                        "obstacle with a goal is kept that clear");
     if(all.empty()) {
-        Printf(false, "   %Fg(none: select lines or curves round the mechanism, then "
-                      "Motion > Toggle Obstacle)%E");
+        Printf(false, "   %Fg(none)%E");
         return;
     }
     std::string header = "     " + PadToColumns("obstacle", 30) + PadToColumns("least", 16) +
@@ -708,9 +685,8 @@ void MotionWindow::ShowClearances(hGroup hg) {
                Pad(clearance, 12).c_str(),
                oc.obstacle.v, &ScreenChangeObstacleGoal, goal.c_str(),
                oc.obstacle.v, &ScreenPushToGoals);
-        AddTip(0, MAX_COLS, "hover to see it, click its name to select it; least is how near "
-                            "anything that moves comes in the moves, click when to go there; "
-                            "+ lists each body; click the clearance or goal to change it");
+        AddTip(0, MAX_COLS, "click its name to select it; click when to go there; + lists each "
+                            "body; click the clearance or goal to change it");
         if(!open) continue;
         for(size_t j = 0; j < oc.bodies.size(); j++) {
             const SolveSpaceUI::BodyClearance &b = oc.bodies[j];
@@ -915,11 +891,9 @@ static std::vector<hGroup> OtherSweepGroups(hGroup hg) {
 void MotionWindow::ShowSweepGap(hGroup hg) {
     auto &gap = SS.sweepGap;
     std::vector<hGroup> others = OtherSweepGroups(hg);
-    Printf(true, "%Ft clearance between sweeps%E  %Fg(the space this group's moves sweep "
-                 "through, against another group's)%E");
-    AddTip(0, MAX_COLS, "the least gap between everywhere this group's lines and curves go "
-                        "in its moves and everywhere another group's do, whenever each is "
-                        "there");
+    Printf(true, "%Ft clearance between sweeps%E");
+    AddTip(0, MAX_COLS, "the least gap between where this group's lines and curves go in its "
+                        "moves and where another group's do");
     if(others.empty()) {
         Printf(false, "   %Fg(no other group has lines or curves)%E");
         return;
@@ -933,21 +907,21 @@ void MotionWindow::ShowSweepGap(hGroup hg) {
            name.c_str(), &ScreenSweepGapOther, &ScreenSweepGapFind,
            shown ? &ScreenSweepGapClear : NULL, shown ? "[clear]" : "",
            &ScreenSweepGapMouse, gap.underMouse ? CHECK_TRUE : CHECK_FALSE);
-    AddTip(0, MAX_COLS, "other picks the group; find walks both and finds the least gap; with "
-                        "the gap under the mouse, hovering between the two sweeps shows the "
-                        "shortest line from one to the other through the mouse");
+    AddTip(0, MAX_COLS, "other picks the group; find walks both for the least gap; under the "
+                        "mouse: hovering between the sweeps shows the shortest line through it");
     if(SK.GetGroup(hg)->MotionSetCount() > 1 || o->MotionSetCount() > 1) {
-        Printf(false, "   %Fl%Ll%f%s%E every motion set of each but tests  %Fg(all of their "
-                      "moves, not just each group's own)%E",
+        Printf(false, "   %Fl%Ll%f%s%E every motion set of each but tests",
                &ScreenSweepGapEverySet, gap.everySet ? CHECK_TRUE : CHECK_FALSE);
+        AddTip(0, MAX_COLS, "all of their moves, not just each group's own");
     }
     if(!o->PoseModeActive()) {
-        Printf(false, "   %Fg(%s isn't in pose mode with two poses or more, so as it is)%E",
+        Printf(false, "   %Fg(%s isn't in pose mode with two poses or more: as it is)%E",
                name.c_str());
     }
+    // The two rows of the result kept, empty, till it's found.
     if(!gap.found || gap.group != hg || gap.other != o->h) {
-        Printf(false, "   %Fg(click find: each group is walked through its moves, and the least "
-                      "gap between their sweeps found)%E");
+        Printf(false, "   %Fg(click find)%E");
+        Printf(false, "");
         return;
     }
     // Where in the moves: of the set it's in, which the moves' names are of,
@@ -967,7 +941,7 @@ void MotionWindow::ShowSweepGap(hGroup hg) {
     bool crossing = gap.least < 1e3 * LENGTH_EPS;
     Printf(false, "   least gap %Fp%s%E%s%s", crossing ? (int)'x' : (int)'s', least.c_str(),
            crossing ? "  (the sweeps cross)" : "",
-           gap.stale ? "   (the moves have changed since: find it again)" : "");
+           gap.stale ? "   (moves changed: find it again)" : "");
     std::string mine = when(hg, gap.atStep, gap.mySteps, gap.myMoved, gap.atSet),
                 theirs = when(o->h, gap.toStep, gap.theirSteps, gap.theirMoved, gap.toSet);
     Printf(false, "     this group %s; %s %s", mine.c_str(), name.c_str(), theirs.c_str());
@@ -1087,32 +1061,28 @@ bool Act::SetSweepGapUnderMouse(bool on) {
 
 void MotionWindow::ShowOutput(hGroup hg) {
     Printf(true, "%Ft export%E   %Fl%Ll%D%f[table and plots]%E", hg.v, &ScreenExport);
-    AddTip(0, MAX_COLS, "what the dimensions that drive the moves, and those watched, do "
-                        "through all of them: a table, as comma separated values, and plots, "
-                        "as an SVG");
+    AddTip(0, MAX_COLS, "the driving and watched dimensions through the moves: a table, as "
+                        "CSV, and plots, as an SVG");
     std::string every = ssprintf("%.6g s", SS.exportEvery);
     Printf(false, "   for a controller, every %Fl%Ll%f%s%E:  %Fl%Lr%D%f[ROS trajectory]%E  "
                   "%Fl%La%D%f[Arduino header]%E  %Fl%Lu%D%f[URScript]%E  "
                   "%Fl%Lg%D%f[G-code of the path]%E",
            &ScreenChangeExportEvery, every.c_str(), hg.v, &ScreenExportAs,
            hg.v, &ScreenExportAs, hg.v, &ScreenExportAs, hg.v, &ScreenExportAs);
-    AddTip(0, MAX_COLS, "the moves sampled evenly in time, for a controller: the joints, as a "
-                        "ROS JointTrajectory, a C table, or a UR script; or the path of the "
-                        "first point previewed, as G-code");
+    AddTip(0, MAX_COLS, "the moves sampled evenly in time: the joints, as a ROS "
+                        "JointTrajectory, a C table or a UR script; or the first point "
+                        "previewed's path, as G-code");
     Group *g = SK.GetGroup(hg);
     bool choose = !g->motionSets.empty() && g->MotionSetCount() > 1;
     Printf(true, "%Ft analysis%E   %Fl%Ll%D%f[everything, of %s]%E", hg.v,
            &ScreenExportAnalysis, choose ? "the motion sets ticked" : "the motion set");
-    AddTip(0, MAX_COLS, "into a folder, with a page that shows it all: for each motion set, "
-                        "an image at each pose, as viewed, with the dimensions that have "
-                        "aliases, which are tabled too; the paths previewed, as an image and "
-                        "an SVG; the trajectory and its plots; the warnings; and which drive "
-                        "set drives the moves");
-    Printf(false, "   %Fl%Ll%f%s%E with a video of the moves, played in time, as an MP4 at %d "
-                  "frames a second", &ScreenAnalysisVideo,
+    AddTip(0, MAX_COLS, "into a folder, with a page showing it all: for each motion set, "
+                        "each pose, the paths previewed, the trajectory and plots, and the "
+                        "warnings");
+    Printf(false, "   %Fl%Ll%f%s%E with a video of the moves, MP4 at %d frames a second",
+           &ScreenAnalysisVideo,
            SS.analysisVideo ? CHECK_TRUE : CHECK_FALSE, SS.analysisVideoFps);
-    AddTip(0, MAX_COLS, "each motion set's moves played through, as viewed, with the paths as "
-                        "they're previewed, as a high quality H.264 video; it takes a while "
+    AddTip(0, MAX_COLS, "each set's moves played in time, as viewed, with the paths; slow "
                         "with a large sketch");
     // Of more than one motion set, which are tests, like throwaways, left out
     // of it, as they are of the paths of every set. Kept with the set, and
@@ -1123,14 +1093,14 @@ void MotionWindow::ShowOutput(hGroup hg) {
                    &ScreenAnalysisSet, g->motionSets[i].leftOut ? CHECK_TRUE : CHECK_FALSE,
                    g->MotionSetName(i).c_str());
         }
-        AddTip(0, MAX_COLS, "which motion sets are tests, like throwaways: those ticked are "
-                            "left out of the analysis, of the paths of every set, and of the "
-                            "clearance between every set's sweeps; saved with each set");
+        AddTip(0, MAX_COLS, "tests, like throwaways: those ticked are left out of the analysis, "
+                            "the paths of every set, and the clearance between sweeps; saved "
+                            "with each set");
     }
     Printf(true, "%Ft geometry%E   %Fl%Ll%D%f[paths as splines, in a sketch of their own]%E",
            hg.v, &ScreenPathsAsSplines);
-    AddTip(0, MAX_COLS, "the paths of the points previewed, as splines through every step of "
-                        "the moves, in a new group after this one");
+    AddTip(0, MAX_COLS, "the paths previewed, as splines through every step, in a new group "
+                        "after this one");
 }
 
 void MotionWindow::ScreenPathsAsSplines(int link, uint32_t v) {
@@ -1535,14 +1505,16 @@ void MotionWindow::ShowUncertainty(hGroup hg) {
     const auto &u = SS.uncertainty;
     bool ofThis = (u.group == hg),
          current = u.valid && !u.finding && ofThis && u.keyGroup == hg && u.key == u.keyNow;
-    Printf(true, "%Ft uncertainty%E  at the pose it's at, as the ± of its dimensions make it");
-    Printf(false, "   %Fd%f%Ll%s  shown in the sketch: each point as ellipses holding "
-                  "50, 90 and 99%% of where it may be; each rigid body where it may be",
+    Printf(true, "%Ft uncertainty%E   %Fd%f%Ll%s  shown in the sketch",
            &ScreenUncHide, u.hidden ? CHECK_FALSE : CHECK_TRUE);
+    AddTip(0, MAX_COLS, "at the pose it's at, as the ± of its dimensions make it; each point "
+                        "as ellipses holding 50, 90 and 99% of where it may be, each rigid "
+                        "body where it may be");
 
     // The inputs: the axes it drives first, then the rest that have a ±.
-    Printf(true, "   %Ftinputs%E  (each ± as three standard deviations, unless spread "
-                 "evenly; set on the dimension's page)");
+    Printf(true, "   %Ftinputs%E");
+    AddTip(0, MAX_COLS, "each ± as three standard deviations, unless spread evenly; set on the "
+                        "dimension's page");
     int listed = 0;
     for(bool axes : { true, false }) {
         for(const Constraint &c : SK.constraint) {
@@ -1562,18 +1534,17 @@ void MotionWindow::ShowUncertainty(hGroup hg) {
                    (listed & 1) ? 'd' : 'a', c.h.v, &TextWindow::ScreenSelectConstraint,
                    &TextWindow::ScreenHoverConstraint, name.c_str(), Pad(name, 24).c_str(),
                    axes ? "axis  " : "      ", pm.c_str(),
-                   aims ? "(only aims this pose, so isn't an input here)" : "");
+                   aims ? "(only aims here: not an input)" : "");
             listed++;
         }
     }
     if(listed == 0) {
-        Printf(false, "     %Fg(none yet: select a dimension, and give it a ± on its page)%E");
+        Printf(false, "     %Fg(none)%E");
     }
 
     // What's tracked, each as it's found.
-    Printf(true, "   %Fttracked%E   %Fl%f%Ll[track selected]%E  %Fg(points, lines or "
-                 "curves; a rigid body by any of them)%E",
-           &ScreenUncTrack);
+    Printf(true, "   %Fttracked%E   %Fl%f%Ll[track selected]%E", &ScreenUncTrack);
+    AddTip(0, MAX_COLS, "points, lines or curves; a rigid body by any of them");
     for(size_t i = 0; i < g->uncTracked.size(); i++) {
         hEntity he = g->uncTracked[i];
         Entity *e = SK.entity.FindByIdNoOops(he);
@@ -1604,16 +1575,15 @@ void MotionWindow::ShowUncertainty(hGroup hg) {
                name.c_str(), Pad(name, 24).c_str(), found.c_str(), (uint32_t)i, &ScreenUncUntrack);
     }
     if(g->uncTracked.empty()) {
-        Printf(false, "     %Fg(nothing yet: select a point, or a line of a rigid body, and "
-                      "track it)%E");
+        Printf(false, "     %Fg(none)%E");
     }
 
     // And what only measures, with how far it may be off.
     // Of the pose it was last found at, in grey, while it's not found again;
     // so that the rows below stay put as the pose moves.
     if(ofThis && !u.dims.empty()) {
-        Printf(true, "   %Ftmeasured%E  (± as three standard deviations%s)",
-               current ? "" : "; at the pose it was last found at");
+        Printf(true, "   %Ftmeasured%E%s", current ? "" : "  (at the pose last found)");
+        AddTip(0, MAX_COLS, "± as three standard deviations");
         for(size_t i = 0; i < u.dims.size(); i++) {
             const auto &d = u.dims[i];
             Constraint *c = SK.constraint.FindByIdNoOops(d.dim);
@@ -1629,11 +1599,11 @@ void MotionWindow::ShowUncertainty(hGroup hg) {
     if(ofThis && !u.why.empty() && u.keyGroup == hg && u.key == u.keyNow) {
         Printf(true, "   %Fx%s%E", u.why.c_str());
     } else if(current && ofThis) {
-        Printf(true, "   %Fg%s%E", ssprintf("(found in %.0f ms, to first order, from %d input%s)",
+        Printf(true, "   %Fg%s%E", ssprintf("(found in %.0f ms, from %d input%s)",
                                             u.ms, (int)u.inputs.size(),
                                             u.inputs.size() == 1 ? "" : "s").c_str());
     } else {
-        Printf(true, "   %Fg(found once nothing's moving)%E");
+        Printf(true, "   %Fg(not found yet)%E");
     }
 }
 

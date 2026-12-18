@@ -348,11 +348,11 @@ void MotionWindow::ShowMotion() {
            hg.v, &TextWindow::ScreenPoseLoop, SS.posePlay.loop ? CHECK_TRUE : CHECK_FALSE,
            speedText.c_str(), hg.v, &ScreenChangeSpeed,
            hg.v, &ScreenChangeTimeNow, nowText.c_str(), totalText.c_str(), sText.c_str());
-    Printf(false, "   %Flblue%E: click to change   white: worked out   %Fggray%E: doesn't "
-                  "apply   %Fxred%E: over its limit");
 
     // The moves.
     Printf(true, "%Ft moves%E");
+    AddTip(0, MAX_COLS, "blue: click to change;  white: worked out;  grey: doesn't apply;  "
+                        "red: over its limit");
     std::string header = "   " + PadToColumns("move", MOVE_COLS) +
                          PadToColumns("time", TIME_COLS) +
                          PadToColumns("speeds up", RAMP_COLS) +
@@ -520,33 +520,28 @@ void MotionWindow::ShowMotion() {
                         "peaks", g->PoseTitle(to).c_str()));
         col += MOVE_COLS;
         AddTip(col, col + TIME_COLS, typed ?
-               "typed: click to change it, to auto, seconds, or seconds and how long it "
-               "speeds up for" :
+               "typed: click to change it, to auto, seconds, or seconds and speed-up time" :
                "worked out, as quick as the limits allow: click to type a time instead");
         col += TIME_COLS;
         AddTip(col, col + RAMP_COLS, lawful ?
                "by a cam law, which speeds up for half of the move, as the law has it" :
                typed ?
-               "how long it speeds up for, and slows down for, at most half its time: "
-               "click to change it, keeping its time" :
+               "how long it speeds up and slows down for, at most half its time: click to "
+               "change it, keeping its time" :
                "worked out from the limits: type the move's time to set this");
         col += RAMP_COLS;
         AddTip(col, col + SHAPE_COLS,
-               "how it speeds up and slows down: a trapezoid, or an S-curve, as smooth as the "
-               "fraction of that time spent changing how hard, from 0, a trapezoid, whose "
-               "acceleration jumps, to 1, whose acceleration never does but goes higher, "
-               "twice as high; or by a cam law, for all of the move: cycloidal, harmonic, "
-               "modified sine, modified trapezoid, 3-4-5 (least jerk) or 4-5-6-7 (least "
-               "snap): click to change it");
+               "from 0, a trapezoid, to 1, an S-curve, as the fraction of the ramp spent "
+               "changing acceleration; or a cam law for the whole move: cycloidal, harmonic, "
+               "modified sine, modified trapezoid, 3-4-5 (least jerk), 4-5-6-7 (least snap); "
+               "click to change it");
         col += SHAPE_COLS;
         if(hasNext) {
             std::string tip =
-                "at " + g->PoseTitle(to) + ", whether this move and the next are blended: "
-                "the next starts while this one slows down, as a fraction, from 0, to stop "
-                "there, of the shorter of the time this one slows down for and the next "
-                "speeds up for, as made by the joints; more than 1 overlaps for longer, up to "
-                "half of either move, which needs less acceleration to blend; and, in "
-                "brackets, how long they overlap, the same both ways: click to change it";
+                "at " + g->PoseTitle(to) + ": 0 stops there; else the next move starts while "
+                "this one slows down, overlapping by that fraction of the shorter ramp, more "
+                "than 1 for longer, up to half of either move; in brackets, the overlap; "
+                "click to change it";
             if(!miss.empty()) tip += "; " + miss;
             if(unsolved == 2) {
                 tip += "; grey, as not solved through yet, so how fast anything goes in it "
@@ -558,11 +553,10 @@ void MotionWindow::ShowMotion() {
         }
         col += BLEND_COLS;
         AddTip(col, col + WHY_COLS,
-               "what set the move's time: typed, or the limit that any quicker would go past, "
-               "in it, or in the blend at either end of it");
+               "what set the move's time: typed, or the limit any quicker would go past, in "
+               "it or in the blend at either end");
         col += WHY_COLS;
-        AddTip(col, MAX_COLS, "from walking the move: whether what drives it is enough to "
-                              "make it");
+        AddTip(col, MAX_COLS, "from walking the move: whether what drives it is enough");
 
         // And what it takes past its limits; which is only shown, the move
         // being made as it was taught.
@@ -572,8 +566,8 @@ void MotionWindow::ShowMotion() {
                 names += (names.empty() ? "" : ", ") + Constraint::NameOf(hc);
             }
             notes.push_back({ here, 'x', move + ": past the limits of " + names,
-                              "found walking the move; the move goes as it was taught, and "
-                              "only drags are held to the limits" });
+                              "found walking the move; it goes as taught, only drags are held "
+                              "to the limits" });
         }
         // And where it comes near a singular position, as an arm reaching out
         // straight, where its joints turn far for a little of its tip's way.
@@ -586,9 +580,8 @@ void MotionWindow::ShowMotion() {
             std::string against = ssprintf("%.2g", walk.leastCondition[k]);
             notes.push_back({ here, 'm',
                               move + ": near singular" + when + ", " + against + " of usual",
-                              "found walking the move: how near the solve comes to losing "
-                              "rank, against how it usually is through the moves; the "
-                              "paths are orange there; see the motion tools" });
+                              "how near the solve comes to losing rank, against usual; paths "
+                              "are orange there" });
         }
 
         // And likewise, in red, what the blend at the pose it goes to can't do:
@@ -628,8 +621,9 @@ void MotionWindow::ShowMotion() {
         uncounted += (uncounted.empty() ? "" : " or ") + g->PoseTitle(at);
     }
     std::string moveName = "in " + SK.GetGroup(hg)->PoseMoveName(chosen);
-    Printf(true, "%Ft dimensions%E  %Fg(that drive any move, or are watched: their limits, "
-                 "and how fast each goes, and speeds up)%E");
+    Printf(true, "%Ft dimensions%E");
+    AddTip(0, MAX_COLS, "those that drive any move, or are watched: their limits, and how fast "
+                        "each goes and speeds up");
     Printf(false, "%Ft%s%s%sin any move%E",
            std::string(3 + NAME_COLS + 2 * RATE_COLS, ' ').c_str(), moveName.c_str(),
            Pad(moveName, 2 * RATE_COLS).c_str());
@@ -687,7 +681,7 @@ void MotionWindow::ShowMotion() {
                     peakTip;
         if(settable) {
             peakTip = "in " + inMove + ", whose time is typed: click to set it; the move keeps "
-                      "its time, and speeds up for as long as that takes";
+                      "its time";
         } else if(state == Constraint::POSE_HELD) {
             peakTip = "held in " + inMove + ", so it doesn't move";
         } else if(state == Constraint::POSE_FREE) {
@@ -703,8 +697,7 @@ void MotionWindow::ShowMotion() {
         bool blended = (chosen < (int)tm.blend.size() && tm.blend[chosen] > 0) ||
                        (chosen + 1 < (int)tm.blend.size() && tm.blend[chosen + 1] > 0);
         if(blended) {
-            peakTip += "; the most in it, or in the blend at either end of it, which it goes on "
-                       "through";
+            peakTip += "; the most in it or in the blend at either end";
             if(settable) peakTip += ", though a click sets the move's own";
             if(!uncounted.empty()) {
                 peakTip += "; but not the blend at " + uncounted + ", which isn't solved";
@@ -714,16 +707,14 @@ void MotionWindow::ShowMotion() {
         AddTip(col, col + NAME_COLS, "click to select it in the sketch");
         col += NAME_COLS;
         AddTip(col, col + RATE_COLS, "the fastest it may go, in its units a second: click to "
-                                     "change it, or to none; moves timed auto keep to it");
+                                     "change it, or none; moves timed auto keep to it");
         col += RATE_COLS;
         AddTip(col, col + RATE_COLS, "the most it may speed up or slow down, in its units a "
-                                     "second per second: click to change it, or to none");
+                                     "second per second: click to change it, or none");
         col += RATE_COLS;
         AddTip(col, col + 2 * RATE_COLS, peakTip);
         col += 2 * RATE_COLS;
-        AddTip(col, MAX_COLS, "worked out: the most in any of the moves, and of the blends "
-                              "between them, solved for; red, where a move with its time "
-                              "typed, or a blend, goes past a limit");
+        AddTip(col, MAX_COLS, "worked out: the most in any move or blend; red past a limit");
     }
     // And the points that two or more of them place, or that are followed:
     // how fast each goes, and speeds up, itself, in whatever direction; with
@@ -780,7 +771,7 @@ void MotionWindow::ShowMotion() {
         std::string peakTip;
         if(settable) {
             peakTip = "in " + inMove + ", whose time is typed: click to set it; the move keeps "
-                      "its time, and speeds up for as long as that takes";
+                      "its time";
         } else if(move.why != SolveSpaceUI::MOVE_TIME_TYPED) {
             peakTip = "worked out, as " + inMove + " is as quick as the limits allow: type "
                       "its time to set this";
@@ -790,8 +781,7 @@ void MotionWindow::ShowMotion() {
         bool blended = (chosen < (int)tm.blend.size() && tm.blend[chosen] > 0) ||
                        (chosen + 1 < (int)tm.blend.size() && tm.blend[chosen + 1] > 0);
         if(blended) {
-            peakTip += "; the most in it, or in the blend at either end of it, which it goes on "
-                       "through";
+            peakTip += "; the most in it or in the blend at either end";
             if(settable) peakTip += ", though a click sets the move's own";
             if(!uncounted.empty()) {
                 peakTip += "; but not the blend at " + uncounted + ", which isn't solved";
@@ -803,19 +793,17 @@ void MotionWindow::ShowMotion() {
                                                        : " that " + placedBy + " place") +
                                      ": click to select it in the sketch");
         col += NAME_COLS;
-        AddTip(col, col + RATE_COLS, "the fastest the point itself may go, in whatever "
-                                     "direction: click to change it, or to none; moves timed "
-                                     "auto keep to it, along curves too");
+        AddTip(col, col + RATE_COLS, "the fastest the point itself may go, in any "
+                                     "direction: click to change it, or none; moves timed "
+                                     "auto keep to it");
         col += RATE_COLS;
-        AddTip(col, col + RATE_COLS, "the most it may speed up, or slow down, or turn, a second "
-                                     "per second: click to change it, or to none");
+        AddTip(col, col + RATE_COLS, "the most it may speed up, slow down or turn, a second per "
+                                     "second: click to change it, or none");
         col += RATE_COLS;
-        AddTip(col, col + 2 * RATE_COLS, peakTip + "; for distances square to each other, like "
-                                         "x and y, the root of the sum of the squares of theirs");
+        AddTip(col, col + 2 * RATE_COLS, peakTip + "; for distances at right angles, the root of "
+                                         "the sum of their squares");
         col += 2 * RATE_COLS;
-        AddTip(col, MAX_COLS, "worked out: the most in any of the moves, and of the blends "
-                              "between them, solved for; red, where a move with its time "
-                              "typed, or a blend, goes past a limit");
+        AddTip(col, MAX_COLS, "worked out: the most in any move or blend; red past a limit");
     }
 
     // And the plots: at times through all of the moves, in order, with each
@@ -848,7 +836,8 @@ void MotionWindow::ShowMotion() {
     }
     curveTime = tr.time;
 
-    Printf(true, "%Ft plots%E  %Fg(click or drag on them to move S to that time)%E");
+    Printf(true, "%Ft plots%E");
+    AddTip(0, MAX_COLS, "click or drag on them to move S to that time");
     Printf(false, "   %Ftdimension%E");
     plotHeaderRow = rows - 1;
     Printf(false, "");
@@ -890,8 +879,8 @@ void MotionWindow::ShowMotion() {
         AddTip(3, 3 + PLOT_NAME_COLS, tip);
         for(const std::string &line : lines) {
             Printf(false, "   %Fg%s%E", line.c_str());
-            AddTip(3, 3 + PLOT_NAME_COLS, "at the time that S is at: where it is, and how fast "
-                                          "it goes, and speeds up, there");
+            AddTip(3, 3 + PLOT_NAME_COLS, "at the time S is at: where it is, how fast it goes, "
+                                          "and speeds up");
         }
     };
     for(size_t i = 0; i < tr.dims.size(); i++) {
