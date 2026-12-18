@@ -1014,6 +1014,10 @@ public:
     void Teardown();
     bool ReadyToReload();
 
+    // A line of status by this name, shown along the graphics window's lower
+    // edge till it's set again; and no longer, set to nothing. See status.cpp.
+    void SetStatus(const std::string &key, const std::string &text);
+
     // File load/save routines, including the additional files that get
     // loaded when we have link groups.
     FILE        *fh;

@@ -170,6 +170,7 @@ if(ENABLE_GUI OR ENABLE_CLI)
         motionwin.cpp
         motiontools.cpp
         rigid.cpp
+        status.cpp
         stream.cpp
         bridge.cpp
         bridgeparts.cpp
